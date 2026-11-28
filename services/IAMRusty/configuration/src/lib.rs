@@ -996,9 +996,9 @@ pub struct AppConfig {
     /// Environment variable holding the dedicated admission checkpoint capability.
     #[serde(default)]
     pub session_checkpoint_token_env: Option<String>,
-    /// Environment variable name holding the dedicated reset delivery capability.
+    /// Mounted file holding the dedicated reset delivery capability.
     #[serde(default)]
-    pub reset_delivery_token_env: Option<String>,
+    pub reset_delivery_token_file: Option<std::path::PathBuf>,
 }
 
 // Default value functions
@@ -1131,7 +1131,7 @@ impl ConfigLoader<Self> for AppConfig {
             kafka: KafkaConfig::default(),
             internal_service_token: String::new(),
             session_checkpoint_token_env: None,
-            reset_delivery_token_env: None,
+            reset_delivery_token_file: None,
             profile_email_verification: ProfileEmailVerificationConfig::default(),
         }
     }

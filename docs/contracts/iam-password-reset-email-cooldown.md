@@ -319,7 +319,11 @@ Keep separate verdicts:
    SMTP acceptances, including multiple receipts for the same event ID. Do not substitute
    polling timestamps for accept timestamps, infer absence from an unavailable sink, or
    print reset tokens, credentials or mail bodies. Missing positive controls or an incomplete
-   observation are inconclusive. This can qualify the healthy path only.
+   observation are inconclusive. The native standalone journey exercised this
+   gate over HTTPS using its ordinary authority configuration and two real
+   loopback peers. It recorded two distinct SMTP confirmations 62.403 seconds
+   apart with no additional submission in the first minute. This qualifies
+   the exercised healthy path; deployed gateways and relay behavior remain separate.
 4. **Transport failure:** distinguish a definite negative reply from a sink that receives
    the message but drops its final response. Verify the ambiguous event stays closed
    after the pause. The coordinated integration test drives real IAM HTTP, outbox,

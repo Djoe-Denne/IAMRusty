@@ -86,10 +86,7 @@ impl HttpResetDeliveryGate {
         identity_pem: Option<&[u8]>,
     ) -> Result<Self, DomainError> {
         let mut base = Url::parse(base_url).map_err(|_| authority_unavailable())?;
-        let http_loopback = base.scheme() == "http"
-            && matches!(base.host_str(), Some("127.0.0.1" | "[::1]"))
-            && identity_pem.is_none();
-        if (base.scheme() != "https" && !http_loopback)
+        if base.scheme() != "https"
             || base.host().is_none()
             || !base.username().is_empty()
             || base.password().is_some()

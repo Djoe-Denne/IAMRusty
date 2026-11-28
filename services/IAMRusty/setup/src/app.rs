@@ -661,16 +661,11 @@ fn attach_reset_delivery(
     config: &AppConfig,
     authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
 ) -> Result<IamHttpSecurityContext> {
-    let Some(name) = &config.reset_delivery_token_env else {
+    let Some(path) = &config.reset_delivery_token_file else {
         return Ok(security);
     };
-    if name.is_empty() || name.trim() != name {
-        return Err(anyhow::anyhow!(
-            "reset delivery capability environment name is invalid"
-        ));
-    }
-    let token = std::env::var(name)
-        .map_err(|_| anyhow::anyhow!("reset delivery capability is not configured"))?;
+    let token = std::fs::read_to_string(path)
+        .map_err(|_| anyhow::anyhow!("cannot read the reset delivery capability file"))?;
     let checkpoint_token = config
         .session_checkpoint_token_env
         .as_ref()
@@ -678,7 +673,7 @@ fn attach_reset_delivery(
         .transpose()
         .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?;
     let capability = iam_http_server::ResetDeliveryCapability::new(
-        token,
+        token.trim_end_matches(['\r', '\n']).to_owned(),
         &config.internal_service_token,
         checkpoint_token.as_deref(),
         authority,

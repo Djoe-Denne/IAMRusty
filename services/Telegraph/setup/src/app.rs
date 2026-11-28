@@ -377,8 +377,8 @@ fn setup_reset_delivery_gate(
         }
         return Ok(None);
     };
-    let token = std::env::var(&authority.token_env)
-        .map_err(|_| anyhow::anyhow!("IAM reset-delivery capability is unavailable"))?;
+    let token = std::fs::read_to_string(&authority.token_file)
+        .map_err(|_| anyhow::anyhow!("Cannot read the IAM reset-delivery capability file"))?;
     let ca = authority
         .ca_file
         .as_ref()
@@ -393,7 +393,7 @@ fn setup_reset_delivery_gate(
         .map_err(|_| anyhow::anyhow!("Cannot read the reset-delivery TLS identity"))?;
     let client = HttpResetDeliveryGate::new(
         &authority.base_url,
-        &token,
+        token.trim_end_matches(['\r', '\n']),
         ca.as_deref(),
         identity.as_deref(),
     )?;

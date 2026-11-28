@@ -72,3 +72,19 @@ issue_leaf "envoy-mesh"
 issue_leaf "ext-authz" "DNS:ext-authz.aiforall-gateway.svc.cluster.local"
 issue_leaf "mesh-client"
 chmod_mesh_files
+
+# This volume is separate from the platform mesh directory, which other
+# services also mount. Only the IAM and Telegraph runtime group can read it.
+if [ -n "${RESET_DELIVERY_CAPABILITY_DIR:-}" ]; then
+  capability="$RESET_DELIVERY_CAPABILITY_DIR/capability"
+  if [ ! -f "$capability" ]; then
+    temporary=$(mktemp "$RESET_DELIVERY_CAPABILITY_DIR/.capability.XXXXXX")
+    trap 'rm -f "$temporary"' EXIT
+    openssl rand -hex 32 > "$temporary"
+    chown root:1000 "$temporary"
+    chmod 0440 "$temporary"
+    if ! ln "$temporary" "$capability" && [ ! -f "$capability" ]; then
+      exit 1
+    fi
+  fi
+fi

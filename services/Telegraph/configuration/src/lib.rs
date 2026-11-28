@@ -70,8 +70,8 @@ pub struct TelegraphConfig {
 pub struct ResetDeliveryConfig {
     /// Verified IAM base URL including its API prefix, normally `/iam`.
     pub base_url: String,
-    /// Name of the environment variable containing the reset-delivery capability.
-    pub token_env: String,
+    /// Mounted file containing the reset-delivery capability.
+    pub token_file: std::path::PathBuf,
     /// Optional PEM root certificate for the private IAM origin.
     #[serde(default)]
     pub ca_file: Option<std::path::PathBuf>,

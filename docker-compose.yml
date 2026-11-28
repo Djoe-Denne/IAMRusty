@@ -156,9 +156,12 @@ services:
   # Platform mesh CA + leaves (Hive/IAM/Telegraph/Manifesto/OAuthConnect). Distinct from Lazaret CA.
   platform-mesh-certs:
     image: alpine:3.20
+    environment:
+      - RESET_DELIVERY_CAPABILITY_DIR=/reset-delivery
     volumes:
       - ./ops/certs/platform-mesh:/certs
       - ./ops/scripts/generate-platform-mesh-certs.sh:/generate-platform-mesh-certs.sh:ro
+      - reset-delivery-capability:/reset-delivery
     command: ["sh", "-c", "apk add --no-cache openssl && sh /generate-platform-mesh-certs.sh"]
     networks:
       - aiforall-network
@@ -184,9 +187,11 @@ services:
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/iam_dev
       # Dev-only shared secret for Hive → IAM internal routes (Hive refuses to boot when empty).
       - IAM_INTERNAL_SERVICE_TOKEN=iam-internal-dev-token
+      - IAM_RESET_DELIVERY_TOKEN_FILE=/run/reset-delivery/capability
     volumes:
       - ./services/IAMRusty/config:/app/config
       - ./ops/certs/platform-mesh:/app/certs
+      - reset-delivery-capability:/run/reset-delivery:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -220,9 +225,13 @@ services:
       - RUST_ENVIRONMENT=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/telegraph_dev
       - TELEGRAPH_AUTH__JWT__JWKS_URL=http://iam-service:8080/iam/.well-known/jwks.json
+      - TELEGRAPH_RESET_DELIVERY__BASE_URL=https://iam-service:8443/iam
+      - TELEGRAPH_RESET_DELIVERY__TOKEN_FILE=/run/reset-delivery/capability
+      - TELEGRAPH_RESET_DELIVERY__CA_FILE=/app/certs/ca.crt
     volumes:
       - ./services/Telegraph/config:/app/config
       - ./ops/certs/platform-mesh:/app/certs
+      - reset-delivery-capability:/run/reset-delivery:ro
     depends_on:
       localstack:
         condition: service_healthy
@@ -532,6 +541,7 @@ services:
       - aiforall-network
 
 volumes:
+  reset-delivery-capability:
   postgres-data:
 
 networks:

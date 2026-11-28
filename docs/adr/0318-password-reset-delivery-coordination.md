@@ -37,17 +37,19 @@ supplies the same capability in process as described in ADR 0104.
 
 ## Standalone configuration
 
-Set IAM's `reset_delivery_token_env` and Telegraph's
-`[reset_delivery].token_env` to the names of the environment variables that
-hold the same dedicated capability. Supply at least 32 visible ASCII bytes
-through the runtime's secret mechanism. Do not reuse a general IAM internal
-token or the session checkpoint token.
+Set IAM's `reset_delivery_token_file` and Telegraph's
+`[reset_delivery].token_file` to files holding the same dedicated capability.
+Mount at least 32 visible ASCII bytes via the runtime's secret mechanism.
+Do not reuse a general IAM internal token or the session checkpoint token.
+The standalone development Compose stack provisions a random value in a
+dedicated volume, mounted read-only by IAM and Telegraph. Their IAM RPC
+uses the existing IAM HTTPS listener and platform CA.
 
 Set `[reset_delivery].base_url` to the verified IAM origin with its `/iam`
 prefix. Set `ca_file` for a private trust root and `client_identity_file` for
 a combined certificate and private-key PEM when the server requires mTLS.
-The client does not follow redirects or use proxy environment variables.
-Plain HTTP is limited to literal loopback addresses for native fixtures.
+The client requires HTTPS, does not follow redirects, and does not use
+proxy environment variables.
 Absent standalone coordination configuration leaves reset sending
 unavailable; other mail continues through its existing path. Keep the two
 RPCs outside the public ingress route inventory.

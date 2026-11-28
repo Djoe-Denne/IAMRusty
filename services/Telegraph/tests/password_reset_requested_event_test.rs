@@ -15,6 +15,7 @@ use serial_test::serial;
 use std::{
     collections::HashSet,
     io::{self, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -26,8 +27,7 @@ use telegraph_domain::{
 use telegraph_infra::{
     communication::email::{EmailAdapter, EmailConfig},
     event::{
-        event_extractor_adapter::JsonEventExtractor,
-        processors::reset_delivery::{HttpResetDeliveryGate, ResetEmailDelivery},
+        event_extractor_adapter::JsonEventExtractor, processors::reset_delivery::ResetEmailDelivery,
     },
     template::tera_service::TeraTemplateService,
 };
@@ -35,7 +35,7 @@ use telegraph_setup::{
     runtime::{combine_results, shutdown_owned_runtime, OwnedTaskAbortGuard},
     TelegraphOutboundOverrides,
 };
-use tokio::time::{sleep, timeout, Duration as TokioDuration};
+use tokio::time::{sleep, sleep_until, timeout, timeout_at, Duration as TokioDuration, Instant};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -45,6 +45,7 @@ use uuid::Uuid;
 
 const RESET_SUBJECT: &str = "Password Reset Requested";
 const REPLAY_WITNESS_BUDGET: TokioDuration = TokioDuration::from_secs(45);
+const COMPOSED_WITNESS_BUDGET: TokioDuration = TokioDuration::from_secs(120);
 
 struct LocalAuthority(PostgresResetDeliveryAuthority);
 
@@ -668,9 +669,6 @@ async fn iam_request_after_unknown_smtp_recovers_without_an_extra_issuance_minut
 }
 
 async fn observe_composed_recovery() -> anyhow::Result<()> {
-    const TOKEN_ENV: &str = "IAM_TEST_RESET_DELIVERY_FIXTURE_CAPABILITY";
-    const CAPABILITY: &str = "isolated-reset-delivery-fixture-capability-01";
-
     let (fixture, mut telegraph) = SqsEventScenario::prepare()
         .await
         .map_err(|_| anyhow::anyhow!("prepare Telegraph fixtures"))?;
@@ -685,9 +683,26 @@ async fn observe_composed_recovery() -> anyhow::Result<()> {
     sqs.queues.clear();
     let mut iam: AppConfig = toml::from_str(include_str!("../../IAMRusty/config/test.toml"))
         .map_err(|_| anyhow::anyhow!("invalid IAM fixture configuration"))?;
+    let directory = tempfile::tempdir()?;
+    let token_file = directory.path().join("capability");
+    std::fs::write(
+        &token_file,
+        "isolated-reset-delivery-fixture-capability-01\n",
+    )?;
+    let rcgen::CertifiedKey { cert, key_pair } =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])?;
+    let cert_file = directory.path().join("iam.crt");
+    let key_file = directory.path().join("iam.key");
+    let certificate = cert.pem();
+    std::fs::write(&cert_file, &certificate)?;
+    std::fs::write(&key_file, key_pair.serialize_pem())?;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     iam.server.host = "127.0.0.1".to_owned();
     iam.server.port = 0;
-    iam.server.tls_enabled = false;
+    iam.server.tls_enabled = true;
+    iam.server.tls_port = 0;
+    iam.server.tls_cert_path = cert_file.to_string_lossy().into_owned();
+    iam.server.tls_key_path = key_file.to_string_lossy().into_owned();
     iam.jwt.secret = SecretStorage::PlainText {
         value: "isolated-test-fixture-hmac-key-for-reset-delivery-journey".to_owned(),
     };
@@ -711,36 +726,59 @@ async fn observe_composed_recovery() -> anyhow::Result<()> {
         .password()
         .ok_or_else(|| anyhow::anyhow!("missing DB credential"))?
         .to_owned();
-    iam.reset_delivery_token_env = Some(TOKEN_ENV.to_owned());
+    iam.reset_delivery_token_file = Some(token_file.clone());
 
-    std::env::set_var(TOKEN_ENV, CAPABILITY);
-    let app = Box::pin(iam_setup::app::build_app_state(iam.clone(), None)).await;
-    std::env::remove_var(TOKEN_ENV);
-    let app = app?;
-    let router = axum::Router::new().nest("/iam", app.router());
+    let app = Box::pin(iam_setup::app::build_app_state(iam.clone(), None)).await?;
+    let ingress_sources = Arc::new(Mutex::new(Vec::new()));
+    let observed_sources = ingress_sources.clone();
+    let router = axum::Router::new()
+        .nest("/iam", app.router())
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                if request.uri().path().ends_with("/password/reset-request") {
+                    if let Some(peer) = request
+                        .extensions()
+                        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+                    {
+                        observed_sources
+                            .lock()
+                            .expect("ingress receipt lock")
+                            .push(peer.0.ip());
+                    }
+                }
+                next.run(request)
+            },
+        ));
     let mut http = rustycog::http::start_router_owned(router, iam.server).await?;
     let address = http
         .local_addrs()
         .into_iter()
         .next()
         .ok_or_else(|| anyhow::anyhow!("IAM HTTP address unavailable"))?;
-    let base_url = format!("http://{address}/iam");
-    let gate = HttpResetDeliveryGate::new(&base_url, CAPABILITY, None, None)?;
+    let base_url = format!("https://{address}/iam");
+    telegraph.reset_delivery = Some(telegraph_configuration::ResetDeliveryConfig {
+        base_url: base_url.clone(),
+        token_file,
+        ca_file: Some(cert_file),
+        client_identity_file: None,
+    });
     let mut tasks = app.start_background_tasks();
     let _abort = OwnedTaskAbortGuard::new(&tasks);
     let test = async {
-        let scenario = SqsEventScenario::activate(
-            fixture,
-            telegraph,
-            TelegraphOutboundOverrides {
-                reset_delivery_gate: Some(Arc::new(gate)),
-            },
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("start Telegraph consumer"))?;
+        let scenario =
+            SqsEventScenario::activate(fixture, telegraph, TelegraphOutboundOverrides::default())
+                .await
+                .map_err(|_| anyhow::anyhow!("start Telegraph consumer"))?;
         let result = timeout(
-            REPLAY_WITNESS_BUDGET,
-            assert_composed_recovery(&scenario, &db, &base_url, &listener),
+            COMPOSED_WITNESS_BUDGET,
+            assert_composed_recovery(
+                &scenario,
+                &db,
+                &base_url,
+                &listener,
+                &ingress_sources,
+                certificate.as_bytes(),
+            ),
         )
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("composed reset recovery timed out")));
@@ -756,6 +794,8 @@ async fn assert_composed_recovery(
     db: &DatabaseConnection,
     base_url: &str,
     listener: &TcpListener,
+    ingress_sources: &Mutex<Vec<IpAddr>>,
+    ca_pem: &[u8],
 ) -> anyhow::Result<()> {
     let user = Uuid::new_v4();
     let recipient = format!("reset-journey-{}@example.test", user.simple());
@@ -776,7 +816,21 @@ async fn assert_composed_recovery(
         ],
     ))
     .await?;
-    let client = reqwest::Client::builder().no_proxy().build()?;
+    let primary_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let secondary_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let ca = reqwest::Certificate::from_pem(ca_pem)?;
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .add_root_certificate(ca.clone())
+        .local_address(primary_ip)
+        .build()?;
+    let second_client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .add_root_certificate(ca)
+        .local_address(secondary_ip)
+        .build()?;
     let missing_capability = client
         .post(format!("{base_url}/internal/password-reset-delivery/claim"))
         .json(&serde_json::json!({"event_id": Uuid::new_v4(), "attempt_id": Uuid::new_v4()}))
@@ -786,18 +840,7 @@ async fn assert_composed_recovery(
         missing_capability.status() == reqwest::StatusCode::FORBIDDEN,
         "IAM accepted an unauthenticated delivery claim"
     );
-    let reset = || async {
-        let response = client
-            .post(format!("{base_url}/api/auth/password/reset-request"))
-            .json(&serde_json::json!({"email": recipient}))
-            .send()
-            .await?;
-        anyhow::ensure!(
-            response.status() == reqwest::StatusCode::OK,
-            "reset acknowledgement failed"
-        );
-        Ok::<_, anyhow::Error>(response.text().await?)
-    };
+    let reset = || post_reset(&client, base_url, &recipient);
     let (first, received) = tokio::join!(reset(), receive_smtp_data(listener, None));
     let ack = first?;
     received?;
@@ -865,15 +908,34 @@ async fn assert_composed_recovery(
         [recipient.as_str().into()],
     ))
     .await?;
-    let (fresh, received) =
-        tokio::join!(reset(), receive_smtp_data(listener, Some("250 queued\r\n")));
-    anyhow::ensure!(fresh? == ack, "fresh acknowledgement differs");
-    received?;
+    ingress_sources
+        .lock()
+        .expect("ingress receipt lock")
+        .clear();
+    let (fresh, other, received) = tokio::join!(
+        reset(),
+        post_reset(&second_client, base_url, &recipient),
+        receive_smtp_data(listener, Some("250 queued\r\n")),
+    );
+    anyhow::ensure!(
+        fresh? == ack && other? == ack,
+        "fresh acknowledgements differ"
+    );
+    let confirmation = received?;
+    {
+        let observed = ingress_sources.lock().expect("ingress receipt lock");
+        anyhow::ensure!(
+            observed.as_slice().len() == 2
+                && observed.contains(&primary_ip)
+                && observed.contains(&secondary_ip),
+            "the ingress did not see both transport sources"
+        );
+    }
     wait_for_queue_drain(scenario).await?;
     let accepted = db
         .query_one(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT COUNT(*) AS confirmed FROM rustycog_outbox_events o
+            "SELECT COUNT(*) AS completed FROM rustycog_outbox_events o
          JOIN password_reset_delivery_events e USING (event_id)
          JOIN password_reset_email_cooldowns c USING (normalized_email)
          WHERE o.aggregate_id = $1 AND o.event_type = 'password_reset_requested'
@@ -885,22 +947,97 @@ async fn assert_composed_recovery(
         .await?
         .ok_or_else(|| anyhow::anyhow!("missing final reset state"))?;
     anyhow::ensure!(
-        accepted.try_get::<i64>("", "confirmed")? == 2,
+        accepted.try_get::<i64>("", "completed")? == 2,
         "fresh reset did not complete a distinct SMTP attempt"
+    );
+    let confirmed_id = verify_smtp_receipt(db, user, &confirmation).await?;
+    let silence_until = confirmation.observed_at + TokioDuration::from_secs(60);
+    anyhow::ensure!(
+        timeout_at(silence_until, listener.accept()).await.is_err(),
+        "SMTP received a new submission inside the observed rolling minute"
+    );
+
+    sleep_until(confirmation.observed_at + TokioDuration::from_secs(62)).await;
+    let (next, received) =
+        tokio::join!(reset(), receive_smtp_data(listener, Some("250 queued\r\n")));
+    anyhow::ensure!(
+        next? == ack,
+        "acknowledgement after confirmed pause differs"
+    );
+    let next = received?;
+    wait_for_queue_drain(scenario).await?;
+    let next_id = verify_smtp_receipt(db, user, &next).await?;
+    anyhow::ensure!(
+        next_id != confirmed_id,
+        "late SMTP receipt was for the same event"
+    );
+    anyhow::ensure!(
+        next.observed_at.duration_since(confirmation.observed_at) >= TokioDuration::from_secs(60),
+        "SMTP accepted two submissions less than one minute apart"
     );
     anyhow::ensure!(
         timeout(TokioDuration::from_millis(250), listener.accept())
             .await
             .is_err(),
-        "unexpected third SMTP submission"
+        "unexpected extra SMTP submission after the acceptance window"
     );
     Ok(())
+}
+
+async fn post_reset(
+    client: &reqwest::Client,
+    base_url: &str,
+    recipient: &str,
+) -> anyhow::Result<String> {
+    let response = client
+        .post(format!("{base_url}/api/auth/password/reset-request"))
+        .json(&serde_json::json!({"email": recipient}))
+        .send()
+        .await?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "reset acknowledgement failed"
+    );
+    Ok(response.text().await?)
+}
+
+async fn verify_smtp_receipt(
+    db: &DatabaseConnection,
+    user: Uuid,
+    receipt: &SmtpReceipt,
+) -> anyhow::Result<Uuid> {
+    let row = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT o.event_id, o.payload_json #>> '{data,reset_token}' AS reset_token
+         FROM rustycog_outbox_events o
+         JOIN password_reset_delivery_events e USING (event_id)
+         WHERE o.aggregate_id = $1 AND o.status = 'published'
+         ORDER BY e.issued_at DESC LIMIT 1",
+            [user.into()],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing published reset intent"))?;
+    let token = row.try_get::<String>("", "reset_token")?;
+    anyhow::ensure!(
+        !token.is_empty() && receipt.message.replace("=\r\n", "").contains(&token),
+        "SMTP receipt does not match the newest published reset event"
+    );
+    let event_id = row.try_get::<Uuid>("", "event_id")?;
+    tracing::info!(%event_id, smtp_accepted_at = %receipt.wall_clock, "Correlated SMTP acceptance witness");
+    Ok(event_id)
+}
+
+struct SmtpReceipt {
+    observed_at: Instant,
+    wall_clock: chrono::DateTime<Utc>,
+    message: String,
 }
 
 async fn receive_smtp_data(
     listener: &TcpListener,
     final_reply: Option<&str>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<SmtpReceipt> {
     let (connection, _) = listener.accept().await?;
     let mut stream = BufReader::new(connection);
     stream.write_all(b"220 local SMTP fixture\r\n").await?;
@@ -918,6 +1055,7 @@ async fn receive_smtp_data(
         );
         stream.write_all(reply.as_bytes()).await?;
     }
+    let mut message = String::new();
     loop {
         line.clear();
         anyhow::ensure!(
@@ -927,9 +1065,14 @@ async fn receive_smtp_data(
         if line == ".\r\n" {
             break;
         }
+        message.push_str(&line);
     }
     if let Some(reply) = final_reply {
         stream.write_all(reply.as_bytes()).await?;
     }
-    Ok(())
+    Ok(SmtpReceipt {
+        observed_at: Instant::now(),
+        wall_clock: Utc::now(),
+        message,
+    })
 }
