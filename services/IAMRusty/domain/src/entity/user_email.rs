@@ -55,6 +55,12 @@ impl UserEmail {
         Self::new(user_id, email, false, is_verified)
     }
 
+    /// Key for reset issuance, not an account lookup or a delivery address.
+    #[must_use]
+    pub fn normalized_reset_address(&self) -> String {
+        self.email.trim().to_lowercase()
+    }
+
     /// Marks this email as verified
     pub fn verify(&mut self) {
         self.is_verified = true;

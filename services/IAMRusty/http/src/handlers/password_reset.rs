@@ -87,41 +87,25 @@ pub struct ResetPasswordResponse {
 
 /// Request password reset - POST /auth/password/reset-request
 ///
-/// Always returns 200 to prevent user enumeration.
-///
-/// # Errors
-///
-/// Returns [`AuthError`] when the reset-request command fails.
+/// Admitted, validated requests always return the same acknowledgement.
 pub async fn request_password_reset(
     State(state): State<AppState>,
     ValidatedJson(request): ValidatedJson<RequestPasswordResetRequest>,
-) -> Result<Json<RequestPasswordResetResponse>, AuthError> {
-    debug!(
-        "Processing password reset request for email: {}",
-        request.email
-    );
-
+) -> Json<RequestPasswordResetResponse> {
     let command = RequestPasswordResetCommand::new(request.email);
-    let context = CommandContext::default();
-
-    // Execute command - we always return success for anti-enumeration
-    match state.command_service.execute(command, context).await {
-        Ok(_) => {
-            debug!("Password reset request processed successfully");
-        }
-        Err(e) => {
-            // Log the error but don't expose it to prevent enumeration
-            error!("Password reset request failed");
-            // Still return success for anti-enumeration
-            return Err(AuthError::password_reset_request_failed(&e));
-        }
+    if state
+        .command_service
+        .execute(command, CommandContext::default())
+        .await
+        .is_err()
+    {
+        error!("Password reset request command failed");
     }
 
-    // Always return success message for security
-    Ok(Json(RequestPasswordResetResponse {
+    Json(RequestPasswordResetResponse {
         message: "If an account with that email exists, a password reset link has been sent."
             .to_string(),
-    }))
+    })
 }
 
 /// Validate reset token - POST /auth/password/reset-validate

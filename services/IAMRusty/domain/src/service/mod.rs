@@ -6,12 +6,31 @@ pub mod registration_service;
 pub mod token_service;
 pub mod user_service;
 
-use crate::error::DomainError;
+use crate::{
+    entity::{events::PasswordResetRequestedEvent, password_reset_token::PasswordResetToken},
+    error::DomainError,
+};
 use rustycog::events::event::DomainEvent;
+
+/// Internal outcome of attempting to persist a reset intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordResetRequestOutcome {
+    Issued,
+    Suppressed,
+}
 
 #[async_trait::async_trait]
 pub trait IamOutboxUnitOfWork: Send + Sync {
     async fn record_event(&self, event: Box<dyn DomainEvent + 'static>) -> Result<(), DomainError>;
+
+    /// Commit the address cooldown, token and outbox intent together, or leave all
+    /// three unchanged. Suppression does not extend the cooldown.
+    async fn issue_password_reset_email(
+        &self,
+        normalized_email: &str,
+        token: &PasswordResetToken,
+        event: PasswordResetRequestedEvent,
+    ) -> Result<PasswordResetRequestOutcome, DomainError>;
 }
 
 pub use auth_service::{AuthError, AuthService, PasswordService};

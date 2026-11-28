@@ -2,8 +2,7 @@
 
 use async_trait::async_trait;
 use iam_domain::entity::{
-    events::{DomainEvent, PasswordResetRequestedEvent},
-    password_reset_token::PasswordResetToken,
+    events::PasswordResetRequestedEvent, password_reset_token::PasswordResetToken,
 };
 use iam_domain::error::DomainError;
 use iam_domain::port::{
@@ -136,7 +135,7 @@ where
     user_email_repository: Arc<UER>,
     password_reset_token_repository: Arc<PRTR>,
     _token_service: Arc<TS>,
-    event_publisher: Arc<EP>,
+    _event_publisher: Arc<EP>,
     password_service: Arc<PS>,
     outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
     session_writer: Option<Arc<dyn iam_domain::port::repository::AuthenticationSessionWriter>>,
@@ -173,7 +172,7 @@ where
             user_email_repository,
             password_reset_token_repository,
             _token_service: token_service,
-            event_publisher,
+            _event_publisher: event_publisher,
             password_service,
             outbox_unit_of_work: None,
             session_writer: None,
@@ -194,7 +193,7 @@ where
             user_email_repository,
             password_reset_token_repository,
             _token_service: token_service,
-            event_publisher,
+            _event_publisher: event_publisher,
             password_service,
             outbox_unit_of_work: Some(outbox_unit_of_work),
             session_writer: None,
@@ -209,23 +208,6 @@ where
     ) -> Self {
         self.session_writer = Some(writer);
         self
-    }
-
-    async fn record_or_publish_event(
-        &self,
-        event: Box<dyn rustycog::events::event::DomainEvent + 'static>,
-    ) -> Result<(), String> {
-        if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
-            outbox_unit_of_work
-                .record_event(event)
-                .await
-                .map_err(|e| e.to_string())
-        } else {
-            self.event_publisher
-                .publish(event.as_ref())
-                .await
-                .map_err(|e| e.to_string())
-        }
     }
 }
 
@@ -249,44 +231,38 @@ where
             message: "If your email is registered and has password authentication, you will receive a password reset link.".to_string(),
         };
 
-        // Silently try to process the request
-        if let Ok(Some(user_email)) = self
+        let Some(outbox) = &self.outbox_unit_of_work else {
+            return Ok(response);
+        };
+        let Ok(Some(user_email)) = self
             .user_email_repository
             .find_by_email(&request.email)
             .await
+        else {
+            return Ok(response);
+        };
+        let Ok(Some(user)) = self.user_repository.find_by_id(user_email.user_id).await else {
+            return Ok(response);
+        };
+        if user.password_hash.is_none() {
+            return Ok(response);
+        }
+
+        let normalized_email = user_email.normalized_reset_address();
+        let raw_token = PasswordResetToken::generate_raw_token();
+        let reset_token = PasswordResetToken::new(user.id, &raw_token, 24);
+        let event = PasswordResetRequestedEvent::new(
+            user.id,
+            user_email.email,
+            raw_token,
+            reset_token.expires_at,
+        );
+        if outbox
+            .issue_password_reset_email(&normalized_email, &reset_token, event)
+            .await
+            .is_err()
         {
-            if let Ok(Some(user)) = self.user_repository.find_by_id(user_email.user_id).await {
-                // Only proceed if user has password authentication
-                if user.password_hash.is_some() {
-                    // Generate reset token
-                    let raw_token = PasswordResetToken::generate_raw_token();
-                    let reset_token = PasswordResetToken::new(user.id, &raw_token, 24); // 24 hours
-
-                    // Store the token
-                    if matches!(
-                        self.password_reset_token_repository
-                            .create(&reset_token)
-                            .await,
-                        Ok(())
-                    ) {
-                        // Publish event
-                        let event =
-                            DomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
-                                user.id,
-                                request.email.clone(),
-                                raw_token,
-                                reset_token.expires_at,
-                            ));
-
-                        if let Err(e) = self.record_or_publish_event(event.into()).await {
-                            tracing::warn!(
-                                "Failed to record/publish password reset requested event: {}",
-                                e
-                            );
-                        }
-                    }
-                }
-            }
+            tracing::warn!("Password reset issuance transaction failed");
         }
 
         Ok(response)
