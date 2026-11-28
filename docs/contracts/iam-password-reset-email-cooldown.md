@@ -8,8 +8,9 @@
 - Date: 2026-11-23. Base examined: `acadec83bd8961b4632f6edc1ada9b71be25ee89` (`origin/master`).
 - Native red worktree HEAD: `f2d803ce89587b869efe93cf339155a7590c52d8` (Cargo target
   cutover only; the reset and Telegraph production paths are unchanged from the examined base).
-- The coordinator approved the atomic IAM issuance direction. STORY-003 E1 still concerns
-  actual sends; the delivery boundary below is a separate qualification gate.
+- The owner approved the atomic IAM issuance direction and, on November 28, a
+  bounded recovery exception for an unknown SMTP result. Issuance and SMTP
+  acceptance are independently verified.
 - Canon: [0301](../adr/0301-outbox-transactionnel-rustycog.md) (durable publication through the
   transactional outbox), [0300](../adr/0300-crates-events-contrat-sans-transport.md),
   [0200](../adr/0200-it-infra-reelle-rustycog-testing.md),
@@ -176,8 +177,9 @@ The window is consumed only by a **committed** issuance. Because anchor, token a
 together, an issuance cannot commit a new cooldown without its durable email intent or commit
 its intent without the cooldown.
 
-No new automatic Telegraph or provider send retry is authorized. Preserve the
-existing broker dispatch policy and do not claim it can make external sends exactly once.
+Preserve the existing broker dispatch policy. Only a definite retryable SMTP
+rejection may reopen a previously claimed event within the reset-only attempt
+limit in section 10. Broker redelivery alone does not authorize another send.
 
 ## 7. Sessions and account state
 
@@ -250,28 +252,53 @@ notification writer/outbox does not guard this email-only route. These findings 
 [`communication/email.rs`](../../services/Telegraph/infra/src/communication/email.rs),
 and [the default event mapping](../../services/Telegraph/config/default.toml).
 
-**Residual duplicate-send window:** the same intent can reach Telegraph more than once
-after an ambiguous broker publish or a consumer crash/acknowledgement loss after SMTP accepted
-the message. An ambiguous SMTP result can likewise follow remote acceptance. There is no
-proven bound of one SMTP acceptance per event, let alone one per address per minute under
-retry. Delayed dispatch can also bring two distinct, properly spaced intents close together
-at SMTP. Switching the producer to FIFO would not prove deduplication at this boundary.
+**Baseline duplicate-send window:** the same intent can reach Telegraph more than once
+after an ambiguous broker publish or a consumer crash before acknowledgement. Delayed
+dispatch can also bring two distinct intents close together. FIFO alone cannot control this
+boundary.
+
+The reset-specific Telegraph processor commits a claim on the original event ID and
+the normalized SMTP address before submission. All reset senders must share the same
+Telegraph primary. No database transaction stays open during the SMTP call.
+
+- Confirmed acceptance closes the event permanently and starts a 60-second address
+  window from the writer's observation after the response. Distinct events that
+  arrive while the address is busy or within its window are consumed; they do not
+  reschedule or extend the window. Events already issued before the recorded
+  window ended do not become fresh simply by arriving late. This uses the
+  original timestamp from the trusted IAM event and assumes synchronized writer
+  and event-source clocks.
+- A definite temporary rejection can reopen the event for the existing retry path,
+  with at most three submission attempts persisted per event. A definite permanent
+  rejection is terminal. An explicit SMTP negative response is distinct from a
+  missing or unparseable response, disconnect, or timeout.
+- Unknown outcomes close the event permanently and start a 120-second address
+  pause from the recorded outcome. A fresh user request after the pause may send.
+  If a process dies or cannot record the result, the durable claim reserves the
+  address for the 30-second local submission budget plus the 120-second pause.
+  Expiry permits a different event; it never retries or takes over the original
+  submission. Late finalization cannot clear a newer attempt's claim.
+- A relay can still accept the original ambiguous submission very late.
+  Consequently, the bounded pause can exceptionally allow two relay acceptances
+  less than 60 seconds apart. The application neither resends the ambiguous event
+  nor promises exactly-once relay delivery. This exception affects reset emails
+  only and never disables an account or a session.
+
+The event table contains identifiers and retry metadata, not recovery links or
+content. The recipient table contains normalized addresses and must receive the
+same protections as email address data. Retain event IDs through the replay
+horizon; no deletion policy is introduced in this slice.
 
 Keep separate verdicts:
 
 1. **IAM issuance red/green:** run §9 against the actual stack down to the writer and at the
    injected publisher seam. A failure to compile, boot or reach the expected assertion is not
    behavioral red.
-2. **Healthy SMTP seam:** the existing `password_reset_requested_event_test` drives one
-   synthetic event through standard LocalStack SQS, Telegraph and real SMTP to MailHog. A
-   green result shows a nominal acceptance, not duplication resistance or the original HTTP
-   journey. Its opt-in `reset_event_replay_can_reach_smtp_twice` diagnostic submits the same
-   serialized domain event twice via distinct broker envelopes. It first observes one MailHog
-   acceptance and then requires that receipt and a second distinct one for the same synthetic
-   recipient and subject, within one 45-second budget for both phases. A successful diagnostic
-   is a counterexample to deduplication, not a story PASS. A timeout/fixture failure is
-   inconclusive; the probe does not fault-inject a real lost acknowledgement. The
-   scenario clears its MailHog inbox at startup; run it only with the coordinator-owned,
+2. **Healthy SMTP seam:** `password_reset_requested_event_test` drives standard LocalStack
+   SQS, Telegraph and real SMTP to MailHog. Exercise the nominal acceptance, replay from
+   a distinct broker envelope, a witnessed delayed intent for the normalized address, and
+   a correlated fresh intent after backdating eligibility. This is not the original HTTP
+   journey or a real elapsed-minute qualification. Run the tests with the coordinator-owned
    disposable fixture lease.
 3. **Affected journey, coordinator gate after IAM green:** use an isolated IAM → real broker →
    Telegraph → SMTP sink with a run-scoped synthetic recipient. Send concurrent eligible
@@ -288,13 +315,11 @@ Keep separate verdicts:
    polling timestamps for accept timestamps, infer absence from an unavailable sink, or
    print reset tokens, credentials or mail bodies. Missing positive controls or an incomplete
    observation are inconclusive. This can qualify the healthy path only.
-4. **Send acceptance under retries remains open:** check the same rolling bound when one
-   event is replayed after acceptance and when delayed distinct intents reach SMTP close
-   together. The current code does not enforce that bound; the replay diagnostic is a
-   counterexample probe, not a production fault-injection test. Closing E1/AC2–3 requires
-   an enforceable send boundary and supporting evidence, not an IAM green result, a
-   positive nominal SMTP test or an observation with no actual replay. Any delivery-side
-   change is a separate coordinator decision.
+4. **Transport failure:** distinguish a definite negative reply from a sink that receives
+   the message but withholds its final response. Verify the ambiguous event stays closed
+   after the pause, interim requests do not extend it, and a newly issued eligible
+   request can send. This qualifies the application's recovery behavior; it does not
+   prove the deployed relay has a bound on late acceptance.
 
 ## 11. Other limitations
 
