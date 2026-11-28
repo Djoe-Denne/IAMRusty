@@ -2,7 +2,7 @@
 
 use crate::event::json_utils::json_to_string_map;
 use async_trait::async_trait;
-use iam_events::PROFILE_EMAIL_VERIFICATION_REQUESTED;
+use iam_events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED};
 use rustycog::events::DomainEvent;
 use serde_json;
 use std::collections::HashMap;
@@ -46,7 +46,9 @@ impl EventExtractor for JsonEventExtractor {
             // Do not log it: the verification URL carries the capability.
             return json_to_string_map(&event_json);
         }
-        debug!("Event JSON: {}", event_json);
+        if event.event_type() != PASSWORD_RESET_REQUESTED {
+            debug!("Event JSON: {}", event_json);
+        }
         let data = event_json
             .get("data")
             .ok_or_else(|| DomainError::EventProcessingError("Event data not found".to_string()))?;

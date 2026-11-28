@@ -1,6 +1,7 @@
 //! Email event processor for Telegraph communication service
 
 use async_trait::async_trait;
+use iam_events::PASSWORD_RESET_REQUESTED;
 use std::sync::Arc;
 use telegraph_domain::service::EmailService;
 use telegraph_domain::{CommunicationFactory, DomainError, EventContext, EventHandler};
@@ -47,9 +48,12 @@ impl EmailEventProcessor {
         let email_communication = self
             .communication_factory
             .build_email_communication(event)
-            .await?;
+            .await;
 
-        if event.event_type == "password_reset_requested" {
+        if event.event_type == PASSWORD_RESET_REQUESTED {
+            let email_communication = email_communication.map_err(|_| {
+                DomainError::EventProcessingError("Failed to build password reset email".to_owned())
+            })?;
             return self
                 .reset_delivery
                 .deliver(
@@ -61,6 +65,7 @@ impl EmailEventProcessor {
                 .await;
         }
 
+        let email_communication = email_communication?;
         // Validate recipient has email
         let email = email_communication
             .recipient

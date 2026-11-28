@@ -9,24 +9,108 @@ use iam_events::{IamDomainEvent, PasswordResetRequestedEvent};
 use rustycog::events::DomainEvent;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serial_test::serial;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    io::{self, Write},
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use telegraph_domain::{
     entity::communication::{CommunicationRecipient, EmailCommunication},
-    EmailService,
+    EmailService, EventExtractor, TemplateService,
 };
 use telegraph_infra::{
     communication::email::{EmailAdapter, EmailConfig},
-    event::processors::reset_delivery::ResetEmailDelivery,
+    event::{
+        event_extractor_adapter::JsonEventExtractor, processors::reset_delivery::ResetEmailDelivery,
+    },
+    template::tera_service::TeraTemplateService,
 };
 use tokio::time::{sleep, timeout, Duration as TokioDuration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
 };
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 const RESET_SUBJECT: &str = "Password Reset Requested";
 const REPLAY_WITNESS_BUDGET: TokioDuration = TokioDuration::from_secs(45);
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .expect("capture lock")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn reset_email_template_does_not_log_the_recipient_or_token() {
+    use telegraph_configuration::TemplateConfig;
+    use telegraph_domain::{CommunicationMode, RenderedTemplate};
+
+    let address = "private-reset-sentinel@example.test";
+    let token = "private-reset-token-sentinel";
+    let capture = LogCapture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+
+    let rendered = async {
+        let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
+            Uuid::new_v4(),
+            address.to_owned(),
+            token.to_owned(),
+            Utc::now() + Duration::hours(1),
+        ));
+        let mut variables = JsonEventExtractor::new()
+            .extract_variables(&event)
+            .await
+            .expect("extract reset communication variables");
+        variables.insert("subject".to_owned(), RESET_SUBJECT.to_owned());
+        let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/templates");
+        let service = TeraTemplateService::new(TemplateConfig {
+            template_dir: template_dir.to_string_lossy().into_owned(),
+            ..TemplateConfig::default()
+        })
+        .expect("load real reset template");
+        service
+            .render_template(
+                "password_reset_requested",
+                &CommunicationMode::Email,
+                &variables,
+            )
+            .await
+            .expect("render real reset template")
+    }
+    .with_subscriber(subscriber)
+    .await;
+
+    let RenderedTemplate::Email { text_body, .. } = rendered else {
+        panic!("expected reset email");
+    };
+    assert!(text_body.contains(address) && text_body.contains(token));
+    let bytes = capture.0.lock().expect("capture lock");
+    let logs = std::str::from_utf8(&bytes).expect("UTF-8 logs");
+    assert!(
+        logs.contains("rendering email template"),
+        "capture must see render logs"
+    );
+    assert!(!logs.contains(address), "reset recipient appeared in logs");
+    assert!(!logs.contains(token), "reset token appeared in logs");
+}
 
 #[tokio::test]
 #[serial]
