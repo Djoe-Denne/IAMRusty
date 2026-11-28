@@ -69,6 +69,7 @@ $iamBinaries = @(
     $oauthBinary, 'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
     'auth_oauth_start', 'auth_oauth_callback', 'auth_oauth_provider_failures',
     'auth_username_flow_part2',
+    'password_reset_cooldown',
     'relink_provider', 'verified_idp_https', 'organization_account_guard',
     'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer'
 )
