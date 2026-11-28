@@ -274,6 +274,11 @@ Telegraph primary. No database transaction stays open during the SMTP call.
   missing or unparseable response, disconnect, or timeout.
 - Unknown outcomes close the event permanently and start a 120-second address
   pause from the recorded outcome. A fresh user request after the pause may send.
+  A request during the pause must leave both the send pause and the IAM
+  issuance cooldown unchanged. For example, with an unknown outcome at t=0,
+  a request at t=119 s must not prevent an otherwise eligible fresh request
+  at t=121 s from issuing. Independent IAM and Telegraph windows alone do
+  not satisfy this example.
   If a process dies or cannot record the result, the durable claim reserves the
   address for the 30-second local submission budget plus the 120-second pause.
   Expiry permits a different event; it never retries or takes over the original
@@ -317,8 +322,10 @@ Keep separate verdicts:
    observation are inconclusive. This can qualify the healthy path only.
 4. **Transport failure:** distinguish a definite negative reply from a sink that receives
    the message but withholds its final response. Verify the ambiguous event stays closed
-   after the pause, interim requests do not extend it, and a newly issued eligible
-   request can send. This qualifies the application's recovery behavior; it does not
+   after the pause. Drive requests through IAM immediately before and after the
+   recovery boundary and verify the earlier request creates no token or intent,
+   while the later request publishes and reaches the relay. This qualifies
+   the application's recovery behavior; it does not
    prove the deployed relay has a bound on late acceptance.
 
 ## 11. Other limitations

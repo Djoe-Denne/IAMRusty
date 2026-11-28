@@ -4,7 +4,7 @@ title: Recover account access by resetting the password
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T16:33:04Z'
-updated_date: '2026-11-28T13:30:04Z'
+updated_date: '2026-11-28T13:52:10Z'
 labels: []
 dependencies: []
 documentation:
@@ -31,7 +31,7 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Anonymous requests for known and unknown addresses receive the same acknowledgement without disclosing account existence or revoking sessions or locking the account. Once the relay confirms a reset email, no new reset email is submitted for the same normalized address for 60 seconds across all sources. An event with an unknown outcome is never replayed; a fresh request may send after a non-extending two-minute pause. A late acceptance of the original ambiguous send can exceptionally put two relay acceptances less than one minute apart.
+- [ ] #1 E1 - Anonymous requests for known and unknown addresses receive the same acknowledgement without disclosing account existence or revoking sessions or locking the account. Once the relay confirms a reset email, no new reset email is submitted for the same normalized address for 60 seconds across all sources. An event with an unknown outcome is never replayed; a fresh request may send after a fixed two-minute pause. Requests during that pause do not start another issuance cooldown. A late acceptance of the original ambiguous send can exceptionally put two relay acceptances less than one minute apart.
 - [ ] #2 E2 - Given a valid reset link, successfully saving a new password confirms the reset without creating a session. The interface invites the person to sign in separately with the new password.
 - [ ] #3 E3 - From the reset commit, earlier sessions, including on other devices, cannot renew. Within five seconds of that commit, their platform access tokens no longer grant new protected access on any supported path, even during replication failure. If admission cannot verify a sufficiently fresh decision, it fails temporarily. This does not wait for token expiry or another sign-in.
 - [ ] #4 E4 - An expired or already used link cannot reset the password. The interface offers a new reset request on that page without requiring sign-in.

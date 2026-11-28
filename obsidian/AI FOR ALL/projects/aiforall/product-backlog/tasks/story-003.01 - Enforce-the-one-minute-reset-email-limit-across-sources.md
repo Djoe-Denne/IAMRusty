@@ -4,7 +4,7 @@ title: Enforce the one-minute reset email limit across sources
 status: In Progress
 assignee: []
 created_date: '2026-11-22T15:53:59Z'
-updated_date: '2026-11-28T13:42:31Z'
+updated_date: '2026-11-28T13:52:10Z'
 labels:
   - iam
   - backend-alignment
@@ -28,5 +28,5 @@ STORY-003 E1. Use the IAM writer and transactional outbox to limit reset intents
 <!-- AC:BEGIN -->
 - [ ] #1 Known and unknown addresses receive the same acknowledgement. A request does not end sessions or lock the account.
 - [ ] #2 IAM commits at most one reset intent per normalized eligible address per rolling minute. Telegraph prevents replay of an accepted event and blocks new SMTP submissions for that address for 60 seconds after confirmed relay acceptance, even when distinct queued events arrive together.
-- [ ] #3 Definite pre-acceptance failure follows bounded retry. If acceptance is unknown, that event is not replayed, and a fresh request may send after a two-minute pause that interim requests never extend. A late acceptance of the previous attempt may exceptionally put two relay acceptances less than one minute apart.
+- [ ] #3 Definite pre-acceptance failure follows bounded retry. If acceptance is unknown, that event is not replayed, and a fresh request may send after a fixed two-minute pause. Interim requests never start a new IAM cooldown or delay the first eligible request after the pause. A late acceptance of the previous attempt may exceptionally put two relay acceptances less than one minute apart.
 <!-- AC:END -->
