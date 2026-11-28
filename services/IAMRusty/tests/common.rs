@@ -251,7 +251,13 @@ async fn prepare_primary_fixture() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn fixture_config(fixture: &TestFixture) -> anyhow::Result<AppConfig> {
+/// Load IAM configuration for the fixture's isolated writer and loopback listener.
+///
+/// # Errors
+///
+/// Returns an error if configuration loading fails, the fixture lacks valid
+/// writer connection information, or the isolated security policy is invalid.
+pub fn fixture_config(fixture: &TestFixture) -> anyhow::Result<AppConfig> {
     fixture_config_with_security(fixture, None)
 }
 
@@ -259,16 +265,23 @@ fn fixture_config_with_security(
     fixture: &TestFixture,
     security: Option<iam_configuration::security::SecurityConfig>,
 ) -> anyhow::Result<AppConfig> {
+    let database = fixture
+        .database
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("IAM fixture requires writer DB"))?;
+    writer_config(&database.database_url, security)
+}
+
+fn writer_config(
+    database_url: &str,
+    security: Option<iam_configuration::security::SecurityConfig>,
+) -> anyhow::Result<AppConfig> {
     let mut config = load_config_fresh::<AppConfig>()?;
     let explicit_security = security.is_some();
     if let Some(security) = security {
         config.security = security;
     }
-    let database = fixture
-        .database
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("IAM fixture requires writer DB"))?;
-    let database_url = url::Url::parse(&database.database_url)?;
+    let database_url = url::Url::parse(database_url)?;
     let host = database_url
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("missing fixture DB host"))?;
@@ -311,7 +324,8 @@ fn fixture_config_with_security(
     Ok(config)
 }
 
-fn mock_publisher(mock: Arc<MockEventPublisher>) -> Arc<MultiQueueEventPublisher<DomainError>> {
+#[must_use]
+pub fn mock_publisher(mock: Arc<MockEventPublisher>) -> Arc<MultiQueueEventPublisher<DomainError>> {
     Arc::new(MultiQueueEventPublisher::new(
         vec![GenericEventPublisherAdapter::new(
             Arc::new(rustycog::events::ConcreteEventPublisher::NoOp(mock)),
@@ -327,48 +341,115 @@ async fn start_owned_listener(
     publisher: Arc<MultiQueueEventPublisher<DomainError>>,
     pem_files: Option<Arc<tempfile::TempDir>>,
 ) -> anyhow::Result<(String, Client)> {
-    let pem_files = if let Some(files) = pem_files {
-        Some(files)
-    } else {
-        // Public, deliberately non-secret/nonproduction RSA fixture. The
-        // SDK constants and IAM config/keys/test-platform.* are the SAME
-        // pair; this is not evidence of distinct keys or rotation. Real
-        // provider parsing/probing still runs on each isolated app boot.
-        use rustycog::testing::http::jwt::{test_rs256_private_pem, test_rs256_public_pem};
-        let files = Arc::new(tempfile::TempDir::new()?);
-        let private = files.path().join("private.pem");
-        let public = files.path().join("public.pem");
-        std::fs::write(&private, test_rs256_private_pem())?;
-        std::fs::write(&public, test_rs256_public_pem())?;
-        config.jwt.secret = SecretStorage::PemFile {
-            private_key_path: private.to_string_lossy().into_owned(),
-            public_key_path: public.to_string_lossy().into_owned(),
-            key_id: Some(iam_domain::entity::signing_key::opaque_kid()),
-        };
-        config.jwt.allowed_algorithms = vec!["RS256".into()];
-        config.jwt.backend = None;
-        config.jwt.provider = None;
-        config.jwt.remote = None;
-        Some(files)
+    let files = match pem_files {
+        Some(files) => files,
+        None => create_fixture_pem_files(&mut config)?,
     };
     Box::pin(start_owned_listener_with_keys(
         fixture,
         config,
         publisher,
-        pem_files,
+        Some(files),
         &[],
     ))
     .await
 }
 
+fn create_fixture_pem_files(config: &mut AppConfig) -> anyhow::Result<Arc<tempfile::TempDir>> {
+    // Public, deliberately non-secret/nonproduction RSA fixture. The
+    // SDK constants and IAM config/keys/test-platform.* are the SAME
+    // pair; this is not evidence of distinct keys or rotation. Real
+    // provider parsing/probing still runs on each isolated app boot.
+    use rustycog::testing::http::jwt::{test_rs256_private_pem, test_rs256_public_pem};
+    let files = Arc::new(tempfile::TempDir::new()?);
+    let private = files.path().join("private.pem");
+    let public = files.path().join("public.pem");
+    std::fs::write(&private, test_rs256_private_pem())?;
+    std::fs::write(&public, test_rs256_public_pem())?;
+    config.jwt.secret = SecretStorage::PemFile {
+        private_key_path: private.to_string_lossy().into_owned(),
+        public_key_path: public.to_string_lossy().into_owned(),
+        key_id: Some(iam_domain::entity::signing_key::opaque_kid()),
+    };
+    config.jwt.allowed_algorithms = vec!["RS256".into()];
+    config.jwt.backend = None;
+    config.jwt.provider = None;
+    config.jwt.remote = None;
+    Ok(files)
+}
+
+fn create_fixture_totp_key(directory: &tempfile::TempDir) -> anyhow::Result<std::path::PathBuf> {
+    use rand::{rngs::OsRng, RngCore as _};
+    use std::io::Write as _;
+
+    let mut file = tempfile::NamedTempFile::new_in(directory.path())
+        .map_err(|_| anyhow::anyhow!("could not create disposable TOTP key file"))?;
+    let mut bytes = [0_u8; 32];
+    let written = OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("could not generate disposable TOTP key"))
+        .and_then(|()| {
+            file.write_all(&bytes)
+                .map_err(|_| anyhow::anyhow!("could not write disposable TOTP key"))
+        });
+    bytes.fill(0);
+    written?;
+    // Transfer cleanup to the listener-owned TempDir. All ordinary replicas
+    // clone the path and its owner; a keyless replica clears only its path.
+    let (_, path) = file
+        .keep()
+        .map_err(|_| anyhow::anyhow!("could not retain disposable TOTP key for the listener"))?;
+    Ok(path)
+}
+
 async fn start_owned_listener_with_keys(
     fixture: &TestFixture,
-    mut config: AppConfig,
+    config: AppConfig,
     publisher: Arc<MultiQueueEventPublisher<DomainError>>,
     pem_files: Option<Arc<tempfile::TempDir>>,
     signing_keys: &[SigningKey],
 ) -> anyhow::Result<(String, Client)> {
     let fixture_db = fixture_writer(fixture)?;
+    Box::pin(start_writer_listener(
+        fixture_db,
+        config,
+        publisher,
+        pem_files,
+        signing_keys,
+    ))
+    .await
+}
+
+/// Start the existing real IAM listener on a caller-owned, migrated writer.
+///
+/// # Errors
+/// Returns configuration, key-fixture or listener startup errors.
+pub async fn setup_test_server_on_writer(
+    db: Arc<sea_orm::DatabaseConnection>,
+    database_url: &str,
+    checkpoint_token_env: &str,
+) -> anyhow::Result<(String, Client)> {
+    let mut config = writer_config(database_url, None)?;
+    config.session_checkpoint_token_env = Some(checkpoint_token_env.to_owned());
+    let files = create_fixture_pem_files(&mut config)?;
+    Box::pin(start_writer_listener(
+        db,
+        config,
+        mock_publisher(Arc::new(MockEventPublisher::new())),
+        Some(files),
+        &[],
+    ))
+    .await
+}
+
+async fn start_writer_listener(
+    fixture_db: Arc<sea_orm::DatabaseConnection>,
+    mut config: AppConfig,
+    publisher: Arc<MultiQueueEventPublisher<DomainError>>,
+    pem_files: Option<Arc<tempfile::TempDir>>,
+    signing_keys: &[SigningKey],
+) -> anyhow::Result<(String, Client)> {
+    let cleanup_db = fixture_db.clone();
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -457,7 +538,7 @@ async fn start_owned_listener_with_keys(
     if iam_listener_ready(&client, &base).await {
         return Ok((base, client));
     }
-    cleanup_test_servers(fixture).await?;
+    cleanup_writer_test_servers(&cleanup_db).await?;
     Err(anyhow::anyhow!(
         "IAM fixture listener failed to become available"
     ))
@@ -486,13 +567,23 @@ async fn iam_listener_ready(client: &Client, base: &str) -> bool {
 /// Returns the first listener shutdown or join error, if any.
 pub async fn cleanup_test_servers(fixture: &TestFixture) -> anyhow::Result<()> {
     let db = fixture_writer(fixture)?;
+    cleanup_writer_test_servers(&db).await
+}
+
+/// Join only listeners registered to the caller-owned writer identity.
+///
+/// # Errors
+/// Returns the first listener shutdown or join error.
+pub async fn cleanup_writer_test_servers(
+    db: &Arc<sea_orm::DatabaseConnection>,
+) -> anyhow::Result<()> {
     let leases = {
         let mut all = listener_leases()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (owned, other): (Vec<_>, Vec<_>) = all
             .drain(..)
-            .partition(|lease| Arc::ptr_eq(&db, &lease.fixture_db));
+            .partition(|lease| Arc::ptr_eq(db, &lease.fixture_db));
         *all = other;
         owned
     };
@@ -528,8 +619,27 @@ pub async fn cleanup_test_servers(fixture: &TestFixture) -> anyhow::Result<()> {
 pub async fn setup_test_replica(
     fixture: &TestFixture,
 ) -> Result<(String, Client), Box<dyn std::error::Error>> {
+    setup_test_replica_with(fixture, |_| {}).await
+}
+
+/// Start a replica on the same writer with its TOTP key file unset, without
+/// changing the primary or the test process environment.
+///
+/// # Errors
+///
+/// Returns an error if no live primary listener exists or the replica fails to start.
+pub async fn setup_test_replica_without_totp_key(
+    fixture: &TestFixture,
+) -> Result<(String, Client), Box<dyn std::error::Error>> {
+    setup_test_replica_with(fixture, |config| config.totp_key_file = None).await
+}
+
+async fn setup_test_replica_with(
+    fixture: &TestFixture,
+    configure: impl FnOnce(&mut AppConfig),
+) -> Result<(String, Client), Box<dyn std::error::Error>> {
     let db = fixture_writer(fixture)?;
-    let (config, pem_files) = {
+    let (mut config, pem_files) = {
         let leases = listener_leases()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -545,6 +655,7 @@ pub async fn setup_test_replica(
         drop(leases);
         cloned
     };
+    configure(&mut config);
     Ok(Box::pin(start_owned_listener(
         fixture,
         config,
@@ -709,6 +820,36 @@ pub struct IAMRustyTestDescriptorWithMockEvents {
     mock_event_publisher: Arc<MockEventPublisher>,
 }
 
+// Only the IAM test descriptors call this, with their TestDatabase container
+// connection. Keep the fixture reset and rollback atomic, even if down fails.
+async fn roll_back_fixture_migrations(
+    connection: &sea_orm::DatabaseConnection,
+) -> anyhow::Result<()> {
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+    let tx = connection.begin().await?;
+    tx.execute_unprepared(
+        "DO $$ BEGIN
+            IF current_schema() IS DISTINCT FROM 'public' THEN
+                RAISE EXCEPTION 'expected the IAM fixture public schema';
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'auth_epoch')
+            THEN
+                UPDATE public.users SET auth_epoch = '0' WHERE auth_epoch <> '0';
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'refresh_tokens' AND column_name = 'auth_epoch')
+            THEN
+                UPDATE public.refresh_tokens SET auth_epoch = '0' WHERE auth_epoch <> '0';
+            END IF;
+        END; $$",
+    )
+    .await?;
+    Migrator::down(&tx, None).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[async_trait]
 impl ServiceTestDescriptor<TestFixture> for IAMRustyTestDescriptor {
     type Config = AppConfig;
@@ -737,8 +878,7 @@ impl ServiceTestDescriptor<TestFixture> for IAMRustyTestDescriptor {
         &self,
         connection: &sea_orm::DatabaseConnection,
     ) -> anyhow::Result<()> {
-        Migrator::down(connection, None).await?;
-        Ok(())
+        roll_back_fixture_migrations(connection).await
     }
 
     fn has_db(&self) -> bool {
@@ -761,9 +901,70 @@ impl ServiceTestDescriptor<TestFixture> for IAMRustyTestDescriptor {
 /// Returns an error if the test fixture or HTTP server fails to start.
 pub async fn setup_test_server() -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>>
 {
+    setup_primary_test_server(false).await
+}
+
+/// Start an isolated IAM listener with a generated per-fixture TOTP key.
+///
+/// # Errors
+///
+/// Returns an error if the fixture, key file, or HTTP server cannot be initialized.
+pub async fn setup_test_server_with_totp(
+) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
+    setup_primary_test_server(true).await
+}
+
+async fn setup_primary_test_server(
+    generate_totp_key: bool,
+) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
     prepare_primary_fixture().await?;
     let fixture = TestFixture::new(Arc::new(IAMRustyTestDescriptor)).await?;
-    let config = fixture_config(&fixture)?;
+    let mut config = fixture_config(&fixture)?;
+    let files = if generate_totp_key {
+        let files = create_fixture_pem_files(&mut config)?;
+        config.totp_key_file = Some(create_fixture_totp_key(&files)?);
+        Some(files)
+    } else {
+        None
+    };
+    let (base, client) = Box::pin(start_owned_listener(
+        &fixture,
+        config,
+        mock_publisher(Arc::new(MockEventPublisher::new())),
+        files,
+    ))
+    .await?;
+    Ok((fixture, base, client))
+}
+
+/// Start an isolated IAM listener with the supplied profile verification landing.
+///
+/// # Errors
+///
+/// Returns an error if the test fixture or HTTP server fails to start.
+pub async fn setup_test_server_with_profile_landing(
+    landing_url: &str,
+) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
+    setup_test_server_with_profile_landing_override(Some(landing_url)).await
+}
+
+/// Start an isolated IAM test listener with profile link issuance disabled.
+///
+/// # Errors
+///
+/// Returns an error if the test fixture or HTTP server fails to start.
+pub async fn setup_test_server_without_profile_landing(
+) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
+    setup_test_server_with_profile_landing_override(None).await
+}
+
+async fn setup_test_server_with_profile_landing_override(
+    landing_url: Option<&str>,
+) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
+    prepare_primary_fixture().await?;
+    let fixture = TestFixture::new(Arc::new(IAMRustyTestDescriptor)).await?;
+    let mut config = fixture_config(&fixture)?;
+    config.profile_email_verification.landing_url = landing_url.map(str::to_owned);
     let (base, client) = Box::pin(start_owned_listener(
         &fixture,
         config,
@@ -834,8 +1035,7 @@ impl ServiceTestDescriptor<TestFixture> for IAMRustyTestDescriptorWithMockEvents
         &self,
         connection: &sea_orm::DatabaseConnection,
     ) -> anyhow::Result<()> {
-        Migrator::down(connection, None).await?;
-        Ok(())
+        roll_back_fixture_migrations(connection).await
     }
 
     fn has_db(&self) -> bool {

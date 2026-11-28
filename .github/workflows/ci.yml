@@ -28,7 +28,7 @@ jobs:
     if: needs.plan.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -44,12 +44,12 @@ jobs:
       docs_only: ${{ steps.docs.outputs.docs_only }}
       selection: ${{ steps.docs.outputs.selection || steps.scope.outputs.selection }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           fetch-depth: 0
           persist-credentials: false
-      - name: Admit documentation-only PRs without Rust setup
+      - name: Admit Markdown-only PRs without Rust setup
         id: docs
         if: github.event_name == 'pull_request'
         env:
@@ -84,7 +84,7 @@ jobs:
       # Publish exclusively the allowlisted summary below, never this raw log.
       SCCACHE_LOG: sccache::server=debug,sccache::compiler::compiler=error
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -114,7 +114,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build.telegraph
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -128,7 +128,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build.hive
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -142,7 +142,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build.manifesto
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -156,13 +156,14 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build.monolith
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
       - uses: ./.github/actions/build-service
         with:
           service: monolith
+          role: recovery
 
   build-sentinel:
     name: Build (Sentinel Sync)
@@ -170,7 +171,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build['sentinel-sync']
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -184,7 +185,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build['ext-authz']
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -199,7 +200,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).build.oauth
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -218,7 +219,7 @@ jobs:
       (needs.build-ext-authz.result == 'success' ||
       (needs.build-ext-authz.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).build['ext-authz']))
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -234,7 +235,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).full
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # kubectl is used only as an offline kustomize renderer; no cluster access.
@@ -295,7 +296,7 @@ jobs:
     needs: [fmt, plan]
     if: fromJSON(needs.plan.outputs.selection).full
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -354,7 +355,7 @@ jobs:
       - name: Stage Pages report
         id: stage
         if: ${{ steps.current.outputs.publish == 'true' }}
-        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/e2e-site
@@ -524,7 +525,7 @@ jobs:
       authoritative: ${{ steps.merge.outputs.authoritative }}
       pr_ready: ${{ steps.merge.outputs.pr_ready }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -586,7 +587,7 @@ jobs:
     env:
       CI_EXECUTION_SCOPE: ${{ needs.plan.outputs.selection }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
@@ -662,7 +663,7 @@ jobs:
     outputs:
       scan_outcome: ${{ steps.scan.outcome }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           submodules: true
@@ -730,7 +731,7 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [fmt, plan, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Distinguish selected failures from intentional skips

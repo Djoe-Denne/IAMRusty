@@ -3,13 +3,17 @@
 //! This crate provides the HTTP interface for the application,
 //! implementing the `OpenAPI` specification.
 
-use axum::{middleware, Extension, Router};
+use axum::{extract::DefaultBodyLimit, middleware, routing::post, Extension, Router};
 use iam_configuration::{IdpConfig, ServerConfig};
 use readiness::{attach_ready, ReadinessProbe};
 use rustycog::http::{AppState, RouteBuilder};
 use std::sync::Arc;
 
 use crate::handlers::mesh_echo::mesh_echo_headers;
+use crate::handlers::profile_email_verification;
+use crate::handlers::session_checkpoint::session_checkpoint;
+use crate::handlers::session_liveness::session_liveness;
+use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
 
 pub mod error;
@@ -24,6 +28,7 @@ pub mod security_context;
 pub mod validation;
 
 pub use error::{ApiError, AuthError};
+pub use handlers::session_checkpoint::SessionCheckpoint;
 pub use handlers::{
     auth::{
         check_username, complete_registration, generate_relink_provider_start_url,
@@ -41,7 +46,7 @@ pub use handlers::{
         validate_reset_token,
     },
     token::refresh_token,
-    user::get_user,
+    user::{get_user, patch_profile},
 };
 pub use oauth_state::{configure_oauth_state_secret, OAuthState};
 pub use platform_user::{PlatformIssuer, PlatformUser};
@@ -100,9 +105,28 @@ pub fn create_router(
         .post(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
-        )
+        );
+    let builder = session_liveness_routes(builder)
         // Authenticated routes
-        .get("/api/me", get_user)
+        .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
+        .authenticated()
+        .post(totp::ENROLLMENT, totp::begin)
+        .authenticated()
+        .post(totp::CONFIRM, totp::confirm)
+        .authenticated()
+        .delete(totp::CANCEL, totp::cancel)
+        .authenticated()
+        .get("/api/me/email-addresses", profile_email_verification::list)
+        .authenticated()
+        .route(
+            "/api/me/email-verification/request",
+            post(profile_email_verification::issue).layer(DefaultBodyLimit::max(1024)),
+        )
+        .authenticated()
+        .route(
+            "/api/me/email-verification/confirm",
+            post(profile_email_verification::confirm).layer(DefaultBodyLimit::max(1024)),
+        )
         .authenticated()
         .get(
             "/api/auth/{provider_name}/relink-start",
@@ -142,6 +166,22 @@ pub fn create_router(
         .layer(Extension(security.platform_issuer()))
         .layer(Extension(security.rate_limiter()))
         .layer(Extension(security.oauth()))
+        .layer(Extension(security.profile_email_verification()))
+        .layer(Extension(security.totp()))
+        .layer(Extension(security.session_liveness()))
+        .layer(Extension(security.session_checkpoint()))
+}
+
+fn session_liveness_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .route(
+            "/internal/auth/session-liveness",
+            post(session_liveness).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/internal/auth/session-liveness/checkpoint",
+            post(session_checkpoint).layer(DefaultBodyLimit::max(256)),
+        )
 }
 
 /// Create the IAM router under its bounded-context prefix.

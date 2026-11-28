@@ -946,12 +946,22 @@ pub struct JwtKeyPair {
     pub kid: String,
 }
 
+/// Deployment opt-in for delivery of profile address verification links.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProfileEmailVerificationConfig {
+    /// Trusted public HTTPS landing URL; no URL is assumed when unset.
+    pub landing_url: Option<String>,
+}
+
 /// Main application configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Explicit boot-time security and authentication abuse policy.
     #[serde(default)]
     pub security: SecurityConfig,
+    /// Mounted file containing exactly 32 raw bytes dedicated to TOTP encryption.
+    #[serde(default)]
+    pub totp_key_file: Option<std::path::PathBuf>,
     /// Server configuration
     pub server: ServerConfig,
     /// Shared authentication verifier configuration
@@ -972,6 +982,9 @@ pub struct AppConfig {
     /// Command configuration
     #[serde(default)]
     pub command: CommandConfig,
+    /// Saved address ownership proof, independent of signup and login.
+    #[serde(default)]
+    pub profile_email_verification: ProfileEmailVerificationConfig,
     /// Queue configuration (Kafka, SQS, or Disabled)
     pub queue: QueueConfig,
     /// Legacy Kafka configuration (for backward compatibility)
@@ -980,6 +993,9 @@ pub struct AppConfig {
     /// Shared secret for internal `IdP` token routes
     #[serde(default)]
     pub internal_service_token: String,
+    /// Environment variable holding the dedicated admission checkpoint capability.
+    #[serde(default)]
+    pub session_checkpoint_token_env: Option<String>,
 }
 
 // Default value functions
@@ -1082,6 +1098,7 @@ impl ConfigLoader<Self> for AppConfig {
             server: ServerConfig::default(),
             auth: AuthConfig::default(),
             security: SecurityConfig::default(),
+            totp_key_file: None,
             database: DatabaseConfig::default(),
             idp: IdpConfig::default(),
             jwt: JwtConfig {
@@ -1110,6 +1127,8 @@ impl ConfigLoader<Self> for AppConfig {
             queue: QueueConfig::default(),
             kafka: KafkaConfig::default(),
             internal_service_token: String::new(),
+            session_checkpoint_token_env: None,
+            profile_email_verification: ProfileEmailVerificationConfig::default(),
         }
     }
 

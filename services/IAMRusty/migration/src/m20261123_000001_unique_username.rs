@@ -8,14 +8,11 @@ pub struct Migration;
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Existing duplicates stop the migration; it never rewrites account names.
+        // PostgreSQL's default unique-index semantics permit multiple NULL usernames.
         manager
             .get_connection()
-            .execute_unprepared(
-                "CREATE TABLE password_reset_email_cooldowns ( \
-                     normalized_email TEXT PRIMARY KEY, \
-                     last_issued_at TIMESTAMPTZ NOT NULL \
-                 )",
-            )
+            .execute_unprepared("CREATE UNIQUE INDEX users_username_unique ON users (username)")
             .await?;
         Ok(())
     }
@@ -23,7 +20,7 @@ impl MigrationTrait for Migration {
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
             .get_connection()
-            .execute_unprepared("DROP TABLE password_reset_email_cooldowns")
+            .execute_unprepared("DROP INDEX users_username_unique")
             .await?;
         Ok(())
     }

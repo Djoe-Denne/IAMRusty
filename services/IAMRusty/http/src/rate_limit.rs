@@ -53,7 +53,7 @@ pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusC
 
 /// Compare two buffers without exiting on the first differing byte.
 /// Length mismatch is folded into the accumulator; both sides are always scanned.
-fn constant_time_token_eq(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn constant_time_token_eq(left: &[u8], right: &[u8]) -> bool {
     let max_len = left.len().max(right.len());
     let mut acc = left.len() ^ right.len();
     for i in 0..max_len {
@@ -79,7 +79,12 @@ pub(crate) fn is_limited_path(path: &str) -> bool {
             | "/api/auth/complete-registration"
             | "/api/auth/username/check"
             | "/api/token/refresh"
-    ) || path.ends_with("/login") && path.contains("/api/auth/")
+            | crate::handlers::totp::ENROLLMENT
+            | crate::handlers::totp::CONFIRM
+    ) || path
+        .strip_prefix("/api/me/totp/enrollment/")
+        .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
+        || path.ends_with("/login") && path.contains("/api/auth/")
         || path.ends_with("/callback") && path.contains("/api/auth/")
         || path.ends_with("/relink-callback") && path.contains("/api/auth/")
         || path.ends_with("/link") && path.contains("/api/auth/")
