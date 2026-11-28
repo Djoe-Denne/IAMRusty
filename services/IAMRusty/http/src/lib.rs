@@ -5,6 +5,9 @@
 
 use axum::{extract::DefaultBodyLimit, middleware, routing::post, Extension, Router};
 use iam_configuration::{IdpConfig, ServerConfig};
+use iam_domain::entity::events::reset_delivery::{
+    RESET_DELIVERY_CLAIM_PATH, RESET_DELIVERY_COMPLETE_PATH,
+};
 use readiness::{attach_ready, ReadinessProbe};
 use rustycog::http::{AppState, RouteBuilder};
 use std::sync::Arc;
@@ -28,6 +31,7 @@ pub mod security_context;
 pub mod validation;
 
 pub use error::{ApiError, AuthError};
+pub use handlers::reset_delivery::ResetDeliveryCapability;
 pub use handlers::session_checkpoint::SessionCheckpoint;
 pub use handlers::{
     auth::{
@@ -170,10 +174,19 @@ pub fn create_router(
         .layer(Extension(security.totp()))
         .layer(Extension(security.session_liveness()))
         .layer(Extension(security.session_checkpoint()))
+        .layer(Extension(security.reset_delivery()))
 }
 
 fn session_liveness_routes(builder: RouteBuilder) -> RouteBuilder {
     builder
+        .route(
+            RESET_DELIVERY_CLAIM_PATH,
+            post(handlers::reset_delivery::claim).layer(DefaultBodyLimit::max(512)),
+        )
+        .route(
+            RESET_DELIVERY_COMPLETE_PATH,
+            post(handlers::reset_delivery::complete).layer(DefaultBodyLimit::max(512)),
+        )
         .route(
             "/internal/auth/session-liveness",
             post(session_liveness).layer(DefaultBodyLimit::max(1024)),

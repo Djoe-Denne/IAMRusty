@@ -37,7 +37,7 @@ function Resolve-ItTestBinary {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'telegraph' -and
-        $Binary -cin @('outbox_runtime_tests', 'profile_email_verification_event_test')) {
+        $Binary -cin @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'iam' -and
@@ -46,7 +46,7 @@ function Resolve-ItTestBinary {
             'auth_oauth_start', 'auth_oauth_callback', 'auth_oauth_provider_failures',
             'auth_totp',
             'auth_username_flow_part2', 'auth_password_reset', 'token', 'user',
-            'internal_provider_token', 'revoke_provider_token',
+            'internal_provider_token', 'revoke_provider_token', 'password_reset_cooldown',
             'relink_provider', 'verified_idp_https', 'organization_account_guard',
             'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
             'session_writer_concurrency', 'profile_email_verification'

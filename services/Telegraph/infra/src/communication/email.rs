@@ -3,11 +3,14 @@
 use async_trait::async_trait;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::transport::smtp::{AsyncSmtpTransportBuilder, PoolConfig};
 use lettre::{
     message::header::ContentType, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
 use telegraph_domain::{
-    entity::communication::EmailCommunication, port::communication::EmailProvider, DomainError,
+    entity::communication::EmailCommunication,
+    port::communication::{EmailProvider, ResetEmailOutcome},
+    DomainError,
 };
 use tracing::{debug, error, info};
 
@@ -40,6 +43,7 @@ impl Default for EmailConfig {
 /// Email adapter using SMTP
 pub struct EmailAdapter {
     mailer: AsyncSmtpTransport<Tokio1Executor>,
+    reset_mailer: AsyncSmtpTransport<Tokio1Executor>,
     config: EmailConfig,
 }
 
@@ -50,9 +54,16 @@ impl EmailAdapter {
     ///
     /// Returns [`DomainError`] if the SMTP relay or TLS parameters cannot be created.
     pub fn new(config: EmailConfig) -> Result<Self, DomainError> {
-        let mailer = Self::create_mailer(&config)?;
-
-        Ok(Self { mailer, config })
+        let builder = Self::mailer_builder(&config)?;
+        let mailer = builder.clone().build();
+        // A timed-out SMTP exchange may leave unread protocol replies.
+        // Never return a reset connection to a pool for another submission.
+        let reset_mailer = builder.pool_config(PoolConfig::new().max_size(0)).build();
+        Ok(Self {
+            mailer,
+            reset_mailer,
+            config,
+        })
     }
 
     /// Create a new email adapter with default configuration (for testing)
@@ -60,15 +71,16 @@ impl EmailAdapter {
     pub fn new_default() -> Self {
         let config = EmailConfig::default();
         Self {
-            mailer: Self::create_test_mailer(),
+            mailer: AsyncSmtpTransport::<Tokio1Executor>::unencrypted_localhost(),
+            reset_mailer: AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("localhost")
+                .pool_config(PoolConfig::new().max_size(0))
+                .build(),
             config,
         }
     }
 
     /// Create SMTP mailer from configuration
-    fn create_mailer(
-        config: &EmailConfig,
-    ) -> Result<AsyncSmtpTransport<Tokio1Executor>, DomainError> {
+    fn mailer_builder(config: &EmailConfig) -> Result<AsyncSmtpTransportBuilder, DomainError> {
         let mut mailer_builder = AsyncSmtpTransport::<Tokio1Executor>::relay(&config.smtp_host)
             .map_err(|e| {
                 DomainError::InfrastructureError(format!("Failed to create SMTP relay: {e}"))
@@ -94,31 +106,15 @@ impl EmailAdapter {
             mailer_builder = mailer_builder.tls(Tls::None);
         }
 
-        Ok(mailer_builder.build())
+        Ok(mailer_builder)
     }
 
-    /// Create a test mailer that doesn't actually send emails
-    fn create_test_mailer() -> AsyncSmtpTransport<Tokio1Executor> {
-        // Use a simple builder for testing that won't actually send emails
-        AsyncSmtpTransport::<Tokio1Executor>::unencrypted_localhost()
-    }
-}
-
-#[async_trait]
-impl EmailProvider for EmailAdapter {
-    async fn send_email(&self, email: &EmailCommunication) -> Result<String, DomainError> {
+    fn build_message(&self, email: &EmailCommunication) -> Result<Message, DomainError> {
         let recipient_email = email
             .recipient
             .email
             .as_ref()
             .ok_or_else(|| DomainError::invalid_email("recipient email missing"))?;
-        info!(
-            to = recipient_email,
-            subject = email.subject,
-            has_html = email.html_body.is_some(),
-            "Sending email via SMTP"
-        );
-
         // Build the email message
         let from_address = format!("{} <{}>", self.config.from_name, self.config.from_email);
         let message_builder = Message::builder()
@@ -131,7 +127,7 @@ impl EmailProvider for EmailAdapter {
             .subject(email.subject.clone());
 
         // Set message body
-        let message = if let Some(html) = email.html_body.clone() {
+        if let Some(html) = email.html_body.clone() {
             // Send both text and HTML
             let body = lettre::message::MultiPart::alternative()
                 .singlepart(
@@ -152,7 +148,21 @@ impl EmailProvider for EmailAdapter {
         }
         .map_err(|e| {
             DomainError::InfrastructureError(format!("Failed to build email message: {e}"))
-        })?;
+        })
+    }
+}
+
+#[async_trait]
+impl EmailProvider for EmailAdapter {
+    async fn send_email(&self, email: &EmailCommunication) -> Result<String, DomainError> {
+        let recipient_email = email.recipient.email.as_deref().unwrap_or_default();
+        let message = self.build_message(email)?;
+        info!(
+            to = recipient_email,
+            subject = email.subject,
+            has_html = email.html_body.is_some(),
+            "Sending email via SMTP"
+        );
 
         // Send the email
         match self.mailer.send(message).await {
@@ -176,6 +186,18 @@ impl EmailProvider for EmailAdapter {
                     "Failed to send email: {e}"
                 )))
             }
+        }
+    }
+
+    async fn submit_reset_email(&self, email: &EmailCommunication) -> ResetEmailOutcome {
+        let Ok(message) = self.build_message(email) else {
+            return ResetEmailOutcome::PermanentRejection;
+        };
+        match self.reset_mailer.send(message).await {
+            Ok(_) => ResetEmailOutcome::Accepted,
+            Err(error) if error.is_transient() => ResetEmailOutcome::RetryableRejection,
+            Err(error) if error.is_permanent() => ResetEmailOutcome::PermanentRejection,
+            Err(_) => ResetEmailOutcome::Unknown,
         }
     }
 

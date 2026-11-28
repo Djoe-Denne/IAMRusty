@@ -22,7 +22,9 @@ impl PasswordResetTokenWriteRepositoryImpl {
     }
 
     /// Convert domain entity to `SeaORM` active model for insertion
-    fn to_active_model_insert(token: &PasswordResetToken) -> password_reset_tokens::ActiveModel {
+    pub(crate) fn to_active_model_insert(
+        token: &PasswordResetToken,
+    ) -> password_reset_tokens::ActiveModel {
         password_reset_tokens::ActiveModel {
             id: Set(token.id),
             user_id: Set(token.user_id),

@@ -94,6 +94,7 @@ use iam_application::{
 use crate::config::ServerConfig;
 
 pub struct IAMRustyApp {
+    reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
     app_state: AppState,
     outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     readiness: Arc<ReadinessProbe>,
@@ -108,6 +109,7 @@ pub struct IAMRustyApp {
 }
 
 pub struct IAMRustyAppParts {
+    pub reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
     pub app_state: AppState,
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
@@ -124,6 +126,7 @@ impl IAMRustyApp {
     #[must_use]
     pub fn new(parts: IAMRustyAppParts) -> Self {
         let IAMRustyAppParts {
+            reset_delivery_authority,
             app_state,
             outbox_dispatcher,
             readiness,
@@ -137,6 +140,7 @@ impl IAMRustyApp {
         } = parts;
         let (oauth_cleanup_stop, _) = watch::channel(false);
         Self {
+            reset_delivery_authority,
             app_state,
             outbox_dispatcher,
             readiness,
@@ -168,6 +172,12 @@ impl IAMRustyApp {
     #[must_use]
     pub fn jwt_codec(&self) -> Arc<JwtTokenService> {
         self.jwt_codec.clone()
+    }
+
+    /// Event-scoped delivery authority for the monolith's typed outbound bridge.
+    #[must_use]
+    pub fn reset_delivery_authority(&self) -> Arc<dyn iam_domain::port::ResetDeliveryAuthority> {
+        self.reset_delivery_authority.clone()
     }
 
     #[must_use]
@@ -594,10 +604,13 @@ where
         usecases.login_auth.clone(),
         session_liveness.clone(),
     );
-    let http_security = Arc::new(attach_session_checkpoint(
+    let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
+        Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
+    let http_security = attach_session_checkpoint(http_security, &config, &session_liveness)?;
+    let http_security = Arc::new(attach_reset_delivery(
         http_security,
         &config,
-        &session_liveness,
+        reset_delivery_authority.clone(),
     )?);
     // Capture the complete primary publisher snapshot before moving its use cases
     // into the registry. The SDK dates acquisition before this local read; neither
@@ -629,6 +642,7 @@ where
     );
 
     Ok(IAMRustyApp::new(IAMRustyAppParts {
+        reset_delivery_authority,
         app_state,
         outbox_dispatcher,
         readiness,
@@ -640,6 +654,32 @@ where
         security: http_security,
         oauth_cleanup,
     }))
+}
+
+fn attach_reset_delivery(
+    security: IamHttpSecurityContext,
+    config: &AppConfig,
+    authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
+) -> Result<IamHttpSecurityContext> {
+    let Some(path) = &config.reset_delivery_token_file else {
+        return Ok(security);
+    };
+    let token = std::fs::read_to_string(path)
+        .map_err(|_| anyhow::anyhow!("cannot read the reset delivery capability file"))?;
+    let checkpoint_token = config
+        .session_checkpoint_token_env
+        .as_ref()
+        .map(std::env::var)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?;
+    let capability = iam_http_server::ResetDeliveryCapability::new(
+        token.trim_end_matches(['\r', '\n']).to_owned(),
+        &config.internal_service_token,
+        checkpoint_token.as_deref(),
+        authority,
+    )
+    .map_err(anyhow::Error::msg)?;
+    Ok(security.with_reset_delivery(capability))
 }
 
 fn attach_session_checkpoint(

@@ -22,6 +22,7 @@ pub struct IamHttpSecurityContext {
     totp: Arc<dyn LoginUseCase>,
     session_liveness: Arc<dyn SessionLivenessChecker>,
     session_checkpoint: Option<Arc<SessionCheckpoint>>,
+    reset_delivery: Option<Arc<crate::handlers::reset_delivery::ResetDeliveryCapability>>,
 }
 
 impl IamHttpSecurityContext {
@@ -42,6 +43,7 @@ impl IamHttpSecurityContext {
             totp,
             session_liveness,
             session_checkpoint: None,
+            reset_delivery: None,
         }
     }
 
@@ -53,6 +55,21 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn session_checkpoint(&self) -> Option<Arc<SessionCheckpoint>> {
         self.session_checkpoint.clone()
+    }
+
+    #[must_use]
+    pub fn with_reset_delivery(
+        mut self,
+        capability: crate::handlers::reset_delivery::ResetDeliveryCapability,
+    ) -> Self {
+        self.reset_delivery = Some(Arc::new(capability));
+        self
+    }
+
+    pub(crate) fn reset_delivery(
+        &self,
+    ) -> Option<Arc<crate::handlers::reset_delivery::ResetDeliveryCapability>> {
+        self.reset_delivery.clone()
     }
 
     pub(crate) fn platform_issuer(&self) -> PlatformIssuer {

@@ -1,6 +1,7 @@
 //! Tera-based file template service implementation
 
 use async_trait::async_trait;
+use iam_events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -226,7 +227,10 @@ impl TemplateService for TeraTemplateService {
             merged_variables.insert(key.clone(), value.clone());
         }
 
-        let private_link = template_name == iam_events::PROFILE_EMAIL_VERIFICATION_REQUESTED;
+        let private_link = matches!(
+            template_name,
+            PASSWORD_RESET_REQUESTED | PROFILE_EMAIL_VERIFICATION_REQUESTED
+        ) || variables.contains_key("reset_token");
         if !private_link {
             debug!(
                 "rendering template: {} with variables: {:?}",
@@ -253,6 +257,10 @@ impl TemplateService for TeraTemplateService {
                         .await
                     {
                         Ok(html) => Some(html),
+                        Err(_) if private_link => {
+                            warn!(template = %html_template_name, "Failed to render private HTML template, using text only");
+                            None
+                        }
                         Err(e) => {
                             warn!(
                                 template = %html_template_name,

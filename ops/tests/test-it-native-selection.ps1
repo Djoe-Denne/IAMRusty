@@ -53,7 +53,7 @@ foreach ($binary in @('REDIS_TLS', ' redis_tls', 'redis_tls ', 'redis_tls.exe', 
     catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Non-exact Redis TLS selection accepted' } }
 }
 $oauthBinary = 'oauth_browser_transactions'
-$telegraphBinaries = @('outbox_runtime_tests', 'profile_email_verification_event_test')
+$telegraphBinaries = @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test')
 foreach ($name in $telegraphBinaries) {
     if ((Resolve-ItTestBinary -Suites @('telegraph') -Binary $name) -cne $name) {
         throw 'Valid exact Telegraph selection rejected'
@@ -72,7 +72,7 @@ $iamBinaries = @(
     $oauthBinary, 'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
     'auth_oauth_start', 'auth_oauth_callback', 'auth_oauth_provider_failures',
     'auth_totp',
-    'auth_username_flow_part2', 'auth_password_reset', 'user',
+    'auth_username_flow_part2', 'auth_password_reset', 'user', 'password_reset_cooldown',
     'relink_provider', 'verified_idp_https', 'organization_account_guard',
     'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
     'profile_email_verification'

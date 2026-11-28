@@ -1,8 +1,18 @@
 use async_trait::async_trait;
-use iam_domain::{error::DomainError, service::IamOutboxUnitOfWork};
+use iam_domain::{
+    entity::{
+        events::{IamDomainEvent, PasswordResetRequestedEvent},
+        password_reset_token::PasswordResetToken,
+    },
+    error::DomainError,
+    service::{IamOutboxUnitOfWork, PasswordResetRequestOutcome},
+};
 use rustycog::db::DbConnectionPool;
 use rustycog::events::event::DomainEvent;
 use rustycog::outbox::OutboxRecorder;
+use sea_orm::{ActiveModelTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+
+use crate::repository::password_reset_token_write::PasswordResetTokenWriteRepositoryImpl;
 
 #[derive(Clone)]
 pub struct IamOutboxUnitOfWorkImpl {
@@ -14,6 +24,75 @@ impl IamOutboxUnitOfWorkImpl {
     pub const fn new(db: DbConnectionPool, outbox: OutboxRecorder) -> Self {
         Self { db, outbox }
     }
+
+    async fn persist_reset_intent(
+        &self,
+        txn: &DatabaseTransaction,
+        normalized_email: &str,
+        token: &PasswordResetToken,
+        event: PasswordResetRequestedEvent,
+    ) -> Result<PasswordResetRequestOutcome, DomainError> {
+        let claim = txn
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "INSERT INTO password_reset_email_cooldowns (normalized_email, last_issued_at) \
+                 VALUES ($1, clock_timestamp()) \
+                 ON CONFLICT (normalized_email) DO UPDATE \
+                 SET last_issued_at = clock_timestamp() \
+                 WHERE password_reset_email_cooldowns.last_issued_at \
+                        <= clock_timestamp() - interval '60 seconds' \
+                   AND password_reset_email_cooldowns.delivery_available_at <= clock_timestamp()",
+                [normalized_email.into()],
+            ))
+            .await
+            .map_err(|_| reset_issue_error("claim"))?;
+        if claim.rows_affected() == 0 {
+            return Ok(PasswordResetRequestOutcome::Suppressed);
+        }
+
+        PasswordResetTokenWriteRepositoryImpl::to_active_model_insert(token)
+            .insert(txn)
+            .await
+            .map_err(|_| reset_issue_error("insert token"))?;
+        let event_id = event.event_id();
+        self.outbox
+            .record(txn, &IamDomainEvent::PasswordResetRequested(event))
+            .await
+            .map_err(|_| reset_issue_error("record outbox intent"))?;
+
+        // A fresh INSERT can wait on a competing transaction that rolls back.
+        // Sample again with the lock held, after token and outbox writes, so
+        // neither that wait nor outbox work ages the committed anchor.
+        let anchored = txn
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "UPDATE password_reset_email_cooldowns SET last_issued_at = clock_timestamp() \
+                 WHERE normalized_email = $1",
+                [normalized_email.into()],
+            ))
+            .await
+            .map_err(|_| reset_issue_error("anchor"))?;
+        if anchored.rows_affected() != 1 {
+            return Err(reset_issue_error("anchor"));
+        }
+        // The generation comes from the same locked writer row, never from the
+        // event payload's application clock. Rollback removes all three writes.
+        txn.execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO password_reset_delivery_events (event_id, normalized_email, issued_at) \
+             SELECT $1, normalized_email, last_issued_at \
+             FROM password_reset_email_cooldowns WHERE normalized_email = $2",
+            [event_id.into(), normalized_email.into()],
+        ))
+        .await
+        .map_err(|_| reset_issue_error("register delivery event"))?;
+        Ok(PasswordResetRequestOutcome::Issued)
+    }
+}
+
+fn reset_issue_error(stage: &str) -> DomainError {
+    // A driver or recorder error can contain the address or event payload.
+    DomainError::RepositoryError(format!("password reset issuance failed: {stage}"))
 }
 
 #[async_trait]
@@ -46,5 +125,38 @@ impl IamOutboxUnitOfWork for IamOutboxUnitOfWorkImpl {
                 Err(error)
             }
         }
+    }
+
+    async fn issue_password_reset_email(
+        &self,
+        normalized_email: &str,
+        token: &PasswordResetToken,
+        event: PasswordResetRequestedEvent,
+    ) -> Result<PasswordResetRequestOutcome, DomainError> {
+        let txn = self
+            .db
+            .begin_write_transaction()
+            .await
+            .map_err(|_| reset_issue_error("begin"))?;
+        let result = self
+            .persist_reset_intent(&txn, normalized_email, token, event)
+            .await;
+        match result {
+            Ok(PasswordResetRequestOutcome::Issued) => {
+                txn.commit()
+                    .await
+                    .map_err(|_| reset_issue_error("commit"))?;
+            }
+            _ => {
+                // An error here must not hide the original failed write.
+                if txn.rollback().await.is_err() {
+                    tracing::error!("failed to roll back password reset issuance");
+                    if result.is_ok() {
+                        return Err(reset_issue_error("rollback"));
+                    }
+                }
+            }
+        }
+        result
     }
 }

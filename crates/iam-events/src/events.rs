@@ -66,6 +66,9 @@ pub struct UserLoggedInEvent {
     pub login_method: String,
 }
 
+/// Event name for a password reset request.
+pub const PASSWORD_RESET_REQUESTED: &str = "password_reset_requested";
+
 /// Event triggered when a user requests password reset
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasswordResetRequestedEvent {
@@ -140,7 +143,7 @@ impl PasswordResetRequestedEvent {
         expires_at: chrono::DateTime<chrono::Utc>,
     ) -> Self {
         Self {
-            base: BaseEvent::new("password_reset_requested".to_string(), user_id),
+            base: BaseEvent::new(PASSWORD_RESET_REQUESTED.to_owned(), user_id),
             user_id,
             email,
             reset_token,

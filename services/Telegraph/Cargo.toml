@@ -57,6 +57,12 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+iam-configuration = { path = "../IAMRusty/configuration" }
+iam-domain = { path = "../IAMRusty/domain" }
+iam-infra = { path = "../IAMRusty/infra" }
+iam-migration = { path = "../IAMRusty/migration" }
+iam-setup = { path = "../IAMRusty/setup" }
+toml = { workspace = true }
 sentinel-sync = { path = "../../workers/sentinel-sync" }
 telegraph-events = { path = "../../crates/telegraph-events" }
 tokio = { workspace = true }

@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use crate::config::{load_monolith_config, MonolithConfig};
 use crate::in_process_binding_grant::InProcessBindingGrantClient;
 use crate::in_process_iam_signer::InProcessIamOrganizationSignerClient;
+use crate::in_process_reset_delivery::InProcessResetDeliveryGate;
 use crate::routes::{compose_routes, MonolithRouters};
 
 /// Compose nested service runtimes and serve the monolith HTTP stack.
@@ -34,7 +35,17 @@ pub async fn run() -> anyhow::Result<()> {
     let iam_app = Box::pin(iam_setup::app::build_app_state(iam, None)).await?;
     let in_process_signer = in_process_iam_signer(&iam_app)?;
 
-    let telegraph_app = Box::pin(telegraph_setup::AppBuilder::new(telegraph).build()).await?;
+    let telegraph_outbound = telegraph_setup::TelegraphOutboundOverrides {
+        reset_delivery_gate: Some(Arc::new(InProcessResetDeliveryGate(
+            iam_app.reset_delivery_authority(),
+        ))),
+    };
+    let telegraph_app = Box::pin(
+        telegraph_setup::AppBuilder::new(telegraph)
+            .with_outbound(telegraph_outbound)
+            .build(),
+    )
+    .await?;
     let hive_app = Box::pin(
         hive_setup::AppBuilder::new(hive)
             .with_iam_organization_signer_client(in_process_signer)
