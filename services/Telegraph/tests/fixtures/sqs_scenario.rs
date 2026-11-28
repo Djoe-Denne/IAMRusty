@@ -13,7 +13,7 @@ use rustycog::{
 use telegraph_configuration::TelegraphConfig;
 use telegraph_setup::{
     runtime::{shutdown_owned_tasks, BackgroundTask, OwnedTaskAbortGuard},
-    TelegraphApp,
+    AppBuilder, TelegraphApp, TelegraphOutboundOverrides,
 };
 use url::Url;
 use uuid::Uuid;
@@ -99,6 +99,11 @@ impl SqsEventScenario {
     ///
     /// Returns an error if fixtures, configuration, the app, or its tasks cannot start.
     pub async fn start() -> Result<Self, Box<dyn Error>> {
+        let (fixture, config) = Self::prepare().await?;
+        Self::activate(fixture, config, TelegraphOutboundOverrides::default()).await
+    }
+
+    pub async fn prepare() -> Result<(TelegraphTestFixture, TelegraphConfig), Box<dyn Error>> {
         let mut fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor)).await?;
         let mut config = load_config_fresh::<TelegraphConfig>()?;
         let QueueConfig::Sqs(sqs_config) = &mut config.queue else {
@@ -106,8 +111,16 @@ impl SqsEventScenario {
         };
         isolate_inbound(&mut fixture, sqs_config).await?;
         fixture.smtp().clear_emails().await?;
+        Ok((fixture, config))
+    }
+
+    pub async fn activate(
+        fixture: TelegraphTestFixture,
+        config: TelegraphConfig,
+        outbound: TelegraphOutboundOverrides,
+    ) -> Result<Self, Box<dyn Error>> {
         LOGGING.call_once(|| telegraph_configuration::setup_logging(&config));
-        let app = Box::pin(TelegraphApp::new(config)).await?;
+        let app = Box::pin(AppBuilder::new(config).with_outbound(outbound).build()).await?;
         let tasks = app.start_background_tasks();
         let abort = OwnedTaskAbortGuard::new(&tasks);
         if tasks.len() != 2 {

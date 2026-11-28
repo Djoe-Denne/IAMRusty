@@ -6,6 +6,7 @@
 
 pub mod events;
 mod profile_email_verification;
+pub mod reset_delivery;
 
 // Re-export for convenience
 pub use events::*;

@@ -56,12 +56,7 @@ impl EmailEventProcessor {
             })?;
             return self
                 .reset_delivery
-                .deliver(
-                    event.event_id,
-                    event.event.occurred_at(),
-                    &email_communication,
-                    &self.email_service,
-                )
+                .deliver(event.event_id, &email_communication, &self.email_service)
                 .await;
         }
 

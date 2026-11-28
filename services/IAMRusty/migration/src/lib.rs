@@ -9,6 +9,7 @@ mod m20261124_000001_auth_epoch;
 mod m20261127_000001_session_liveness_projection;
 mod m20261127_000002_session_checkpoint_retention;
 mod m20261128_000001_password_reset_email_cooldowns;
+mod m20261128_000002_password_reset_delivery;
 
 pub struct Migrator;
 
@@ -25,6 +26,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261127_000001_session_liveness_projection::Migration),
             Box::new(m20261127_000002_session_checkpoint_retention::Migration),
             Box::new(m20261128_000001_password_reset_email_cooldowns::Migration),
+            Box::new(m20261128_000002_password_reset_delivery::Migration),
         ]
     }
 }

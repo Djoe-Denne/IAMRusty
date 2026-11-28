@@ -398,6 +398,93 @@ async fn repeat_within_one_minute_is_suppressed_without_moving_the_window_then_a
     .await;
 }
 
+/// At second 119 the public request must not start another issuance window.
+/// SQL arranges the delivery state; this does not exercise SMTP.
+#[tokio::test]
+#[serial]
+async fn recovery_pause_preserves_issuance_anchor_then_allows_fresh_request_after_expiry() {
+    let (fixture, base, client, _publisher) = Box::pin(setup_test_server_with_mock_events())
+        .await
+        .expect("IAM HTTP/Postgres harness");
+    fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let address = address("cooldown-recovery");
+        let user = password_account(&db, &address, &unique("cdrecovery")).await;
+        let first = request(&client, &base, &address).await;
+        assert_eq!(first.0, StatusCode::OK);
+        assert_eq!(issued_events(&db, user.id()).await, 1);
+        assert_eq!(reset_tokens(&db, user.id()).await, 1);
+
+        let state = db
+            .query_one(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "UPDATE password_reset_email_cooldowns \
+                 SET last_issued_at = clock_timestamp() - interval '180 seconds', \
+                     delivery_available_at = clock_timestamp() + interval '1 second' \
+                 WHERE normalized_email = $1 RETURNING last_issued_at, delivery_available_at",
+                [address.as_str().into()],
+            ))
+            .await
+            .expect("arrange second 119")
+            .expect("existing recipient row");
+        let old_anchor = state
+            .try_get::<chrono::DateTime<chrono::Utc>>("", "last_issued_at")
+            .expect("old issuance anchor");
+        let deadline = state
+            .try_get::<chrono::DateTime<chrono::Utc>>("", "delivery_available_at")
+            .expect("fixed recovery deadline");
+        let interim = request(&client, &base, &address).await;
+        assert_one_acknowledgement(&[interim], &first.1);
+        let after = db
+            .query_one(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT delivery_available_at = $2 AS unchanged, \
+                 clock_timestamp() < $2 AS before_deadline \
+                 FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+                [address.as_str().into(), deadline.into()],
+            ))
+            .await
+            .expect("read recovery window")
+            .expect("recipient row remains");
+        assert!(
+            after
+                .try_get::<bool>("", "before_deadline")
+                .expect("timing guard"),
+            "setup inconclusive: the HTTP probe crossed the one-second boundary"
+        );
+        assert_eq!(
+            issued_events(&db, user.id()).await,
+            1,
+            "second 119 must not commit another reset intent during recovery"
+        );
+        assert_eq!(reset_tokens(&db, user.id()).await, 1);
+        assert_eq!(anchor(&db, &address).await, Some(old_anchor));
+        assert!(after
+            .try_get::<bool>("", "unchanged")
+            .expect("deadline guard"));
+
+        db.execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE password_reset_email_cooldowns \
+             SET delivery_available_at = clock_timestamp() - interval '1 second' \
+             WHERE normalized_email = $1",
+            [address.as_str().into()],
+        ))
+        .await
+        .expect("arrange second 121 without resetting issuance");
+        let fresh = request(&client, &base, &address).await;
+        assert_one_acknowledgement(&[fresh], &first.1);
+        assert_eq!(
+            issued_events(&db, user.id()).await,
+            2,
+            "the fresh request at second 121 must issue immediately"
+        );
+        assert_eq!(reset_tokens(&db, user.id()).await, 2);
+        assert_ne!(anchor(&db, &address).await, Some(old_anchor));
+    })
+    .await;
+}
+
 /// The outbox insert is forced to fail: nothing durable is left, the acknowledgement is
 /// unchanged, and the immediate retry is issued. At base: one token left behind.
 #[tokio::test]

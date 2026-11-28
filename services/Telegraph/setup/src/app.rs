@@ -34,6 +34,7 @@ use telegraph_domain::{
 use telegraph_http_server::{create_prefixed_router, create_router};
 use telegraph_infra::{
     communication::EmailAdapter,
+    event::processors::reset_delivery::{HttpResetDeliveryGate, ResetEmailDelivery},
     event::processors::{CompositeEventProcessor, EventHandlerConfig},
     event::{EventConsumer, JsonEventExtractor, TelegraphErrorMapper},
     repository::{
@@ -43,6 +44,8 @@ use telegraph_infra::{
     template::TeraTemplateService,
 };
 use tracing::info;
+
+pub use telegraph_domain::port::communication::ResetDeliveryGate;
 
 /// Telegraph application context
 pub struct TelegraphApp {
@@ -63,9 +66,21 @@ impl TelegraphApp {
     /// event consumer, auth extractor, or `OpenFGA` checker cannot be initialized,
     /// or when a configured event name is missing from `event_configs`.
     pub async fn new(config: TelegraphConfig) -> Result<Self, anyhow::Error> {
+        Box::pin(Self::new_with_outbound(
+            config,
+            TelegraphOutboundOverrides::default(),
+        ))
+        .await
+    }
+
+    async fn new_with_outbound(
+        config: TelegraphConfig,
+        outbound: TelegraphOutboundOverrides,
+    ) -> Result<Self, anyhow::Error> {
         info!("Starting Telegraph service and initializing components");
 
         let email_service = setup_email_service(&config)?;
+        let gate = setup_reset_delivery_gate(&config, outbound.reset_delivery_gate)?;
 
         let db_pool = Box::pin(DbConnectionPool::new(&config.database)).await?;
         let db_write = db_pool.get_write_connection();
@@ -107,9 +122,7 @@ impl TelegraphApp {
                 email_service,
                 communication_factory,
                 notification_service.clone(),
-                telegraph_infra::event::processors::reset_delivery::ResetEmailDelivery::new(
-                    db_write.clone(),
-                ),
+                ResetEmailDelivery::new(gate),
             ));
 
         let event_processing_usecase =
@@ -346,6 +359,47 @@ async fn setup_notification_service(
     Ok((notification_service, signaled_publisher))
 }
 
+fn setup_reset_delivery_gate(
+    config: &TelegraphConfig,
+    override_gate: Option<Arc<dyn ResetDeliveryGate>>,
+) -> anyhow::Result<Option<Arc<dyn ResetDeliveryGate>>> {
+    if let Some(gate) = override_gate {
+        return Ok(Some(gate));
+    }
+    let Some(authority) = &config.reset_delivery else {
+        if config.queues.values().any(|queue| {
+            queue
+                .events
+                .iter()
+                .any(|event| event == "password_reset_requested")
+        }) {
+            tracing::warn!("Reset email sending requires a configured IAM delivery authority");
+        }
+        return Ok(None);
+    };
+    let token = std::env::var(&authority.token_env)
+        .map_err(|_| anyhow::anyhow!("IAM reset-delivery capability is unavailable"))?;
+    let ca = authority
+        .ca_file
+        .as_ref()
+        .map(std::fs::read)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("Cannot read the IAM reset-delivery CA certificate"))?;
+    let identity = authority
+        .client_identity_file
+        .as_ref()
+        .map(std::fs::read)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("Cannot read the reset-delivery TLS identity"))?;
+    let client = HttpResetDeliveryGate::new(
+        &authority.base_url,
+        &token,
+        ca.as_deref(),
+        identity.as_deref(),
+    )?;
+    Ok(Some(Arc::new(client)))
+}
+
 fn setup_communication_factory(
     config: &TelegraphConfig,
 ) -> Result<Arc<CommunicationFactory>, anyhow::Error> {
@@ -419,13 +473,31 @@ fn setup_permission_checker(
 /// Application builder for Telegraph
 pub struct AppBuilder {
     config: TelegraphConfig,
+    outbound: TelegraphOutboundOverrides,
+}
+
+/// Outbound capabilities supplied by the monolith composition root.
+#[derive(Default)]
+pub struct TelegraphOutboundOverrides {
+    pub reset_delivery_gate: Option<Arc<dyn ResetDeliveryGate>>,
 }
 
 impl AppBuilder {
     /// Create a new app builder
     #[must_use]
     pub const fn new(config: TelegraphConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            outbound: TelegraphOutboundOverrides {
+                reset_delivery_gate: None,
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn with_outbound(mut self, outbound: TelegraphOutboundOverrides) -> Self {
+        self.outbound = outbound;
+        self
     }
 
     /// Build the Telegraph application
@@ -434,6 +506,6 @@ impl AppBuilder {
     ///
     /// Returns an error when [`TelegraphApp::new`] fails.
     pub async fn build(self) -> Result<TelegraphApp, anyhow::Error> {
-        Box::pin(TelegraphApp::new(self.config)).await
+        Box::pin(TelegraphApp::new_with_outbound(self.config, self.outbound)).await
     }
 }

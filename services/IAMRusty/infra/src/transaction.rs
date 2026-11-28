@@ -40,7 +40,8 @@ impl IamOutboxUnitOfWorkImpl {
                  ON CONFLICT (normalized_email) DO UPDATE \
                  SET last_issued_at = clock_timestamp() \
                  WHERE password_reset_email_cooldowns.last_issued_at \
-                       <= clock_timestamp() - interval '60 seconds'",
+                        <= clock_timestamp() - interval '60 seconds' \
+                   AND password_reset_email_cooldowns.delivery_available_at <= clock_timestamp()",
                 [normalized_email.into()],
             ))
             .await
@@ -53,14 +54,15 @@ impl IamOutboxUnitOfWorkImpl {
             .insert(txn)
             .await
             .map_err(|_| reset_issue_error("insert token"))?;
+        let event_id = event.event_id();
         self.outbox
             .record(txn, &IamDomainEvent::PasswordResetRequested(event))
             .await
             .map_err(|_| reset_issue_error("record outbox intent"))?;
 
         // A fresh INSERT can wait on a competing transaction that rolls back.
-        // Sample again with the lock held, after all other writes, so neither
-        // that wait nor outbox work ages the committed anchor.
+        // Sample again with the lock held, after token and outbox writes, so
+        // neither that wait nor outbox work ages the committed anchor.
         let anchored = txn
             .execute(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -73,6 +75,17 @@ impl IamOutboxUnitOfWorkImpl {
         if anchored.rows_affected() != 1 {
             return Err(reset_issue_error("anchor"));
         }
+        // The generation comes from the same locked writer row, never from the
+        // event payload's application clock. Rollback removes all three writes.
+        txn.execute(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO password_reset_delivery_events (event_id, normalized_email, issued_at) \
+             SELECT $1, normalized_email, last_issued_at \
+             FROM password_reset_email_cooldowns WHERE normalized_email = $2",
+            [event_id.into(), normalized_email.into()],
+        ))
+        .await
+        .map_err(|_| reset_issue_error("register delivery event"))?;
         Ok(PasswordResetRequestOutcome::Issued)
     }
 }

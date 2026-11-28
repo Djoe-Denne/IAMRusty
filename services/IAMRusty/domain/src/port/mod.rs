@@ -1,9 +1,12 @@
 //! Ports (interfaces) for the domain layer
 
 pub mod repository;
+pub mod reset_delivery;
 pub mod service;
 pub mod signing;
 pub mod totp;
+
+pub use reset_delivery::ResetDeliveryAuthority;
 
 pub use signing::{
     OrganizationSignerProbe, OrganizationSignerRotator, SigningCapabilities, SigningProvider,

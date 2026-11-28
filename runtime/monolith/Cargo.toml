@@ -26,6 +26,7 @@ iam-http_server = { path = "../../services/IAMRusty/http" }
 iam-setup = { path = "../../services/IAMRusty/setup" }
 
 telegraph-configuration = { path = "../../services/Telegraph/configuration" }
+telegraph-domain = { path = "../../services/Telegraph/domain" }
 telegraph-http_server = { path = "../../services/Telegraph/http" }
 telegraph-setup = { path = "../../services/Telegraph/setup" }
 

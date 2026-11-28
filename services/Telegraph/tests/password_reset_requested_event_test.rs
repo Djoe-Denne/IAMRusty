@@ -5,9 +5,12 @@ mod common;
 use aws_sdk_sqs::types::QueueAttributeName;
 use chrono::{Duration, Utc};
 use common::fixtures::sqs_scenario::SqsEventScenario;
+use iam_configuration::{AppConfig, SecretStorage};
+use iam_domain::port::ResetDeliveryAuthority;
 use iam_events::{IamDomainEvent, PasswordResetRequestedEvent};
-use rustycog::events::DomainEvent;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use iam_infra::reset_delivery::PostgresResetDeliveryAuthority;
+use rustycog::{config::QueueConfig, events::DomainEvent};
+use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
 use serial_test::serial;
 use std::{
     collections::HashSet,
@@ -17,14 +20,20 @@ use std::{
 };
 use telegraph_domain::{
     entity::communication::{CommunicationRecipient, EmailCommunication},
-    EmailService, EventExtractor, TemplateService,
+    port::communication::{ResetDeliveryGate, ResetEmailOutcome},
+    DomainError, EmailService, EventExtractor, TemplateService,
 };
 use telegraph_infra::{
     communication::email::{EmailAdapter, EmailConfig},
     event::{
-        event_extractor_adapter::JsonEventExtractor, processors::reset_delivery::ResetEmailDelivery,
+        event_extractor_adapter::JsonEventExtractor,
+        processors::reset_delivery::{HttpResetDeliveryGate, ResetEmailDelivery},
     },
     template::tera_service::TeraTemplateService,
+};
+use telegraph_setup::{
+    runtime::{combine_results, shutdown_owned_runtime, OwnedTaskAbortGuard},
+    TelegraphOutboundOverrides,
 };
 use tokio::time::{sleep, timeout, Duration as TokioDuration};
 use tokio::{
@@ -36,6 +45,175 @@ use uuid::Uuid;
 
 const RESET_SUBJECT: &str = "Password Reset Requested";
 const REPLAY_WITNESS_BUDGET: TokioDuration = TokioDuration::from_secs(45);
+
+struct LocalAuthority(PostgresResetDeliveryAuthority);
+
+#[async_trait::async_trait]
+impl ResetDeliveryGate for LocalAuthority {
+    async fn claim(&self, event: Uuid, attempt: Uuid) -> Result<bool, DomainError> {
+        self.0
+            .claim(event, attempt)
+            .await
+            .map_err(|_| DomainError::infrastructure_error("fixture claim failed"))
+    }
+
+    async fn complete(
+        &self,
+        event: Uuid,
+        attempt: Uuid,
+        outcome: ResetEmailOutcome,
+    ) -> Result<bool, DomainError> {
+        self.0
+            .complete(event, attempt, outcome)
+            .await
+            .map_err(|_| DomainError::infrastructure_error("fixture completion failed"))
+    }
+}
+
+async fn isolated_authority_db(
+    fixture: &common::TelegraphTestFixture,
+) -> anyhow::Result<(Arc<DatabaseConnection>, url::Url)> {
+    use iammigration::MigratorTrait;
+
+    let database = fixture
+        .fixture
+        .database
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("missing PostgreSQL fixture"))?;
+    let db_name = format!("reset_{}", Uuid::new_v4().simple());
+    database
+        .connection
+        .execute_unprepared(&format!("CREATE DATABASE {db_name}"))
+        .await?;
+    let mut url = url::Url::parse(&database.database_url)?;
+    url.set_path(&db_name);
+    let writer = Database::connect(url.as_str()).await?;
+    iammigration::Migrator::up(&writer, None).await?;
+    Ok((Arc::new(writer), url))
+}
+
+async fn start_reset_scenario(
+) -> Result<(SqsEventScenario, Arc<DatabaseConnection>), Box<dyn std::error::Error>> {
+    let (fixture, config) = SqsEventScenario::prepare().await?;
+    let (db, _) = isolated_authority_db(&fixture).await?;
+    let outbound = TelegraphOutboundOverrides {
+        reset_delivery_gate: Some(Arc::new(LocalAuthority(
+            PostgresResetDeliveryAuthority::new(db.clone()),
+        ))),
+    };
+    let scenario = SqsEventScenario::activate(fixture, config, outbound).await?;
+    Ok((scenario, db))
+}
+
+async fn register_reset(
+    db: &DatabaseConnection,
+    event: Uuid,
+    address: &str,
+    age_secs: i64,
+) -> anyhow::Result<()> {
+    let address = address.to_lowercase();
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO password_reset_email_cooldowns (normalized_email, last_issued_at)
+         VALUES ($1, clock_timestamp() - interval '1 hour') ON CONFLICT DO NOTHING",
+        [address.as_str().into()],
+    ))
+    .await?;
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO password_reset_delivery_events (event_id, normalized_email, issued_at)
+         VALUES ($1, $2, clock_timestamp() - $3::bigint * interval '1 second')",
+        [event.into(), address.into(), age_secs.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn a_lost_grant_fences_replays_and_stale_completions() {
+    let (fixture, _) = SqsEventScenario::prepare()
+        .await
+        .expect("owned PostgreSQL fixture");
+    let (db, _) = isolated_authority_db(&fixture).await.expect("IAM writer");
+    let gate = PostgresResetDeliveryAuthority::new(db.clone());
+    let address = "reset-expired-claim@example.test";
+    let first = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    register_reset(&db, first, address, 0)
+        .await
+        .expect("first intent");
+    register_reset(&db, other, address, 0)
+        .await
+        .expect("other intent");
+    let attempt = Uuid::new_v4();
+    let competing = Uuid::new_v4();
+    let (one, two) = tokio::join!(gate.claim(first, attempt), gate.claim(first, competing));
+    let (one, two) = (one.expect("first claim"), two.expect("competing claim"));
+    assert_ne!(one, two, "concurrent replay must grant exactly one attempt");
+    let winner = if one { attempt } else { competing };
+    assert!(!gate
+        .claim(first, winner)
+        .await
+        .expect("repeat grant attempt"));
+    assert!(!gate
+        .claim(other, Uuid::new_v4())
+        .await
+        .expect("in-flight collision"));
+    let window = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp()))
+            BETWEEN 145 AND 150 AS bounded
+         FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+            [address.into()],
+        ))
+        .await
+        .expect("read claim lease")
+        .expect("recipient state");
+    assert!(window
+        .try_get::<bool>("", "bounded")
+        .expect("bounded lease"));
+
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE password_reset_email_cooldowns
+         SET delivery_available_at = clock_timestamp() - interval '1 millisecond'
+         WHERE normalized_email = $1",
+        [address.into()],
+    ))
+    .await
+    .expect("backdate the orphan reservation");
+    let fresh = Uuid::new_v4();
+    let fresh_attempt = Uuid::new_v4();
+    register_reset(&db, fresh, address, 0)
+        .await
+        .expect("fresh intent");
+    assert!(gate.claim(fresh, fresh_attempt).await.expect("fresh claim"));
+    assert!(!gate
+        .complete(first, winner, ResetEmailOutcome::Unknown)
+        .await
+        .expect("stale completion"));
+    assert!(!gate
+        .claim(first, Uuid::new_v4())
+        .await
+        .expect("orphan replay"));
+    let fence = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT active_attempt FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+            [address.into()],
+        ))
+        .await
+        .expect("read fenced state")
+        .expect("recipient state");
+    assert_eq!(
+        fence
+            .try_get::<Uuid>("", "active_attempt")
+            .expect("current attempt"),
+        fresh_attempt
+    );
+}
 
 #[derive(Clone, Default)]
 struct LogCapture(Arc<Mutex<Vec<u8>>>);
@@ -115,7 +293,7 @@ async fn reset_email_template_does_not_log_the_recipient_or_token() {
 #[tokio::test]
 #[serial]
 async fn test_password_reset_requested_event_sends_email() {
-    let scenario = SqsEventScenario::start()
+    let (scenario, db) = start_reset_scenario()
         .await
         .expect("Failed to start Telegraph SQS scenario");
     let fixture = &scenario.fixture;
@@ -131,6 +309,9 @@ async fn test_password_reset_requested_event_sends_email() {
         "reset-token-abc".to_string(),
         Utc::now() + Duration::hours(1),
     ));
+    register_reset(&db, event.event_id(), test_email, 0)
+        .await
+        .expect("register reset intent");
 
     test_event_publisher
         .send_event(&event)
@@ -164,7 +345,7 @@ async fn test_password_reset_requested_event_sends_email() {
 #[tokio::test]
 #[serial]
 async fn reset_replays_and_delayed_intents_do_not_send_again() {
-    let scenario = SqsEventScenario::start()
+    let (scenario, db) = start_reset_scenario()
         .await
         .expect("Telegraph replay fixture");
     let user_id = Uuid::new_v4();
@@ -181,7 +362,7 @@ async fn reset_replays_and_delayed_intents_do_not_send_again() {
     let delayed = event(recipient.to_ascii_uppercase(), "synthetic-delayed-probe");
     let result = timeout(
         REPLAY_WITNESS_BUDGET,
-        observe_replayed_reset(&scenario, &first, &delayed, &recipient),
+        observe_replayed_reset(&scenario, &db, &first, &delayed, &recipient),
     )
     .await
     .unwrap_or_else(|_| {
@@ -196,13 +377,15 @@ async fn reset_replays_and_delayed_intents_do_not_send_again() {
 
 async fn observe_replayed_reset(
     scenario: &SqsEventScenario,
+    db: &DatabaseConnection,
     first: &IamDomainEvent,
     delayed: &IamDomainEvent,
     recipient: &str,
 ) -> anyhow::Result<()> {
     let sqs = scenario.fixture.sqs();
     let smtp = scenario.fixture.smtp();
-    let db = scenario.fixture.db();
+    register_reset(db, first.event_id(), recipient, 0).await?;
+    register_reset(db, delayed.event_id(), &recipient.to_ascii_uppercase(), 10).await?;
     let receipt = sqs
         .send_event(first)
         .await
@@ -211,12 +394,15 @@ async fn observe_replayed_reset(
         sleep(TokioDuration::from_millis(100)).await;
     }
     wait_for_queue_drain(scenario).await?;
-    let accepted = db.query_one(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "SELECT active_attempt IS NULL AND available_at > clock_timestamp() + interval '50 seconds'
-         AS cooled FROM password_reset_delivery_recipients WHERE recipient = $1",
-        [recipient.into()],
-    )).await?;
+    let accepted = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT active_attempt IS NULL AND
+            EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp())) BETWEEN 50 AND 60
+         AS cooled FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+            [recipient.into()],
+        ))
+        .await?;
     anyhow::ensure!(
         accepted.is_some_and(|row| row.try_get::<bool>("", "cooled").is_ok_and(|value| value)),
         "first SMTP acceptance did not finalize the minute window"
@@ -232,21 +418,6 @@ async fn observe_replayed_reset(
     sqs.send_event(delayed)
         .await
         .map_err(|_| anyhow::anyhow!("delayed publish failed"))?;
-    // The SQL row establishes that the contender reached the send gate;
-    // a quiet or unhealthy broker cannot manufacture a passing result.
-    loop {
-        let row = db
-            .query_one(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT 1 AS observed FROM password_reset_delivery_events WHERE event_id = $1",
-                [delayed.event_id().into()],
-            ))
-            .await?;
-        if row.is_some() {
-            break;
-        }
-        sleep(TokioDuration::from_millis(100)).await;
-    }
     wait_for_queue_drain(scenario).await?;
     let receipts = smtp
         .get_emails()
@@ -260,10 +431,10 @@ async fn observe_replayed_reset(
     let opened = db
         .execute(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "UPDATE password_reset_delivery_recipients
-         SET available_at = clock_timestamp() - interval '1 second',
+            "UPDATE password_reset_email_cooldowns
+         SET delivery_available_at = clock_timestamp() - interval '1 second',
              discard_issued_before = clock_timestamp() - interval '1 second'
-         WHERE recipient = $1 AND active_attempt IS NULL",
+         WHERE normalized_email = $1 AND active_attempt IS NULL",
             [recipient.into()],
         ))
         .await?;
@@ -281,6 +452,10 @@ async fn observe_replayed_reset(
         "synthetic-fresh-probe".to_owned(),
         Utc::now() + Duration::hours(1),
     ));
+    register_reset(db, fresh.event_id(), recipient, 0).await?;
+    sqs.send_event(delayed)
+        .await
+        .map_err(|_| anyhow::anyhow!("late delayed publish failed"))?;
     sqs.send_event(&fresh)
         .await
         .map_err(|_| anyhow::anyhow!("fresh publish failed"))?;
@@ -302,14 +477,6 @@ async fn observe_replayed_reset(
                         || message.html.contains("synthetic-fresh-probe"))),
                 "the new acceptance did not correspond to the fresh intent"
             );
-            let row = db
-                .query_one(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    "SELECT 1 AS observed FROM password_reset_delivery_events WHERE event_id = $1",
-                    [fresh.event_id().into()],
-                ))
-                .await?;
-            anyhow::ensure!(row.is_some(), "fresh event was not processed");
             break;
         }
         sleep(TokioDuration::from_millis(100)).await;
@@ -354,8 +521,8 @@ async fn wait_for_queue_drain(scenario: &SqsEventScenario) -> anyhow::Result<()>
 #[tokio::test]
 #[serial]
 async fn reset_with_lost_final_smtp_reply_never_replays_and_a_fresh_request_can_send() {
-    let scenario = SqsEventScenario::start().await.expect("Telegraph fixture");
-    let result = timeout(REPLAY_WITNESS_BUDGET, observe_ambiguous_reset(&scenario))
+    let (scenario, db) = start_reset_scenario().await.expect("Telegraph fixture");
+    let result = timeout(REPLAY_WITNESS_BUDGET, observe_ambiguous_reset(db))
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("ambiguous SMTP verification timed out")));
     let stopped = scenario.stop().await;
@@ -363,7 +530,7 @@ async fn reset_with_lost_final_smtp_reply_never_replays_and_a_fresh_request_can_
         .expect("verify ambiguous reset and stop the fixture");
 }
 
-async fn observe_ambiguous_reset(scenario: &SqsEventScenario) -> anyhow::Result<()> {
+async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let sender = EmailService::new(Arc::new(EmailAdapter::new(EmailConfig {
@@ -382,12 +549,13 @@ async fn observe_ambiguous_reset(scenario: &SqsEventScenario) -> anyhow::Result<
         text_body: "Fixture reset email".to_owned(),
         html_body: None,
     };
-    let db = scenario.fixture.db();
-    let delivery = ResetEmailDelivery::new(db.clone());
+    let delivery = ResetEmailDelivery::new(Some(Arc::new(LocalAuthority(
+        PostgresResetDeliveryAuthority::new(db.clone()),
+    ))));
     let initial = Uuid::new_v4();
-    let initial_issued_at = Utc::now();
+    register_reset(&db, initial, &recipient, 0).await?;
     let (send, received) = tokio::join!(
-        delivery.deliver(initial, initial_issued_at, &email, &sender),
+        delivery.deliver(initial, &email, &sender),
         receive_smtp_data(&listener, None)
     );
     received?;
@@ -397,9 +565,9 @@ async fn observe_ambiguous_reset(scenario: &SqsEventScenario) -> anyhow::Result<
         let row = db
             .query_one(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                "SELECT available_at::text AS anchor, active_attempt IS NULL AS finalized,
-                    EXTRACT(EPOCH FROM (available_at - clock_timestamp())) > 115 AS paused
-             FROM password_reset_delivery_recipients WHERE recipient = $1",
+                "SELECT delivery_available_at::text AS anchor, active_attempt IS NULL AS finalized,
+                    EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp())) BETWEEN 115 AND 120 AS paused
+             FROM password_reset_email_cooldowns WHERE normalized_email = $1",
                 [recipient.as_str().into()],
             ))
             .await?
@@ -415,12 +583,10 @@ async fn observe_ambiguous_reset(scenario: &SqsEventScenario) -> anyhow::Result<
         finalized && paused,
         "unknown outcome must record the two-minute pause"
     );
-    delivery
-        .deliver(initial, initial_issued_at, &email, &sender)
-        .await?;
-    delivery
-        .deliver(Uuid::new_v4(), Utc::now(), &email, &sender)
-        .await?;
+    delivery.deliver(initial, &email, &sender).await?;
+    let delayed = Uuid::new_v4();
+    register_reset(&db, delayed, &recipient, 10).await?;
+    delivery.deliver(delayed, &email, &sender).await?;
     anyhow::ensure!(
         window().await?.0 == anchor,
         "interim requests extended the pause"
@@ -428,26 +594,19 @@ async fn observe_ambiguous_reset(scenario: &SqsEventScenario) -> anyhow::Result<
 
     db.execute(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
-        "UPDATE password_reset_delivery_recipients
-         SET available_at = clock_timestamp() - interval '1 second',
+        "UPDATE password_reset_email_cooldowns
+         SET delivery_available_at = clock_timestamp() - interval '1 second',
              discard_issued_before = clock_timestamp() - interval '1 second'
-         WHERE recipient = $1",
-        [recipient.into()],
+         WHERE normalized_email = $1",
+        [recipient.as_str().into()],
     ))
     .await?;
-    delivery
-        .deliver(initial, initial_issued_at, &email, &sender)
-        .await?;
-    delivery
-        .deliver(
-            Uuid::new_v4(),
-            Utc::now() - Duration::seconds(2),
-            &email,
-            &sender,
-        )
-        .await?;
+    delivery.deliver(initial, &email, &sender).await?;
+    delivery.deliver(delayed, &email, &sender).await?;
+    let fresh = Uuid::new_v4();
+    register_reset(&db, fresh, &recipient, 0).await?;
     let (send, received) = tokio::join!(
-        delivery.deliver(Uuid::new_v4(), Utc::now(), &email, &sender),
+        delivery.deliver(fresh, &email, &sender),
         receive_smtp_data(&listener, Some("250 queued\r\n"))
     );
     received?;
@@ -465,22 +624,276 @@ async fn observe_ambiguous_reset(scenario: &SqsEventScenario) -> anyhow::Result<
         ..email
     };
     let retry_event = Uuid::new_v4();
-    let retry_issued_at = Utc::now();
+    let retry_address = retry_email
+        .recipient
+        .email
+        .as_deref()
+        .expect("fixture address");
+    register_reset(&db, retry_event, retry_address, 0).await?;
+    for attempt in 1..=3 {
+        let (send, received) = tokio::join!(
+            delivery.deliver(retry_event, &retry_email, &sender),
+            receive_smtp_data(&listener, Some("451 try again later\r\n"))
+        );
+        received?;
+        anyhow::ensure!(
+            send.is_err() == (attempt < 3),
+            "temporary rejection must be retryable only twice"
+        );
+    }
+    delivery.deliver(retry_event, &retry_email, &sender).await?;
+    let permanent = Uuid::new_v4();
+    register_reset(&db, permanent, retry_address, 0).await?;
     let (send, received) = tokio::join!(
-        delivery.deliver(retry_event, retry_issued_at, &retry_email, &sender),
-        receive_smtp_data(&listener, Some("451 try again later\r\n"))
-    );
-    received?;
-    anyhow::ensure!(
-        send.is_err(),
-        "definite temporary rejection must allow retry"
-    );
-    let (send, received) = tokio::join!(
-        delivery.deliver(retry_event, retry_issued_at, &retry_email, &sender),
-        receive_smtp_data(&listener, Some("250 queued\r\n"))
+        delivery.deliver(permanent, &retry_email, &sender),
+        receive_smtp_data(&listener, Some("550 rejected\r\n"))
     );
     received?;
     send?;
+    delivery.deliver(permanent, &retry_email, &sender).await?;
+    anyhow::ensure!(
+        timeout(TokioDuration::from_millis(250), listener.accept())
+            .await
+            .is_err(),
+        "replayed terminal event reached SMTP"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[serial]
+async fn iam_request_after_unknown_smtp_recovers_without_an_extra_issuance_minute() {
+    let result = observe_composed_recovery().await;
+    result.expect("IAM issuance, standard SQS and Telegraph SMTP recovery");
+}
+
+async fn observe_composed_recovery() -> anyhow::Result<()> {
+    const TOKEN_ENV: &str = "IAM_TEST_RESET_DELIVERY_FIXTURE_CAPABILITY";
+    const CAPABILITY: &str = "isolated-reset-delivery-fixture-capability-01";
+
+    let (fixture, mut telegraph) = SqsEventScenario::prepare()
+        .await
+        .map_err(|_| anyhow::anyhow!("prepare Telegraph fixtures"))?;
+    let (db, writer) = isolated_authority_db(&fixture).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    telegraph.communication.email.smtp.host = "127.0.0.1".to_owned();
+    telegraph.communication.email.smtp.port = listener.local_addr()?.port();
+    telegraph.communication.email.smtp.use_tls = false;
+    let QueueConfig::Sqs(mut sqs) = telegraph.queue.clone() else {
+        anyhow::bail!("expected isolated standard SQS queue");
+    };
+    sqs.queues.clear();
+    let mut iam: AppConfig = toml::from_str(include_str!("../../IAMRusty/config/test.toml"))
+        .map_err(|_| anyhow::anyhow!("invalid IAM fixture configuration"))?;
+    iam.server.host = "127.0.0.1".to_owned();
+    iam.server.port = 0;
+    iam.server.tls_enabled = false;
+    iam.jwt.secret = SecretStorage::PlainText {
+        value: "isolated-test-fixture-hmac-key-for-reset-delivery-journey".to_owned(),
+    };
+    iam.jwt.oauth_state_secret = "isolated-test-oauth-state-reset-delivery-journey".to_owned();
+    iam.jwt.allowed_algorithms = vec!["HS256".to_owned()];
+    iam.jwt.jwks_url = None;
+    iam.jwt.workload = None;
+    iam.auth.jwt.allowed_algorithms = iam.jwt.allowed_algorithms.clone();
+    iam.auth.jwt.jwks_url = None;
+    iam.queue = QueueConfig::Sqs(sqs);
+    iam.database.host = writer
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("missing DB host"))?
+        .to_owned();
+    iam.database.port = writer
+        .port()
+        .ok_or_else(|| anyhow::anyhow!("missing DB port"))?;
+    iam.database.db = writer.path().trim_start_matches('/').to_owned();
+    iam.database.creds.username = writer.username().to_owned();
+    iam.database.creds.password = writer
+        .password()
+        .ok_or_else(|| anyhow::anyhow!("missing DB credential"))?
+        .to_owned();
+    iam.reset_delivery_token_env = Some(TOKEN_ENV.to_owned());
+
+    std::env::set_var(TOKEN_ENV, CAPABILITY);
+    let app = Box::pin(iam_setup::app::build_app_state(iam.clone(), None)).await;
+    std::env::remove_var(TOKEN_ENV);
+    let app = app?;
+    let router = axum::Router::new().nest("/iam", app.router());
+    let mut http = rustycog::http::start_router_owned(router, iam.server).await?;
+    let address = http
+        .local_addrs()
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("IAM HTTP address unavailable"))?;
+    let base_url = format!("http://{address}/iam");
+    let gate = HttpResetDeliveryGate::new(&base_url, CAPABILITY, None, None)?;
+    let mut tasks = app.start_background_tasks();
+    let _abort = OwnedTaskAbortGuard::new(&tasks);
+    let test = async {
+        let scenario = SqsEventScenario::activate(
+            fixture,
+            telegraph,
+            TelegraphOutboundOverrides {
+                reset_delivery_gate: Some(Arc::new(gate)),
+            },
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("start Telegraph consumer"))?;
+        let result = timeout(
+            REPLAY_WITNESS_BUDGET,
+            assert_composed_recovery(&scenario, &db, &base_url, &listener),
+        )
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("composed reset recovery timed out")));
+        combine_results(result, scenario.stop().await)
+    }
+    .await;
+    let stopped = shutdown_owned_runtime(&mut tasks, &mut http, app.stop_background_tasks()).await;
+    combine_results(test, stopped.map(|_| ()))
+}
+
+async fn assert_composed_recovery(
+    scenario: &SqsEventScenario,
+    db: &DatabaseConnection,
+    base_url: &str,
+    listener: &TcpListener,
+) -> anyhow::Result<()> {
+    let user = Uuid::new_v4();
+    let recipient = format!("reset-journey-{}@example.test", user.simple());
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO users (id, username, password_hash) VALUES ($1, $2, 'fixture-password-hash')",
+        [user.into(), format!("reset-{}", user.simple()).into()],
+    ))
+    .await?;
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO user_emails (id, user_id, email, is_primary, is_verified)
+         VALUES ($1, $2, $3, true, true)",
+        [
+            Uuid::new_v4().into(),
+            user.into(),
+            recipient.as_str().into(),
+        ],
+    ))
+    .await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let missing_capability = client
+        .post(format!("{base_url}/internal/password-reset-delivery/claim"))
+        .json(&serde_json::json!({"event_id": Uuid::new_v4(), "attempt_id": Uuid::new_v4()}))
+        .send()
+        .await?;
+    anyhow::ensure!(
+        missing_capability.status() == reqwest::StatusCode::FORBIDDEN,
+        "IAM accepted an unauthenticated delivery claim"
+    );
+    let reset = || async {
+        let response = client
+            .post(format!("{base_url}/api/auth/password/reset-request"))
+            .json(&serde_json::json!({"email": recipient}))
+            .send()
+            .await?;
+        anyhow::ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "reset acknowledgement failed"
+        );
+        Ok::<_, anyhow::Error>(response.text().await?)
+    };
+    let (first, received) = tokio::join!(reset(), receive_smtp_data(listener, None));
+    let ack = first?;
+    received?;
+    wait_for_queue_drain(scenario).await?;
+    let row = db.query_one(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT active_attempt IS NULL AND
+            EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp())) BETWEEN 115 AND 120 AS paused
+         FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+        [recipient.as_str().into()],
+    )).await?.ok_or_else(|| anyhow::anyhow!("missing delivery state"))?;
+    anyhow::ensure!(
+        row.try_get::<bool>("", "paused")?,
+        "SMTP uncertainty was not durably recorded"
+    );
+
+    // Move the writer's test state near the boundary without waiting two minutes.
+    let old = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE password_reset_email_cooldowns
+         SET last_issued_at = clock_timestamp() - interval '119 seconds',
+             delivery_available_at = clock_timestamp() + interval '1 second'
+         WHERE normalized_email = $1
+         RETURNING last_issued_at::text AS issued, delivery_available_at::text AS delivery",
+            [recipient.as_str().into()],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing arranged recovery window"))?;
+    anyhow::ensure!(reset().await? == ack, "interim acknowledgement differs");
+    let after = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT clock_timestamp() < delivery_available_at AS before_boundary,
+                last_issued_at::text = $2 AND delivery_available_at::text = $3 AS unchanged,
+                (SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = $4) AS tokens,
+                (SELECT COUNT(*) FROM rustycog_outbox_events
+                 WHERE aggregate_id = $4 AND event_type = 'password_reset_requested') AS intents
+         FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+            [
+                recipient.as_str().into(),
+                old.try_get::<String>("", "issued")?.into(),
+                old.try_get::<String>("", "delivery")?.into(),
+                user.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing interim state"))?;
+    anyhow::ensure!(
+        after.try_get::<bool>("", "before_boundary")?,
+        "interim probe missed the boundary"
+    );
+    anyhow::ensure!(
+        after.try_get::<bool>("", "unchanged")?
+            && after.try_get::<i64>("", "tokens")? == 1
+            && after.try_get::<i64>("", "intents")? == 1,
+        "interim request modified reset issuance or recovery"
+    );
+    db.execute(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE password_reset_email_cooldowns
+         SET delivery_available_at = clock_timestamp() - interval '1 second',
+             discard_issued_before = clock_timestamp() - interval '1 second'
+         WHERE normalized_email = $1",
+        [recipient.as_str().into()],
+    ))
+    .await?;
+    let (fresh, received) =
+        tokio::join!(reset(), receive_smtp_data(listener, Some("250 queued\r\n")));
+    anyhow::ensure!(fresh? == ack, "fresh acknowledgement differs");
+    received?;
+    wait_for_queue_drain(scenario).await?;
+    let accepted = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT COUNT(*) AS confirmed FROM rustycog_outbox_events o
+         JOIN password_reset_delivery_events e USING (event_id)
+         JOIN password_reset_email_cooldowns c USING (normalized_email)
+         WHERE o.aggregate_id = $1 AND o.event_type = 'password_reset_requested'
+           AND e.attempts = 1 AND e.active_attempt IS NULL AND NOT e.retryable
+           AND c.active_attempt IS NULL
+           AND EXTRACT(EPOCH FROM (c.delivery_available_at - clock_timestamp())) BETWEEN 50 AND 60",
+            [user.into()],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing final reset state"))?;
+    anyhow::ensure!(
+        accepted.try_get::<i64>("", "confirmed")? == 2,
+        "fresh reset did not complete a distinct SMTP attempt"
+    );
+    anyhow::ensure!(
+        timeout(TokioDuration::from_millis(250), listener.accept())
+            .await
+            .is_err(),
+        "unexpected third SMTP submission"
+    );
     Ok(())
 }
 

@@ -1,57 +1,52 @@
-//! Durable send gate for password reset email only.
+//! Reset-specific SMTP orchestration.
 
 use std::{sync::Arc, time::Duration};
 
-use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
+use iam_events::reset_delivery::{
+    ResetDeliveryClaim, ResetDeliveryCompletion, ResetDeliveryGrant, ResetDeliveryResult,
+    RESET_DELIVERY_CLAIM_PATH, RESET_DELIVERY_COMPLETE_PATH, RESET_DELIVERY_TOKEN_HEADER,
+};
+use reqwest::{header::HeaderValue, Client, StatusCode, Url};
 use telegraph_domain::{
-    entity::communication::EmailCommunication, port::communication::ResetEmailOutcome, DomainError,
-    EmailService,
+    entity::communication::EmailCommunication,
+    port::communication::{ResetDeliveryGate, ResetEmailOutcome},
+    DomainError, EmailService,
 };
 use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
 
-const SUBMISSION_SECONDS: u32 = 30;
-const KNOWN_COOLDOWN_SECONDS: i64 = 60;
-const UNKNOWN_COOLDOWN_SECONDS: i64 = 120;
-const MAX_ATTEMPTS: i32 = 3;
+const SUBMISSION_BUDGET: Duration = Duration::from_secs(30);
+const AUTHORITY_BUDGET: Duration = Duration::from_secs(2);
 
-/// Coordinates reset senders through Telegraph's shared write database.
+/// Sends only after IAM grants a durable claim for the exact attempt.
 pub struct ResetEmailDelivery {
-    writer: Arc<DatabaseConnection>,
+    gate: Option<Arc<dyn ResetDeliveryGate>>,
 }
 
 impl ResetEmailDelivery {
     #[must_use]
-    pub const fn new(writer: Arc<DatabaseConnection>) -> Self {
-        Self { writer }
+    pub const fn new(gate: Option<Arc<dyn ResetDeliveryGate>>) -> Self {
+        Self { gate }
     }
 
-    /// Send a reset email only after a durable event and recipient claim.
+    /// Submit a reset email only after a durable claim.
     ///
     /// # Errors
-    ///
-    /// Returns a sanitized error if the gate cannot be updated or a definite
-    /// transient rejection can still be retried.
+    /// Returns a sanitized error when the authority is unavailable or a known
+    /// temporary rejection can still be retried.
     pub async fn deliver(
         &self,
-        event: Uuid,
-        issued_at: DateTime<Utc>,
+        event_id: Uuid,
         email: &EmailCommunication,
         email_service: &EmailService,
     ) -> Result<(), DomainError> {
-        let recipient = email
-            .recipient
-            .email
-            .as_deref()
-            .ok_or_else(|| DomainError::invalid_recipient("missing reset email address"))?
-            .trim()
-            .to_lowercase();
-        let deadline = Instant::now() + Duration::from_secs(u64::from(SUBMISSION_SECONDS));
-        let attempt = Uuid::new_v4();
-        let Some(attempts) = self.claim(event, attempt, &recipient, issued_at).await? else {
+        let gate = self.gate.as_ref().ok_or_else(authority_unavailable)?;
+        let deadline = Instant::now() + SUBMISSION_BUDGET;
+        let attempt_id = Uuid::new_v4();
+        if !gate.claim(event_id, attempt_id).await? {
             return Ok(());
-        };
+        }
+
         let outcome = if Instant::now() >= deadline {
             ResetEmailOutcome::RetryableRejection
         } else {
@@ -60,128 +55,134 @@ impl ResetEmailDelivery {
                 .unwrap_or(ResetEmailOutcome::Unknown)
         };
         if matches!(outcome, ResetEmailOutcome::Unknown) {
-            tracing::warn!(event_id = %event, "Reset email submission outcome is unknown; suppressing replay");
+            tracing::warn!(%event_id, "Reset email submission outcome is unknown; suppressing replay");
         }
-        let retry = self
-            .finish(event, attempt, &recipient, attempts, outcome)
-            .await?;
-        if retry {
+        if gate.complete(event_id, attempt_id, outcome).await? {
             return Err(DomainError::infrastructure_error(
                 "reset email temporarily rejected",
             ));
         }
         Ok(())
     }
+}
 
-    async fn claim(
-        &self,
-        event: Uuid,
-        attempt: Uuid,
-        recipient: &str,
-        issued_at: DateTime<Utc>,
-    ) -> Result<Option<i32>, DomainError> {
-        let tx = self.writer.begin().await.map_err(gate_error)?;
-        // Default to no replay. Only a recorded definite transient rejection
-        // can reopen this event, including if the sender dies after committing.
-        let row = tx
-            .query_one(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "INSERT INTO password_reset_delivery_events AS e (event_id, attempts, retryable)
-                 VALUES ($1, 1, false)
-                 ON CONFLICT (event_id) DO UPDATE SET attempts = e.attempts + 1, retryable = false
-                 WHERE e.retryable AND e.attempts < $2
-                 RETURNING attempts",
-                [event.into(), MAX_ATTEMPTS.into()],
-            ))
-            .await
-            .map_err(gate_error)?;
-        let Some(row) = row else {
-            tx.rollback().await.map_err(gate_error)?;
-            return Ok(None);
-        };
-        let attempts = row.try_get::<i32>("", "attempts").map_err(gate_error)?;
+/// Standalone client for IAM's authenticated reset-delivery endpoints.
+pub struct HttpResetDeliveryGate {
+    client: Client,
+    claim_url: Url,
+    complete_url: Url,
+    token: HeaderValue,
+}
 
-        // Release eligibility after the local submission budget plus the
-        // unknown-outcome pause if the process dies without recording a result.
-        // This permits only a different event, never takeover of the send.
-        let updated = tx
-            .execute(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "INSERT INTO password_reset_delivery_recipients AS r
-                     (recipient, active_attempt, available_at)
-                 VALUES ($1, $2, clock_timestamp() + $3::bigint * interval '1 second')
-                 ON CONFLICT (recipient) DO UPDATE
-                 SET active_attempt = $2,
-                     available_at = clock_timestamp() + $3::bigint * interval '1 second',
-                     discard_issued_before = CASE WHEN r.active_attempt IS NULL
-                         THEN r.discard_issued_before ELSE r.available_at END
-                 WHERE r.available_at <= clock_timestamp()
-                   AND $4 >= CASE WHEN r.active_attempt IS NULL
-                       THEN COALESCE(r.discard_issued_before, '-infinity'::timestamptz)
-                       ELSE r.available_at END",
-                [
-                    recipient.into(),
-                    attempt.into(),
-                    (i64::from(SUBMISSION_SECONDS) + UNKNOWN_COOLDOWN_SECONDS).into(),
-                    issued_at.into(),
-                ],
-            ))
-            .await
-            .map_err(gate_error)?;
-        // A colliding distinct event is consumed without moving the window.
-        tx.commit().await.map_err(gate_error)?;
-        Ok((updated.rows_affected() == 1).then_some(attempts))
+impl HttpResetDeliveryGate {
+    /// Build a client bound to the configured IAM origin and API prefix.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid origin, capability, CA or HTTP client.
+    pub fn new(
+        base_url: &str,
+        token: &str,
+        ca_pem: Option<&[u8]>,
+        identity_pem: Option<&[u8]>,
+    ) -> Result<Self, DomainError> {
+        let mut base = Url::parse(base_url).map_err(|_| authority_unavailable())?;
+        let http_loopback = base.scheme() == "http"
+            && matches!(base.host_str(), Some("127.0.0.1" | "[::1]"))
+            && identity_pem.is_none();
+        if (base.scheme() != "https" && !http_loopback)
+            || base.host().is_none()
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+            || token.len() < 32
+            || !token.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(authority_unavailable());
+        }
+        let mut token = HeaderValue::from_str(token).map_err(|_| authority_unavailable())?;
+        token.set_sensitive(true);
+
+        let prefix = base.path().trim_end_matches('/').to_owned();
+        base.set_path(&format!("{prefix}{RESET_DELIVERY_CLAIM_PATH}"));
+        let claim_url = base.clone();
+        base.set_path(&format!("{prefix}{RESET_DELIVERY_COMPLETE_PATH}"));
+        let mut client = Client::builder()
+            .use_rustls_tls()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(AUTHORITY_BUDGET);
+        if let Some(pem) = ca_pem {
+            let ca = reqwest::Certificate::from_pem(pem).map_err(|_| authority_unavailable())?;
+            client = client.add_root_certificate(ca);
+        }
+        if let Some(pem) = identity_pem {
+            let identity = reqwest::Identity::from_pem(pem).map_err(|_| authority_unavailable())?;
+            client = client.identity(identity);
+        }
+        Ok(Self {
+            client: client.build().map_err(|_| authority_unavailable())?,
+            claim_url,
+            complete_url: base,
+            token,
+        })
     }
 
-    async fn finish(
+    async fn invoke<T: serde::Serialize + Sync, R: serde::de::DeserializeOwned>(
         &self,
-        event: Uuid,
-        attempt: Uuid,
-        recipient: &str,
-        attempts: i32,
-        outcome: ResetEmailOutcome,
-    ) -> Result<bool, DomainError> {
-        let cooldown = match outcome {
-            ResetEmailOutcome::Accepted => KNOWN_COOLDOWN_SECONDS,
-            ResetEmailOutcome::Unknown => UNKNOWN_COOLDOWN_SECONDS,
-            ResetEmailOutcome::RetryableRejection | ResetEmailOutcome::PermanentRejection => 0,
-        };
-        let tx = self.writer.begin().await.map_err(gate_error)?;
-        let can_retry =
-            matches!(outcome, ResetEmailOutcome::RetryableRejection) && attempts < MAX_ATTEMPTS;
-        if can_retry {
-            // Lock event before recipient, matching the order used at claim.
-            tx.execute(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "UPDATE password_reset_delivery_events SET retryable = true WHERE event_id = $1",
-                [event.into()],
-            ))
+        url: &Url,
+        body: &T,
+    ) -> Result<R, DomainError> {
+        let response = self
+            .client
+            .post(url.clone())
+            .header(RESET_DELIVERY_TOKEN_HEADER, self.token.clone())
+            .json(body)
+            .send()
             .await
-            .map_err(gate_error)?;
+            .map_err(|_| authority_unavailable())?;
+        if response.status() != StatusCode::OK {
+            return Err(authority_unavailable());
         }
-        let updated = tx
-            .execute(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "UPDATE password_reset_delivery_recipients
-                 SET active_attempt = NULL,
-                     available_at = statement_timestamp() + $3::bigint * interval '1 second',
-                     discard_issued_before = CASE WHEN $3 > 0
-                         THEN statement_timestamp() + $3::bigint * interval '1 second'
-                         ELSE discard_issued_before END
-                 WHERE recipient = $1 AND active_attempt = $2",
-                [recipient.into(), attempt.into(), cooldown.into()],
-            ))
-            .await
-            .map_err(gate_error)?;
-        if updated.rows_affected() != 1 {
-            tx.rollback().await.map_err(gate_error)?;
-            return Ok(false);
-        }
-        tx.commit().await.map_err(gate_error)?;
-        Ok(can_retry)
+        response.json().await.map_err(|_| authority_unavailable())
     }
 }
 
-fn gate_error(_: sea_orm::DbErr) -> DomainError {
-    DomainError::infrastructure_error("reset email delivery state unavailable")
+#[async_trait::async_trait]
+impl ResetDeliveryGate for HttpResetDeliveryGate {
+    async fn claim(&self, event_id: Uuid, attempt_id: Uuid) -> Result<bool, DomainError> {
+        let result: ResetDeliveryGrant = self
+            .invoke(
+                &self.claim_url,
+                &ResetDeliveryClaim {
+                    event_id,
+                    attempt_id,
+                },
+            )
+            .await?;
+        Ok(result.granted)
+    }
+
+    async fn complete(
+        &self,
+        event_id: Uuid,
+        attempt_id: Uuid,
+        outcome: ResetEmailOutcome,
+    ) -> Result<bool, DomainError> {
+        let result: ResetDeliveryResult = self
+            .invoke(
+                &self.complete_url,
+                &ResetDeliveryCompletion {
+                    event_id,
+                    attempt_id,
+                    outcome,
+                },
+            )
+            .await?;
+        Ok(result.retry)
+    }
+}
+
+fn authority_unavailable() -> DomainError {
+    DomainError::infrastructure_error("reset email delivery authority unavailable")
 }

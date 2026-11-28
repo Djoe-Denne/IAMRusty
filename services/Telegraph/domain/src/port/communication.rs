@@ -1,17 +1,32 @@
 //! Communication port interfaces for Telegraph service
 
 use async_trait::async_trait;
+use uuid::Uuid;
 
 use crate::entity::communication::EmailCommunication;
 use crate::error::DomainError;
 
-/// What the transport can establish about a reset email submission.
-#[derive(Clone, Copy)]
-pub enum ResetEmailOutcome {
-    Accepted,
-    RetryableRejection,
-    PermanentRejection,
-    Unknown,
+pub use iam_events::reset_delivery::ResetDeliveryOutcome as ResetEmailOutcome;
+
+/// Access to the authoritative reset-delivery state from Telegraph.
+#[async_trait]
+pub trait ResetDeliveryGate: Send + Sync {
+    /// Request permission to begin this one submission attempt.
+    ///
+    /// # Errors
+    /// Returns an error if the authority cannot confirm a committed decision.
+    async fn claim(&self, event_id: Uuid, attempt_id: Uuid) -> Result<bool, DomainError>;
+
+    /// Record the observed outcome; `true` permits bounded broker redelivery.
+    ///
+    /// # Errors
+    /// Returns an error if the authority cannot confirm a committed outcome.
+    async fn complete(
+        &self,
+        event_id: Uuid,
+        attempt_id: Uuid,
+        outcome: ResetEmailOutcome,
+    ) -> Result<bool, DomainError>;
 }
 
 /// Port for email communication

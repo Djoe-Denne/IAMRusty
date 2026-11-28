@@ -48,6 +48,10 @@ pub struct TelegraphConfig {
     #[serde(default)]
     pub communication: CommunicationConfig,
 
+    /// IAM authority for standalone password reset delivery.
+    #[serde(default)]
+    pub reset_delivery: Option<ResetDeliveryConfig>,
+
     /// Database configuration
     #[serde(default)]
     pub database: DatabaseConfig,
@@ -59,6 +63,21 @@ pub struct TelegraphConfig {
     /// `OpenFGA` authorization checker configuration.
     #[serde(default)]
     pub openfga: OpenFgaClientConfig,
+}
+
+/// Standalone IAM endpoint and dedicated credential source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetDeliveryConfig {
+    /// Verified IAM base URL including its API prefix, normally `/iam`.
+    pub base_url: String,
+    /// Name of the environment variable containing the reset-delivery capability.
+    pub token_env: String,
+    /// Optional PEM root certificate for the private IAM origin.
+    #[serde(default)]
+    pub ca_file: Option<std::path::PathBuf>,
+    /// Optional PEM client certificate and private key for mTLS.
+    #[serde(default)]
+    pub client_identity_file: Option<std::path::PathBuf>,
 }
 
 /// Configuration for a specific queue and its events
@@ -241,6 +260,7 @@ impl Default for TelegraphConfig {
             queue: QueueConfig::default(),
             queues: IndexMap::new(),
             communication: CommunicationConfig::default(),
+            reset_delivery: None,
             database: DatabaseConfig::default(),
             command: CommandConfig::default(),
             openfga: OpenFgaClientConfig::default(),

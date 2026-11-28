@@ -257,17 +257,18 @@ after an ambiguous broker publish or a consumer crash before acknowledgement. De
 dispatch can also bring two distinct intents close together. FIFO alone cannot control this
 boundary.
 
-The reset-specific Telegraph processor commits a claim on the original event ID and
-the normalized SMTP address before submission. All reset senders must share the same
-Telegraph primary. No database transaction stays open during the SMTP call.
+Under [proposed ADR 0318](../adr/0318-password-reset-delivery-coordination.md),
+the reset-specific Telegraph processor requests a durable claim for the original
+event ID from IAM before submission. IAM looks up the normalized address and
+orders the claim with issuance on the same writer row. No database transaction
+stays open during the SMTP call.
 
 - Confirmed acceptance closes the event permanently and starts a 60-second address
   window from the writer's observation after the response. Distinct events that
   arrive while the address is busy or within its window are consumed; they do not
   reschedule or extend the window. Events already issued before the recorded
-  window ended do not become fresh simply by arriving late. This uses the
-  original timestamp from the trusted IAM event and assumes synchronized writer
-  and event-source clocks.
+  window ended do not become fresh simply by arriving late. The writer compares
+  the persisted issuance generation with its own delivery boundary.
 - A definite temporary rejection can reopen the event for the existing retry path,
   with at most three submission attempts persisted per event. A definite permanent
   rejection is terminal. An explicit SMTP negative response is distinct from a
@@ -300,11 +301,10 @@ Keep separate verdicts:
    injected publisher seam. A failure to compile, boot or reach the expected assertion is not
    behavioral red.
 2. **Healthy SMTP seam:** `password_reset_requested_event_test` drives standard LocalStack
-   SQS, Telegraph and real SMTP to MailHog. Exercise the nominal acceptance, replay from
-   a distinct broker envelope, a witnessed delayed intent for the normalized address, and
-   a correlated fresh intent after backdating eligibility. This is not the original HTTP
-   journey or a real elapsed-minute qualification. Run the tests with the coordinator-owned
-   disposable fixture lease.
+   SQS, Telegraph and real SMTP to MailHog. Exercise nominal acceptance, replay from
+   a distinct broker envelope, a delayed intent for the normalized address, and a
+   correlated fresh intent after backdating eligibility. Run the tests with the
+   coordinator-owned disposable fixture lease.
 3. **Affected journey, coordinator gate after IAM green:** use an isolated IAM → real broker →
    Telegraph → SMTP sink with a run-scoped synthetic recipient. Send concurrent eligible
    requests from distinct transport sources verified at ingress (not caller-supplied headers).
@@ -321,12 +321,14 @@ Keep separate verdicts:
    print reset tokens, credentials or mail bodies. Missing positive controls or an incomplete
    observation are inconclusive. This can qualify the healthy path only.
 4. **Transport failure:** distinguish a definite negative reply from a sink that receives
-   the message but withholds its final response. Verify the ambiguous event stays closed
-   after the pause. Drive requests through IAM immediately before and after the
-   recovery boundary and verify the earlier request creates no token or intent,
-   while the later request publishes and reaches the relay. This qualifies
-   the application's recovery behavior; it does not
-   prove the deployed relay has a bound on late acceptance.
+   the message but drops its final response. Verify the ambiguous event stays closed
+   after the pause. The coordinated integration test drives real IAM HTTP, outbox,
+   LocalStack SQS, the Telegraph consumer, the authenticated IAM authority and a
+   loopback SMTP relay. It backdates the durable state to exercise the 119- and
+   121-second sides of the boundary: the interim request creates no token or intent,
+   the fresh request reaches SMTP, and relay acceptance establishes a new 60-second
+   window. This verifies boundary behavior with fixture clocks; it does not
+   qualify a deployed ingress or establish a remote relay's late-acceptance bound.
 
 ## 11. Other limitations
 
