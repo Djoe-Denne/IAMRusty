@@ -103,6 +103,12 @@ impl SqsEventScenario {
         Self::activate(fixture, config, TelegraphOutboundOverrides::default()).await
     }
 
+    /// Prepare isolated broker, database and SMTP fixtures and their configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fixture setup, configuration loading, inbound queue
+    /// isolation or clearing the SMTP sink fails.
     pub async fn prepare() -> Result<(TelegraphTestFixture, TelegraphConfig), Box<dyn Error>> {
         let mut fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor)).await?;
         let mut config = load_config_fresh::<TelegraphConfig>()?;
@@ -114,6 +120,12 @@ impl SqsEventScenario {
         Ok((fixture, config))
     }
 
+    /// Start the configured app with its outbound dependencies and owned tasks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the app cannot build or does not start both the
+    /// consumer and outbox dispatcher.
     pub async fn activate(
         fixture: TelegraphTestFixture,
         config: TelegraphConfig,

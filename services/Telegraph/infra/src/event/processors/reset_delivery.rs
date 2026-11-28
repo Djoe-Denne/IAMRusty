@@ -183,3 +183,36 @@ impl ResetDeliveryGate for HttpResetDeliveryGate {
 fn authority_unavailable() -> DomainError {
     DomainError::infrastructure_error("reset email delivery authority unavailable")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HttpResetDeliveryGate;
+
+    const FIXTURE_CAPABILITY: &str = "isolated-reset-delivery-capability-for-tests";
+
+    #[test]
+    fn authority_client_rejects_insecure_configuration_before_connecting() {
+        for url in [
+            "http://127.0.0.1/iam",
+            "https://user@iam.example.test/iam",
+            "https://iam.example.test/iam?parameter=value",
+            "not-a-url",
+        ] {
+            assert!(HttpResetDeliveryGate::new(url, FIXTURE_CAPABILITY, None, None).is_err());
+        }
+        assert!(HttpResetDeliveryGate::new(
+            "https://iam.example.test/iam",
+            "too-short",
+            None,
+            None
+        )
+        .is_err());
+        assert!(HttpResetDeliveryGate::new(
+            "https://iam.example.test/iam",
+            FIXTURE_CAPABILITY,
+            None,
+            Some(b"invalid fixture PEM"),
+        )
+        .is_err());
+    }
+}

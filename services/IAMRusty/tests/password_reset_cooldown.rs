@@ -18,6 +18,9 @@ use common::{
 };
 use fixtures::DbFixtures;
 use iam_configuration::security::AuthRateLimitConfig;
+use iam_domain::port::ResetDeliveryAuthority;
+use iam_events::reset_delivery::ResetDeliveryOutcome;
+use iam_infra::reset_delivery::PostgresResetDeliveryAuthority;
 use reqwest::{Client, StatusCode};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{json, Value};
@@ -481,6 +484,28 @@ async fn recovery_pause_preserves_issuance_anchor_then_allows_fresh_request_afte
         );
         assert_eq!(reset_tokens(&db, user.id()).await, 2);
         assert_ne!(anchor(&db, &address).await, Some(old_anchor));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn unregistered_reset_event_cannot_claim_or_complete_smtp() {
+    let (fixture, _, _, _) = Box::pin(setup_test_server_with_mock_events())
+        .await
+        .expect("IAM HTTP/Postgres harness");
+    fixture_cleanup::run(&fixture, async {
+        let authority = PostgresResetDeliveryAuthority::new(fixture.db());
+        let legacy_event = Uuid::new_v4();
+        let attempt = Uuid::new_v4();
+        assert!(!authority
+            .claim(legacy_event, attempt)
+            .await
+            .expect("authoritative refusal for an unregistered event"));
+        assert!(!authority
+            .complete(legacy_event, attempt, ResetDeliveryOutcome::Accepted)
+            .await
+            .expect("authoritative refusal for an unregistered completion"));
     })
     .await;
 }

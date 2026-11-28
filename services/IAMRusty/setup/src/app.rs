@@ -669,7 +669,7 @@ fn attach_reset_delivery(
     let checkpoint_token = config
         .session_checkpoint_token_env
         .as_ref()
-        .map(|name| std::env::var(name))
+        .map(std::env::var)
         .transpose()
         .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?;
     let capability = iam_http_server::ResetDeliveryCapability::new(

@@ -16,7 +16,7 @@ use std::{
     collections::HashSet,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use telegraph_domain::{
@@ -281,7 +281,7 @@ async fn reset_email_template_does_not_log_the_recipient_or_token() {
         panic!("expected reset email");
     };
     assert!(text_body.contains(address) && text_body.contains(token));
-    let bytes = capture.0.lock().expect("capture lock");
+    let bytes = capture.0.lock().expect("capture lock").clone();
     let logs = std::str::from_utf8(&bytes).expect("UTF-8 logs");
     assert!(
         logs.contains("rendering email template"),
@@ -429,6 +429,27 @@ async fn observe_replayed_reset(
         "SMTP accepted a replay or a colliding intent"
     );
 
+    observe_fresh_reset_after_replay_window(
+        scenario,
+        db,
+        first,
+        delayed,
+        recipient,
+        &receipts[0].id,
+    )
+    .await
+}
+
+async fn observe_fresh_reset_after_replay_window(
+    scenario: &SqsEventScenario,
+    db: &DatabaseConnection,
+    first: &IamDomainEvent,
+    delayed: &IamDomainEvent,
+    recipient: &str,
+    first_receipt_id: &str,
+) -> anyhow::Result<()> {
+    let sqs = scenario.fixture.sqs();
+    let smtp = scenario.fixture.smtp();
     let opened = db
         .execute(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
@@ -469,11 +490,11 @@ async fn observe_replayed_reset(
         anyhow::ensure!(accepted.len() <= 2, "extra SMTP acceptance after reopening");
         if accepted.len() == 2 {
             anyhow::ensure!(
-                accepted.contains(receipts[0].id.as_str()),
+                accepted.contains(first_receipt_id),
                 "first acceptance was lost"
             );
             anyhow::ensure!(
-                emails.iter().any(|message| message.id != receipts[0].id
+                emails.iter().any(|message| message.id != first_receipt_id
                     && (message.text.contains("synthetic-fresh-probe")
                         || message.html.contains("synthetic-fresh-probe"))),
                 "the new acceptance did not correspond to the fresh intent"
@@ -561,7 +582,6 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
     );
     received?;
     send?;
-
     let window = || async {
         let row = db
             .query_one(Statement::from_sql_and_values(
@@ -612,6 +632,16 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
     );
     received?;
     send?;
+    observe_definite_smtp_rejections(&db, &listener, &delivery, &sender, email).await
+}
+
+async fn observe_definite_smtp_rejections(
+    db: &DatabaseConnection,
+    listener: &TcpListener,
+    delivery: &ResetEmailDelivery,
+    sender: &EmailService,
+    email: EmailCommunication,
+) -> anyhow::Result<()> {
     // A definite 451 in the same SMTP phase is retryable rather than
     // ambiguous. The same event may send once the relay recovers.
     let retry_email = EmailCommunication {
@@ -630,11 +660,11 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
         .email
         .as_deref()
         .expect("fixture address");
-    register_reset(&db, retry_event, retry_address, 0).await?;
+    register_reset(db, retry_event, retry_address, 0).await?;
     for attempt in 1..=3 {
         let (send, received) = tokio::join!(
-            delivery.deliver(retry_event, &retry_email, &sender),
-            receive_smtp_data(&listener, Some("451 try again later\r\n"))
+            delivery.deliver(retry_event, &retry_email, sender),
+            receive_smtp_data(listener, Some("451 try again later\r\n"))
         );
         received?;
         anyhow::ensure!(
@@ -642,16 +672,16 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
             "temporary rejection must be retryable only twice"
         );
     }
-    delivery.deliver(retry_event, &retry_email, &sender).await?;
+    delivery.deliver(retry_event, &retry_email, sender).await?;
     let permanent = Uuid::new_v4();
-    register_reset(&db, permanent, retry_address, 0).await?;
+    register_reset(db, permanent, retry_address, 0).await?;
     let (send, received) = tokio::join!(
-        delivery.deliver(permanent, &retry_email, &sender),
-        receive_smtp_data(&listener, Some("550 rejected\r\n"))
+        delivery.deliver(permanent, &retry_email, sender),
+        receive_smtp_data(listener, Some("550 rejected\r\n"))
     );
     received?;
     send?;
-    delivery.deliver(permanent, &retry_email, &sender).await?;
+    delivery.deliver(permanent, &retry_email, sender).await?;
     anyhow::ensure!(
         timeout(TokioDuration::from_millis(250), listener.accept())
             .await
@@ -664,20 +694,23 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
 #[tokio::test]
 #[serial]
 async fn iam_request_after_unknown_smtp_recovers_without_an_extra_issuance_minute() {
-    let result = observe_composed_recovery().await;
+    let result = Box::pin(observe_composed_recovery()).await;
     result.expect("IAM issuance, standard SQS and Telegraph SMTP recovery");
 }
 
-async fn observe_composed_recovery() -> anyhow::Result<()> {
-    let (fixture, mut telegraph) = SqsEventScenario::prepare()
-        .await
-        .map_err(|_| anyhow::anyhow!("prepare Telegraph fixtures"))?;
-    let (db, writer) = isolated_authority_db(&fixture).await?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    telegraph.communication.email.smtp.host = "127.0.0.1".to_owned();
-    telegraph.communication.email.smtp.port = listener.local_addr()?.port();
-    telegraph.communication.email.smtp.use_tls = false;
-    let QueueConfig::Sqs(mut sqs) = telegraph.queue.clone() else {
+struct ComposedIamConfig {
+    iam: AppConfig,
+    token_file: PathBuf,
+    cert_file: PathBuf,
+    certificate: String,
+    _directory: tempfile::TempDir,
+}
+
+fn prepare_composed_iam(
+    queue: &QueueConfig,
+    writer: &url::Url,
+) -> anyhow::Result<ComposedIamConfig> {
+    let QueueConfig::Sqs(mut sqs) = queue.clone() else {
         anyhow::bail!("expected isolated standard SQS queue");
     };
     sqs.queues.clear();
@@ -697,7 +730,7 @@ async fn observe_composed_recovery() -> anyhow::Result<()> {
     std::fs::write(&cert_file, &certificate)?;
     std::fs::write(&key_file, key_pair.serialize_pem())?;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    iam.server.host = "127.0.0.1".to_owned();
+    "127.0.0.1".clone_into(&mut iam.server.host);
     iam.server.port = 0;
     iam.server.tls_enabled = true;
     iam.server.tls_port = 0;
@@ -706,28 +739,61 @@ async fn observe_composed_recovery() -> anyhow::Result<()> {
     iam.jwt.secret = SecretStorage::PlainText {
         value: "isolated-test-fixture-hmac-key-for-reset-delivery-journey".to_owned(),
     };
-    iam.jwt.oauth_state_secret = "isolated-test-oauth-state-reset-delivery-journey".to_owned();
+    "isolated-test-oauth-state-reset-delivery-journey".clone_into(&mut iam.jwt.oauth_state_secret);
     iam.jwt.allowed_algorithms = vec!["HS256".to_owned()];
     iam.jwt.jwks_url = None;
     iam.jwt.workload = None;
-    iam.auth.jwt.allowed_algorithms = iam.jwt.allowed_algorithms.clone();
+    iam.auth
+        .jwt
+        .allowed_algorithms
+        .clone_from(&iam.jwt.allowed_algorithms);
     iam.auth.jwt.jwks_url = None;
     iam.queue = QueueConfig::Sqs(sqs);
-    iam.database.host = writer
+    writer
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("missing DB host"))?
-        .to_owned();
+        .clone_into(&mut iam.database.host);
     iam.database.port = writer
         .port()
         .ok_or_else(|| anyhow::anyhow!("missing DB port"))?;
-    iam.database.db = writer.path().trim_start_matches('/').to_owned();
-    iam.database.creds.username = writer.username().to_owned();
-    iam.database.creds.password = writer
+    writer
+        .path()
+        .trim_start_matches('/')
+        .clone_into(&mut iam.database.db);
+    writer
+        .username()
+        .clone_into(&mut iam.database.creds.username);
+    writer
         .password()
         .ok_or_else(|| anyhow::anyhow!("missing DB credential"))?
-        .to_owned();
+        .clone_into(&mut iam.database.creds.password);
     iam.reset_delivery_token_file = Some(token_file.clone());
 
+    Ok(ComposedIamConfig {
+        iam,
+        token_file,
+        cert_file,
+        certificate,
+        _directory: directory,
+    })
+}
+
+async fn observe_composed_recovery() -> anyhow::Result<()> {
+    let (fixture, mut telegraph) = SqsEventScenario::prepare()
+        .await
+        .map_err(|_| anyhow::anyhow!("prepare Telegraph fixtures"))?;
+    let (db, writer) = isolated_authority_db(&fixture).await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    "127.0.0.1".clone_into(&mut telegraph.communication.email.smtp.host);
+    telegraph.communication.email.smtp.port = listener.local_addr()?.port();
+    telegraph.communication.email.smtp.use_tls = false;
+    let ComposedIamConfig {
+        iam,
+        token_file,
+        cert_file,
+        certificate,
+        _directory,
+    } = prepare_composed_iam(&telegraph.queue, &writer)?;
     let app = Box::pin(iam_setup::app::build_app_state(iam.clone(), None)).await?;
     let ingress_sources = Arc::new(Mutex::new(Vec::new()));
     let observed_sources = ingress_sources.clone();
@@ -789,16 +855,11 @@ async fn observe_composed_recovery() -> anyhow::Result<()> {
     combine_results(test, stopped.map(|_| ()))
 }
 
-async fn assert_composed_recovery(
-    scenario: &SqsEventScenario,
+async fn create_reset_account(
     db: &DatabaseConnection,
-    base_url: &str,
-    listener: &TcpListener,
-    ingress_sources: &Mutex<Vec<IpAddr>>,
-    ca_pem: &[u8],
+    user: Uuid,
+    recipient: &str,
 ) -> anyhow::Result<()> {
-    let user = Uuid::new_v4();
-    let recipient = format!("reset-journey-{}@example.test", user.simple());
     db.execute(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO users (id, username, password_hash) VALUES ($1, $2, 'fixture-password-hash')",
@@ -809,15 +870,17 @@ async fn assert_composed_recovery(
         DatabaseBackend::Postgres,
         "INSERT INTO user_emails (id, user_id, email, is_primary, is_verified)
          VALUES ($1, $2, $3, true, true)",
-        [
-            Uuid::new_v4().into(),
-            user.into(),
-            recipient.as_str().into(),
-        ],
+        [Uuid::new_v4().into(), user.into(), recipient.into()],
     ))
     .await?;
-    let primary_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    let secondary_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    Ok(())
+}
+
+fn recovery_clients(
+    ca_pem: &[u8],
+    primary_ip: IpAddr,
+    secondary_ip: IpAddr,
+) -> anyhow::Result<(reqwest::Client, reqwest::Client)> {
     let ca = reqwest::Certificate::from_pem(ca_pem)?;
     let client = reqwest::Client::builder()
         .use_rustls_tls()
@@ -831,6 +894,13 @@ async fn assert_composed_recovery(
         .add_root_certificate(ca)
         .local_address(secondary_ip)
         .build()?;
+    Ok((client, second_client))
+}
+
+async fn assert_reset_claim_requires_capability(
+    client: &reqwest::Client,
+    base_url: &str,
+) -> anyhow::Result<()> {
     let missing_capability = client
         .post(format!("{base_url}/internal/password-reset-delivery/claim"))
         .json(&serde_json::json!({"event_id": Uuid::new_v4(), "attempt_id": Uuid::new_v4()}))
@@ -840,6 +910,24 @@ async fn assert_composed_recovery(
         missing_capability.status() == reqwest::StatusCode::FORBIDDEN,
         "IAM accepted an unauthenticated delivery claim"
     );
+    Ok(())
+}
+
+async fn assert_composed_recovery(
+    scenario: &SqsEventScenario,
+    db: &DatabaseConnection,
+    base_url: &str,
+    listener: &TcpListener,
+    ingress_sources: &Mutex<Vec<IpAddr>>,
+    ca_pem: &[u8],
+) -> anyhow::Result<()> {
+    let user = Uuid::new_v4();
+    let recipient = format!("reset-journey-{}@example.test", user.simple());
+    create_reset_account(db, user, &recipient).await?;
+    let primary_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let secondary_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let (client, second_client) = recovery_clients(ca_pem, primary_ip, secondary_ip)?;
+    assert_reset_claim_requires_capability(&client, base_url).await?;
     let reset = || post_reset(&client, base_url, &recipient);
     let (first, received) = tokio::join!(reset(), receive_smtp_data(listener, None));
     let ack = first?;
@@ -857,48 +945,7 @@ async fn assert_composed_recovery(
         "SMTP uncertainty was not durably recorded"
     );
 
-    // Move the writer's test state near the boundary without waiting two minutes.
-    let old = db
-        .query_one(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "UPDATE password_reset_email_cooldowns
-         SET last_issued_at = clock_timestamp() - interval '119 seconds',
-             delivery_available_at = clock_timestamp() + interval '1 second'
-         WHERE normalized_email = $1
-         RETURNING last_issued_at::text AS issued, delivery_available_at::text AS delivery",
-            [recipient.as_str().into()],
-        ))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing arranged recovery window"))?;
-    anyhow::ensure!(reset().await? == ack, "interim acknowledgement differs");
-    let after = db
-        .query_one(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT clock_timestamp() < delivery_available_at AS before_boundary,
-                last_issued_at::text = $2 AND delivery_available_at::text = $3 AS unchanged,
-                (SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = $4) AS tokens,
-                (SELECT COUNT(*) FROM rustycog_outbox_events
-                 WHERE aggregate_id = $4 AND event_type = 'password_reset_requested') AS intents
-         FROM password_reset_email_cooldowns WHERE normalized_email = $1",
-            [
-                recipient.as_str().into(),
-                old.try_get::<String>("", "issued")?.into(),
-                old.try_get::<String>("", "delivery")?.into(),
-                user.into(),
-            ],
-        ))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing interim state"))?;
-    anyhow::ensure!(
-        after.try_get::<bool>("", "before_boundary")?,
-        "interim probe missed the boundary"
-    );
-    anyhow::ensure!(
-        after.try_get::<bool>("", "unchanged")?
-            && after.try_get::<i64>("", "tokens")? == 1
-            && after.try_get::<i64>("", "intents")? == 1,
-        "interim request modified reset issuance or recovery"
-    );
+    assert_interim_reset_preserves_window(db, user, &recipient, &client, base_url, &ack).await?;
     db.execute(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE password_reset_email_cooldowns
@@ -922,34 +969,9 @@ async fn assert_composed_recovery(
         "fresh acknowledgements differ"
     );
     let confirmation = received?;
-    {
-        let observed = ingress_sources.lock().expect("ingress receipt lock");
-        anyhow::ensure!(
-            observed.as_slice().len() == 2
-                && observed.contains(&primary_ip)
-                && observed.contains(&secondary_ip),
-            "the ingress did not see both transport sources"
-        );
-    }
+    assert_ingress_sources(ingress_sources, primary_ip, secondary_ip)?;
     wait_for_queue_drain(scenario).await?;
-    let accepted = db
-        .query_one(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT COUNT(*) AS completed FROM rustycog_outbox_events o
-         JOIN password_reset_delivery_events e USING (event_id)
-         JOIN password_reset_email_cooldowns c USING (normalized_email)
-         WHERE o.aggregate_id = $1 AND o.event_type = 'password_reset_requested'
-           AND e.attempts = 1 AND e.active_attempt IS NULL AND NOT e.retryable
-           AND c.active_attempt IS NULL
-           AND EXTRACT(EPOCH FROM (c.delivery_available_at - clock_timestamp())) BETWEEN 50 AND 60",
-            [user.into()],
-        ))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing final reset state"))?;
-    anyhow::ensure!(
-        accepted.try_get::<i64>("", "completed")? == 2,
-        "fresh reset did not complete a distinct SMTP attempt"
-    );
+    assert_distinct_reset_completed(db, user).await?;
     let confirmed_id = verify_smtp_receipt(db, user, &confirmation).await?;
     let silence_until = confirmation.observed_at + TokioDuration::from_secs(60);
     anyhow::ensure!(
@@ -980,6 +1002,104 @@ async fn assert_composed_recovery(
             .await
             .is_err(),
         "unexpected extra SMTP submission after the acceptance window"
+    );
+    Ok(())
+}
+
+async fn assert_interim_reset_preserves_window(
+    db: &DatabaseConnection,
+    user: Uuid,
+    recipient: &str,
+    client: &reqwest::Client,
+    base_url: &str,
+    ack: &str,
+) -> anyhow::Result<()> {
+    // Move the writer's test state near the boundary without waiting two minutes.
+    let old = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE password_reset_email_cooldowns
+         SET last_issued_at = clock_timestamp() - interval '119 seconds',
+             delivery_available_at = clock_timestamp() + interval '1 second'
+         WHERE normalized_email = $1
+         RETURNING last_issued_at::text AS issued, delivery_available_at::text AS delivery",
+            [recipient.into()],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing arranged recovery window"))?;
+    anyhow::ensure!(
+        post_reset(client, base_url, recipient).await? == ack,
+        "interim acknowledgement differs"
+    );
+    let after = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT clock_timestamp() < delivery_available_at AS before_boundary,
+                last_issued_at::text = $2 AND delivery_available_at::text = $3 AS unchanged,
+                (SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = $4) AS tokens,
+                (SELECT COUNT(*) FROM rustycog_outbox_events
+                 WHERE aggregate_id = $4 AND event_type = 'password_reset_requested') AS intents
+         FROM password_reset_email_cooldowns WHERE normalized_email = $1",
+            [
+                recipient.into(),
+                old.try_get::<String>("", "issued")?.into(),
+                old.try_get::<String>("", "delivery")?.into(),
+                user.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing interim state"))?;
+    anyhow::ensure!(
+        after.try_get::<bool>("", "before_boundary")?,
+        "interim probe missed the boundary"
+    );
+    anyhow::ensure!(
+        after.try_get::<bool>("", "unchanged")?
+            && after.try_get::<i64>("", "tokens")? == 1
+            && after.try_get::<i64>("", "intents")? == 1,
+        "interim request modified reset issuance or recovery"
+    );
+    Ok(())
+}
+
+fn assert_ingress_sources(
+    ingress_sources: &Mutex<Vec<IpAddr>>,
+    primary_ip: IpAddr,
+    secondary_ip: IpAddr,
+) -> anyhow::Result<()> {
+    let observed = ingress_sources.lock().expect("ingress receipt lock");
+    let both_sources = observed.as_slice().len() == 2
+        && observed.contains(&primary_ip)
+        && observed.contains(&secondary_ip);
+    drop(observed);
+    anyhow::ensure!(
+        both_sources,
+        "the ingress did not see both transport sources"
+    );
+    Ok(())
+}
+
+async fn assert_distinct_reset_completed(
+    db: &DatabaseConnection,
+    user: Uuid,
+) -> anyhow::Result<()> {
+    let accepted = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT COUNT(*) AS completed FROM rustycog_outbox_events o
+         JOIN password_reset_delivery_events e USING (event_id)
+         JOIN password_reset_email_cooldowns c USING (normalized_email)
+         WHERE o.aggregate_id = $1 AND o.event_type = 'password_reset_requested'
+           AND e.attempts = 1 AND e.active_attempt IS NULL AND NOT e.retryable
+           AND c.active_attempt IS NULL
+           AND EXTRACT(EPOCH FROM (c.delivery_available_at - clock_timestamp())) BETWEEN 50 AND 60",
+            [user.into()],
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing final reset state"))?;
+    anyhow::ensure!(
+        accepted.try_get::<i64>("", "completed")? == 2,
+        "fresh reset did not complete a distinct SMTP attempt"
     );
     Ok(())
 }

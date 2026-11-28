@@ -9,7 +9,7 @@ use telegraph_domain::{
 };
 use uuid::Uuid;
 
-pub(crate) struct InProcessResetDeliveryGate(pub Arc<dyn ResetDeliveryAuthority>);
+pub struct InProcessResetDeliveryGate(pub Arc<dyn ResetDeliveryAuthority>);
 
 #[async_trait::async_trait]
 impl ResetDeliveryGate for InProcessResetDeliveryGate {
