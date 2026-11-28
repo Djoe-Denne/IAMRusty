@@ -6,10 +6,13 @@ use telegraph_domain::service::EmailService;
 use telegraph_domain::{CommunicationFactory, DomainError, EventContext, EventHandler};
 use tracing::info;
 
+use super::reset_delivery::ResetEmailDelivery;
+
 /// Email communication event processor
 pub struct EmailEventProcessor {
     email_service: Arc<EmailService>,
     communication_factory: Arc<CommunicationFactory>,
+    reset_delivery: ResetEmailDelivery,
 }
 
 impl EmailEventProcessor {
@@ -18,10 +21,12 @@ impl EmailEventProcessor {
     pub const fn new(
         email_service: Arc<EmailService>,
         communication_factory: Arc<CommunicationFactory>,
+        reset_delivery: ResetEmailDelivery,
     ) -> Self {
         Self {
             email_service,
             communication_factory,
+            reset_delivery,
         }
     }
 
@@ -43,6 +48,18 @@ impl EmailEventProcessor {
             .communication_factory
             .build_email_communication(event)
             .await?;
+
+        if event.event_type == "password_reset_requested" {
+            return self
+                .reset_delivery
+                .deliver(
+                    event.event_id,
+                    event.event.occurred_at(),
+                    &email_communication,
+                    &self.email_service,
+                )
+                .await;
+        }
 
         // Validate recipient has email
         let email = email_communication

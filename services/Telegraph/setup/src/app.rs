@@ -107,6 +107,9 @@ impl TelegraphApp {
                 email_service,
                 communication_factory,
                 notification_service.clone(),
+                telegraph_infra::event::processors::reset_delivery::ResetEmailDelivery::new(
+                    db_write.clone(),
+                ),
             ));
 
         let event_processing_usecase =

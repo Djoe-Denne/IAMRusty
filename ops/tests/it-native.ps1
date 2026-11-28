@@ -37,7 +37,7 @@ function Resolve-ItTestBinary {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'telegraph' -and
-        $Binary -cin @('outbox_runtime_tests', 'profile_email_verification_event_test')) {
+        $Binary -cin @('outbox_runtime_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'iam' -and

@@ -2,6 +2,7 @@
 
 pub mod email;
 pub mod notification;
+pub mod reset_delivery;
 
 // Re-export all processor types and traits from the processor submodule
 pub use processor::{
@@ -13,6 +14,7 @@ mod processor {
 
     pub use super::email::EmailEventProcessor;
     pub use super::notification::DatabaseNotificationProcessor;
+    use super::reset_delivery::ResetEmailDelivery;
     use async_trait::async_trait;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -55,6 +57,7 @@ mod processor {
             email_service: Arc<EmailService>,
             communication_factory: Arc<CommunicationFactory>,
             notification_service: Arc<dyn NotificationService>,
+            reset_delivery: ResetEmailDelivery,
         ) -> Self {
             Self::new(config)
                 .add_handler(
@@ -62,6 +65,7 @@ mod processor {
                     Arc::new(EmailEventProcessor::new(
                         email_service,
                         communication_factory.clone(),
+                        reset_delivery,
                     )),
                 )
                 .add_handler(
