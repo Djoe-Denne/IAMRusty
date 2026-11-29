@@ -16,6 +16,8 @@ updated: 2026-11-29
 
 # Wiki Log
 
+- [2026-11-29] SCOPED_INGEST source="projects/aiforall/references/session-story-003-delivery-wave-20261129.md" scope="coordinator continuation, three independent Build roots and four new native reviewers; prior 37 child summaries retained" pages_created=2 source_commit=d8370222 full_project_sync=false
+
 - [2026-11-29] SCOPED_INGEST source="projects/aiforall/references/session-iam-recovery-agent-contributions-20261129.md" root_sessions=1 direct_children=37 further_descendants=0 native_messages=7820 pages_created=2 scope="curated IAM delivery and recovery evidence; no private transcripts or tool logs" source_commit=3ce0bee1 full_project_sync=false
 
 - [2026-11-08] INDEX_LIMIT scope="aiforall-wiki" qmd_refresh=false reason="CLI/SDK update installés appellent clearCache, interdit par le contrat local ; fichiers wiki versionnés ingérés, recherche indexée potentiellement en retard" global_configuration_changed=false
