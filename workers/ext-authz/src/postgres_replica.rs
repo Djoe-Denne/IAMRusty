@@ -209,14 +209,14 @@ pub fn iam_https_client(ca: &str, identity: &str) -> Result<Client, String> {
     )
 }
 
-pub(super) fn reserved_iam_https_client(ca: &Path, identity: &Path) -> Result<Client, String> {
+pub fn reserved_iam_https_client(ca: &Path, identity: &Path) -> Result<Client, String> {
     let ca = std::fs::read(ca).map_err(|_| "cannot read EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE")?;
     let identity = std::fs::read(identity)
         .map_err(|_| "cannot read EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE")?;
     build_iam_https_client(Some(&ca), Some(&identity), true)
 }
 
-pub(super) fn iam_http_policy() -> ClientBuilder {
+pub fn iam_http_policy() -> ClientBuilder {
     Client::builder()
         .use_rustls_tls()
         .no_proxy()

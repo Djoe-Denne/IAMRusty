@@ -75,7 +75,7 @@ impl IamFallback {
         Ok(Self::reserved_request(http, endpoint, token))
     }
 
-    fn reserved_request(http: Client, endpoint: Url, token: HeaderValue) -> Self {
+    const fn reserved_request(http: Client, endpoint: Url, token: HeaderValue) -> Self {
         Self {
             http,
             endpoint,
