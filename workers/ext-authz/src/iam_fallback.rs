@@ -158,11 +158,73 @@ mod tests {
         header::{HeaderName, HeaderValue},
         Client,
     };
-    use rustycog::http::{
-        SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError, SessionLivenessQuery,
+    use rustycog::{
+        config::SessionLivenessConfig,
+        http::{
+            SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError,
+            SessionLivenessQuery,
+        },
     };
     use std::time::Duration;
     use uuid::Uuid;
+
+    const URL_REJECTED: &str = "replica mode requires the private HTTPS IAM liveness fallback URL";
+    const CAPABILITY_REQUIRED: &str = "missing or invalid fallback capability";
+
+    fn fallback_config(endpoint: &str) -> SessionLivenessConfig {
+        // Omit the token input deliberately. The next validation error shows
+        // that the URL passed, without reading the environment or building TLS.
+        SessionLivenessConfig {
+            endpoint: Some(endpoint.into()),
+            ..SessionLivenessConfig::default()
+        }
+    }
+
+    #[test]
+    fn legacy_fallback_exact_https_path_reaches_capability_validation() {
+        let config =
+            fallback_config("https://relay.example.test:18447/iam/internal/auth/session-liveness");
+        assert_eq!(
+            IamFallback::new(&config).err().as_deref(),
+            Some(CAPABILITY_REQUIRED)
+        );
+    }
+
+    #[test]
+    fn legacy_fallback_rejects_alternate_urls_before_capability_validation() {
+        for endpoint in [
+            "http://relay.example.test:18447/iam/internal/auth/session-liveness",
+            "https://user@relay.example.test:18447/iam/internal/auth/session-liveness",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness?mode=legacy",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness#fragment",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness/",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness/checkpoint",
+        ] {
+            assert_eq!(
+                IamFallback::new(&fallback_config(endpoint))
+                    .err()
+                    .as_deref(),
+                Some(URL_REJECTED),
+                "fixture URL must be rejected at the URL gate: {endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_fallback_https_path_should_reach_capability_validation() {
+        // The incumbent constructor has no reserved-mode selector. This
+        // temporary red isolates the exact path gate and must be moved to
+        // the explicit reserved construction branch when it exists.
+        let mut config = fallback_config(
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness/fallback",
+        );
+        config.token_header = Some("x-iam-session-fallback-token".into());
+        assert_eq!(
+            IamFallback::new(&config).err().as_deref(),
+            Some(CAPABILITY_REQUIRED),
+            "reserved HTTPS path should pass URL validation in reserved mode"
+        );
+    }
 
     #[tokio::test]
     async fn fallback_does_not_accept_a_positive_reply_after_the_configured_timeout() {
