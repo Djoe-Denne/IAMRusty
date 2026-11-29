@@ -2,6 +2,10 @@
 
 Skill détaillé : [using-rustycog-testing.md](../../.agents/skills/rustycog/references/using-rustycog-testing.md).
 
+See [current test scope and deferred qualification](current-test-scope.md)
+for the working distinction between functional infrastructure checks and
+separate capacity testing.
+
 ## Harness
 
 Chaque service expose `setup_test_server()` dans `tests/common.rs` :
