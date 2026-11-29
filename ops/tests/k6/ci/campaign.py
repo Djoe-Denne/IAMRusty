@@ -2,6 +2,7 @@
 import argparse
 import base64
 from copy import deepcopy
+from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ import uuid
 import yaml
 
 from artifacts import premerge_job
-from binaries import RECOVERY_ROLE, ROOT, Refused, command, require, sha, strict_json
+from binaries import RECOVERY_ROLE, ROLES, ROOT, Refused, command, require, sha, strict_json
 import browser as browser_profile
 import campaign_browser
 import evidence
@@ -42,6 +43,87 @@ ERROR_COUNTERS = ("upstream_cx_connect_fail", "upstream_cx_connect_timeout", "ss
 STAT_FILTER = (r"^cluster\.((iam|ext_authz)\.(upstream_rq_total|upstream_rq_5xx|upstream_cx_connect_fail"
                r"|upstream_cx_connect_timeout|ssl\.(handshake|fail_verify_san|fail_verify_error))"
                r"|(hive|manifesto|telegraph)\.upstream_rq_total)$")
+IAM_RESERVE_TOKEN_ENV = "K6_IAM_RESERVED_FALLBACK_TOKEN"
+
+
+@dataclass(frozen=True)
+class ReserveLimits:
+    max_connections: int
+    concurrency: int
+    spacing_ms: int
+    response_ms: int
+    response_margin_ms: int
+    checkout_ms: int
+    statement_ms: int
+    cleanup_ms: int
+
+    def __post_init__(self):
+        require(all(type(value) is int and 0 < value < 2**64 for value in asdict(self).values()),
+                "E2E_RESERVED_FIXTURE_LIMITS")
+        require(self.concurrency <= self.max_connections < 2**32
+                and self.checkout_ms + self.statement_ms + self.cleanup_ms + self.response_margin_ms
+                < self.response_ms < 600, "E2E_RESERVED_FIXTURE_LIMITS")
+
+
+def fixture_projection(run_id, images, iam_config, replica, identity, *, reserve=None, reserve_token=None):
+    """Build the native chart inputs and role-scoped secrets before applying workloads."""
+    reserved = reserve is not None
+    companion_mesh = RECOVERY_ROLE in images
+    require(reserved == (reserve_token is not None), "E2E_RESERVED_FIXTURE_INCOMPLETE")
+    if reserved:
+        require(isinstance(reserve, ReserveLimits) and companion_mesh and all(role in images for role in ROLES)
+                and replica.writer == f"k6_{run_id}",
+                "E2E_RESERVED_FIXTURE_SCOPE")
+        require(isinstance(reserve_token, str) and re.fullmatch(r"[a-f0-9]{64}", reserve_token)
+                and reserve_token not in (replica.checkpoint_token, replica.liveness_token),
+                "E2E_RESERVED_FIXTURE_CAPABILITY")
+
+    envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text(encoding="utf-8"))
+    late_check.add_listener(envoy)
+    if companion_mesh:
+        recovery_mesh.add_companions(envoy, run_id, reserved_fallback=reserved)
+    values = {
+        "name": "k6-" + run_id, "runId": run_id, "ciEnabled": True, "images": images,
+        "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(encoding="utf-8"),
+        "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text(encoding="utf-8"),
+    }
+    gateway = replica.gateway_secret(identity)
+    secrets = {"iam-config": iam_config, "replica-env": gateway}
+    if reserved:
+        values["reservedFallback"] = True
+        block = f'\n[session_fallback]\ntoken_env = "{IAM_RESERVE_TOKEN_ENV}"\n'
+        block += "".join(f"{key} = {value}\n" for key, value in asdict(reserve).items())
+        configs = {name: iam_config[name] + block for name in ("development.toml", "k6.toml")}
+        secrets["iam-reserved-config"] = iam_config | configs
+        secrets["session-fallback"] = {"token": reserve_token}
+        gateway["EXT_AUTHZ_RESERVED_FALLBACK_URL"] = gateway.pop("EXT_AUTHZ_LIVENESS_URL") + "/fallback"
+        del gateway["K6_EXT_AUTHZ_LIVENESS_TOKEN"]
+    return values, secrets
+
+
+def direct_iam_fixture(iam, name):
+    direct = deepcopy(iam)
+    direct["metadata"]["name"] += "-direct"
+    direct["spec"]["selector"]["matchLabels"]["aiforall.dev/k6-role"] = "iam-direct"
+    template = direct["spec"]["template"]
+    template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
+    pod = template["spec"]
+    config, = [volume for volume in pod["volumes"] if volume["name"] == "config"]
+    config["secret"]["secretName"] = name + "-iam-config"
+    container, = pod["containers"]
+    container["env"] = [entry for entry in container["env"]
+                        if entry["name"] not in ("IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN", IAM_RESERVE_TOKEN_ENV)]
+    # The public issuer URL belongs to the runner; the direct verifier uses its own loopback JWKS.
+    container["env"].extend([
+        {"name": "IAM_SERVER__HOST", "value": "127.0.0.1"},
+        {"name": "IAM_SERVER__TLS_ENABLED", "value": "false"},
+        {"name": "IAM_JWT__JWKS_URL", "value": "http://127.0.0.1:8080/iam/.well-known/jwks.json"},
+    ])
+    container["ports"] = [{"name": "http", "containerPort": 8080}]
+    container["readinessProbe"] = {"exec": {"command": [
+        "curl", "--silent", "--fail", "--max-time", "1", "http://127.0.0.1:8080/iam/health",
+    ]}, "periodSeconds": 2, "timeoutSeconds": 2}
+    return direct
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -476,26 +558,21 @@ class Campaign:
                       "platform-signing.pub": (root / "platform-signing.pub").read_bytes()}
         if companion_mesh:
             iam_secret["organization-signing.pem"] = (root / "organization-signing.pem").read_bytes()
-        self.secret(self.state["name"] + "-iam-config", iam_secret)
         database_url = "postgresql://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/" + values["database"] + "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
         self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
         identity = (root / "ext-authz.crt").read_bytes() + (root / "ext-authz.key").read_bytes()
-        self.secret(self.state["name"] + "-replica-env", replica.gateway_secret(identity))
         self.secret(self.state["name"] + "-oauth-config", {"development.toml": configs["oauth"], "k6.toml": configs["oauth"]})
         self.secret(self.state["name"] + "-idp-config", {"provider.json": json.dumps(provider)})
         fixtures = json.loads((HERE / "fixtures.lock.json").read_text())
         images = {role: item["tag"] for role, item in self.state["images"]["roles"].items()} | {role: fixtures[role] for role in ("envoy", "idp")}
         for role in ("iam", "oauth", "ext-authz"):
             self.r.cli("kind", ["load", "docker-image", "--name", self.state["cluster"], images[role]], timeout=180)
-        envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text())
-        late_check.add_listener(envoy)
+        chart_values, secrets = fixture_projection(self.state["run_id"], images, iam_secret, replica, identity)
+        for suffix, data in secrets.items():
+            self.secret(self.state["name"] + "-" + suffix, data)
         if companion_mesh:
-            recovery_mesh.add_companions(envoy, self.state["run_id"])
             recovery_mesh.create_services(self)
-        objects = self.render(HERE / "chart", {
-            "name": self.state["name"], "runId": self.state["run_id"], "ciEnabled": True, "images": images,
-            "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(),
-            "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text()})
+        objects = self.render(HERE / "chart", chart_values)
         require(len(objects) == 15, "E2E_FIXTURE_INVENTORY")
         iam, = [item for item in objects if item["kind"] == "Deployment"
                 and item["metadata"]["name"] == self.state["name"] + "-iam"]
@@ -508,24 +585,7 @@ class Campaign:
                 "key": "organization-signing.pem",
                 "path": f"organizations/{uuid.UUID(self.state['run_id'])}/recovery.pem",
             })
-        self.direct_iam = direct = deepcopy(iam)
-        direct["metadata"]["name"] += "-direct"
-        direct["spec"]["selector"]["matchLabels"]["aiforall.dev/k6-role"] = "iam-direct"
-        template = direct["spec"]["template"]
-        template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
-        container, = template["spec"]["containers"]
-        container["env"] = [entry for entry in container["env"] if entry["name"] != "IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN"]
-        # The direct verifier refreshes its own JWKS over the pod's loopback.
-        # The public issuer URL belongs to the runner, not the pod.
-        container["env"].extend([
-            {"name": "IAM_SERVER__HOST", "value": "127.0.0.1"},
-            {"name": "IAM_SERVER__TLS_ENABLED", "value": "false"},
-            {"name": "IAM_JWT__JWKS_URL", "value": "http://127.0.0.1:8080/iam/.well-known/jwks.json"},
-        ])
-        container["ports"] = [{"name": "http", "containerPort": 8080}]
-        container["readinessProbe"] = {"exec": {"command": [
-            "curl", "--silent", "--fail", "--max-time", "1", "http://127.0.0.1:8080/iam/health",
-        ]}, "periodSeconds": 2, "timeoutSeconds": 2}
+        self.direct_iam = direct_iam_fixture(iam, self.state["name"])
         for item in objects:
             self.create(item)
         for role in ("idp", "oauth", "iam"):
@@ -718,6 +778,8 @@ class Campaign:
 
 
 def prepare(directory, cli_directory, browser_directory, image_directory):
+    require(os.environ.get("K6_RESERVED_SESSION_FALLBACK", "false") == "false",
+            "E2E_RESERVED_FIXTURE_NOT_ENABLED")
     hosted()
     harness = os.environ["GITHUB_SHA"]
     if premerge_job(os.environ):

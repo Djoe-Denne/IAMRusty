@@ -19,15 +19,16 @@ import late_check
 
 @unittest.skipUnless(HELM, "existing Helm required; skip is not a CI qualification")
 class CiRenderTests(unittest.TestCase):
-    def render(self, enabled=True, namespace="aiforall-local-full", omit_image=False, envoy=None):
+    def render(self, enabled=True, namespace="aiforall-local-full", omit_image=False, envoy=None, values=None):
         images = {role: "fixture@sha256:" + "b" * 64
                   for role in ("iam", "oauth", "envoy", "idp", "ext-authz")}
         if omit_image:
             del images["ext-authz"]
         if envoy is None:
             envoy = (ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8")
-        values = dict(name="k6-" + "a" * 32, runId="a" * 32, ciEnabled=enabled,
-                      images=images, simulatorSource="# fixture", envoySource=envoy, lateCheckSource="# relay")
+        if values is None:
+            values = dict(name="k6-" + "a" * 32, runId="a" * 32, ciEnabled=enabled,
+                          images=images, simulatorSource="# fixture", envoySource=envoy, lateCheckSource="# relay")
         with tempfile.TemporaryDirectory(prefix="k6-ci-render-") as directory:
             path = Path(directory) / "values.json"
             path.write_text(json.dumps(values), encoding="utf-8")
@@ -76,6 +77,57 @@ class CiRenderTests(unittest.TestCase):
     def test_namespace_and_ext_authz_input_refusals(self):
         self.assertNotEqual(self.render(namespace="default").returncode, 0)
         self.assertNotEqual(self.render(omit_image=True).returncode, 0)
+
+    def test_reserved_projection_reaches_real_helm_and_keeps_direct_iam_legacy(self):
+        import campaign
+        import recovery_mesh
+        from test_scenario_reserved_fixture import NAME, RUN, TOKEN, projection_inputs, settings
+
+        replica, images, iam = projection_inputs()
+        values, secrets = campaign.fixture_projection(
+            RUN, images, iam, replica, b"fixture-pem", reserve=settings(), reserve_token=TOKEN)
+        objects = self.objects(values=values)
+        authority = next(item for item in objects if item["kind"] == "Deployment"
+                         and item["metadata"]["name"] == NAME + "-iam")
+        direct = campaign.direct_iam_fixture(authority, NAME)
+        references = []
+        for item in [*objects, direct]:
+            if item["kind"] != "Deployment":
+                continue
+            name = item["metadata"]["name"]
+            pod = item["spec"]["template"]["spec"]
+            for container in [*pod["containers"], *pod.get("initContainers", [])]:
+                self.assertNotIn("envFrom", container)
+                for entry in container.get("env", []):
+                    ref = entry.get("valueFrom", {}).get("secretKeyRef", {})
+                    if ref.get("name") == NAME + "-session-fallback":
+                        references.append((name, entry["name"], ref["key"]))
+            volumes = pod.get("volumes", [])
+            for volume in volumes:
+                self.assertNotEqual(volume.get("secret", {}).get("secretName"), NAME + "-session-fallback")
+                for source in volume.get("projected", {}).get("sources", []):
+                    self.assertNotEqual(source.get("secret", {}).get("name"), NAME + "-session-fallback")
+            if name in (NAME + "-iam", NAME + "-iam-direct"):
+                config, = [volume["secret"] for volume in volumes if volume["name"] == "config"]
+                expected = "-iam-reserved-config" if name == NAME + "-iam" else "-iam-config"
+                self.assertEqual(config["secretName"], NAME + expected)
+            if name == NAME + "-ext-authz":
+                worker, = pod["containers"]
+                env = {entry["name"]: entry for entry in worker["env"]}
+                self.assertFalse(any("LIVENESS" in key for key in env))
+                self.assertEqual(env["EXT_AUTHZ_RESERVED_FALLBACK"]["value"], "true")
+                self.assertEqual(env["EXT_AUTHZ_RESERVED_FALLBACK_URL"]["valueFrom"]["secretKeyRef"],
+                                 {"name": NAME + "-replica-env", "key": "EXT_AUTHZ_RESERVED_FALLBACK_URL"})
+                self.assertIn("EXT_AUTHZ_CHECKPOINT_TOKEN", env)
+        self.assertCountEqual(references, [
+            (NAME + "-iam", "K6_IAM_RESERVED_FALLBACK_TOKEN", "token"),
+            (NAME + "-ext-authz", "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN", "token"),
+        ])
+        self.assertNotIn(TOKEN, json.dumps([*objects, direct]))
+        envoy = next(json.loads(item["data"]["envoy.json"]) for item in objects
+                     if item["kind"] == "ConfigMap" and "envoy.json" in item["data"])
+        self.assertEqual(recovery_mesh.routes(envoy, "ci_session_authority")[0]["match"]["path"],
+                         secrets["replica-env"]["EXT_AUTHZ_RESERVED_FALLBACK_URL"].split(":18447")[1])
 
     def test_envoy_fixture_rewrites_only_the_closed_iam_destination(self):
         source = yaml.safe_load((ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8"))

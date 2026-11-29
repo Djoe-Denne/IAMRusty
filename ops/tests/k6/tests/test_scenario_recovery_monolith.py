@@ -45,6 +45,8 @@ class RecoveryMonolithTests(unittest.TestCase):
         self.assertFalse(pod["automountServiceAccountToken"])
         config = tomllib.loads(secret["k6.toml"])
         self.assertEqual(config["database"]["db"], values["database"])
+        self.assertNotIn("session_fallback", config)
+        self.assertNotIn("K6_IAM_RESERVED_FALLBACK_TOKEN", secret)
         self.assertEqual(config["auth"]["jwt"]["jwks_url"], "http://127.0.0.1:8080/iam/.well-known/jwks.json")
         self.assertEqual(config["auth"]["session_liveness"]["endpoint"],
                          "http://127.0.0.1:8080/iam/internal/auth/session-liveness")
@@ -53,6 +55,7 @@ class RecoveryMonolithTests(unittest.TestCase):
         main, = pod["containers"]
         self.assertEqual(main["command"], ["/app/bin/oodhive-monolith"])
         self.assertFalse(any(entry.get("value") == secret[LIVENESS_ENV] for entry in main["env"]))
+        self.assertFalse(any("RESERVED_FALLBACK" in entry["name"] for entry in main["env"]))
         migration_names = {name for package, name in inventory(ROOT, RECOVERY_ROLE).items() if package.endswith("-migration")}
         self.assertEqual({entry["command"][0].split("/")[-1] for entry in pod["initContainers"]}, migration_names)
         for migration in pod["initContainers"]:
