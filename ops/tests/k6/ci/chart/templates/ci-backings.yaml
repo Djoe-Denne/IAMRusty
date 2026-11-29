@@ -61,21 +61,10 @@ spec:
             - {name: EXT_AUTHZ_TLS_KEY, value: /app/certs/ext-authz.key}
             - {name: EXT_AUTHZ_CHECKPOINT_CA_FILE, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_CHECKPOINT_IDENTITY_FILE, value: /app/replica/workload.pem}
-            {{- $keys := list "EXT_AUTHZ_REPLICA_DSN" "EXT_AUTHZ_REPLICA_GENERATION" "EXT_AUTHZ_CHECKPOINT_URL" "EXT_AUTHZ_CHECKPOINT_TOKEN" }}
-            {{- if $v.reservedFallback }}
-            - {name: EXT_AUTHZ_RESERVED_FALLBACK, value: "true"}
-            - {name: EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE, value: /app/certs/ca.crt}
-            - {name: EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE, value: /app/replica/workload.pem}
-            - name: EXT_AUTHZ_RESERVED_FALLBACK_TOKEN
-              valueFrom: {secretKeyRef: {name: "{{ $v.name }}-session-fallback", key: token}}
-            {{- $keys = append $keys "EXT_AUTHZ_RESERVED_FALLBACK_URL" }}
-            {{- else }}
             - {name: EXT_AUTHZ_LIVENESS_CA_FILE, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_LIVENESS_IDENTITY_FILE, value: /app/replica/workload.pem}
             - {name: EXT_AUTHZ_LIVENESS_TOKEN_ENV, value: K6_EXT_AUTHZ_LIVENESS_TOKEN}
-            {{- $keys = concat $keys (list "EXT_AUTHZ_LIVENESS_URL" "K6_EXT_AUTHZ_LIVENESS_TOKEN") }}
-            {{- end }}
-            {{- range $key := $keys }}
+            {{- range $key := list "EXT_AUTHZ_REPLICA_DSN" "EXT_AUTHZ_REPLICA_GENERATION" "EXT_AUTHZ_CHECKPOINT_URL" "EXT_AUTHZ_CHECKPOINT_TOKEN" "EXT_AUTHZ_LIVENESS_URL" "K6_EXT_AUTHZ_LIVENESS_TOKEN" }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-replica-env", key: {{ $key }}}}
             {{- end }}

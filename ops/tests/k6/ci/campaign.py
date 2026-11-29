@@ -2,8 +2,6 @@
 import argparse
 import base64
 from copy import deepcopy
-from dataclasses import asdict, dataclass
-from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -23,7 +21,7 @@ import uuid
 import yaml
 
 from artifacts import premerge_job
-from binaries import RECOVERY_ROLE, ROLES, ROOT, Refused, command, require, sha, strict_json
+from binaries import RECOVERY_ROLE, ROOT, Refused, command, require, sha, strict_json
 import browser as browser_profile
 import campaign_browser
 import evidence
@@ -32,10 +30,9 @@ import late_check
 import pki
 import recovery_mesh
 from recovery_monolith import create_mesh_companions, create_monolith, create_standalone
-from reserved_budget import POSTGRES_BUDGET_SETTINGS, TransportPhase, parse_postgres_observation
 from runtime import Runtime, NS, hosted, write_json
-from session_cutoff import DIRECT_PORT, IAM_DOWNSTREAM_COUNTER, HostedRecovery
-from session_replica import OPENFGA_DATABASE, OpenFgaBacking, SessionReplica
+from session_cutoff import DIRECT_PORT, HostedRecovery
+from session_replica import SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
@@ -45,109 +42,6 @@ ERROR_COUNTERS = ("upstream_cx_connect_fail", "upstream_cx_connect_timeout", "ss
 STAT_FILTER = (r"^cluster\.((iam|ext_authz)\.(upstream_rq_total|upstream_rq_5xx|upstream_cx_connect_fail"
                r"|upstream_cx_connect_timeout|ssl\.(handshake|fail_verify_san|fail_verify_error))"
                r"|(hive|manifesto|telegraph)\.upstream_rq_total)$")
-IAM_RESERVE_TOKEN_ENV = "K6_IAM_RESERVED_FALLBACK_TOKEN"
-
-
-@dataclass(frozen=True)
-class ReservedTransportAdmission:
-    """Private inputs from independently admitted, owned fixture observations."""
-
-    run_id: str
-    phase: TransportPhase
-    edge_identity: tuple[str, str, int]
-    worker_identity: tuple[str, str, int, str]
-    private_forward_routes: tuple[tuple[str, str, str], ...]
-    authority_identity: tuple[str, str, int]
-
-
-@dataclass(frozen=True)
-class ReservedTransportTopology:
-    """Observed aliases and loaded routing only, not phase admission."""
-
-    edge_identity: tuple[str, str, int]
-    authority_identity: tuple[str, str, int]
-    service_ips: tuple[str, str]
-    private_forward_routes: tuple[tuple[str, str, str], ...]
-
-
-@dataclass(frozen=True)
-class ReserveLimits:
-    max_connections: int
-    concurrency: int
-    spacing_ms: int
-    response_ms: int
-    response_margin_ms: int
-    checkout_ms: int
-    statement_ms: int
-    cleanup_ms: int
-
-    def __post_init__(self):
-        require(all(type(value) is int and 0 < value < 2**64 for value in asdict(self).values()),
-                "E2E_RESERVED_FIXTURE_LIMITS")
-        require(self.concurrency <= self.max_connections < 2**32
-                and self.checkout_ms + self.statement_ms + self.cleanup_ms + self.response_margin_ms
-                < self.response_ms < 600, "E2E_RESERVED_FIXTURE_LIMITS")
-
-
-def fixture_projection(run_id, images, iam_config, replica, identity, *, reserve=None, reserve_token=None):
-    """Build the native chart inputs and role-scoped secrets before applying workloads."""
-    reserved = reserve is not None
-    companion_mesh = RECOVERY_ROLE in images
-    require(reserved == (reserve_token is not None), "E2E_RESERVED_FIXTURE_INCOMPLETE")
-    if reserved:
-        require(isinstance(reserve, ReserveLimits) and companion_mesh and all(role in images for role in ROLES)
-                and replica.writer == f"k6_{run_id}",
-                "E2E_RESERVED_FIXTURE_SCOPE")
-        require(isinstance(reserve_token, str) and re.fullmatch(r"[a-f0-9]{64}", reserve_token)
-                and reserve_token not in (replica.checkpoint_token, replica.liveness_token),
-                "E2E_RESERVED_FIXTURE_CAPABILITY")
-
-    envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text(encoding="utf-8"))
-    late_check.add_listener(envoy)
-    if companion_mesh:
-        recovery_mesh.add_companions(envoy, run_id, reserved_fallback=reserved)
-    values = {
-        "name": "k6-" + run_id, "runId": run_id, "ciEnabled": True, "images": images,
-        "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(encoding="utf-8"),
-        "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text(encoding="utf-8"),
-    }
-    gateway = replica.gateway_secret(identity)
-    secrets = {"iam-config": iam_config, "replica-env": gateway}
-    if reserved:
-        values["reservedFallback"] = True
-        block = f'\n[session_fallback]\ntoken_env = "{IAM_RESERVE_TOKEN_ENV}"\n'
-        block += "".join(f"{key} = {value}\n" for key, value in asdict(reserve).items())
-        configs = {name: iam_config[name] + block for name in ("development.toml", "k6.toml")}
-        secrets["iam-reserved-config"] = iam_config | configs
-        secrets["session-fallback"] = {"token": reserve_token}
-        gateway["EXT_AUTHZ_RESERVED_FALLBACK_URL"] = gateway.pop("EXT_AUTHZ_LIVENESS_URL") + "/fallback"
-        del gateway["K6_EXT_AUTHZ_LIVENESS_TOKEN"]
-    return values, secrets
-
-
-def direct_iam_fixture(iam, name):
-    direct = deepcopy(iam)
-    direct["metadata"]["name"] += "-direct"
-    direct["spec"]["selector"]["matchLabels"]["aiforall.dev/k6-role"] = "iam-direct"
-    template = direct["spec"]["template"]
-    template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
-    pod = template["spec"]
-    config, = [volume for volume in pod["volumes"] if volume["name"] == "config"]
-    config["secret"]["secretName"] = name + "-iam-config"
-    container, = pod["containers"]
-    container["env"] = [entry for entry in container["env"]
-                        if entry["name"] not in ("IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN", IAM_RESERVE_TOKEN_ENV)]
-    # The public issuer URL belongs to the runner; the direct verifier uses its own loopback JWKS.
-    container["env"].extend([
-        {"name": "IAM_SERVER__HOST", "value": "127.0.0.1"},
-        {"name": "IAM_SERVER__TLS_ENABLED", "value": "false"},
-        {"name": "IAM_JWT__JWKS_URL", "value": "http://127.0.0.1:8080/iam/.well-known/jwks.json"},
-    ])
-    container["ports"] = [{"name": "http", "containerPort": 8080}]
-    container["readinessProbe"] = {"exec": {"command": [
-        "curl", "--silent", "--fail", "--max-time", "1", "http://127.0.0.1:8080/iam/health",
-    ]}, "periodSeconds": 2, "timeoutSeconds": 2}
-    return direct
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -263,23 +157,15 @@ class Campaign:
         require(bool(result), "E2E_EMPTY_RENDER")
         return result
 
-    def backings(self, session_replica=None, *, openfga=None, **selection):
-        require(openfga is None or (isinstance(openfga, OpenFgaBacking) and session_replica is not None
-                                    and selection.get("postgres_create") is True and selection.get("openfga_create") is False),
-                "E2E_OPENFGA_BACKING_STAGE")
+    def backings(self, session_replica=None, **selection):
         values = yaml.safe_load((HERE / "values.yaml").read_text(encoding="utf-8"))
         for name, enabled in selection.items():
             group, key = name.split("_")
             require(group in {"postgres", "openfga", "localstack", "network"} and key in {"create", "initialize"}, "E2E_BACKING_SELECTION")
             values.setdefault(group, {})[key] = enabled
-        objects = self.render(ROOT / "ops/deploy/charts/kind-minimal", values)
-        if openfga is not None and openfga.hba:
-            require(sum(item["kind"] == "ConfigMap" and item["metadata"]["name"] == "kind-local-postgres-tls"
-                        for item in objects) == 1, "E2E_OPENFGA_BACKING_STAGE")
-        for item in objects:
+        for item in self.render(ROOT / "ops/deploy/charts/kind-minimal", values):
             if session_replica is not None:
-                session_replica.postgres_options(item, openfga=openfga)
-        for item in objects:
+                session_replica.postgres_options(item)
             self.create(item)
 
     def rollout(self, name):
@@ -331,56 +217,17 @@ class Campaign:
         require(len(statuses) == 1 and statuses[0]["ready"] is True, "E2E_EDGE_NOT_READY")
         return (pod["metadata"]["uid"], statuses[0]["containerID"], statuses[0]["restartCount"])
 
-    def _owned_singleton_pod(self, name, selector, reason):
-        def metadata(obj):
-            meta = obj["metadata"]
-            require(meta["namespace"] == NS and not meta.get("deletionTimestamp")
-                    and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", meta["name"])
-                    and re.fullmatch(r"[a-f0-9-]{36}", meta["uid"]), reason)
-            return meta
+    def postgres_pod(self):
+        value = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))
+        require(len(value["items"]) == 1 and value["items"][0]["status"]["phase"] == "Running", "E2E_POSTGRES_POD")
+        return value["items"][0]["metadata"]["name"]
 
-        def controller(meta, kind):
-            refs = [ref for ref in meta["ownerReferences"] if ref.get("controller") is True]
-            require(len(refs) == 1 and refs[0]["apiVersion"] == "apps/v1" and refs[0]["kind"] == kind, reason)
-            require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", refs[0]["name"]), reason)
-            return refs[0]
-
-        try:
-            receipt = self.receipt("Deployment", name)
-            items = strict_json(self.r.k(["get", "pods", "-l", selector, "-o", "json"]))["items"]
-            require(type(items) is list and len(items) == 1 and items[0]["status"]["phase"] == "Running", reason)
-            pod = metadata(items[0])
-            rs_ref = controller(pod, "ReplicaSet")
-            rs = metadata(strict_json(self.r.k(["get", "replicaset", rs_ref["name"], "-o", "json"])))
-            require(rs["name"] == rs_ref["name"] and rs["uid"] == rs_ref["uid"], reason)
-            deployment_ref = controller(rs, "Deployment")
-            require(deployment_ref["name"] == name and deployment_ref["uid"] == receipt["uid"], reason)
-            deployment = metadata(strict_json(self.r.k(["get", "deployment", name, "-o", "json"])))
-            require(deployment["name"] == name and deployment["uid"] == receipt["uid"], reason)
-            return items[0]
-        except (KeyError, TypeError, AttributeError):
-            raise Refused(reason) from None
-
-    def _owned_postgres(self):
-        pod = self._owned_singleton_pod("postgres", "app.kubernetes.io/name=postgres", "E2E_POSTGRES_POD_OWNER")
-        return pod["metadata"]["name"], pod["metadata"]["uid"]
-
-    def postgres_pod(self, *, expected=None):
-        if expected is None:
-            value = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))
-            require(len(value["items"]) == 1 and value["items"][0]["status"]["phase"] == "Running", "E2E_POSTGRES_POD")
-            return value["items"][0]["metadata"]["name"]
-        owned = self._owned_postgres()
-        require(expected == owned, "E2E_POSTGRES_POD_CHANGED")
-        return owned[0]
-
-    def sql(self, query, database="postgres", *, record_stage=True, expected_postgres=None):
+    def sql(self, query, database="postgres", *, record_stage=True):
         writer = self.state["values"]["database"]
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
             allowed += (writer + "_manifesto",)
         require(database in allowed, "E2E_SQL_DATABASE")
-        pod = self.postgres_pod() if expected_postgres is None else self.postgres_pod(expected=expected_postgres)
         if record_stage:
             self.state["stage"] = "sql:" + database
             self.r.save()
@@ -390,60 +237,11 @@ class Campaign:
         script = query.rstrip()
         if not script.endswith(";"):
             script += ";"
-        return self.r.k(["exec", "-i", pod, "-c", "postgres", "--", "env", "-u", "PGHOSTADDR", "-u", "PGHOST",
+        return self.r.k(["exec", "-i", self.postgres_pod(), "-c", "postgres", "--", "env", "-u", "PGHOSTADDR", "-u", "PGHOST",
                          "psql", "--host", "/var/run/postgresql",
                          "--username", "postgres", "--dbname", database, "--no-password", "--no-psqlrc",
                          "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1",
-                          "--file", "-"], stdin=(script + "\n").encode("utf-8")).decode().strip()
-
-    def postgres_budget_observation(self):
-        """Collect a private PG15 snapshot; ownership and caps are not admission."""
-        run_id = self.state.get("run_id")
-        writer = self.state["values"]["database"]
-        writer_oid = self.state.get("database_oid")
-        require(isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{32}", run_id)
-                and writer == f"k6_{run_id}" and type(writer_oid) is int and 0 < writer_oid < 2**32,
-                "E2E_POSTGRES_BUDGET_SCOPE")
-        role = f"k6_fga_{run_id}"
-        settings = ", ".join(f"'{key}', current_setting('{key}')::int" for key in POSTGRES_BUDGET_SETTINGS)
-        query = f"""BEGIN READ ONLY;
-SET LOCAL search_path TO pg_catalog;
-SELECT json_build_object(
-    'version', current_setting('server_version_num')::int,
-    'in_recovery', pg_is_in_recovery(),
-    'writer_oid', (SELECT oid::bigint FROM pg_database WHERE datname = '{writer}'),
-    'limits', json_build_object('wal_level', current_setting('wal_level'), {settings}),
-    'openfga', (
-        SELECT json_build_object(
-            'role', r.rolname, 'role_oid', r.oid::bigint,
-            'database', d.datname, 'database_oid', d.oid::bigint,
-            'connection_limit', r.rolconnlimit,
-            'attributes', array_remove(ARRAY[
-                CASE WHEN r.rolcanlogin THEN 'LOGIN' END,
-                CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
-                CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
-                CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
-                CASE WHEN r.rolreplication THEN 'REPLICATION' END,
-                CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
-                CASE WHEN r.rolinherit THEN 'INHERIT' END
-            ], NULL),
-            'memberships', ARRAY(
-                SELECT CASE WHEN m.member = r.oid THEN m.roleid::bigint ELSE m.member::bigint END
-                FROM pg_auth_members AS m WHERE m.member = r.oid OR m.roleid = r.oid
-            )
-        )
-        FROM pg_roles AS r CROSS JOIN pg_database AS d
-        WHERE r.rolname = '{role}' AND d.datname = '{OPENFGA_DATABASE}'
-    )
-);
-COMMIT;"""
-        owned = self._owned_postgres()
-        try:
-            raw = self.sql(query, record_stage=False, expected_postgres=owned)
-        except UnicodeError:
-            raise Refused("E2E_POSTGRES_BUDGET_OBSERVATION") from None
-        self.postgres_pod(expected=owned)
-        return parse_postgres_observation(raw, pod_uid=owned[1], writer_oid=writer_oid, role=role)
+                         "--file", "-"], stdin=(script + "\n").encode("utf-8")).decode().strip()
 
     def forward(self, role, local, remote):
         pod = self.pod(role)
@@ -516,114 +314,6 @@ COMMIT;"""
                 return
             time.sleep(0.2)
         raise Refused("E2E_IAM_DNS_ACK_MISSING")
-
-    def reserved_transport_topology(self, *, expected_edge, expected_authority):
-        """Collect only the owned aliases and loaded relay part of phase admission."""
-        reason = "E2E_RESERVED_TOPOLOGY_IAM"
-        identity_reason = "E2E_RESERVED_TOPOLOGY_IDENTITY"
-        run_id = self.state.get("run_id")
-        require(isinstance(run_id, str) and re.fullmatch(r"[a-f0-9]{32}", run_id), reason)
-        public = self.state.get("name", "") + "-iam"
-        require(public == f"k6-{run_id}-iam", reason)
-        selector = {"aiforall.dev/k6-run": run_id, "aiforall.dev/k6-role": "iam"}
-        labels = ",".join(f"{key}={value}" for key, value in selector.items())
-
-        def check_edge():
-            require(type(expected_edge) is tuple and self.state.get("edge_identity") == list(expected_edge)
-                    and self.identity() == expected_edge, identity_reason)
-
-        def authority():
-            pod = self._owned_singleton_pod(public, labels, reason)
-            meta, status = pod["metadata"], pod["status"]
-            ready, = [condition for condition in status["conditions"] if condition["type"] == "Ready"]
-            iam, = [container for container in status["containerStatuses"] if container["name"] == "iam"]
-            identity = (meta["uid"], iam["containerID"], iam["restartCount"])
-            require(ready["status"] == "True" and iam["ready"] is True
-                    and isinstance(identity[1], str) and identity[1]
-                    and type(identity[2]) is int and identity[2] >= 0
-                    and all(meta["labels"].get(key) == value for key, value in selector.items())
-                    and ip_address(status["podIP"]).version == 4, reason)
-            require(identity == expected_authority, identity_reason)
-            return meta["name"], meta["uid"], status["podIP"]
-
-        def alias_ip(alias, pod):
-            service = strict_json(self.r.k(["get", "service", alias, "--output", "json"]))
-            meta, spec = service["metadata"], service["spec"]
-            uid = self.receipt("Service", alias)["uid"]
-            ip = spec["clusterIP"]
-            require(meta["name"] == alias and meta["namespace"] == NS and meta["uid"] == uid
-                    and not meta.get("deletionTimestamp") and spec["selector"] == selector
-                    and spec.get("type", "ClusterIP") == "ClusterIP"
-                    and not spec.get("publishNotReadyAddresses") and not spec.get("externalIPs")
-                    and ip_address(ip).version == 4 and spec.get("clusterIPs", [ip]) == [ip], reason)
-            require(spec["ports"] == [{"name": "https", "port": 8443, "targetPort": "https", "protocol": "TCP"}], reason)
-            slices = strict_json(self.r.k(["get", "endpointslices", "--selector", "kubernetes.io/service-name=" + alias,
-                                          "--output", "json"]))
-            item, = slices["items"]
-            slice_meta = item["metadata"]
-            owner, = [ref for ref in slice_meta["ownerReferences"] if ref.get("controller") is True]
-            require(slice_meta["namespace"] == NS and not slice_meta.get("deletionTimestamp")
-                    and slice_meta["labels"]["kubernetes.io/service-name"] == alias
-                    and (owner["apiVersion"], owner["kind"], owner["name"], owner["uid"]) == ("v1", "Service", alias, uid)
-                    and item["addressType"] == "IPv4"
-                    and item["ports"] == [{"name": "https", "port": 8443, "protocol": "TCP"}], reason)
-            endpoint, = item["endpoints"]
-            ref, conditions = endpoint["targetRef"], endpoint["conditions"]
-            require((ref["kind"], ref["namespace"], ref["name"], ref["uid"]) == ("Pod", NS, *pod[:2])
-                    and endpoint["addresses"] == [pod[2]] and conditions["ready"] is True
-                    and conditions.get("serving", True) is True and conditions.get("terminating", False) is False, reason)
-            return ip
-
-        def admin(path):
-            status, raw = self.http("http://127.0.0.1:19901/" + path)
-            require(status == 200, "E2E_RESERVED_TOPOLOGY_ADMIN")
-            return strict_json(raw)
-
-        check_edge()
-        aliases = ((public, "iam"), ("iam", "session_authority"))
-        try:
-            pod = authority()
-            ips = tuple(alias_ip(alias, pod) for alias, _ in aliases)
-            require(len(set(ips)) == len(aliases), reason)
-        except Refused:
-            raise
-        except (KeyError, TypeError, AttributeError, ValueError):
-            raise Refused(reason) from None
-
-        relay_reason = "E2E_RESERVED_TRANSPORT_RELAY"
-        try:
-            configs = admin("config_dump")["configs"]
-            listeners, = [item for item in configs if item["@type"] == "type.googleapis.com/envoy.admin.v3.ListenersConfigDump"]
-            clusters, = [item for item in configs if item["@type"] == "type.googleapis.com/envoy.admin.v3.ClustersConfigDump"]
-            routes = recovery_mesh.loaded_reserved_relay(listeners)
-            require(not clusters.get("dynamic_active_clusters") and not clusters.get("dynamic_warming_clusters"), relay_reason)
-            hosts = admin("clusters?format=json")["cluster_statuses"]
-            for (alias, name), ip in zip(aliases, ips, strict=True):
-                cluster, = [item["cluster"] for item in clusters["static_clusters"] if item["cluster"]["name"] == name]
-                assignment = cluster["load_assignment"]
-                group, = assignment["endpoints"]
-                backend, = group["lb_endpoints"]
-                target = backend["endpoint"]["address"]["socket_address"]
-                require(cluster["type"] == "STRICT_DNS" and assignment["cluster_name"] == name
-                        and target["address"] == f"{alias}.{NS}.svc.cluster.local" and target["port_value"] == 8443,
-                        relay_reason)
-                live, = [item for item in hosts if item["name"] == name]
-                host, = live["host_statuses"]
-                address = host["address"]["socket_address"]
-                require(address["address"] == ip and address["port_value"] == 8443, relay_reason)
-        except Refused:
-            raise
-        except (KeyError, TypeError, AttributeError, ValueError):
-            raise Refused(relay_reason) from None
-
-        try:
-            require(authority() == pod and tuple(alias_ip(alias, pod) for alias, _ in aliases) == ips, identity_reason)
-        except Refused:
-            raise
-        except (KeyError, TypeError, AttributeError, ValueError):
-            raise Refused(reason) from None
-        check_edge()
-        return ReservedTransportTopology(expected_edge, expected_authority, ips, routes)
 
     def certificate(self, phase):
         root = self.root / "private/pki"
@@ -752,14 +442,12 @@ COMMIT;"""
         for role in ("postgres", "openfga", "localstack"):
             self.secret(role + "-server-tls", {"tls.crt": (root / (role + ".crt")).read_bytes(),
                                                "tls.key": (root / (role + ".key")).read_bytes()})
-        openfga = replica.openfga_backing(values["database_password"])
-        self.secret("openfga-datastore", openfga.secret)
-        self.backings(session_replica=replica, openfga=openfga,
-                      postgres_create=True, openfga_create=False, localstack_create=False)
+        uri = "postgres://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/openfga_dev?sslmode=verify-full&sslrootcert=/tls/ca.crt"
+        self.secret("openfga-datastore", {"uri": uri})
+        self.backings(session_replica=replica, postgres_create=True, openfga_create=False, localstack_create=False)
         self.rollout("postgres")
         self.sql("CREATE DATABASE " + values["database"] + ";")
-        for database, statement in openfga.setup:
-            self.sql(statement, database)
+        self.sql("CREATE DATABASE openfga_dev;")
         replica.create_database(self.sql)
         self.state["database_oid"] = int(self.sql("SELECT oid FROM pg_database WHERE datname='" + values["database"] + "'"))
         self.r.save()
@@ -788,21 +476,26 @@ COMMIT;"""
                       "platform-signing.pub": (root / "platform-signing.pub").read_bytes()}
         if companion_mesh:
             iam_secret["organization-signing.pem"] = (root / "organization-signing.pem").read_bytes()
+        self.secret(self.state["name"] + "-iam-config", iam_secret)
         database_url = "postgresql://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/" + values["database"] + "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
         self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
         identity = (root / "ext-authz.crt").read_bytes() + (root / "ext-authz.key").read_bytes()
+        self.secret(self.state["name"] + "-replica-env", replica.gateway_secret(identity))
         self.secret(self.state["name"] + "-oauth-config", {"development.toml": configs["oauth"], "k6.toml": configs["oauth"]})
         self.secret(self.state["name"] + "-idp-config", {"provider.json": json.dumps(provider)})
         fixtures = json.loads((HERE / "fixtures.lock.json").read_text())
         images = {role: item["tag"] for role, item in self.state["images"]["roles"].items()} | {role: fixtures[role] for role in ("envoy", "idp")}
         for role in ("iam", "oauth", "ext-authz"):
             self.r.cli("kind", ["load", "docker-image", "--name", self.state["cluster"], images[role]], timeout=180)
-        chart_values, secrets = fixture_projection(self.state["run_id"], images, iam_secret, replica, identity)
-        for suffix, data in secrets.items():
-            self.secret(self.state["name"] + "-" + suffix, data)
+        envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text())
+        late_check.add_listener(envoy)
         if companion_mesh:
+            recovery_mesh.add_companions(envoy, self.state["run_id"])
             recovery_mesh.create_services(self)
-        objects = self.render(HERE / "chart", chart_values)
+        objects = self.render(HERE / "chart", {
+            "name": self.state["name"], "runId": self.state["run_id"], "ciEnabled": True, "images": images,
+            "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(),
+            "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text()})
         require(len(objects) == 15, "E2E_FIXTURE_INVENTORY")
         iam, = [item for item in objects if item["kind"] == "Deployment"
                 and item["metadata"]["name"] == self.state["name"] + "-iam"]
@@ -815,7 +508,24 @@ COMMIT;"""
                 "key": "organization-signing.pem",
                 "path": f"organizations/{uuid.UUID(self.state['run_id'])}/recovery.pem",
             })
-        self.direct_iam = direct_iam_fixture(iam, self.state["name"])
+        self.direct_iam = direct = deepcopy(iam)
+        direct["metadata"]["name"] += "-direct"
+        direct["spec"]["selector"]["matchLabels"]["aiforall.dev/k6-role"] = "iam-direct"
+        template = direct["spec"]["template"]
+        template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
+        container, = template["spec"]["containers"]
+        container["env"] = [entry for entry in container["env"] if entry["name"] != "IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN"]
+        # The direct verifier refreshes its own JWKS over the pod's loopback.
+        # The public issuer URL belongs to the runner, not the pod.
+        container["env"].extend([
+            {"name": "IAM_SERVER__HOST", "value": "127.0.0.1"},
+            {"name": "IAM_SERVER__TLS_ENABLED", "value": "false"},
+            {"name": "IAM_JWT__JWKS_URL", "value": "http://127.0.0.1:8080/iam/.well-known/jwks.json"},
+        ])
+        container["ports"] = [{"name": "http", "containerPort": 8080}]
+        container["readinessProbe"] = {"exec": {"command": [
+            "curl", "--silent", "--fail", "--max-time", "1", "http://127.0.0.1:8080/iam/health",
+        ]}, "periodSeconds": 2, "timeoutSeconds": 2}
         for item in objects:
             self.create(item)
         for role in ("idp", "oauth", "iam"):
@@ -886,63 +596,12 @@ COMMIT;"""
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
 
-    def start_recovery_controls(self, *, expected_gateway=None):
+    def qualify_session_recovery(self):
         self.create(self.direct_iam)
         self.rollout(self.state["name"] + "-iam-direct")
         self.forward("iam-direct", DIRECT_PORT, 8080)
         self.forward("envoy", late_check.PORT, late_check.PORT)
-        return HostedRecovery(self, self.session_replica, expected_gateway=expected_gateway)
-
-    def qualify_reserved_transport(self, *, admit=None):
-        """Run only reusable controls after independently admitted phase transitions."""
-        run_id = self.state.get("run_id")
-        require(callable(admit) and isinstance(run_id, str) and re.fullmatch(r"[a-f0-9]{32}", run_id)
-                and self.state.get("replica_bootstrap") is True,
-                "E2E_RESERVED_TRANSPORT_ADMISSION")
-
-        def admitted(phase, previous=None):
-            receipt = admit(phase)
-            require(isinstance(receipt, ReservedTransportAdmission) and receipt.phase is phase
-                    and receipt.run_id == run_id, "E2E_RESERVED_TRANSPORT_ADMISSION")
-            require(receipt.private_forward_routes == (("POST", recovery_mesh.RESERVED_PATH, "session_authority"),),
-                    "E2E_RESERVED_TRANSPORT_RELAY")
-            require(type(receipt.edge_identity) is tuple
-                    and self.state.get("edge_identity") == list(receipt.edge_identity)
-                    and (previous is None or (previous.worker_identity == receipt.worker_identity
-                                              and previous.authority_identity == receipt.authority_identity)),
-                    "E2E_RESERVED_TRANSPORT_IDENTITY")
-            require(type(receipt.worker_identity) is tuple and len(receipt.worker_identity) == 4
-                    and all(isinstance(receipt.worker_identity[i], str) and receipt.worker_identity[i]
-                            for i in (0, 1, 3))
-                    and type(receipt.worker_identity[2]) is int and receipt.worker_identity[2] >= 0,
-                    "E2E_RESERVED_TRANSPORT_IDENTITY")
-            topology = self.reserved_transport_topology(expected_edge=receipt.edge_identity,
-                                                       expected_authority=receipt.authority_identity)
-            require(topology.private_forward_routes == receipt.private_forward_routes, "E2E_RESERVED_TRANSPORT_RELAY")
-            return receipt
-
-        direct = admitted(TransportPhase.DIRECT_MIGRATION)
-        try:
-            recovery = self.start_recovery_controls(expected_gateway=direct.worker_identity)
-            admitted(TransportPhase.NOMINAL, direct)
-            require(recovery.gateway_identity() == direct.worker_identity, "E2E_RESERVED_TRANSPORT_IDENTITY")
-            authority = recovery.authority_calls()
-            require(type(authority) is int and authority >= 0, "E2E_RESERVED_TRANSPORT_AUTHORITY")
-            downstream = self.snapshot().get(IAM_DOWNSTREAM_COUNTER)
-            require(type(downstream) is int and downstream >= 0, "E2E_RESERVED_TRANSPORT_DOWNSTREAM")
-            nominal, fresh = recovery.nominal()
-            # The late control needs the fresh token and subject from nominal.
-            late = recovery.late_response(fresh)
-            admitted(TransportPhase.DEGRADED, direct)
-            require(recovery.gateway_identity() == direct.worker_identity, "E2E_RESERVED_TRANSPORT_IDENTITY")
-            degraded = recovery.degraded()
-        finally:
-            self.restore()
-        return {"nominal": nominal, "late_check": late, "degraded": degraded,
-                "restoration": self.state["restoration"]}
-
-    def qualify_session_recovery(self):
-        recovery = self.start_recovery_controls()
+        recovery = HostedRecovery(self, self.session_replica)
         admission = {"loaded_iam_destination": True, "jwks_compatible": True, "replica_checkpoint_applied": True}
         admission["session_recovery_nominal"], fresh = recovery.nominal()
         self.publish("admission.json", admission)
@@ -1059,8 +718,6 @@ COMMIT;"""
 
 
 def prepare(directory, cli_directory, browser_directory, image_directory):
-    require(os.environ.get("K6_RESERVED_SESSION_FALLBACK", "false") == "false",
-            "E2E_RESERVED_FIXTURE_NOT_ENABLED")
     hosted()
     harness = os.environ["GITHUB_SHA"]
     if premerge_job(os.environ):

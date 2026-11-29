@@ -174,14 +174,10 @@ def premerge_job(env):
 
 
 def qualification_roles(env):
-    recovery = env.get("K6_RECOVERY_WORKLOADS", "false")
-    reserved = env.get("K6_RESERVED_SESSION_FALLBACK", "false")
-    require(reserved in ("false", "true"), "RESERVED_FALLBACK_SELECTOR")
-    require(reserved == "false" or recovery == "true", "RESERVED_FALLBACK_REQUIRES_RECOVERY")
-    if recovery == "false":
+    if env.get("K6_RECOVERY_WORKLOADS", "false") == "false":
         return tuple(ROLES)
-    require(recovery == "true" and premerge_job(env)
-             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "RECOVERY_WORKLOADS_MANUAL_PR_ONLY")
+    require(env["K6_RECOVERY_WORKLOADS"] == "true" and premerge_job(env)
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "RECOVERY_WORKLOADS_MANUAL_PR_ONLY")
     return (*ROLES, RECOVERY_ROLE)
 
 

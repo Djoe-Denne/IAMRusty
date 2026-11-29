@@ -289,11 +289,6 @@ jobs:
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_reporting.py' -v
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_inputs.py' -v
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_pki.py' -v
-          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_pr_qualification.py' -v
-          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_envoy_reserved_boundary.py' -v
-          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_scenario_reserved_*.py' -v
-          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_scenario_session_replica.py' -v
-          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_scenario_postgres_witness.py' -v
 
   apparatus-p0:
     name: Apparatus P0 (contracts + reference-kv)

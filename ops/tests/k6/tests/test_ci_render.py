@@ -19,16 +19,15 @@ import late_check
 
 @unittest.skipUnless(HELM, "existing Helm required; skip is not a CI qualification")
 class CiRenderTests(unittest.TestCase):
-    def render(self, enabled=True, namespace="aiforall-local-full", omit_image=False, envoy=None, values=None):
+    def render(self, enabled=True, namespace="aiforall-local-full", omit_image=False, envoy=None):
         images = {role: "fixture@sha256:" + "b" * 64
                   for role in ("iam", "oauth", "envoy", "idp", "ext-authz")}
         if omit_image:
             del images["ext-authz"]
         if envoy is None:
             envoy = (ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8")
-        if values is None:
-            values = dict(name="k6-" + "a" * 32, runId="a" * 32, ciEnabled=enabled,
-                          images=images, simulatorSource="# fixture", envoySource=envoy, lateCheckSource="# relay")
+        values = dict(name="k6-" + "a" * 32, runId="a" * 32, ciEnabled=enabled,
+                      images=images, simulatorSource="# fixture", envoySource=envoy, lateCheckSource="# relay")
         with tempfile.TemporaryDirectory(prefix="k6-ci-render-") as directory:
             path = Path(directory) / "values.json"
             path.write_text(json.dumps(values), encoding="utf-8")
@@ -77,57 +76,6 @@ class CiRenderTests(unittest.TestCase):
     def test_namespace_and_ext_authz_input_refusals(self):
         self.assertNotEqual(self.render(namespace="default").returncode, 0)
         self.assertNotEqual(self.render(omit_image=True).returncode, 0)
-
-    def test_reserved_projection_reaches_real_helm_and_keeps_direct_iam_legacy(self):
-        import campaign
-        import recovery_mesh
-        from test_scenario_reserved_fixture import NAME, RUN, TOKEN, projection_inputs, settings
-
-        replica, images, iam = projection_inputs()
-        values, secrets = campaign.fixture_projection(
-            RUN, images, iam, replica, b"fixture-pem", reserve=settings(), reserve_token=TOKEN)
-        objects = self.objects(values=values)
-        authority = next(item for item in objects if item["kind"] == "Deployment"
-                         and item["metadata"]["name"] == NAME + "-iam")
-        direct = campaign.direct_iam_fixture(authority, NAME)
-        references = []
-        for item in [*objects, direct]:
-            if item["kind"] != "Deployment":
-                continue
-            name = item["metadata"]["name"]
-            pod = item["spec"]["template"]["spec"]
-            for container in [*pod["containers"], *pod.get("initContainers", [])]:
-                self.assertNotIn("envFrom", container)
-                for entry in container.get("env", []):
-                    ref = entry.get("valueFrom", {}).get("secretKeyRef", {})
-                    if ref.get("name") == NAME + "-session-fallback":
-                        references.append((name, entry["name"], ref["key"]))
-            volumes = pod.get("volumes", [])
-            for volume in volumes:
-                self.assertNotEqual(volume.get("secret", {}).get("secretName"), NAME + "-session-fallback")
-                for source in volume.get("projected", {}).get("sources", []):
-                    self.assertNotEqual(source.get("secret", {}).get("name"), NAME + "-session-fallback")
-            if name in (NAME + "-iam", NAME + "-iam-direct"):
-                config, = [volume["secret"] for volume in volumes if volume["name"] == "config"]
-                expected = "-iam-reserved-config" if name == NAME + "-iam" else "-iam-config"
-                self.assertEqual(config["secretName"], NAME + expected)
-            if name == NAME + "-ext-authz":
-                worker, = pod["containers"]
-                env = {entry["name"]: entry for entry in worker["env"]}
-                self.assertFalse(any("LIVENESS" in key for key in env))
-                self.assertEqual(env["EXT_AUTHZ_RESERVED_FALLBACK"]["value"], "true")
-                self.assertEqual(env["EXT_AUTHZ_RESERVED_FALLBACK_URL"]["valueFrom"]["secretKeyRef"],
-                                 {"name": NAME + "-replica-env", "key": "EXT_AUTHZ_RESERVED_FALLBACK_URL"})
-                self.assertIn("EXT_AUTHZ_CHECKPOINT_TOKEN", env)
-        self.assertCountEqual(references, [
-            (NAME + "-iam", "K6_IAM_RESERVED_FALLBACK_TOKEN", "token"),
-            (NAME + "-ext-authz", "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN", "token"),
-        ])
-        self.assertNotIn(TOKEN, json.dumps([*objects, direct]))
-        envoy = next(json.loads(item["data"]["envoy.json"]) for item in objects
-                     if item["kind"] == "ConfigMap" and "envoy.json" in item["data"])
-        self.assertEqual(recovery_mesh.routes(envoy, "ci_session_authority")[0]["match"]["path"],
-                         secrets["replica-env"]["EXT_AUTHZ_RESERVED_FALLBACK_URL"].split(":18447")[1])
 
     def test_envoy_fixture_rewrites_only_the_closed_iam_destination(self):
         source = yaml.safe_load((ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8"))
@@ -191,62 +139,6 @@ class CiRenderTests(unittest.TestCase):
                     for container in pod.get("containers", []) + pod.get("initContainers", []):
                         self.assertRegex(container["image"], r"@sha256:[a-f0-9]{64}$")
 
-    def test_scoped_openfga_uses_real_backings_and_the_shared_chart_secret_reference(self):
-        from types import SimpleNamespace
-        from binaries import Refused
-        from campaign import Campaign
-        from session_replica import SessionReplica
-
-        run_id = "a" * 32
-        replica = SessionReplica(run_id, "k6_" + run_id)
-        legacy = replica.openfga_backing("a" * 64)
-        reserved = replica.openfga_backing("b" * 64, connection_limit=37, networks=("10.244.0.0/16",))
-
-        def helm(tool, args):
-            self.assertEqual(tool, "helm")
-            result = subprocess.run([HELM, *args], capture_output=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return result.stdout
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "private").mkdir()
-            campaign = Campaign(SimpleNamespace(directory=root, state={}, cli=helm))
-            objects = []
-            campaign.create = objects.append
-            with self.assertRaisesRegex(Refused, "E2E_OPENFGA_BACKING_STAGE"):
-                campaign.backings(session_replica=replica, openfga=reserved,
-                                  postgres_create=True, openfga_create=True)
-            self.assertEqual(objects, [])
-
-            def render_postgres(backing):
-                objects.clear()
-                campaign.backings(session_replica=replica, openfga=backing,
-                                  postgres_create=True, openfga_create=False, localstack_create=False)
-                return copy.deepcopy(objects)
-
-            off, on = render_postgres(legacy), render_postgres(reserved)
-            def hba(configs):
-                return next(item["data"] for item in configs if item["metadata"]["name"] == "kind-local-postgres-tls")
-
-            original = hba(off)["pg_hba.conf"]
-            self.assertEqual(hba(on)["pg_hba.conf"], "\n".join(reserved.hba) + "\n" + original)
-            hba(on)["pg_hba.conf"] = original
-            self.assertEqual(on, off)
-
-            objects.clear()
-            campaign.backings(postgres_create=False, openfga_create=True, localstack_create=True, network_create=False)
-            deployment = next(item for item in objects if item["kind"] == "Deployment"
-                              and item["metadata"]["name"] == "openfga")
-            pod = deployment["spec"]["template"]["spec"]
-            for container, command in zip(pod["initContainers"] + pod["containers"], ("migrate", "run"), strict=True):
-                self.assertEqual(container["args"], [command])
-                env = {entry["name"]: entry for entry in container["env"]}
-                self.assertEqual(env["OPENFGA_DATASTORE_URI"]["valueFrom"]["secretKeyRef"],
-                                 {"name": "openfga-datastore", "key": "uri"})
-                self.assertTrue(env.keys().isdisjoint({"OPENFGA_DATASTORE_USERNAME", "OPENFGA_DATASTORE_PASSWORD"}))
-            self.assertNotIn("b" * 64, json.dumps(objects))
-
     def config(self):
         items = self.objects()
         return json.loads(items[0]["data"]["envoy.json"])
@@ -259,7 +151,9 @@ class CiRenderTests(unittest.TestCase):
         self.assertFalse(tls["require_client_certificate"])
         self.assertIn("tls_certificates", tls["common_tls_context"])
         manager = chain["filters"][0]["typed_config"]
-        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+        public, = manager["route_config"]["virtual_hosts"]
+        self.assertIn("x-iam-session-fallback-token", public["request_headers_to_remove"])
+        routes = public["routes"]
         self.assertEqual(len(routes), 6)
         self.assertEqual(routes[0]["match"]["path"], "/iam/health")
         self.assertEqual(routes[0]["match"]["headers"][0]["string_match"], {"exact": "GET"})
@@ -269,14 +163,19 @@ class CiRenderTests(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
         for suffix in ("link", "relink", "relink-start", "relink-start-alias", "login/extra"):
             self.assertIsNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
-        self.assertEqual(routes[3]["match"], {"path": "/iam/api/auth/github/callback",
+        self.assertEqual(routes[-3]["match"], {"path": "/iam/api/auth/github/callback",
             "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]})
-        self.assertEqual(routes[3]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
-        self.assertEqual(routes[-2]["match"], {"path": "/iam/internal/auth/session-liveness/fallback"})
-        self.assertEqual(routes[-2]["direct_response"], {"status": 404})
-        self.assertEqual(routes[-2]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
-        self.assertIn("x-iam-session-fallback-token",
-                      manager["route_config"]["virtual_hosts"][0]["request_headers_to_remove"])
+        self.assertEqual(routes[-3]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        deny, iam = routes[-2:]
+        exemption = routes[0]["typed_per_filter_config"]
+        self.assertIs(exemption["envoy.filters.http.ext_authz"]["disabled"], True)
+        self.assertEqual(deny, {
+            "match": {"path": "/iam/internal/auth/session-liveness/fallback"},
+            "direct_response": {"status": 404},
+            "typed_per_filter_config": exemption,
+        })
+        self.assertEqual(iam["match"], {"prefix": "/iam/"})
+        self.assertEqual(iam["route"]["cluster"], "iam")
         self.assertNotIn("typed_per_filter_config", routes[-1])
         filters = manager["http_filters"]
         self.assertEqual([f["name"] for f in filters], ["envoy.filters.http.lua",
@@ -327,12 +226,8 @@ class CiRenderTests(unittest.TestCase):
         config["http_service"]["server_uri"].update(
             uri=f"https://{late_check.RELAY_DNS}:8090/", cluster="late_check")
         self.assertEqual(delayed["http_filters"][1]["typed_config"], config)
-        host = delayed["route_config"]["virtual_hosts"][0]
-        self.assertIn("x-iam-session-fallback-token", host["request_headers_to_remove"])
-        self.assertEqual(host["routes"], [
-            {"match": {"path": late_check.PROFILE}, "route": {"cluster": "iam"}},
-            {"match": {"prefix": "/"}, "direct_response": {"status": 404}},
-        ])
+        route = delayed["route_config"]["virtual_hosts"][0]["routes"][0]
+        self.assertEqual(route, {"match": {"path": late_check.PROFILE}, "route": {"cluster": "iam"}})
 
 
 if __name__ == "__main__":
