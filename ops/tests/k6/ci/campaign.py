@@ -33,7 +33,7 @@ import recovery_mesh
 from recovery_monolith import create_mesh_companions, create_monolith, create_standalone
 from runtime import Runtime, NS, hosted, write_json
 from session_cutoff import DIRECT_PORT, HostedRecovery
-from session_replica import SessionReplica
+from session_replica import OpenFgaBacking, SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
@@ -239,15 +239,23 @@ class Campaign:
         require(bool(result), "E2E_EMPTY_RENDER")
         return result
 
-    def backings(self, session_replica=None, **selection):
+    def backings(self, session_replica=None, *, openfga=None, **selection):
+        require(openfga is None or (isinstance(openfga, OpenFgaBacking) and session_replica is not None
+                                    and selection.get("postgres_create") is True and selection.get("openfga_create") is False),
+                "E2E_OPENFGA_BACKING_STAGE")
         values = yaml.safe_load((HERE / "values.yaml").read_text(encoding="utf-8"))
         for name, enabled in selection.items():
             group, key = name.split("_")
             require(group in {"postgres", "openfga", "localstack", "network"} and key in {"create", "initialize"}, "E2E_BACKING_SELECTION")
             values.setdefault(group, {})[key] = enabled
-        for item in self.render(ROOT / "ops/deploy/charts/kind-minimal", values):
+        objects = self.render(ROOT / "ops/deploy/charts/kind-minimal", values)
+        if openfga is not None and openfga.hba:
+            require(sum(item["kind"] == "ConfigMap" and item["metadata"]["name"] == "kind-local-postgres-tls"
+                        for item in objects) == 1, "E2E_OPENFGA_BACKING_STAGE")
+        for item in objects:
             if session_replica is not None:
-                session_replica.postgres_options(item)
+                session_replica.postgres_options(item, openfga=openfga)
+        for item in objects:
             self.create(item)
 
     def rollout(self, name):
@@ -524,12 +532,14 @@ class Campaign:
         for role in ("postgres", "openfga", "localstack"):
             self.secret(role + "-server-tls", {"tls.crt": (root / (role + ".crt")).read_bytes(),
                                                "tls.key": (root / (role + ".key")).read_bytes()})
-        uri = "postgres://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/openfga_dev?sslmode=verify-full&sslrootcert=/tls/ca.crt"
-        self.secret("openfga-datastore", {"uri": uri})
-        self.backings(session_replica=replica, postgres_create=True, openfga_create=False, localstack_create=False)
+        openfga = replica.openfga_backing(values["database_password"])
+        self.secret("openfga-datastore", openfga.secret)
+        self.backings(session_replica=replica, openfga=openfga,
+                      postgres_create=True, openfga_create=False, localstack_create=False)
         self.rollout("postgres")
         self.sql("CREATE DATABASE " + values["database"] + ";")
-        self.sql("CREATE DATABASE openfga_dev;")
+        for database, statement in openfga.setup:
+            self.sql(statement, database)
         replica.create_database(self.sql)
         self.state["database_oid"] = int(self.sql("SELECT oid FROM pg_database WHERE datname='" + values["database"] + "'"))
         self.r.save()

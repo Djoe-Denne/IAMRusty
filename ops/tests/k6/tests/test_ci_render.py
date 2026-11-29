@@ -191,6 +191,62 @@ class CiRenderTests(unittest.TestCase):
                     for container in pod.get("containers", []) + pod.get("initContainers", []):
                         self.assertRegex(container["image"], r"@sha256:[a-f0-9]{64}$")
 
+    def test_scoped_openfga_uses_real_backings_and_the_shared_chart_secret_reference(self):
+        from types import SimpleNamespace
+        from binaries import Refused
+        from campaign import Campaign
+        from session_replica import SessionReplica
+
+        run_id = "a" * 32
+        replica = SessionReplica(run_id, "k6_" + run_id)
+        legacy = replica.openfga_backing("a" * 64)
+        reserved = replica.openfga_backing("b" * 64, connection_limit=37, networks=("10.244.0.0/16",))
+
+        def helm(tool, args):
+            self.assertEqual(tool, "helm")
+            result = subprocess.run([HELM, *args], capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private").mkdir()
+            campaign = Campaign(SimpleNamespace(directory=root, state={}, cli=helm))
+            objects = []
+            campaign.create = objects.append
+            with self.assertRaisesRegex(Refused, "E2E_OPENFGA_BACKING_STAGE"):
+                campaign.backings(session_replica=replica, openfga=reserved,
+                                  postgres_create=True, openfga_create=True)
+            self.assertEqual(objects, [])
+
+            def render_postgres(backing):
+                objects.clear()
+                campaign.backings(session_replica=replica, openfga=backing,
+                                  postgres_create=True, openfga_create=False, localstack_create=False)
+                return copy.deepcopy(objects)
+
+            off, on = render_postgres(legacy), render_postgres(reserved)
+            def hba(configs):
+                return next(item["data"] for item in configs if item["metadata"]["name"] == "kind-local-postgres-tls")
+
+            original = hba(off)["pg_hba.conf"]
+            self.assertEqual(hba(on)["pg_hba.conf"], "\n".join(reserved.hba) + "\n" + original)
+            hba(on)["pg_hba.conf"] = original
+            self.assertEqual(on, off)
+
+            objects.clear()
+            campaign.backings(postgres_create=False, openfga_create=True, localstack_create=True, network_create=False)
+            deployment = next(item for item in objects if item["kind"] == "Deployment"
+                              and item["metadata"]["name"] == "openfga")
+            pod = deployment["spec"]["template"]["spec"]
+            for container, command in zip(pod["initContainers"] + pod["containers"], ("migrate", "run"), strict=True):
+                self.assertEqual(container["args"], [command])
+                env = {entry["name"]: entry for entry in container["env"]}
+                self.assertEqual(env["OPENFGA_DATASTORE_URI"]["valueFrom"]["secretKeyRef"],
+                                 {"name": "openfga-datastore", "key": "uri"})
+                self.assertTrue(env.keys().isdisjoint({"OPENFGA_DATASTORE_USERNAME", "OPENFGA_DATASTORE_PASSWORD"}))
+            self.assertNotIn("b" * 64, json.dumps(objects))
+
     def config(self):
         items = self.objects()
         return json.loads(items[0]["data"]["envoy.json"])
