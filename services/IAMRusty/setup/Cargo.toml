@@ -3,6 +3,9 @@ name = "iam-setup"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-fallback-probe = []
+
 [dependencies]
 # Internal workspace crates
 iam-domain = { path = "../domain" }

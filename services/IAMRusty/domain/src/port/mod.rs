@@ -3,6 +3,7 @@
 pub mod repository;
 pub mod reset_delivery;
 pub mod service;
+pub mod session_fallback;
 pub mod signing;
 pub mod totp;
 

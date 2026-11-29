@@ -23,6 +23,9 @@ Contrats :
 - [`password-recovery-replica-admission.md`](password-recovery-replica-admission.md)
   — Accepted / Unimplemented: replica freshness, bounded fallback and deployed qualification for STORY-003 v4 E3.
 
+- [`password-recovery-reserved-fallback.md`](password-recovery-reserved-fallback.md)
+  — Proposed / Unimplemented: opt-in IAM connection reservation and aggregate fallback qualification for STORY-003 v4 E3.
+
 - [`oauth-provider-intents.md`](oauth-provider-intents.md)
   — Proposed: separate provider Login, Signup and Link with browser-bound intent and explicit mutation boundaries.
 

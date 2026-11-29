@@ -1,14 +1,20 @@
 //! Authoritative primary-store session-liveness adapter for IAM.
 
 use async_trait::async_trait;
+use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker};
 use rustycog::http::{
     SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError, SessionLivenessOutcome,
     SessionLivenessQuery,
 };
+use sea_orm::sqlx::{self, pool::PoolConnection, Connection, PgPool, Postgres};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Statement, TransactionTrait,
 };
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+use tokio::time::timeout_at;
 use uuid::Uuid;
 
 use super::authentication_session::read_epoch;
@@ -97,25 +103,212 @@ impl SessionLivenessChecker for SeaOrmSessionLivenessChecker {
             .one(self.db.as_ref())
             .await
             .map_err(|_| SessionLivenessError::unavailable("primary epoch read failed"))?;
-        let Some(user) = user else {
-            return Ok(SessionLivenessOutcome::new(
-                SessionLivenessDecision::Revoked,
-            ));
+        epoch_outcome(query, user.as_ref().map(|user| user.auth_epoch.as_str()))
+    }
+}
+
+fn epoch_outcome(
+    query: &SessionLivenessQuery,
+    epoch: Option<&str>,
+) -> Result<SessionLivenessOutcome, SessionLivenessError> {
+    let Some(epoch) = epoch else {
+        return Ok(SessionLivenessOutcome::new(
+            SessionLivenessDecision::Revoked,
+        ));
+    };
+    let current_epoch = read_epoch(epoch)
+        .map_err(|_| SessionLivenessError::unavailable("stored epoch is invalid"))?;
+    let decision = if query.auth_epoch == Some(current_epoch)
+        || (query.auth_epoch.is_none() && current_epoch == 0)
+    {
+        SessionLivenessDecision::Live
+    } else {
+        SessionLivenessDecision::Revoked
+    };
+    Ok(SessionLivenessOutcome::with_current_epoch(
+        decision,
+        current_epoch,
+    ))
+}
+
+/// PostgreSQL adapter for an independently bounded authoritative writer pool.
+pub struct PostgresReservedSessionChecker {
+    pool: PgPool,
+    writer: WriterIdentity,
+    statement_limit: Duration,
+    cleanup_reserve: Duration,
+    quarantined: Mutex<Vec<PoolConnection<Postgres>>>,
+}
+
+type WriterIdentity = (bool, String, i32, String, String);
+const WRITER_IDENTITY: &str = "SELECT pg_is_in_recovery(), host(inet_server_addr()), \
+    inet_server_port(), current_database()::text, \
+    extract(epoch FROM pg_postmaster_start_time())::text";
+
+impl PostgresReservedSessionChecker {
+    /// Bind the reserved lane to the ordinary writer's observed primary instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either pool is unavailable or the writer identity differs.
+    pub async fn new(
+        ordinary: &PgPool,
+        pool: PgPool,
+        statement_limit: Duration,
+        cleanup_reserve: Duration,
+        startup_budget: Duration,
+    ) -> Result<Self, &'static str> {
+        let matches = timeout_at((Instant::now() + startup_budget).into(), async {
+            let ordinary = sqlx::query_as::<_, WriterIdentity>(WRITER_IDENTITY)
+                .fetch_one(ordinary)
+                .await?;
+            let reserved = sqlx::query_as::<_, WriterIdentity>(WRITER_IDENTITY)
+                .fetch_one(&pool)
+                .await?;
+            Ok::<_, sqlx::Error>((ordinary, reserved))
+        })
+        .await;
+        let Ok(Ok((writer, reserved))) = matches else {
+            return Err("reserved session fallback writer unavailable");
         };
-        let current_epoch = read_epoch(&user.auth_epoch)
-            .map_err(|_| SessionLivenessError::unavailable("stored epoch is invalid"))?;
-        if query.auth_epoch == Some(current_epoch)
-            || (query.auth_epoch.is_none() && current_epoch == 0)
-        {
-            Ok(SessionLivenessOutcome::with_current_epoch(
-                SessionLivenessDecision::Live,
-                current_epoch,
+        if writer.0 || writer != reserved {
+            return Err("reserved session fallback must use the ordinary primary instance");
+        }
+        Ok(Self {
+            pool,
+            writer,
+            statement_limit,
+            cleanup_reserve,
+            quarantined: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+// A checkout defaults to quarantine. The driver must not return it to the
+// pool asynchronously after an ambiguous result, cancellation or panic.
+struct ReservedCheckout<'a> {
+    connection: Option<PoolConnection<Postgres>>,
+    quarantine: &'a Mutex<Vec<PoolConnection<Postgres>>>,
+}
+
+impl Drop for ReservedCheckout<'_> {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            self.quarantine
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(connection);
+        }
+    }
+}
+
+#[async_trait]
+impl ReservedSessionChecker for PostgresReservedSessionChecker {
+    async fn check_reserved(
+        &self,
+        query: &SessionLivenessQuery,
+        deadline: Instant,
+    ) -> ReservedCompletion {
+        let Some(work_end) = deadline.checked_sub(self.cleanup_reserve) else {
+            return ReservedCompletion::NotDispatched;
+        };
+        if Instant::now() >= work_end {
+            return ReservedCompletion::NotDispatched;
+        }
+        let connection = match timeout_at(work_end.into(), self.pool.acquire()).await {
+            Ok(Ok(connection)) => connection,
+            // No epoch statement (or timeout-setting SQL) was dispatched.
+            Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => {
+                return ReservedCompletion::NotDispatched
+            }
+            Ok(Err(_)) => return ReservedCompletion::Unconfirmed,
+        };
+        let mut checkout = ReservedCheckout {
+            connection: Some(connection),
+            quarantine: &self.quarantined,
+        };
+        let result = self.read(query, &mut checkout, work_end, deadline).await;
+        if !matches!(&result, ReservedCompletion::Unconfirmed) {
+            drop(checkout.connection.take());
+        }
+        result
+    }
+}
+
+impl PostgresReservedSessionChecker {
+    async fn read(
+        &self,
+        query: &SessionLivenessQuery,
+        checkout: &mut ReservedCheckout<'_>,
+        work_end: Instant,
+        deadline: Instant,
+    ) -> ReservedCompletion {
+        let now = Instant::now();
+        let remaining = work_end.saturating_duration_since(now);
+        // Give timeout setup and delivery of a database error separate
+        // margins inside the same pre-cleanup time window.
+        let setup_end = now + remaining / 4;
+        let statement_ms = (remaining / 2).min(self.statement_limit).as_millis();
+        if statement_ms == 0 {
+            return ReservedCompletion::NotDispatched;
+        }
+        let Some(connection) = checkout.connection.as_deref_mut() else {
+            return ReservedCompletion::Unconfirmed;
+        };
+        let setting = format!("{statement_ms}ms");
+        let armed = timeout_at(
+            setup_end.into(),
+            sqlx::query("SELECT set_config('statement_timeout', $1, false)")
+                .bind(setting)
+                .execute(&mut *connection),
+        )
+        .await;
+        if !matches!(armed, Ok(Ok(_))) {
+            return ReservedCompletion::Unconfirmed;
+        }
+        let outcome = if Instant::now() >= setup_end {
+            Err(SessionLivenessError::unavailable(
+                "reserved statement deadline",
             ))
         } else {
-            Ok(SessionLivenessOutcome::with_current_epoch(
-                SessionLivenessDecision::Revoked,
-                current_epoch,
-            ))
+            match timeout_at(
+                work_end.into(),
+                sqlx::query_as::<_, (bool, String, i32, String, String, Option<String>)>(
+                    "SELECT pg_is_in_recovery(), host(inet_server_addr()), inet_server_port(), \
+                     current_database()::text, extract(epoch FROM pg_postmaster_start_time())::text, \
+                     account.auth_epoch \
+                     FROM (SELECT 1) anchor LEFT JOIN public.users account ON account.id = $1",
+                )
+                .bind(query.subject)
+                .fetch_one(&mut *connection),
+            )
+            .await
+            {
+                Ok(Ok((standby, host, port, name, started, epoch))) => {
+                    if self.writer == (standby, host, port, name, started) {
+                        epoch_outcome(query, epoch.as_deref())
+                    } else {
+                        Err(SessionLivenessError::unavailable("reserved writer identity changed"))
+                    }
+                }
+                Ok(Err(sqlx::Error::Database(error))) => {
+                    tracing::debug!(sqlstate = error.code().as_deref().unwrap_or("unknown"), "reserved epoch read declined by PostgreSQL");
+                    Err(SessionLivenessError::unavailable("reserved epoch read failed"))
+                }
+                _ => return ReservedCompletion::Unconfirmed,
+            }
+        };
+        let drained = timeout_at(deadline.into(), async {
+            sqlx::query("RESET statement_timeout")
+                .execute(&mut *connection)
+                .await?;
+            connection.ping().await
+        })
+        .await;
+        if matches!(drained, Ok(Ok(()))) && Instant::now() < deadline {
+            ReservedCompletion::Drained(outcome)
+        } else {
+            ReservedCompletion::Unconfirmed
         }
     }
 }

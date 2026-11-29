@@ -12,7 +12,8 @@ use tracing::info;
 use iam_http_server::oauth_browser::{OAuthBrowserPolicy, OAuthRouteContext};
 use iam_http_server::rate_limit::AuthRateLimiter;
 use iam_http_server::{
-    IamHttpSecurityContext, PlatformIssuer, SignerRouteContext, create_app_routes, create_router,
+    IamHttpSecurityContext, PlatformIssuer, SessionFallback, SessionFallbackLimits,
+    SignerRouteContext, create_app_routes, create_router,
     handlers::organization_signer::SignerRouteContextParams,
 };
 use iam_infra::{
@@ -38,6 +39,7 @@ use iam_infra::{
         profile_email_verification::PostgresProfileEmailVerification,
         refresh_token_read::RefreshTokenReadRepositoryImpl,
         refresh_token_write::RefreshTokenWriteRepositoryImpl,
+        session_liveness::PostgresReservedSessionChecker,
         signup_transaction::SignupTransactionImpl,
         token_read::TokenReadRepositoryImpl,
         token_write::TokenWriteRepositoryImpl,
@@ -74,6 +76,8 @@ use readiness::{
 };
 use rustycog::events::{adapter::MultiQueueEventPublisher, event::EventPublisher};
 use rustycog::outbox::{OutboxConfig, OutboxDispatcher, OutboxRecorder};
+use sea_orm::sqlx::{PgPool, postgres::PgPoolOptions};
+use std::time::Duration as StdDuration;
 
 use iam_application::{
     background::{OAuthTransactionCleanup, OAuthTransactionCleanupPolicy},
@@ -537,6 +541,61 @@ pub async fn build_app_state_with_event_publisher_and_signing_keys<EP>(
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
+    build_iam_app(
+        config,
+        event_publisher,
+        queue_status,
+        queue_transport,
+        signing_keys,
+        None,
+    )
+    .await
+}
+
+#[cfg(feature = "test-fallback-probe")]
+#[doc(hidden)]
+/// Build the ordinary composition and retain its actual writer pool handles.
+///
+/// # Errors
+///
+/// Returns a startup error for invalid fixture or fallback configuration.
+pub async fn build_app_with_fallback_pool_probe<EP>(
+    config: AppConfig,
+    event_publisher: Arc<EP>,
+    queue_status: ComponentStatus,
+) -> Result<(IAMRustyApp, Option<(PgPool, PgPool)>)>
+where
+    EP: EventPublisher<DomainError> + Send + Sync + 'static,
+{
+    anyhow::ensure!(
+        config.security.mode == SecurityMode::IsolatedTest
+            && matches!(config.database.host.as_str(), "localhost" | "127.0.0.1"),
+        "fallback pool probe requires an isolated loopback fixture"
+    );
+    let mut pools = None;
+    let app = build_iam_app(
+        config,
+        event_publisher,
+        queue_status,
+        None,
+        &[],
+        Some(&mut pools),
+    )
+    .await?;
+    Ok((app, pools))
+}
+
+async fn build_iam_app<EP>(
+    config: AppConfig,
+    event_publisher: Arc<EP>,
+    queue_status: ComponentStatus,
+    queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+    signing_keys: &[iam_domain::entity::signing_key::SigningKey],
+    fallback_probe: Option<&mut Option<(PgPool, PgPool)>>,
+) -> Result<IAMRustyApp>
+where
+    EP: EventPublisher<DomainError> + Send + Sync + 'static,
+{
     seed_isolated_signing_keys(&config, signing_keys)?;
     install_oauth_state_secret(&config)?;
     info!("Building IAM service...");
@@ -607,33 +666,15 @@ where
     let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
         Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
     let http_security = attach_session_checkpoint(http_security, &config, &session_liveness)?;
+    let http_security =
+        attach_session_fallback(http_security, &config, &db_write, fallback_probe).await?;
     let http_security = Arc::new(attach_reset_delivery(
         http_security,
         &config,
         reset_delivery_authority.clone(),
     )?);
-    // Capture the complete primary publisher snapshot before moving its use cases
-    // into the registry. The SDK dates acquisition before this local read; neither
-    // capture nor extractor construction performs HTTP or renews the seed's TTL.
-    let jwks_seed = capture_local_jwks_if_rs256(&http_verifier_auth, &usecases).await?;
-
-    let registry = CommandRegistryFactory::create_iam_registry(usecases, &config.command);
-    let command_service = Arc::new(GenericCommandService::new(Arc::new(registry)));
-
-    // The configured live publisher is authoritative, including organization
-    // epochs and revocations. Its fresh local seed covers the first bearer burst;
-    // subsequent refresh replaces it, with no inline/bootstrap fallback.
-    let user_id_extractor = configured_http_verifier(http_verifier_auth, jwks_seed)?
-        .with_session_liveness_checker(session_liveness)
-        .require_session_liveness_checker()?;
-
-    // IAM routes are never guarded by `with_permission_on` — IAM is the
-    // identity provider, not a resource service — so we plug in an empty
-    // in-memory checker purely to satisfy `AppState::new`.
-    let permission_checker: Arc<dyn PermissionChecker> = Arc::new(InMemoryPermissionChecker::new());
-
-    // Create app state
-    let app_state = AppState::new(command_service, user_id_extractor, permission_checker);
+    let app_state =
+        setup_iam_http_app_state(&config, usecases, http_verifier_auth, session_liveness).await?;
 
     let readiness = Arc::new(
         ReadinessProbe::new("iam")
@@ -654,6 +695,110 @@ where
         security: http_security,
         oauth_cleanup,
     }))
+}
+
+async fn setup_iam_http_app_state(
+    config: &AppConfig,
+    usecases: IamRegistryUseCases,
+    http_verifier_auth: iam_configuration::AuthConfig,
+    session_liveness: Arc<SeaOrmSessionLivenessChecker>,
+) -> Result<AppState> {
+    // Capture the complete primary publisher snapshot before moving its use cases
+    // into the registry. The SDK dates acquisition before this local read; neither
+    // capture nor extractor construction performs HTTP or renews the seed's TTL.
+    let jwks_seed = capture_local_jwks_if_rs256(&http_verifier_auth, &usecases).await?;
+
+    let registry = CommandRegistryFactory::create_iam_registry(usecases, &config.command);
+    let command_service = Arc::new(GenericCommandService::new(Arc::new(registry)));
+
+    // The configured live publisher is authoritative, including organization
+    // epochs and revocations. Its fresh local seed covers the first bearer burst;
+    // subsequent refresh replaces it, with no inline/bootstrap fallback.
+    let user_id_extractor = configured_http_verifier(http_verifier_auth, jwks_seed)?
+        .with_session_liveness_checker(session_liveness)
+        .require_session_liveness_checker()?;
+
+    // IAM is the identity provider, so this app state needs no resource permissions.
+    let permission_checker: Arc<dyn PermissionChecker> = Arc::new(InMemoryPermissionChecker::new());
+    Ok(AppState::new(
+        command_service,
+        user_id_extractor,
+        permission_checker,
+    ))
+}
+
+async fn attach_session_fallback(
+    security: IamHttpSecurityContext,
+    config: &AppConfig,
+    writer: &sea_orm::DatabaseConnection,
+    probe: Option<&mut Option<(PgPool, PgPool)>>,
+) -> Result<IamHttpSecurityContext> {
+    let Some(limits) = &config.session_fallback else {
+        return Ok(security);
+    };
+    let checkout = StdDuration::from_millis(limits.checkout_ms);
+    let statement = StdDuration::from_millis(limits.statement_ms);
+    let cleanup = StdDuration::from_millis(limits.cleanup_ms);
+    let response = StdDuration::from_millis(limits.response_ms);
+    let margin = StdDuration::from_millis(limits.response_margin_ms);
+    anyhow::ensure!(
+        limits.concurrency > 0
+            && limits.concurrency <= limits.max_connections as usize
+            && !checkout.is_zero()
+            && !statement.is_zero()
+            && !cleanup.is_zero()
+            && !margin.is_zero()
+            && response < StdDuration::from_millis(600)
+            && checkout
+                .saturating_add(statement)
+                .saturating_add(cleanup)
+                .saturating_add(margin)
+                < response,
+        "invalid reserved session fallback budget"
+    );
+    let token = std::env::var(&limits.token_env)
+        .map_err(|_| anyhow::anyhow!("reserved session fallback capability is not configured"))?;
+    let checkpoint_token = config
+        .session_checkpoint_token_env
+        .as_ref()
+        .map(std::env::var)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?;
+
+    // Clone connection options, never the writer pool. No independent DSN or
+    // read replica can be configured for this lane.
+    let ordinary = writer.get_postgres_connection_pool();
+    let options = ordinary
+        .connect_options()
+        .as_ref()
+        .clone()
+        .application_name("iam-session-fallback");
+    let pool = PgPoolOptions::new()
+        .max_connections(limits.max_connections)
+        .acquire_timeout(checkout)
+        .test_before_acquire(false)
+        .connect_lazy_with(options);
+    let checker =
+        PostgresReservedSessionChecker::new(ordinary, pool.clone(), statement, cleanup, response)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    let fallback = SessionFallback::new(
+        token,
+        &config.internal_service_token,
+        checkpoint_token.as_deref(),
+        SessionFallbackLimits {
+            concurrency: limits.concurrency,
+            spacing: StdDuration::from_millis(limits.spacing_ms),
+            response_budget: response,
+            response_margin: margin,
+        },
+        Arc::new(checker),
+    )
+    .map_err(anyhow::Error::msg)?;
+    if let Some(probe) = probe {
+        *probe = Some((ordinary.clone(), pool));
+    }
+    Ok(security.with_session_fallback(fallback))
 }
 
 fn attach_reset_delivery(

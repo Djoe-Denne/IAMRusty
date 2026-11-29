@@ -5,6 +5,7 @@ pub mod password_reset;
 pub(crate) mod profile_email_verification;
 pub(crate) mod reset_delivery;
 pub(crate) mod session_checkpoint;
+pub(crate) mod session_fallback;
 pub mod session_liveness;
 pub mod token;
 pub(crate) mod totp;
