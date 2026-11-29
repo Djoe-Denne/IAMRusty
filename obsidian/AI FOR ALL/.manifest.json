@@ -1,13 +1,26 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1391,
-                  "total_pages":  271,
+                  "total_sources_ingested":  1392,
+                  "total_pages":  273,
                   "total_pages_scope": "markdown excluding dot/underscore files and directories; includes navigation and log; recounted 2026-11-12; includes preexisting foreign notes, not all attributed to this ingest",
                   "last_commit_synced":  "2473baa7a54595931a4eff76a33431f56776db20"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261129_story_003_wave": {
+                                          "at": "2026-11-29",
+                                          "source_commit": "d8370222015ca09f369b04fc273ddb62c9d34ab7",
+                                          "coordinator_roots": 1,
+                                          "independent_build_roots": 3,
+                                          "new_direct_children": 4,
+                                          "previous_direct_children_retained": 37,
+                                          "further_descendants_in_delta": 0,
+                                          "distillation": "projects/aiforall/references/session-story-003-delivery-wave-20261129.md",
+                                          "retrospective": "projects/aiforall/skills/testing-the-behavior-not-the-harness.md",
+                                          "private_projections_published": false,
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261129_iam_recovery": {
                                           "at": "2026-11-29",
                                           "source_commit": "3ce0bee1e388e451886509eb840d20396d7f84cf",
@@ -225,6 +238,16 @@
                                   }
                  },
     "sources":  {
+                    "projects/aiforall/references/session-story-003-delivery-wave-20261129.md": {
+                        "ingested_at": "2026-11-29T18:35:25Z",
+                        "size_bytes": 5719,
+                        "modified_at": "2026-11-29T18:35:25.1792154Z",
+                        "content_hash": "sha256:ad570a8f04d2420c365901da98104946a99facfaf72daaa23af625dcf3183c4d",
+                        "source_type": "scoped-session-distillation",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/references/session-story-003-delivery-wave-20261129.md", "projects/aiforall/skills/testing-the-behavior-not-the-harness.md"],
+                        "pages_updated": ["index.md", "log.md"]
+                    },
                     "projects/aiforall/references/session-iam-recovery-agent-contributions-20261129.md": {
                         "ingested_at": "2026-11-29",
                         "size_bytes": 7277,

@@ -38,6 +38,8 @@ sources:
 Central entry point for this vault. Use the area indexes for full catalogs; use project hubs for service-scoped concepts, skills, and references.
 
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery, password-recovery evidence, hosted CI recovery and rollout limits.
+- [[projects/aiforall/references/session-story-003-delivery-wave-20261129]] — E3/E5/E6 Build and reviewer contributions, fixture scope correction, and post-merge evidence.
+- [[projects/aiforall/skills/testing-the-behavior-not-the-harness]] — How to keep tests tied to real failures and avoid maintaining an unreachable harness.
 
 ## Browse by area
 
