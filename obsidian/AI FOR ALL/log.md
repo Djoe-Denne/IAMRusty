@@ -3,16 +3,20 @@ title: Wiki Log
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/missions/20261108-oauth-documentation-wiki.md
-summary: Journal append-only des ingestions et synchronisations du wiki AIForAll ; chaque entrée garde sa portée et ses limites.
+summary: >-
+  Append-only record of AIForAll wiki ingestions, their scope, and their evidence limits.
 provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-11-08
+updated: 2026-11-29
 ---
 
 # Wiki Log
+
+- [2026-11-29] SCOPED_INGEST source="projects/aiforall/references/session-iam-recovery-agent-contributions-20261129.md" root_sessions=1 direct_children=37 further_descendants=0 native_messages=7820 pages_created=2 scope="curated IAM delivery and recovery evidence; no private transcripts or tool logs" source_commit=3ce0bee1 full_project_sync=false
 
 - [2026-11-08] INDEX_LIMIT scope="aiforall-wiki" qmd_refresh=false reason="CLI/SDK update installés appellent clearCache, interdit par le contrat local ; fichiers wiki versionnés ingérés, recherche indexée potentiellement en retard" global_configuration_changed=false
 

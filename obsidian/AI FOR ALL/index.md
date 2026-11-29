@@ -4,13 +4,14 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Index AIForAll : Ops déclaratives, k6 natif qualifié, fixtures et QA proportionnées, OAuthConnect/IAM v2. Preuves statiques/live et limites globales restent distinctes.
+  Find AIForAll architecture, runtime and testing notes, including the IAM recovery delivery, its agent reviews, and the remaining rollout limits.
 provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
-updated: 2026-11-13
+updated: 2026-11-29
 sources:
+  - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
   - docs/history/ops-oauthconnect-20261108/README.md
   - docs/missions/20261108-ops-oauthconnect.md
@@ -35,6 +36,8 @@ sources:
 # Wiki Index
 
 Central entry point for this vault. Use the area indexes for full catalogs; use project hubs for service-scoped concepts, skills, and references.
+
+- [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery, password-recovery evidence, hosted CI recovery and rollout limits.
 
 ## Browse by area
 

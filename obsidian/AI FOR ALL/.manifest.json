@@ -1,13 +1,28 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1390,
-                  "total_pages":  269,
+                  "total_sources_ingested":  1391,
+                  "total_pages":  271,
                   "total_pages_scope": "markdown excluding dot/underscore files and directories; includes navigation and log; recounted 2026-11-12; includes preexisting foreign notes, not all attributed to this ingest",
                   "last_commit_synced":  "2473baa7a54595931a4eff76a33431f56776db20"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261129_iam_recovery": {
+                                          "at": "2026-11-29",
+                                          "source_commit": "3ce0bee1e388e451886509eb840d20396d7f84cf",
+                                          "root_session": "ses_df6bdc584ffea2rlrE9XyOoM6X",
+                                          "boundary_message": "msg_22749efe0001an5MIaJ3QBp6bV",
+                                          "sessions_captured": 38,
+                                          "direct_children": 37,
+                                          "further_descendants": 0,
+                                          "native_messages": 7820,
+                                          "visible_records": 1035,
+                                          "distillation": "projects/aiforall/references/session-iam-recovery-delivery-20261129.md",
+                                          "agent_contributions": "projects/aiforall/references/session-iam-recovery-agent-contributions-20261129.md",
+                                          "private_projections_published": false,
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261113_ci_k6_reporting": {
                                           "at": "2026-11-13",
                                           "source_commit": "7e7fc9656a84e8ecc843fc09af58c75c196e55ea",
@@ -210,6 +225,16 @@
                                   }
                  },
     "sources":  {
+                    "projects/aiforall/references/session-iam-recovery-agent-contributions-20261129.md": {
+                        "ingested_at": "2026-11-29",
+                        "size_bytes": 7277,
+                        "modified_at": "2026-11-29T12:36:10.5180928Z",
+                        "content_hash": "sha256:94a1baa326d36692bcb99ba69263eb630fafbffa9c772bbdea2b22f54aa9dc83",
+                        "source_type": "opencode-session-distillation",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/references/session-iam-recovery-delivery-20261129.md", "projects/aiforall/references/session-iam-recovery-agent-contributions-20261129.md"],
+                        "pages_updated": ["index.md", "log.md", "projects/aiforall/aiforall.md"]
+                    },
                     "docs/history/ci-k6-reporting-20261113/README.md": {
                         "ingested_at": "2026-11-13",
                         "content_hash": "sha256:2d467bac5dd21254c4ea632013729cd8c40dee7b5ac6895ecfece8850b1ffd01",
@@ -26737,5 +26762,5 @@
                                                                                                                                                                         ]
                                                                                                                                                   }
                 },
-    "last_updated":  "2026-11-13"
+    "last_updated":  "2026-11-29"
 }

@@ -4,6 +4,7 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
   - docs/missions/20261112-k6-three-native-results.md
   - docs/missions/20261108-ops-oauthconnect.md
@@ -27,13 +28,13 @@ sources:
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
   - docs/adr/0007-closeout.md
 summary: >-
-  Plateforme RustyCog : Ops déclaratives, Kind natif et trois scénarios k6 locaux qualifiés. Fixtures et QA proportionnées ; CI, legacy et garanties globales restent distincts.
+  RustyCog services, runtime modes and evidence boundaries, including IAM recovery delivery and its remaining rollout requirements.
 provenance:
   extracted: 0.91
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-11-12
+updated: 2026-11-29
 ---
 
 # AIForAll
@@ -91,6 +92,8 @@ AIForAll is a Rust-based microservices workspace centered on [[projects/iamrusty
 - [[projects/manifesto/decisions/index]] — vague 1 Apparatus (0002–0008 Implemented ; 0001 Partial ; 0009–0011 Proposed)
 
 ## Recent history
+
+- [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery from provider linking to password recovery, with 37 child agent contributions and separate runtime and CI evidence.
 
 - [[projects/aiforall/references/session-iac-k6-qa-20261112]] — discussion9–12novembre et22sous-agents distillés : IaC, cycle Kind corrigé, k6 natif54a19ba, nettoyage prudent et profils QA24d2a52. Preuves statiques/live et historique séparés.
 

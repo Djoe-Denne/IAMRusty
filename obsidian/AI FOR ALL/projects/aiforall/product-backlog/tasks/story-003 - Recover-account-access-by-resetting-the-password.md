@@ -4,12 +4,15 @@ title: Recover account access by resetting the password
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T16:33:04Z'
-updated_date: '2026-11-28T13:52:10Z'
+updated_date: '2026-11-29T12:36:46Z'
 labels: []
 dependencies: []
 documentation:
   - docs/functional/identite.md
   - services/IAMRusty/qa/scenarii/16_password_reset_unauthenticated_success.md
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/references/session-iam-recovery-delivery-20261129.md
 ordinal: 3000
 ---
 
@@ -43,4 +46,6 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 
 <!-- SECTION:NOTES:BEGIN -->
 E1 was amended on 2026-11-28 to allow bounded recovery from an unknown SMTP result. The other v4 examples remain unchanged.
+
+Backend follow-up: STORY-003.01 and STORY-003.03 are Done in their respective scopes. The interface remains deferred; aggregate fallback saturation and independent IAM capacity reservation remain rollout requirements. See the linked session evidence.
 <!-- SECTION:NOTES:END -->
