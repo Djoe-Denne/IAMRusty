@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from binaries import require
+from binaries import Refused, require, strict_json
 from session_replica import OPENFGA_DATABASE, OpenFgaBacking
 
 
@@ -47,6 +47,53 @@ class PostgresLimits:
     max_logical_replication_workers: int
     max_sync_workers_per_subscription: int
     max_worker_processes: int
+
+
+@dataclass(frozen=True)
+class PostgresBudgetObservation:
+    version: int
+    writer_oid: int
+    limits: PostgresLimits
+    openfga: OpenFgaRoleEvidence
+
+
+POSTGRES_BUDGET_SETTINGS = (
+    "max_connections", "superuser_reserved_connections", "max_wal_senders", "max_replication_slots",
+    "max_logical_replication_workers", "max_sync_workers_per_subscription", "max_worker_processes",
+)
+
+
+def parse_postgres_observation(raw, *, pod_uid, writer_oid, role) -> PostgresBudgetObservation:
+    reason = "E2E_POSTGRES_BUDGET_OBSERVATION"
+    require(len(raw) <= 4096, reason)
+    try:
+        snapshot = strict_json(raw)
+    except Refused:
+        raise Refused(reason) from None
+    require(type(snapshot) is dict
+            and snapshot.keys() == {"version", "in_recovery", "writer_oid", "limits", "openfga"}, reason)
+    require(type(snapshot["version"]) is int and 150000 <= snapshot["version"] < 160000
+            and snapshot["in_recovery"] is False
+            and all(type(oid) is int and 0 < oid < 2**32 for oid in (snapshot["writer_oid"], writer_oid))
+            and snapshot["writer_oid"] == writer_oid, reason)
+    caps = snapshot["limits"]
+    require(type(caps) is dict and caps.keys() == {"wal_level", *POSTGRES_BUDGET_SETTINGS}
+            and caps["wal_level"] == "logical"
+            and all(_count(caps[key]) for key in POSTGRES_BUDGET_SETTINGS)
+            and caps["max_connections"] > caps["superuser_reserved_connections"], reason)
+    receipt = snapshot["openfga"]
+    require(type(receipt) is dict and receipt.keys() == {
+        "role", "role_oid", "database", "database_oid", "connection_limit", "attributes", "memberships",
+    }, reason)
+    require(receipt["role"] == role and receipt["database"] == OPENFGA_DATABASE
+            and all(type(receipt[key]) is int and 0 < receipt[key] < 2**32 for key in ("role_oid", "database_oid"))
+            and _count(receipt["connection_limit"], minimum=1)
+            and receipt["attributes"] == ["LOGIN"] and receipt["memberships"] == [], reason)
+    evidence = OpenFgaRoleEvidence(
+        pod_uid, role, receipt["role_oid"], OPENFGA_DATABASE, receipt["database_oid"],
+        receipt["connection_limit"], frozenset(receipt["attributes"]), tuple(receipt["memberships"]),
+    )
+    return PostgresBudgetObservation(snapshot["version"], writer_oid, PostgresLimits(**caps), evidence)
 
 
 @dataclass(frozen=True)

@@ -31,9 +31,10 @@ import late_check
 import pki
 import recovery_mesh
 from recovery_monolith import create_mesh_companions, create_monolith, create_standalone
+from reserved_budget import POSTGRES_BUDGET_SETTINGS, parse_postgres_observation
 from runtime import Runtime, NS, hosted, write_json
 from session_cutoff import DIRECT_PORT, HostedRecovery
-from session_replica import OpenFgaBacking, SessionReplica
+from session_replica import OPENFGA_DATABASE, OpenFgaBacking, SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
@@ -307,17 +308,54 @@ class Campaign:
         require(len(statuses) == 1 and statuses[0]["ready"] is True, "E2E_EDGE_NOT_READY")
         return (pod["metadata"]["uid"], statuses[0]["containerID"], statuses[0]["restartCount"])
 
-    def postgres_pod(self):
-        value = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))
-        require(len(value["items"]) == 1 and value["items"][0]["status"]["phase"] == "Running", "E2E_POSTGRES_POD")
-        return value["items"][0]["metadata"]["name"]
+    def _owned_postgres(self):
+        reason = "E2E_POSTGRES_POD_OWNER"
 
-    def sql(self, query, database="postgres", *, record_stage=True):
+        def metadata(obj):
+            meta = obj["metadata"]
+            require(meta["namespace"] == NS and not meta.get("deletionTimestamp")
+                    and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", meta["name"])
+                    and re.fullmatch(r"[a-f0-9-]{36}", meta["uid"]), reason)
+            return meta
+
+        def controller(meta, kind):
+            refs = [ref for ref in meta["ownerReferences"] if ref.get("controller") is True]
+            require(len(refs) == 1 and refs[0]["apiVersion"] == "apps/v1" and refs[0]["kind"] == kind, reason)
+            require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", refs[0]["name"]), reason)
+            return refs[0]
+
+        try:
+            receipt = self.receipt("Deployment", "postgres")
+            items = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))["items"]
+            require(type(items) is list and len(items) == 1 and items[0]["status"]["phase"] == "Running", reason)
+            pod = metadata(items[0])
+            rs_ref = controller(pod, "ReplicaSet")
+            rs = metadata(strict_json(self.r.k(["get", "replicaset", rs_ref["name"], "-o", "json"])))
+            require(rs["name"] == rs_ref["name"] and rs["uid"] == rs_ref["uid"], reason)
+            deployment_ref = controller(rs, "Deployment")
+            require(deployment_ref["name"] == "postgres" and deployment_ref["uid"] == receipt["uid"], reason)
+            deployment = metadata(strict_json(self.r.k(["get", "deployment", "postgres", "-o", "json"])))
+            require(deployment["name"] == "postgres" and deployment["uid"] == receipt["uid"], reason)
+            return pod["name"], pod["uid"]
+        except (KeyError, TypeError, AttributeError):
+            raise Refused(reason) from None
+
+    def postgres_pod(self, *, expected=None):
+        if expected is None:
+            value = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))
+            require(len(value["items"]) == 1 and value["items"][0]["status"]["phase"] == "Running", "E2E_POSTGRES_POD")
+            return value["items"][0]["metadata"]["name"]
+        owned = self._owned_postgres()
+        require(expected == owned, "E2E_POSTGRES_POD_CHANGED")
+        return owned[0]
+
+    def sql(self, query, database="postgres", *, record_stage=True, expected_postgres=None):
         writer = self.state["values"]["database"]
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
             allowed += (writer + "_manifesto",)
         require(database in allowed, "E2E_SQL_DATABASE")
+        pod = self.postgres_pod() if expected_postgres is None else self.postgres_pod(expected=expected_postgres)
         if record_stage:
             self.state["stage"] = "sql:" + database
             self.r.save()
@@ -327,11 +365,60 @@ class Campaign:
         script = query.rstrip()
         if not script.endswith(";"):
             script += ";"
-        return self.r.k(["exec", "-i", self.postgres_pod(), "-c", "postgres", "--", "env", "-u", "PGHOSTADDR", "-u", "PGHOST",
+        return self.r.k(["exec", "-i", pod, "-c", "postgres", "--", "env", "-u", "PGHOSTADDR", "-u", "PGHOST",
                          "psql", "--host", "/var/run/postgresql",
                          "--username", "postgres", "--dbname", database, "--no-password", "--no-psqlrc",
                          "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1",
-                         "--file", "-"], stdin=(script + "\n").encode("utf-8")).decode().strip()
+                          "--file", "-"], stdin=(script + "\n").encode("utf-8")).decode().strip()
+
+    def postgres_budget_observation(self):
+        """Collect a private PG15 snapshot; ownership and caps are not admission."""
+        run_id = self.state.get("run_id")
+        writer = self.state["values"]["database"]
+        writer_oid = self.state.get("database_oid")
+        require(isinstance(run_id, str) and re.fullmatch(r"[0-9a-f]{32}", run_id)
+                and writer == f"k6_{run_id}" and type(writer_oid) is int and 0 < writer_oid < 2**32,
+                "E2E_POSTGRES_BUDGET_SCOPE")
+        role = f"k6_fga_{run_id}"
+        settings = ", ".join(f"'{key}', current_setting('{key}')::int" for key in POSTGRES_BUDGET_SETTINGS)
+        query = f"""BEGIN READ ONLY;
+SET LOCAL search_path TO pg_catalog;
+SELECT json_build_object(
+    'version', current_setting('server_version_num')::int,
+    'in_recovery', pg_is_in_recovery(),
+    'writer_oid', (SELECT oid::bigint FROM pg_database WHERE datname = '{writer}'),
+    'limits', json_build_object('wal_level', current_setting('wal_level'), {settings}),
+    'openfga', (
+        SELECT json_build_object(
+            'role', r.rolname, 'role_oid', r.oid::bigint,
+            'database', d.datname, 'database_oid', d.oid::bigint,
+            'connection_limit', r.rolconnlimit,
+            'attributes', array_remove(ARRAY[
+                CASE WHEN r.rolcanlogin THEN 'LOGIN' END,
+                CASE WHEN r.rolsuper THEN 'SUPERUSER' END,
+                CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+                CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+                CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+                CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
+                CASE WHEN r.rolinherit THEN 'INHERIT' END
+            ], NULL),
+            'memberships', ARRAY(
+                SELECT CASE WHEN m.member = r.oid THEN m.roleid::bigint ELSE m.member::bigint END
+                FROM pg_auth_members AS m WHERE m.member = r.oid OR m.roleid = r.oid
+            )
+        )
+        FROM pg_roles AS r CROSS JOIN pg_database AS d
+        WHERE r.rolname = '{role}' AND d.datname = '{OPENFGA_DATABASE}'
+    )
+);
+COMMIT;"""
+        owned = self._owned_postgres()
+        try:
+            raw = self.sql(query, record_stage=False, expected_postgres=owned)
+        except UnicodeError:
+            raise Refused("E2E_POSTGRES_BUDGET_OBSERVATION") from None
+        self.postgres_pod(expected=owned)
+        return parse_postgres_observation(raw, pod_uid=owned[1], writer_oid=writer_oid, role=role)
 
     def forward(self, role, local, remote):
         pod = self.pod(role)
