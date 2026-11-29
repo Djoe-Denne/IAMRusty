@@ -98,10 +98,11 @@ def wait_for(condition, error, seconds):
 
 
 class HostedRecovery:
-    def __init__(self, campaign, replica):
+    def __init__(self, campaign, replica, *, expected_gateway=None):
         self.campaign = campaign
         self.replica = replica
         self.gateway_id = self.gateway_identity()
+        require(expected_gateway is None or self.gateway_id == expected_gateway, "E2E_RESERVED_TRANSPORT_IDENTITY")
         pki = campaign.root / "private/pki"
         self.tls = ssl.create_default_context(cafile=str(pki / "ca.crt"))
         status, raw = self.request("GET", "/.well-known/jwks.json")
@@ -228,11 +229,12 @@ class HostedRecovery:
         status, raw = self.campaign.http("http://127.0.0.1:19901/stats?format=json&filter="
                                          + quote("^" + re.escape(AUTHORITY_COUNTER) + "$", safe=""))
         require(status == 200, "E2E_RESET_AUTHORITY_COUNTER")
-        counters = strict_json(raw)["stats"]
-        require(len(counters) == 1, "E2E_RESET_AUTHORITY_COUNTER")
+        record = strict_json(raw)
+        counters = record.get("stats") if type(record) is dict else None
+        require(type(counters) is list and len(counters) == 1, "E2E_RESET_AUTHORITY_COUNTER")
         counter = counters[0]
-        require(counter["name"] == AUTHORITY_COUNTER and type(counter["value"]) is int
-                and counter["value"] >= 0, "E2E_RESET_AUTHORITY_COUNTER")
+        require(type(counter) is dict and counter.get("name") == AUTHORITY_COUNTER
+                and type(counter.get("value")) is int and counter["value"] >= 0, "E2E_RESET_AUTHORITY_COUNTER")
         return counter["value"]
 
     def pre_reset(self, access):

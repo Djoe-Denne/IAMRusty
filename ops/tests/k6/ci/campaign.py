@@ -31,9 +31,9 @@ import late_check
 import pki
 import recovery_mesh
 from recovery_monolith import create_mesh_companions, create_monolith, create_standalone
-from reserved_budget import POSTGRES_BUDGET_SETTINGS, parse_postgres_observation
+from reserved_budget import POSTGRES_BUDGET_SETTINGS, TransportPhase, parse_postgres_observation
 from runtime import Runtime, NS, hosted, write_json
-from session_cutoff import DIRECT_PORT, HostedRecovery
+from session_cutoff import DIRECT_PORT, IAM_DOWNSTREAM_COUNTER, HostedRecovery
 from session_replica import OPENFGA_DATABASE, OpenFgaBacking, SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -45,6 +45,17 @@ STAT_FILTER = (r"^cluster\.((iam|ext_authz)\.(upstream_rq_total|upstream_rq_5xx|
                r"|upstream_cx_connect_timeout|ssl\.(handshake|fail_verify_san|fail_verify_error))"
                r"|(hive|manifesto|telegraph)\.upstream_rq_total)$")
 IAM_RESERVE_TOKEN_ENV = "K6_IAM_RESERVED_FALLBACK_TOKEN"
+
+
+@dataclass(frozen=True)
+class ReservedTransportAdmission:
+    """Private inputs from independently admitted, owned fixture observations."""
+
+    run_id: str
+    phase: TransportPhase
+    edge_identity: tuple[str, str, int]
+    worker_identity: tuple[str, str, int, str]
+    private_forward_routes: tuple[tuple[str, str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -753,12 +764,60 @@ COMMIT;"""
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
 
-    def qualify_session_recovery(self):
+    def start_recovery_controls(self, *, expected_gateway=None):
         self.create(self.direct_iam)
         self.rollout(self.state["name"] + "-iam-direct")
         self.forward("iam-direct", DIRECT_PORT, 8080)
         self.forward("envoy", late_check.PORT, late_check.PORT)
-        recovery = HostedRecovery(self, self.session_replica)
+        return HostedRecovery(self, self.session_replica, expected_gateway=expected_gateway)
+
+    def qualify_reserved_transport(self, *, admit=None):
+        """Run only reusable controls after independently admitted phase transitions."""
+        run_id = self.state.get("run_id")
+        require(callable(admit) and isinstance(run_id, str) and re.fullmatch(r"[a-f0-9]{32}", run_id)
+                and self.state.get("replica_bootstrap") is True,
+                "E2E_RESERVED_TRANSPORT_ADMISSION")
+
+        def admitted(phase, previous=None):
+            receipt = admit(phase)
+            require(isinstance(receipt, ReservedTransportAdmission) and receipt.phase is phase
+                    and receipt.run_id == run_id, "E2E_RESERVED_TRANSPORT_ADMISSION")
+            require(receipt.private_forward_routes == (("POST", recovery_mesh.RESERVED_PATH, "session_authority"),),
+                    "E2E_RESERVED_TRANSPORT_RELAY")
+            require(type(receipt.edge_identity) is tuple
+                    and self.state.get("edge_identity") == list(receipt.edge_identity)
+                    and receipt.edge_identity == self.identity()
+                    and (previous is None or previous.worker_identity == receipt.worker_identity),
+                    "E2E_RESERVED_TRANSPORT_IDENTITY")
+            require(type(receipt.worker_identity) is tuple and len(receipt.worker_identity) == 4
+                    and all(isinstance(receipt.worker_identity[i], str) and receipt.worker_identity[i]
+                            for i in (0, 1, 3))
+                    and type(receipt.worker_identity[2]) is int and receipt.worker_identity[2] >= 0,
+                    "E2E_RESERVED_TRANSPORT_IDENTITY")
+            return receipt
+
+        direct = admitted(TransportPhase.DIRECT_MIGRATION)
+        try:
+            recovery = self.start_recovery_controls(expected_gateway=direct.worker_identity)
+            admitted(TransportPhase.NOMINAL, direct)
+            require(recovery.gateway_identity() == direct.worker_identity, "E2E_RESERVED_TRANSPORT_IDENTITY")
+            authority = recovery.authority_calls()
+            require(type(authority) is int and authority >= 0, "E2E_RESERVED_TRANSPORT_AUTHORITY")
+            downstream = self.snapshot().get(IAM_DOWNSTREAM_COUNTER)
+            require(type(downstream) is int and downstream >= 0, "E2E_RESERVED_TRANSPORT_DOWNSTREAM")
+            nominal, fresh = recovery.nominal()
+            # The late control needs the fresh token and subject from nominal.
+            late = recovery.late_response(fresh)
+            admitted(TransportPhase.DEGRADED, direct)
+            require(recovery.gateway_identity() == direct.worker_identity, "E2E_RESERVED_TRANSPORT_IDENTITY")
+            degraded = recovery.degraded()
+        finally:
+            self.restore()
+        return {"nominal": nominal, "late_check": late, "degraded": degraded,
+                "restoration": self.state["restoration"]}
+
+    def qualify_session_recovery(self):
+        recovery = self.start_recovery_controls()
         admission = {"loaded_iam_destination": True, "jwks_compatible": True, "replica_checkpoint_applied": True}
         admission["session_recovery_nominal"], fresh = recovery.nominal()
         self.publish("admission.json", admission)
