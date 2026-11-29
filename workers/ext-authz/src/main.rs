@@ -22,15 +22,13 @@ async fn main() {
         }
     };
     let poll_interval = config.poll_interval;
-    let fallback = config.session_liveness.clone();
-    let state =
-        match AuthzState::new(config).and_then(|state| state.with_replica_from_env(&fallback)) {
-            Ok(state) => std::sync::Arc::new(state),
-            Err(err) => {
-                eprintln!("ext-authz: {err}");
-                std::process::exit(1);
-            }
-        };
+    let state = match AuthzState::startup_from_env(config) {
+        Ok(state) => std::sync::Arc::new(state),
+        Err(err) => {
+            eprintln!("ext-authz: {err}");
+            std::process::exit(1);
+        }
+    };
     let poller = state.clone();
     tokio::spawn(async move {
         let tick = if poll_interval.is_zero() {

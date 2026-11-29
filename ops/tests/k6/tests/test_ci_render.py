@@ -152,7 +152,7 @@ class CiRenderTests(unittest.TestCase):
         self.assertIn("tls_certificates", tls["common_tls_context"])
         manager = chain["filters"][0]["typed_config"]
         routes = manager["route_config"]["virtual_hosts"][0]["routes"]
-        self.assertEqual(len(routes), 5)
+        self.assertEqual(len(routes), 6)
         self.assertEqual(routes[0]["match"]["path"], "/iam/health")
         self.assertEqual(routes[0]["match"]["headers"][0]["string_match"], {"exact": "GET"})
         regex = routes[1]["match"]["safe_regex"]["regex"]
@@ -161,9 +161,14 @@ class CiRenderTests(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
         for suffix in ("link", "relink", "relink-start", "relink-start-alias", "login/extra"):
             self.assertIsNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
-        self.assertEqual(routes[-2]["match"], {"path": "/iam/api/auth/github/callback",
+        self.assertEqual(routes[3]["match"], {"path": "/iam/api/auth/github/callback",
             "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]})
+        self.assertEqual(routes[3]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        self.assertEqual(routes[-2]["match"], {"path": "/iam/internal/auth/session-liveness/fallback"})
+        self.assertEqual(routes[-2]["direct_response"], {"status": 404})
         self.assertEqual(routes[-2]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        self.assertIn("x-iam-session-fallback-token",
+                      manager["route_config"]["virtual_hosts"][0]["request_headers_to_remove"])
         self.assertNotIn("typed_per_filter_config", routes[-1])
         filters = manager["http_filters"]
         self.assertEqual([f["name"] for f in filters], ["envoy.filters.http.lua",
@@ -214,8 +219,12 @@ class CiRenderTests(unittest.TestCase):
         config["http_service"]["server_uri"].update(
             uri=f"https://{late_check.RELAY_DNS}:8090/", cluster="late_check")
         self.assertEqual(delayed["http_filters"][1]["typed_config"], config)
-        route = delayed["route_config"]["virtual_hosts"][0]["routes"][0]
-        self.assertEqual(route, {"match": {"path": late_check.PROFILE}, "route": {"cluster": "iam"}})
+        host = delayed["route_config"]["virtual_hosts"][0]
+        self.assertIn("x-iam-session-fallback-token", host["request_headers_to_remove"])
+        self.assertEqual(host["routes"], [
+            {"match": {"path": late_check.PROFILE}, "route": {"cluster": "iam"}},
+            {"match": {"prefix": "/"}, "direct_response": {"status": 404}},
+        ])
 
 
 if __name__ == "__main__":
