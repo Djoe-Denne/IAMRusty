@@ -4,7 +4,7 @@ title: Recover account access by resetting the password
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T16:33:04Z'
-updated_date: '2026-11-29T12:36:46Z'
+updated_date: '2026-11-29T20:32:23Z'
 labels: []
 dependencies: []
 documentation:
@@ -13,6 +13,7 @@ documentation:
   - >-
     obsidian/AI FOR
     ALL/projects/aiforall/references/session-iam-recovery-delivery-20261129.md
+  - docs/adr/0320-password-sign-in-disablement.md
 ordinal: 3000
 ---
 
@@ -39,7 +40,7 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 - [ ] #3 E3 - From the reset commit, earlier sessions, including on other devices, cannot renew. Within five seconds of that commit, their platform access tokens no longer grant new protected access on any supported path, even during replication failure. If admission cannot verify a sufficiently fresh decision, it fails temporarily. This does not wait for token expiry or another sign-in.
 - [ ] #4 E4 - An expired or already used link cannot reset the password. The interface offers a new reset request on that page without requiring sign-in.
 - [ ] #5 E5 - A signed-in person who knows their current password can enter it with a valid new password and change it directly. AIForAll confirms the change without sending a reset email or opening a new session. An incorrect current password leaves the password unchanged.
-- [ ] #6 E6 - If consecutive failures disabled password sign-in, verified recovery binds a new password and restores that method without signing the person in. Waiting alone does not restore password sign-in.
+- [x] #6 E6 - If consecutive failures disabled password sign-in, verified recovery binds a new password and restores that method without signing the person in. Waiting alone does not restore password sign-in.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -48,4 +49,6 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 E1 was amended on 2026-11-28 to allow bounded recovery from an unknown SMTP result. The other v4 examples remain unchanged.
 
 Backend follow-up: STORY-003.01 and STORY-003.03 are Done in their respective scopes. The interface remains deferred; aggregate fallback saturation and independent IAM capacity reservation remain rollout requirements. See the linked session evidence.
+
+E6 is delivered by PR #68. IAM disables password sign-in after ten consecutive definitive mismatches per account, across verified email aliases. Native IAM/PostgreSQL tests verified durable refusal, successful-login counter reset, verified recovery without session issuance, and rejection of stale password-registration continuations. See the PR and ADR 0320 for evidence and scope. The parent remains open for its other unqualified criteria.
 <!-- SECTION:NOTES:END -->

@@ -6,7 +6,13 @@ mod fixtures;
 
 use base64::{engine::general_purpose, Engine as _};
 use common::setup_test_server;
-use fixtures::{DbFixtures, IdpConnectFixtures};
+use fixtures::{
+    idp_connect::{
+        resources::{github_arthur, success_tokens},
+        service::IdpConnectMockService,
+    },
+    DbFixtures, IdpConnectFixtures,
+};
 use iam_application::usecase::login::PasswordService as AppPasswordService;
 use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
@@ -25,6 +31,18 @@ fn browser_cookie(response: &reqwest::Response) -> &str {
         .split(';')
         .next()
         .expect("cookie pair")
+}
+
+async fn mock_new_github_user(provider_id: &str, email: &str) -> IdpConnectMockService {
+    let idp = IdpConnectFixtures::service().await;
+    let mut profile = github_arthur();
+    profile.id = provider_id.to_owned();
+    profile.email = Some(email.to_owned());
+    idp.mock_authorize_authentication("github")
+        .await
+        .mock_complete_success("github", success_tokens(), profile)
+        .await;
+    idp
 }
 
 fn decode_jwt_header(jwt: &str) -> Result<Value, Box<dyn std::error::Error>> {
@@ -381,14 +399,17 @@ async fn test_login_completed_user_returns_200_with_tokens() {
 
     // Pre-create completed user with password
     let completed_user = DbFixtures::user()
-        .arthur()
+        .username("completedpasswordlogin")
         .password_hash(password_hash)
         .commit(db.clone())
         .await
         .expect("Failed to create completed user");
 
     let primary_email = DbFixtures::user_email()
-        .arthur_primary(completed_user.id())
+        .user_id(completed_user.id())
+        .email("completed-password-login@example.com")
+        .with_primary(true)
+        .with_verified(true)
         .commit(db.clone())
         .await
         .expect("Failed to create primary email");
@@ -544,14 +565,17 @@ async fn test_login_invalid_credentials_returns_401() {
 
     // Pre-create user
     let user = DbFixtures::user()
-        .arthur()
+        .username("wrongpasswordlogin")
         .password_hash(password_hash)
         .commit(db.clone())
         .await
         .expect("Failed to create user");
 
     let primary_email = DbFixtures::user_email()
-        .arthur_primary(user.id())
+        .user_id(user.id())
+        .email("wrong-password-login@example.com")
+        .with_primary(true)
+        .with_verified(true)
         .commit(db.clone())
         .await
         .expect("Failed to create primary email");
@@ -621,8 +645,7 @@ async fn test_oauth_callback_new_user_returns_202_with_registration_token() {
         .expect("Failed to setup test server");
 
     // Setup GitHub mock
-    let idp = IdpConnectFixtures::service().await;
-    idp.mock_github_happy_arthur().await;
+    let _idp = mock_new_github_user("79101", "oauth-registration-result@example.com").await;
 
     // Start OAuth flow
     let start_response = client
@@ -688,8 +711,7 @@ async fn test_registration_token_contains_oauth_provider_info() {
         .expect("Failed to setup test server");
 
     // Setup GitHub mock
-    let idp = IdpConnectFixtures::service().await;
-    idp.mock_github_happy_arthur().await;
+    let _idp = mock_new_github_user("79102", "oauth-registration-claims@example.com").await;
 
     // Start OAuth flow
     let start_response = client

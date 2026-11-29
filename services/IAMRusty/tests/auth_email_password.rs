@@ -401,14 +401,14 @@ async fn test_verify_email_success() {
 
     // Create user with unverified email
     let user = DbFixtures::user()
-        .username("unverifieduser")
+        .username("verifyemailsuccess")
         .commit(db.clone())
         .await
         .expect("Failed to create user");
 
     let user_email = DbFixtures::user_email()
         .user_id(user.id())
-        .email("unverified@example.com")
+        .email("verify-email-success@example.com")
         .with_primary(true)
         .with_verified(false)
         .commit(db.clone())
@@ -433,10 +433,7 @@ async fn test_verify_email_success() {
     // Make verify request
     let response = client
         .get(format!("{base_url}/api/auth/verify"))
-        .query(&[
-            ("email", "unverified@example.com"),
-            ("token", verification_token),
-        ])
+        .query(&[("email", user_email.email()), ("token", verification_token)])
         .send()
         .await
         .expect("Failed to send verify request");
@@ -506,14 +503,14 @@ async fn test_verify_email_invalid_token() {
 
     // Create user with unverified email
     let user = DbFixtures::user()
-        .username("unverifieduser")
+        .username("verifyemailinvalid")
         .commit(db.clone())
         .await
         .expect("Failed to create user");
 
     let user_email = DbFixtures::user_email()
         .user_id(user.id())
-        .email("unverified@example.com")
+        .email("verify-email-invalid@example.com")
         .with_primary(true)
         .with_verified(false)
         .commit(db.clone())
@@ -538,10 +535,7 @@ async fn test_verify_email_invalid_token() {
     // Test with wrong token
     let response = client
         .get(format!("{base_url}/api/auth/verify"))
-        .query(&[
-            ("email", "unverified@example.com"),
-            ("token", "wrong_token_456"),
-        ])
+        .query(&[("email", user_email.email()), ("token", "wrong_token_456")])
         .send()
         .await
         .expect("Failed to send verify request");
@@ -575,14 +569,14 @@ async fn test_verify_email_expired_token() {
 
     // Create user with unverified email
     let user = DbFixtures::user()
-        .username("unverifieduser")
+        .username("verifyemailexpired")
         .commit(db.clone())
         .await
         .expect("Failed to create user");
 
     let user_email = DbFixtures::user_email()
         .user_id(user.id())
-        .email("unverified@example.com")
+        .email("verify-email-expired@example.com")
         .with_primary(true)
         .with_verified(false)
         .commit(db.clone())
@@ -607,10 +601,7 @@ async fn test_verify_email_expired_token() {
     // Make verify request with expired token
     let response = client
         .get(format!("{base_url}/api/auth/verify"))
-        .query(&[
-            ("email", "unverified@example.com"),
-            ("token", verification_token),
-        ])
+        .query(&[("email", user_email.email()), ("token", verification_token)])
         .send()
         .await
         .expect("Failed to send verify request");

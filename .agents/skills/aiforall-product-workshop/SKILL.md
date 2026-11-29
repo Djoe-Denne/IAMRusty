@@ -30,3 +30,7 @@ workshop as an implementation mission.
    files containing private facts in the vault, or changes to Git settings.
 5. If requested, switch to `aiforall-story-handoff` for a separate comparison.
    Treat this as evidence gathering, not a continuation of product discovery.
+
+During delivery, update the canonical Backlog item through the CLI in the
+implementation pull request. See the guide for when to check criteria and
+stage `Done` for the merge.

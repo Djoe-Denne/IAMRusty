@@ -71,9 +71,16 @@ In OpenCode, start or resume in the current conversation with
    delivery-task refinement, architecture, tests, and independent review.
 
 `Accepted intent` is the initial board column. Move to `Ready` only after
-delivery is requested, `In Progress` for work actually started, and `Done`
-only when the outcome and its resolution are verified. No status change on its
-own authorizes a reviewer or agent to run implementation.
+delivery is requested and `In Progress` when work starts.
+
+Use the Backlog CLI to include the task or story update in the same pull
+request as the implementation. Check only acceptance criteria supported by
+evidence and link to that evidence. Stage `Done` in the pull request when
+it delivers the complete item; the status takes effect on `master` when
+the pull request merges. For a partial delivery, update the verified
+criteria and leave the parent open. No intermediate status is required.
+If CI finds a problem, correct it in the same pull request before merging.
+A status change does not authorize implementation.
 
 Example CLI shape (use only approved content in an actual story):
 

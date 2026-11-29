@@ -93,6 +93,10 @@ under this workflow.
 
 ## Publish, integrate, and close
 
+- Include the verified Backlog task or story update in its implementation
+  pull request, using the CLI. Stage `Done` for complete items so the change
+  takes effect on `master` at merge; leave a partially delivered parent
+  open. If CI finds a failure, fix it on the same PR before merging.
 - Run the standard formatting hook. For Clippy/Sonar findings, load
   `aiforall-sonar-policy`: freeze the current report, deduplicate distinct
   sites, fix them together, and use both production and tests lanes when
