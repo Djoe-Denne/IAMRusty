@@ -51,6 +51,8 @@ impl UserWriteRepositoryImpl {
             username: ActiveValue::Set(user.username.clone()),
             password_hash: ActiveValue::Set(user.password_hash.clone()),
             auth_epoch: ActiveValue::NotSet,
+            password_failure_count: ActiveValue::NotSet,
+            password_sign_in_disabled: ActiveValue::NotSet,
             avatar_url: ActiveValue::Set(user.avatar_url.clone()),
             created_at: ActiveValue::Set(user.created_at.naive_utc()),
             updated_at: ActiveValue::Set(user.updated_at.naive_utc()),
@@ -162,6 +164,8 @@ mod profile_tests {
             avatar_url: None,
             password_hash: None,
             auth_epoch: "0".into(),
+            password_failure_count: 0,
+            password_sign_in_disabled: false,
             created_at: now,
             updated_at: now,
         };

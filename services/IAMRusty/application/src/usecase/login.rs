@@ -34,6 +34,9 @@ pub enum LoginError {
     #[error("Invalid credentials")]
     InvalidCredentials,
 
+    #[error("Password verification service unavailable")]
+    PasswordVerificationUnavailable,
+
     #[error(transparent)]
     Totp(TotpError),
 
@@ -68,6 +71,7 @@ impl From<AuthError> for LoginError {
             AuthError::UserAlreadyExists => Self::UserAlreadyExists,
             AuthError::UserNotFound => Self::UserNotFound,
             AuthError::InvalidCredentials => Self::InvalidCredentials,
+            AuthError::PasswordVerificationUnavailable => Self::PasswordVerificationUnavailable,
             AuthError::Totp(error) => Self::Totp(error),
             AuthError::WeakPassword => Self::WeakPassword,
             AuthError::InvalidEmail => Self::InvalidEmail,

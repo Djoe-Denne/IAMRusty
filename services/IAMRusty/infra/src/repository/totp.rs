@@ -2,7 +2,7 @@
 
 use super::{
     authentication_session::lock_user,
-    entity::{refresh_tokens, totp_credentials as credentials},
+    entity::{refresh_tokens, totp_credentials as credentials, users},
 };
 use crate::auth::totp::{TotpCipher, STEP_SECONDS};
 use async_trait::async_trait;
@@ -55,7 +55,9 @@ impl SeaOrmTotpStore {
     ) -> Result<credentials::Model, TotpError> {
         let tx = self.writer.begin().await.map_err(storage_error)?;
         let user = lock_user(&tx, user_id).await.map_err(storage_error)?;
-        if user.password_hash.as_deref() != Some(expected_password_hash) || user.username.is_none()
+        if user.password_hash.as_deref() != Some(expected_password_hash)
+            || user.password_sign_in_disabled
+            || user.username.is_none()
         {
             return Err(TotpError::InvalidProof);
         }
@@ -242,6 +244,7 @@ impl TotpStore for SeaOrmTotpStore {
         let user = lock_user(&tx, token.user_id).await.map_err(storage_error)?;
         let now = Utc::now();
         if user.password_hash.as_deref() != Some(expected_password_hash)
+            || user.password_sign_in_disabled
             || user.username.is_none()
             || super::authentication_session::read_epoch(&user.auth_epoch).map_err(storage_error)?
                 != token.auth_epoch
@@ -295,6 +298,16 @@ impl TotpStore for SeaOrmTotpStore {
         .insert(&tx)
         .await
         .map_err(storage_error)?;
+        if user.password_failure_count != 0 {
+            users::ActiveModel {
+                id: Set(user.id),
+                password_failure_count: Set(0),
+                ..Default::default()
+            }
+            .update(&tx)
+            .await
+            .map_err(storage_error)?;
+        }
         tx.commit().await.map_err(storage_error)
     }
 }
@@ -315,6 +328,8 @@ mod tests {
             avatar_url: None,
             password_hash: Some("current-password-proof".into()),
             auth_epoch: "1".into(),
+            password_failure_count: 0,
+            password_sign_in_disabled: false,
             created_at: now.naive_utc(),
             updated_at: now.naive_utc(),
         };

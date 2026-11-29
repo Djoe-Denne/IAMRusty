@@ -13,10 +13,16 @@ mod writer_barrier;
 use fixtures::DbFixtures;
 use iam_domain::{
     entity::{password_reset_token::PasswordResetToken, token::RefreshToken},
-    port::repository::AuthenticationSessionWriter,
+    error::DomainError,
+    port::{
+        repository::AuthenticationSessionWriter,
+        totp::{PasswordFactorProof, TotpError, TotpStore},
+    },
 };
-use iam_infra::repository::authentication_session::SeaOrmAuthenticationSessionWriter;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use iam_infra::repository::{
+    authentication_session::SeaOrmAuthenticationSessionWriter, entity::users, totp::SeaOrmTotpStore,
+};
+use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, Statement};
 use serial_test::serial;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -44,6 +50,144 @@ async fn count(db: &sea_orm::DatabaseConnection, user: Uuid) -> i64 {
     .expect("count row")
     .try_get("", "count")
     .expect("count")
+}
+
+#[tokio::test]
+#[serial]
+async fn concurrent_password_mismatches_disable_only_the_current_password_binding() {
+    let (fixture, _, _) = Box::pin(common::setup_test_server())
+        .await
+        .expect("Postgres harness");
+    fixture_cleanup::run(&fixture, async {
+        const OLD_HASH: &str = "previous-credential-proof";
+        const CHANGED_HASH: &str = "signed-in-change-proof";
+        const RECOVERED_HASH: &str = "verified-recovery-proof";
+
+        let db = fixture.db();
+        let user = DbFixtures::user()
+            .arthur()
+            .password_hash(OLD_HASH)
+            .commit(db.clone())
+            .await
+            .expect("user with a current password");
+        let id = user.id();
+        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
+        for _ in 0..8 {
+            writer.record_password_mismatch(id, OLD_HASH).await.unwrap();
+        }
+
+        let separate_pool = Arc::new(writer_barrier::independent_writer(db.as_ref()).await);
+        let (held, holder) = writer_barrier::hold(&separate_pool, "users", id).await;
+        let debits = [db.clone(), separate_pool.clone()].map(|pool| {
+            owned_task::spawn(async move {
+                SeaOrmAuthenticationSessionWriter::new(pool)
+                    .record_password_mismatch(id, OLD_HASH)
+                    .await
+            })
+        });
+        writer_barrier::wait_for_blocked(db.as_ref(), holder, 2).await;
+        held.commit().await.expect("release writer lock");
+        for debit in debits {
+            debit.await.unwrap().expect("record concurrent mismatch");
+        }
+        let current = || users::Entity::find_by_id(id).one(db.as_ref());
+        let state = current().await.unwrap().unwrap();
+        assert_eq!(state.password_failure_count, 10);
+        assert!(state.password_sign_in_disabled);
+
+        let totp = SeaOrmTotpStore::new(db.clone(), None).expect("password session writer");
+        assert!(matches!(
+            totp.issue_password_session(&refresh(id), OLD_HASH, PasswordFactorProof::NotEnrolled)
+                .await,
+            Err(TotpError::InvalidProof)
+        ));
+        assert_eq!(count(db.as_ref(), id).await, 0);
+        writer
+            .issue(refresh(id), Some(OLD_HASH.into()))
+            .await
+            .expect("the independent OAuth session writer does not use the password latch");
+
+        writer
+            .change_password(id, Some(OLD_HASH.into()), CHANGED_HASH.into())
+            .await
+            .expect("signed-in change keeps the latch");
+        assert!(current().await.unwrap().unwrap().password_sign_in_disabled);
+
+        let proof = DbFixtures::password_reset_token()
+            .valid(id)
+            .commit(db.clone())
+            .await
+            .expect("verified recovery proof");
+        writer
+            .recover_password(
+                id,
+                Some(CHANGED_HASH.into()),
+                RECOVERED_HASH.into(),
+                PasswordResetToken::hash_token(proof.token()),
+            )
+            .await
+            .expect("verified recovery clears the latch");
+        writer
+            .record_password_mismatch(id, CHANGED_HASH)
+            .await
+            .expect("late verifier result cannot charge the replacement binding");
+        let state = current().await.unwrap().unwrap();
+        assert_eq!(state.password_failure_count, 0);
+        assert!(!state.password_sign_in_disabled);
+        assert_eq!(count(db.as_ref(), id).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn disabled_password_cannot_issue_a_session_from_an_existing_registration_continuation() {
+    let (fixture, _, _) = Box::pin(common::setup_test_server())
+        .await
+        .expect("Postgres harness");
+    fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let hash = "incomplete-account-password-proof";
+        let user = DbFixtures::user()
+            .password_hash(hash)
+            .commit(db.clone())
+            .await
+            .expect("incomplete account");
+        let id = user.id();
+        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
+        assert!(writer
+            .can_continue_password_registration(id, hash)
+            .await
+            .unwrap());
+        for _ in 0..10 {
+            writer.record_password_mismatch(id, hash).await.unwrap();
+        }
+        assert!(!writer
+            .can_continue_password_registration(id, hash)
+            .await
+            .unwrap());
+        assert!(matches!(
+            writer
+                .complete_registration(
+                    id,
+                    Some(hash.into()),
+                    "disabledpassword".into(),
+                    Some(refresh(id)),
+                    Some(0),
+                )
+                .await,
+            Err(DomainError::InvalidToken)
+        ));
+        assert_eq!(count(db.as_ref(), id).await, 0);
+
+        writer
+            .complete_registration(id, Some(hash.into()), "sessionless".into(), None, Some(0))
+            .await
+            .expect("completion without password session remains available");
+        assert_eq!(count(db.as_ref(), id).await, 0);
+        assert!(writer.find_password_user(id).await.unwrap().is_none());
+    })
+    .await;
 }
 
 #[tokio::test]

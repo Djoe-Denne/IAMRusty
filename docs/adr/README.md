@@ -123,6 +123,7 @@ Contrat secondaire test-side : [m6 proof hardening](../contracts/20261018-m6-pro
 | [0317](0317-bounded-replica-session-admission.md) | Use verified PostgreSQL replicas for bounded recovery revocation | Accepted / Unimplemented |
 | [0318](0318-password-reset-delivery-coordination.md) | Coordinate password reset issuance and delivery on the IAM writer | Proposed |
 | [0319](0319-reserve-iam-session-fallback-capacity.md) | Reserve IAM connection capacity for session-liveness fallback | Proposed |
+| [0320](0320-password-sign-in-disablement.md) | Disable password sign-in after consecutive mismatches and restore it through verified recovery | Proposed |
 
 **0310** : `Accepted` / `Partial`, ratification initiale le 2026-10-04 ; supersession **partielle** du calcul/capacité par **0312** effective le 2026-10-08, autres invariants conservés. **0311–0312** : `Accepted` / `Implemented`, Accept explicite de Djoé Denne le 2026-10-08 ; implémentation livrée, units + IT IAM vertes sur master selon son attestation (pas artefact CI archivé). Aucune clôture sécurité globale S-10 ni preuve E2E implicite. Prochain libre events/authz : **0313+**. Contrat historique : `.cursor/review-briefings/20261003-auth-fixes-interface-contract.md` §§14–15 ; calcul/capacité désormais régis par 0312.
 

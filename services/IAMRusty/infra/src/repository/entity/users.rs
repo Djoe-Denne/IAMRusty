@@ -13,6 +13,8 @@ pub struct Model {
     pub updated_at: DateTime,
     pub password_hash: Option<String>,
     pub auth_epoch: String,
+    pub password_failure_count: i32,
+    pub password_sign_in_disabled: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

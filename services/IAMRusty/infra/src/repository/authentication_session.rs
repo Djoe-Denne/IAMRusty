@@ -2,7 +2,10 @@
 
 use async_trait::async_trait;
 use iam_domain::{
-    entity::token::{parse_auth_epoch, RefreshToken},
+    entity::{
+        token::{parse_auth_epoch, RefreshToken},
+        user::User,
+    },
     error::DomainError,
     port::repository::AuthenticationSessionWriter,
 };
@@ -14,6 +17,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::entity::{password_reset_tokens, refresh_tokens, users};
+use super::user_read::UserReadRepositoryImpl;
+
+const PASSWORD_FAILURE_LIMIT: i32 = 10;
 
 pub struct SeaOrmAuthenticationSessionWriter {
     writer: Arc<DatabaseConnection>,
@@ -49,26 +55,83 @@ pub(crate) fn read_epoch(value: &str) -> Result<u64, DbErr> {
 
 #[async_trait]
 impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
+    async fn find_password_user(&self, user_id: Uuid) -> Result<Option<User>, DomainError> {
+        users::Entity::find_by_id(user_id)
+            .filter(users::Column::PasswordSignInDisabled.eq(false))
+            .filter(users::Column::PasswordHash.is_not_null())
+            .one(self.writer.as_ref())
+            .await
+            .map_err(storage_error)?
+            .map(UserReadRepositoryImpl::to_domain)
+            .transpose()
+            .map_err(storage_error)
+    }
+
+    async fn record_password_mismatch(
+        &self,
+        user_id: Uuid,
+        expected_password_hash: &str,
+    ) -> Result<(), DomainError> {
+        let tx = self.writer.begin().await.map_err(storage_error)?;
+        let user = lock_user(&tx, user_id).await.map_err(storage_error)?;
+        if user.password_sign_in_disabled
+            || user.password_hash.as_deref() != Some(expected_password_hash)
+        {
+            return Ok(());
+        }
+        let count = user
+            .password_failure_count
+            .saturating_add(1)
+            .min(PASSWORD_FAILURE_LIMIT);
+        let mut updated: users::ActiveModel = user.into();
+        updated.password_failure_count = Set(count);
+        updated.password_sign_in_disabled = Set(count == PASSWORD_FAILURE_LIMIT);
+        updated.update(&tx).await.map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)
+    }
+
+    async fn can_continue_password_registration(
+        &self,
+        user_id: Uuid,
+        expected_password_hash: &str,
+    ) -> Result<bool, DomainError> {
+        let current = self.find_password_user(user_id).await?;
+        Ok(current.is_some_and(|user| {
+            user.username.is_none() && user.password_hash.as_deref() == Some(expected_password_hash)
+        }))
+    }
+
     async fn complete_registration(
         &self,
         user_id: Uuid,
         expected_password_hash: Option<String>,
         username: String,
         token: Option<RefreshToken>,
-    ) -> Result<iam_domain::entity::user::User, DomainError> {
+        expected_password_epoch: Option<u64>,
+    ) -> Result<User, DomainError> {
         let tx = self.writer.begin().await.map_err(storage_error)?;
         let user = lock_user(&tx, user_id).await.map_err(storage_error)?;
         if user.password_hash != expected_password_hash || user.username.is_some() {
             return Err(DomainError::InvalidToken);
         }
         let auth_epoch = read_epoch(&user.auth_epoch).map_err(storage_error)?;
+        let issues_password_session = expected_password_epoch.is_some() && token.is_some();
+        if expected_password_epoch.is_some_and(|epoch| epoch != auth_epoch)
+            || (issues_password_session && user.password_sign_in_disabled)
+        {
+            return Err(DomainError::InvalidToken);
+        }
         if token
             .as_ref()
             .is_some_and(|token| token.auth_epoch != auth_epoch)
         {
             return Err(DomainError::InvalidToken);
         }
+        let clear_streak = issues_password_session && user.password_failure_count != 0;
         let mut updated: users::ActiveModel = user.into();
+        if clear_streak {
+            updated.password_failure_count = Set(0);
+        }
         updated.username = Set(Some(username));
         updated.updated_at = Set(chrono::Utc::now().naive_utc());
         let updated = updated.update(&tx).await.map_err(|error| {
@@ -212,9 +275,14 @@ impl SeaOrmAuthenticationSessionWriter {
         } else {
             None
         };
+        let clear_streak = !user.password_sign_in_disabled && user.password_failure_count != 0;
         let mut updated: users::ActiveModel = user.into();
         if let Some(epoch) = next_epoch {
             updated.auth_epoch = Set(epoch.to_string());
+            updated.password_sign_in_disabled = Set(false);
+            updated.password_failure_count = Set(0);
+        } else if clear_streak {
+            updated.password_failure_count = Set(0);
         }
         updated.password_hash = Set(Some(new_password_hash));
         updated.updated_at = Set(chrono::Utc::now().naive_utc());
@@ -248,6 +316,8 @@ mod tests {
             updated_at: now,
             password_hash: Some(hash.into()),
             auth_epoch: "0".into(),
+            password_failure_count: 0,
+            password_sign_in_disabled: false,
         }
     }
 
@@ -269,6 +339,7 @@ mod tests {
                 Some("current-password-proof".into()),
                 "registered".into(),
                 Some(refresh(user_id)),
+                Some(0),
             )
             .await;
         assert!(matches!(result, Err(DomainError::InvalidToken)));
@@ -346,6 +417,7 @@ mod tests {
                 Some("current-hash".into()),
                 "requested".into(),
                 Some(refresh(id)),
+                Some(0),
             )
             .await;
         assert!(matches!(result, Err(DomainError::RepositoryError(message))
@@ -382,7 +454,8 @@ mod tests {
                         id,
                         Some(proof.into()),
                         "requested".into(),
-                        Some(refresh(id))
+                        Some(refresh(id)),
+                        Some(0),
                     )
                     .await,
                 Err(DomainError::InvalidToken)
@@ -426,7 +499,8 @@ mod tests {
                         id,
                         Some("verified-hash".into()),
                         "requested".into(),
-                        Some(token)
+                        Some(token),
+                        Some(0),
                     )
                     .await,
                 Err(DomainError::InvalidToken)
@@ -463,6 +537,7 @@ mod tests {
                 Some("verified-hash".into()),
                 "requested".into(),
                 Some(refresh(id)),
+                Some(0),
             )
             .await
             .unwrap_err();

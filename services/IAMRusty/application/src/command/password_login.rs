@@ -10,6 +10,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthErrorCode {
     InvalidCredentials,
+    PasswordVerificationUnavailable,
     EmailNotVerified,
     UserAlreadyExists,
     UserNotFound,
@@ -33,6 +34,7 @@ impl AuthErrorCode {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::InvalidCredentials => "invalid_credentials",
+            Self::PasswordVerificationUnavailable => "password_verification_unavailable",
             Self::EmailNotVerified => "email_not_verified",
             Self::UserAlreadyExists => "user_already_exists",
             Self::UserNotFound => "user_not_found",
@@ -81,6 +83,7 @@ impl CommandErrorMapper for AuthErrorMapper {
                     AuthErrorCode::InvalidCredentials.as_str(),
                     "Invalid credentials",
                 ),
+                LoginError::PasswordVerificationUnavailable => password_verification_unavailable(),
                 LoginError::Totp(TotpError::Required) => {
                     CommandError::business("totp_required", "An authenticator code is required")
                 }
@@ -138,6 +141,13 @@ impl CommandErrorMapper for AuthErrorMapper {
             },
         )
     }
+}
+
+pub(super) fn password_verification_unavailable() -> CommandError {
+    CommandError::business(
+        AuthErrorCode::PasswordVerificationUnavailable.as_str(),
+        "Password verification service unavailable",
+    )
 }
 
 impl AuthErrorMapper {

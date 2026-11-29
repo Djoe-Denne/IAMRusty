@@ -68,6 +68,9 @@ impl CommandErrorMapper for AuthErrorMapper {
                     AuthErrorCode::VerificationTokenExpired.as_str(),
                     "Verification token has expired",
                 ),
+                LoginError::PasswordVerificationUnavailable => {
+                    super::password_login::password_verification_unavailable()
+                }
                 LoginError::Totp(_) => CommandError::infrastructure(
                     AuthErrorCode::RepositoryError.as_str(),
                     "Unexpected authenticator outcome",

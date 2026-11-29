@@ -1025,6 +1025,217 @@ async fn test_password_reset_confirm_unauthenticated_success() {
     assert_eq!(login_response.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+#[serial]
+async fn verified_recovery_restores_durably_disabled_password_sign_in() {
+    let (fixture, base_url, client, events) = Box::pin(setup_test_server_with_mock_events())
+        .await
+        .expect("start IAM");
+
+    fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let email = "disabled-password@example.com";
+        let original = "OriginalPassword123!";
+        let replacement = "ReplacementPassword123!";
+        let user = DbFixtures::create_user_with_email_password(
+            &db,
+            email,
+            original,
+            Some("disabledpassword"),
+        )
+        .await
+        .expect("create verified password account");
+        let alias = "disabled-password-alias@example.com";
+        DbFixtures::user_email()
+            .user_id(user.id())
+            .email(alias)
+            .with_primary(false)
+            .with_verified(true)
+            .commit(db.clone())
+            .await
+            .expect("add a second verified address for the same account");
+        let login_at = |address: &str, password: &str| {
+            client
+                .post(format!("{base_url}/api/auth/login"))
+                .json(&json!({"email": address, "password": password}))
+                .send()
+        };
+        let login = |password: &str| login_at(email, password);
+        let wrong = "IncorrectPassword123!";
+        for _ in 0..9 {
+            assert_eq!(
+                login(wrong).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(login(original).await.unwrap().status(), StatusCode::OK);
+        let state = db
+            .query_one(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT password_failure_count, password_sign_in_disabled FROM users WHERE id = $1",
+                [user.id().into()],
+            ))
+            .await
+            .unwrap()
+            .expect("persisted password sign-in state");
+        assert_eq!(
+            state.try_get::<i32>("", "password_failure_count").unwrap(),
+            0
+        );
+        assert!(!state
+            .try_get::<bool>("", "password_sign_in_disabled")
+            .unwrap());
+        let (initial_sessions, _) = password_change_effect_counts(&db, user.id()).await;
+        assert_eq!(initial_sessions, 1);
+
+        for address in [email, alias].into_iter().cycle().take(10) {
+            assert_eq!(
+                login_at(address, wrong).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            login(original).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED,
+            "the tenth mismatch disables even the correct password"
+        );
+        assert_eq!(
+            password_change_effect_counts(&db, user.id()).await.0,
+            initial_sessions,
+            "disablement leaves an existing session intact and issues no new one"
+        );
+
+        let reset_url = format!("{base_url}/api/auth/password");
+        let request = client
+            .post(format!("{reset_url}/reset-request"))
+            .json(&json!({"email": email}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(request.status(), StatusCode::OK);
+        let confirm = |token: &str| {
+            client
+                .post(format!("{reset_url}/reset-confirm"))
+                .json(&json!({"token": token, "new_password": replacement}))
+                .send()
+        };
+        assert!(!confirm("invalid-reset-proof")
+            .await
+            .unwrap()
+            .status()
+            .is_success());
+        assert_eq!(
+            login(original).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let reset_token = events
+            .wait_for_event_count(2, Duration::from_secs(5))
+            .await
+            .into_iter()
+            .filter_map(|event| serde_json::from_str::<IamDomainEvent>(&event.json_data).ok())
+            .find_map(|event| match event {
+                IamDomainEvent::PasswordResetRequested(event) if event.user_id == user.id() => {
+                    Some(event.reset_token)
+                }
+                _ => None,
+            })
+            .expect("reset request issued a proof for the disabled account");
+        let response = confirm(&reset_token).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(reqwest::header::SET_COOKIE));
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({"message": "Password has been successfully reset"})
+        );
+        assert_eq!(password_change_effect_counts(&db, user.id()).await.0, 0);
+        assert_eq!(
+            login(original).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(login(replacement).await.unwrap().status(), StatusCode::OK);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn verified_recovery_replaces_password_registration_authority() {
+    let (fixture, base_url, client) = Box::pin(setup_test_server()).await.expect("start IAM");
+    fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let email = "registration-recovery@example.com";
+        let original = "OriginalPassword123!";
+        let replacement = "ReplacementPassword123!";
+        let hash = iam_infra::auth::PasswordService::new()
+            .hash_password(original)
+            .expect("hash fixture password");
+        let user = DbFixtures::user()
+            .password_hash(hash)
+            .commit(db.clone())
+            .await
+            .expect("create incomplete account");
+        DbFixtures::user_email()
+            .user_id(user.id())
+            .email(email)
+            .with_primary(true)
+            .with_verified(true)
+            .commit(db.clone())
+            .await
+            .expect("add verified primary email");
+        let login = |password: &str| {
+            client
+                .post(format!("{base_url}/api/auth/login"))
+                .json(&json!({"email": email, "password": password}))
+                .send()
+        };
+        let continuation = login(original).await.unwrap();
+        assert_eq!(continuation.status(), StatusCode::LOCKED);
+        let earlier: Value = continuation.json().await.unwrap();
+        let earlier = earlier["registration_token"]
+            .as_str()
+            .expect("prior continuation");
+
+        let proof = DbFixtures::password_reset_token()
+            .valid(user.id())
+            .commit(db.clone())
+            .await
+            .expect("create valid reset proof");
+        let reset = client
+            .post(format!("{base_url}/api/auth/password/reset-confirm"))
+            .json(&json!({"token": proof.token(), "new_password": replacement}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reset.status(), StatusCode::OK);
+
+        let finish_registration = |token: &str| {
+            client
+                .post(format!("{base_url}/api/auth/complete-registration"))
+                .json(&json!({"registration_token": token, "username": "recoveredregistration"}))
+                .send()
+        };
+        let refused = finish_registration(earlier).await.unwrap();
+        assert!(
+            refused.status().is_client_error(),
+            "recovery invalidates previously issued password registration authority"
+        );
+        assert_eq!(password_change_effect_counts(&db, user.id()).await.0, 0);
+
+        let continuation = login(replacement).await.unwrap();
+        assert_eq!(continuation.status(), StatusCode::LOCKED);
+        let current: Value = continuation.json().await.unwrap();
+        let current = current["registration_token"]
+            .as_str()
+            .expect("renewed continuation");
+        let accepted = finish_registration(current).await.unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(password_change_effect_counts(&db, user.id()).await.0, 1);
+    })
+    .await;
+}
+
 /// Tests that reset tokens cannot be reused after successful password reset.
 /// Verifies that tokens are invalidated after first use to prevent replay attacks.
 /// This ensures one-time use semantics and prevents token reuse vulnerabilities.

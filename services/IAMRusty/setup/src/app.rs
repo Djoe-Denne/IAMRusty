@@ -1026,7 +1026,8 @@ where
             signup_transaction,
             outbox_unit_of_work.clone(),
         )
-        .with_totp_store(totp_store),
+        .with_totp_store(totp_store)
+        .with_session_writer(session_writer.clone()),
     );
     let login_auth = Arc::new(LoginUseCaseImpl::new(
         auth_service,
