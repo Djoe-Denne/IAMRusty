@@ -1,16 +1,35 @@
-"""Source-level route checks for the hosted Envoy fixture (no Helm or Envoy)."""
+"""Offline route and render checks for the hosted Envoy fixture (no Helm or Envoy)."""
 
+from copy import deepcopy
 from pathlib import Path
+import sys
 import unittest
 
 import yaml
 
 
-ENVOY_SOURCE = Path(__file__).resolve().parents[1] / "ci" / "config" / "envoy.yaml"
+CI = Path(__file__).resolve().parents[1] / "ci"
+sys.path.insert(0, str(CI))
+import late_check
+import recovery_mesh
+
+ENVOY_SOURCE = CI / "config" / "envoy.yaml"
 LEGACY_PATH = "/iam/internal/auth/session-liveness"
 RESERVED_PATH = LEGACY_PATH + "/fallback"
 RESERVED_HEADER = "x-iam-session-fallback-token"
 EXT_AUTHZ = "envoy.filters.http.ext_authz"
+PRIVATE = "ci_session_authority"
+RUN_ID = "a" * 32
+
+
+def listener(config, name):
+    match, = [item for item in config["static_resources"]["listeners"] if item["name"] == name]
+    return match
+
+
+def private_chain(config):
+    chain, = listener(config, PRIVATE)["filter_chains"]
+    return chain
 
 
 class ReservedBoundaryTests(unittest.TestCase):
@@ -87,3 +106,87 @@ class ReservedBoundaryTests(unittest.TestCase):
         self.assertNotIn("route", reject)
         self.assertNotIn("redirect", reject)
         self.assertIs(reject["typed_per_filter_config"][EXT_AUTHZ]["disabled"], True)
+
+    def recovery_source(self):
+        config = yaml.safe_load(ENVOY_SOURCE.read_text(encoding="utf-8"))
+        late_check.add_listener(config)
+        return config
+
+    def test_recovery_default_keeps_private_legacy_listener_and_authority_cluster(self):
+        config = self.recovery_source()
+        baseline = deepcopy(config)
+        recovery_mesh.add_companions(config, RUN_ID)
+        explicit_default = deepcopy(baseline)
+        recovery_mesh.add_companions(explicit_default, RUN_ID, reserved_fallback=False)
+        self.assertEqual(config, explicit_default)
+        for name in (PRIVATE, "ci_late_check"):
+            self.assertEqual(listener(config, name), listener(baseline, name))
+        self.assertEqual(self.authority_cluster(config), self.authority_cluster(baseline))
+        original_routes = recovery_mesh.routes(baseline, "ci_browser")
+        self.assertEqual(recovery_mesh.routes(config, "ci_browser")[:len(original_routes)], original_routes)
+        host, = recovery_mesh.connection_manager(config, "ci_browser")["route_config"]["virtual_hosts"]
+        self.assertIn(RESERVED_HEADER, host["request_headers_to_remove"])
+
+    def test_recovery_rejects_a_non_boolean_relay_selector_before_mutation(self):
+        config = self.recovery_source()
+        baseline = deepcopy(config)
+        with self.assertRaisesRegex(ValueError, "E2E_RESERVED_FALLBACK_SELECTOR"):
+            recovery_mesh.add_companions(config, RUN_ID, reserved_fallback="true")
+        self.assertEqual(config, baseline)
+
+    def authority_cluster(self, config):
+        authority, = [
+            item for item in config["static_resources"]["clusters"] if item["name"] == "session_authority"
+        ]
+        return authority
+
+    def test_opt_in_recovery_render_changes_only_the_private_route_and_path_handling(self):
+        default = self.recovery_source()
+        recovery_mesh.add_companions(default, RUN_ID)
+        reserved = self.recovery_source()
+        recovery_mesh.add_companions(reserved, RUN_ID, reserved_fallback=True)
+
+        route, deny = recovery_mesh.routes(reserved, PRIVATE)
+        self.assertEqual(route, {
+            "match": {
+                "path": RESERVED_PATH,
+                "headers": [
+                    {"name": ":method", "string_match": {"exact": "POST"}},
+                    {"name": ":path", "string_match": {"exact": RESERVED_PATH}},
+                    {"name": "x-envoy-retry-on", "present_match": False},
+                    {"name": "x-envoy-retry-grpc-on", "present_match": False},
+                    {"name": "x-envoy-max-retries", "present_match": False},
+                    {"name": "x-envoy-hedge-on-per-try-timeout", "present_match": False},
+                ],
+            },
+            "route": {"cluster": "session_authority"},
+        })
+        self.assertEqual(deny, {"match": {"prefix": "/"}, "direct_response": {"status": 404}})
+        manager = private_chain(reserved)["filters"][0]["typed_config"]
+        self.assertIs(manager["normalize_path"], False)
+        self.assertIs(manager["merge_slashes"], False)
+        self.assertEqual([entry["name"] for entry in manager["http_filters"]], ["envoy.filters.http.router"])
+
+        downstream = private_chain(reserved)["transport_socket"]["typed_config"]
+        self.assertIs(downstream["require_client_certificate"], True)
+        self.assertEqual(downstream["common_tls_context"]["validation_context"], {
+            "trusted_ca": {"filename": "/app/certs/ca.crt"},
+            "match_typed_subject_alt_names": [{"san_type": "DNS", "matcher": {"exact": "ext-authz"}}],
+        })
+        upstream = self.authority_cluster(reserved)["transport_socket"]["typed_config"]
+        self.assertEqual(upstream["sni"], "iam.aiforall-local-full.svc.cluster.local")
+        self.assertEqual(upstream["common_tls_context"]["validation_context"], {
+            "trusted_ca": {"filename": "/app/certs/ca.crt"},
+            "match_typed_subject_alt_names": [{"san_type": "DNS", "matcher": {"exact": upstream["sni"]}}],
+        })
+        self.assertEqual(upstream["common_tls_context"]["tls_certificates"], [{
+            "certificate_chain": {"filename": "/app/certs/envoy-mesh.crt"},
+            "private_key": {"filename": "/app/certs/envoy-mesh.key"},
+        }])
+
+        # The existing browser deny/scrub, late-check projection, private TLS,
+        # and every cluster must survive the real recovery render unchanged.
+        manager.pop("normalize_path")
+        manager.pop("merge_slashes")
+        recovery_mesh.routes(reserved, PRIVATE)[:] = recovery_mesh.routes(default, PRIVATE)
+        self.assertEqual(reserved, default)
