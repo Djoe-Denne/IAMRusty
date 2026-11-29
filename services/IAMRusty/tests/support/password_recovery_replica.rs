@@ -80,36 +80,13 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     .await
     .expect("inspect production source without undefined-table failure");
     if source_exists {
-        let advanced = advanced.expect("registered upgrade seeded an advanced account");
-        assert!(
-            scalar_bool(
-                writer,
-                "SELECT to_regclass('public.iam_session_liveness_checkpoints') IS NOT NULL AS ok"
-            )
-            .await
-            .expect("inspect checkpoint source"),
-            "ADR 0317 requires the checkpoint relation in the same publication"
-        );
-        pg.subscribe_projection()
-            .await
-            .expect("initialize trusted production subscription");
-        let subscriber = pg.subscriber.as_ref().expect("subscriber");
-        assert_eq!(
-            epoch(subscriber, advanced)
-                .await
-                .expect("read migrated subscriber account")
-                .as_deref(),
-            Some("43")
-        );
-        upgrade::verify_admission_grants(pg, advanced).await;
-        assert_eq!(
-            epoch(pg.subscriber.as_ref().expect("subscriber"), user.id())
-                .await
-                .expect("read bootstrap epoch")
-                .as_deref(),
-            Some("0"),
-            "ordinary initial synchronization must include the existing epoch-zero account"
-        );
+        verify_initial_projection(
+            pg,
+            writer,
+            advanced.expect("registered upgrade seeded an advanced account"),
+            user.id(),
+        )
+        .await;
     }
 
     confirm_and_check_writer(writer, &base, proof.token(), user.id()).await;
@@ -145,6 +122,43 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     );
     qualification::rollback_pause_resume(pg, &base, user.id(), &checkpoint_token).await;
     upgrade::verify_deleted_account(pg, advanced.expect("backfilled advanced account")).await;
+}
+
+async fn verify_initial_projection(
+    pg: &LogicalPostgres,
+    writer: &sea_orm::DatabaseConnection,
+    advanced: uuid::Uuid,
+    recovery_subject: uuid::Uuid,
+) {
+    assert!(
+        scalar_bool(
+            writer,
+            "SELECT to_regclass('public.iam_session_liveness_checkpoints') IS NOT NULL AS ok"
+        )
+        .await
+        .expect("inspect checkpoint source"),
+        "ADR 0317 requires the checkpoint relation in the same publication"
+    );
+    pg.subscribe_projection()
+        .await
+        .expect("initialize trusted production subscription");
+    let subscriber = pg.subscriber.as_ref().expect("subscriber");
+    assert_eq!(
+        epoch(subscriber, advanced)
+            .await
+            .expect("read migrated subscriber account")
+            .as_deref(),
+        Some("43")
+    );
+    upgrade::verify_admission_grants(pg, advanced).await;
+    assert_eq!(
+        epoch(subscriber, recovery_subject)
+            .await
+            .expect("read bootstrap epoch")
+            .as_deref(),
+        Some("0"),
+        "ordinary initial synchronization must include the existing epoch-zero account"
+    );
 }
 
 async fn confirm_and_check_writer(
