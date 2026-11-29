@@ -34,6 +34,13 @@ def environment():
                 K6_PR_MODE="true")
 
 
+def manual_recovery_environment():
+    ref = f"refs/heads/{PR_BRANCH}"
+    return {**environment(), "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": ref,
+            "GITHUB_WORKFLOW_REF": f"{REPO}/.github/workflows/k6-e2e.yml@{ref}",
+            "GITHUB_SHA": HEAD, "K6_RECOVERY_WORKLOADS": "true"}
+
+
 def event():
     return deepcopy(dict(action="created", repository=REPOSITORY, sender=ACTOR,
                          issue=dict(number=42, state="open", pull_request={}),
@@ -203,6 +210,92 @@ class ProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "BUILD_JOB_NOT_SUCCESSFUL"):
             pr.pick_producer(mock_api(), self.target, REPO, 123,
                              roles=artifacts.qualification_roles(manual))
+
+    def test_reserved_selection_is_strict_and_default_false(self):
+        manual = manual_recovery_environment()
+        roles = (*artifacts.ROLES, artifacts.RECOVERY_ROLE)
+        self.assertEqual(artifacts.qualification_roles(manual), roles)
+        self.assertEqual(artifacts.qualification_roles(
+            manual | {"K6_RESERVED_SESSION_FALLBACK": "false"}), roles)
+        self.assertEqual(artifacts.qualification_roles(
+            environment() | {"K6_RESERVED_SESSION_FALLBACK": "false"}), tuple(artifacts.ROLES))
+        for setting in ("", "TRUE", " true", "1", True):
+            with self.subTest(setting=setting), self.assertRaisesRegex(Refused, "RESERVED_FALLBACK_SELECTOR"):
+                artifacts.qualification_roles(manual | {"K6_RESERVED_SESSION_FALLBACK": setting})
+        with self.assertRaisesRegex(Refused, "RESERVED_FALLBACK_REQUIRES_RECOVERY"):
+            artifacts.qualification_roles(
+                manual | {"K6_RECOVERY_WORKLOADS": "false", "K6_RESERVED_SESSION_FALLBACK": "true"})
+
+    def test_reserved_acquisition_reuses_manual_pr_admission(self):
+        env = manual_recovery_environment() | {"K6_RESERVED_SESSION_FALLBACK": "true"}
+        for changes, access, payload, reason in (
+            (environment(), "write", event(), "RECOVERY_WORKLOADS_MANUAL_PR_ONLY"),
+            ({"GITHUB_REF": REF, "GITHUB_WORKFLOW_REF": f"{REPO}/.github/workflows/k6-e2e.yml@{REF}"},
+             "write", event(), "PR_E2E_JOB_SCOPE"),
+            ({"GITHUB_SHA": NEXT}, "write", event(), "PR_E2E_PREVIEW_REF"),
+            ({}, "read", event(), "PR_E2E_WRITE_REQUIRED"),
+            ({}, "write", {"repository": {"id": 456, "full_name": "fork/x"}}, "PR_E2E_REPOSITORY"),
+        ):
+            api = mock_api(access=access)
+            with self.subTest(reason=reason), patch.object(pr, "GitHub", return_value=api), \
+                 patch.object(pr, "read_event", return_value=payload), self.assertRaisesRegex(Refused, reason):
+                pr.acquire(Path.cwd(), "42", env | changes)
+            api.pages.assert_not_called()
+
+    def test_reserved_acquisition_checks_complete_exact_attempt_before_receipt(self):
+        env = manual_recovery_environment() | {"K6_RESERVED_SESSION_FALLBACK": "true"}
+        job = {"name": artifacts.PRODUCERS[artifacts.RECOVERY_ROLE], "status": "completed", "conclusion": "success",
+               "run_id": 792, "run_attempt": 2, "head_sha": HEAD}
+        roles = (*artifacts.ROLES, artifacts.RECOVERY_ROLE)
+        items = [dict(id=index, name=f"k6-binaries-{role}-792-2", digest="sha256:" + "e" * 64,
+                      size_in_bytes=256, expired=False, expires_at="2099-01-01T00:00:00Z",
+                      workflow_run=dict(id=792, head_sha=HEAD, repository_id=123, head_repository_id=123))
+                 for index, role in enumerate(roles, start=1)]
+
+        def download(item, path):
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("bundle.tar.gz", str(item["id"]).encode())
+
+        cases = (
+            ([], items, "BUILD_JOB_NOT_SUCCESSFUL"),
+            ([job | {"run_attempt": 1}], items, "BUILD_JOB_WRONG_ATTEMPT"),
+            ([job], items[:-1], "BINARY_ARTIFACT_MISSING_OR_AMBIGUOUS"),
+            ([job], [*items[:-1], items[-1] | {"name": "k6-binaries-recovery-792-1"}],
+             "BINARY_ARTIFACT_MISSING_OR_AMBIGUOUS"),
+            ([job], items, None),
+        )
+        for recovery_jobs, bundle, refusal in cases:
+            api = mock_api()
+            pages = api.pages.side_effect
+
+            def get_pages(path, key, **kwargs):
+                if key == "jobs":
+                    return pages(path, key, **kwargs) + recovery_jobs
+                if key == "artifacts":
+                    return bundle
+                return pages(path, key, **kwargs)
+
+            api.pages.side_effect = get_pages
+            api.download.side_effect = download
+            with self.subTest(refusal=refusal), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = root / "acquired"
+                selected = env | {"GITHUB_OUTPUT": str(root / "github-output"),
+                                  "GITHUB_STEP_SUMMARY": str(root / "summary")}
+                with patch.object(pr, "GitHub", return_value=api), patch.object(pr, "read_event", return_value=event()):
+                    if refusal:
+                        with self.assertRaisesRegex(Refused, refusal):
+                            pr.acquire(output, "42", selected)
+                        self.assertFalse(output.exists())
+                        self.assertFalse((root / "github-output").exists())
+                        api.download.assert_not_called()
+                        continue
+                    pr.acquire(output, "42", selected)
+                receipt = json.loads((output / "selection.json").read_bytes())
+                self.assertEqual((receipt["source_sha"], receipt["run_id"], receipt["run_attempt"]),
+                                 (MERGE, 792, 2))
+                self.assertEqual(set(receipt["artifacts"]), set(roles))
+                self.assertEqual(api.download.call_count, len(roles))
 
     def test_master_image_admission_is_not_used_for_pr(self):
         with self.assertRaisesRegex(Refused, "MANUAL_MASTER_E2E_REQUIRED"):
