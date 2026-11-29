@@ -1218,9 +1218,33 @@ async fn test_password_reset_confirm_missing_fields() {
 // 🔐 Authenticated Password Reset Tests - POST /auth/password/reset-authenticated
 // ============================================================================
 
-/// Tests successful password change for an authenticated user.
-/// Verifies that current password verification works and no auth tokens are returned.
-/// This allows authenticated users to change passwords without email-based reset flow.
+async fn password_change_effect_counts(
+    db: &sea_orm::DatabaseConnection,
+    user_id: uuid::Uuid,
+) -> (i64, i64) {
+    let state = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT (SELECT COUNT(*) FROM refresh_tokens WHERE user_id = $1) AS refresh_rows, \
+                    (SELECT COUNT(*) FROM rustycog_outbox_events \
+                      WHERE event_type = 'password_reset_requested' \
+                        AND aggregate_id = $1) AS reset_intents",
+            [user_id.into()],
+        ))
+        .await
+        .expect("read durable password change effects")
+        .expect("count row");
+    (
+        state
+            .try_get::<i64>("", "refresh_rows")
+            .expect("refresh row count"),
+        state
+            .try_get::<i64>("", "reset_intents")
+            .expect("reset intent count"),
+    )
+}
+
+/// A signed-in password change confirms the update without creating a session or reset email.
 #[tokio::test]
 #[serial]
 async fn test_password_reset_authenticated_success() {
@@ -1228,103 +1252,89 @@ async fn test_password_reset_authenticated_success() {
         .await
         .expect("Failed to setup test server");
 
-    // Create user and login to get token
-    let user_email = "auth-reset-test@example.com";
-    let current_password = "currentpassword123";
-    let new_password = "newpassword456";
-
-    let _user = DbFixtures::create_user_with_email_password(
-        &fixture.db(),
-        user_email,
-        current_password,
-        Some("authresetuser"),
-    )
-    .await
-    .expect("Failed to create test user");
-
-    // Login to get access token
-    let login_response = client
-        .post(format!("{base_url}/api/auth/login"))
-        .header("Content-Type", "application/json")
-        .json(&json!({
-            "email": user_email,
-            "password": current_password
-        }))
-        .send()
+    fixture_cleanup::run(&fixture, async {
+        let user_email = "auth-reset-test@example.com";
+        let current_password = "currentpassword123";
+        let new_password = "newpassword456";
+        let db = fixture.db();
+        let user = DbFixtures::create_user_with_email_password(
+            &db,
+            user_email,
+            current_password,
+            Some("authresetuser"),
+        )
         .await
-        .expect("Failed to send login request");
+        .expect("Failed to create test user");
+        let user_id = user.id();
+        let login = |password: &str| {
+            client
+                .post(format!("{base_url}/api/auth/login"))
+                .json(&json!({"email": user_email, "password": password}))
+                .send()
+        };
+        let login_response = login(current_password).await.expect("login before change");
+        assert_eq!(login_response.status(), StatusCode::OK);
+        let login_body: Value = login_response.json().await.expect("read login response");
+        let access_token = login_body["access_token"].as_str().expect("access token");
+        let (refresh_rows, reset_intents) = password_change_effect_counts(&db, user_id).await;
+        assert!(
+            refresh_rows > 0,
+            "the initial login persisted a refresh row"
+        );
+        assert_eq!(reset_intents, 0, "no reset intent before the change");
 
-    assert_eq!(login_response.status(), StatusCode::OK);
-    let login_body: Value = login_response
-        .json()
-        .await
-        .expect("Failed to parse login response");
-    let access_token = login_body["access_token"].as_str().unwrap();
+        let response = client
+            .post(format!("{base_url}/api/auth/password/reset-authenticated"))
+            .bearer_auth(access_token)
+            .json(&json!({
+                "current_password": current_password,
+                "new_password": new_password
+            }))
+            .send()
+            .await
+            .expect("change password while signed in");
 
-    // Reset password with authentication
-    let response = client
-        .post(format!("{base_url}/api/auth/password/reset-authenticated"))
-        .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {access_token}"))
-        .json(&json!({
-            "current_password": current_password,
-            "new_password": new_password
-        }))
-        .send()
-        .await
-        .expect("Failed to send request");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            !response.headers().contains_key(reqwest::header::SET_COOKIE),
+            "the change must not set a session cookie"
+        );
+        let body: Value = response
+            .json()
+            .await
+            .expect("read password change response");
+        assert_eq!(
+            body,
+            json!({"message": "Password has been successfully changed"})
+        );
 
-    // ✅ Should return 200 for successful password change
-    assert_eq!(response.status(), StatusCode::OK);
+        // Check the change itself before either explicit sign-in can create a session.
+        let (refresh_rows, reset_intents) = password_change_effect_counts(&db, user_id).await;
+        assert_eq!(
+            refresh_rows, 0,
+            "no refresh row survives or replaces the old session"
+        );
+        assert_eq!(reset_intents, 0, "no reset email intent for the account");
 
-    let body: Value = response.json().await.expect("Failed to parse response");
-    assert!(body["message"]
-        .as_str()
-        .unwrap()
-        .contains("successfully changed"));
-
-    // Should not return auth tokens - user remains authenticated with existing token
-    assert!(
-        body["access_token"].is_null() || !body.as_object().unwrap().contains_key("access_token")
-    );
-    assert!(
-        body["refresh_token"].is_null() || !body.as_object().unwrap().contains_key("refresh_token")
-    );
-    assert!(body["user"].is_null() || !body.as_object().unwrap().contains_key("user"));
-    assert!(body["expires_in"].is_null() || !body.as_object().unwrap().contains_key("expires_in"));
-
-    // Verify old password no longer works
-    let login_response = client
-        .post(format!("{base_url}/api/auth/login"))
-        .header("Content-Type", "application/json")
-        .json(&json!({
-            "email": user_email,
-            "password": current_password
-        }))
-        .send()
-        .await
-        .expect("Failed to send login request");
-
-    assert_eq!(login_response.status(), StatusCode::UNAUTHORIZED);
-
-    // Verify new password works
-    let login_response = client
-        .post(format!("{base_url}/api/auth/login"))
-        .header("Content-Type", "application/json")
-        .json(&json!({
-            "email": user_email,
-            "password": new_password
-        }))
-        .send()
-        .await
-        .expect("Failed to send login request");
-
-    assert_eq!(login_response.status(), StatusCode::OK);
+        assert_eq!(
+            login(current_password)
+                .await
+                .expect("try old password")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login(new_password)
+                .await
+                .expect("try new password")
+                .status(),
+            StatusCode::OK
+        );
+    })
+    .await;
 }
 
-/// Tests password change with incorrect current password.
-/// Verifies that the current password is validated to prevent unauthorized changes.
-/// This ensures attackers can't change passwords without knowing the current one.
+/// An incorrect current password is rejected and leaves the original credential usable.
 #[tokio::test]
 #[serial]
 async fn test_password_reset_authenticated_wrong_current_password() {
@@ -1332,58 +1342,60 @@ async fn test_password_reset_authenticated_wrong_current_password() {
         .await
         .expect("Failed to setup test server");
 
-    // Create user and login
-    let user_email = "wrong-password-test@example.com";
-    let current_password = "currentpassword123";
-
-    DbFixtures::create_user_with_email_password(
-        &fixture.db(),
-        user_email,
-        current_password,
-        Some("wrongpassuser"),
-    )
-    .await
-    .expect("Failed to create test user");
-
-    // Login to get access token
-    let login_response = client
-        .post(format!("{base_url}/api/auth/login"))
-        .header("Content-Type", "application/json")
-        .json(&json!({
-            "email": user_email,
-            "password": current_password
-        }))
-        .send()
+    fixture_cleanup::run(&fixture, async {
+        let user_email = "wrong-password-test@example.com";
+        let current_password = "currentpassword123";
+        let proposed_password = "newpassword456";
+        DbFixtures::create_user_with_email_password(
+            &fixture.db(),
+            user_email,
+            current_password,
+            Some("wrongpassuser"),
+        )
         .await
-        .expect("Failed to send login request");
+        .expect("Failed to create test user");
+        let login = |password: &str| {
+            client
+                .post(format!("{base_url}/api/auth/login"))
+                .json(&json!({"email": user_email, "password": password}))
+                .send()
+        };
 
-    let login_body: Value = login_response
-        .json()
-        .await
-        .expect("Failed to parse login response");
-    let access_token = login_body["access_token"].as_str().unwrap();
+        let login_response = login(current_password).await.expect("login before change");
+        assert_eq!(login_response.status(), StatusCode::OK);
+        let login_body: Value = login_response.json().await.expect("read login response");
+        let access_token = login_body["access_token"].as_str().expect("access token");
+        let response = client
+            .post(format!("{base_url}/api/auth/password/reset-authenticated"))
+            .bearer_auth(access_token)
+            .json(&json!({
+                "current_password": "wrongpassword",
+                "new_password": proposed_password
+            }))
+            .send()
+            .await
+            .expect("try change with incorrect current password");
 
-    // Try to reset password with wrong current password
-    let response = client
-        .post(format!("{base_url}/api/auth/password/reset-authenticated"))
-        .header("Content-Type", "application/json")
-        .header("Authorization", format!("Bearer {access_token}"))
-        .json(&json!({
-            "current_password": "wrongpassword",
-            "new_password": "newpassword456"
-        }))
-        .send()
-        .await
-        .expect("Failed to send request");
-
-    // ✅ Should return 400 for incorrect current password
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-    let body: Value = response.json().await.expect("Failed to parse response");
-    assert!(body["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("incorrect"));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = response.json().await.expect("read rejection");
+        assert_eq!(body["error"]["error_code"], "incorrect_current_password");
+        assert_eq!(body["error"]["message"], "Current password is incorrect");
+        assert_eq!(
+            login(proposed_password)
+                .await
+                .expect("try proposed password")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            login(current_password)
+                .await
+                .expect("try original password")
+                .status(),
+            StatusCode::OK
+        );
+    })
+    .await;
 }
 
 /// Tests password change without authentication header.
