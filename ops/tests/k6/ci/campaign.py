@@ -3,6 +3,7 @@ import argparse
 import base64
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,17 @@ class ReservedTransportAdmission:
     phase: TransportPhase
     edge_identity: tuple[str, str, int]
     worker_identity: tuple[str, str, int, str]
+    private_forward_routes: tuple[tuple[str, str, str], ...]
+    authority_identity: tuple[str, str, int]
+
+
+@dataclass(frozen=True)
+class ReservedTransportTopology:
+    """Observed aliases and loaded routing only, not phase admission."""
+
+    edge_identity: tuple[str, str, int]
+    authority_identity: tuple[str, str, int]
+    service_ips: tuple[str, str]
     private_forward_routes: tuple[tuple[str, str, str], ...]
 
 
@@ -319,9 +331,7 @@ class Campaign:
         require(len(statuses) == 1 and statuses[0]["ready"] is True, "E2E_EDGE_NOT_READY")
         return (pod["metadata"]["uid"], statuses[0]["containerID"], statuses[0]["restartCount"])
 
-    def _owned_postgres(self):
-        reason = "E2E_POSTGRES_POD_OWNER"
-
+    def _owned_singleton_pod(self, name, selector, reason):
         def metadata(obj):
             meta = obj["metadata"]
             require(meta["namespace"] == NS and not meta.get("deletionTimestamp")
@@ -336,20 +346,24 @@ class Campaign:
             return refs[0]
 
         try:
-            receipt = self.receipt("Deployment", "postgres")
-            items = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))["items"]
+            receipt = self.receipt("Deployment", name)
+            items = strict_json(self.r.k(["get", "pods", "-l", selector, "-o", "json"]))["items"]
             require(type(items) is list and len(items) == 1 and items[0]["status"]["phase"] == "Running", reason)
             pod = metadata(items[0])
             rs_ref = controller(pod, "ReplicaSet")
             rs = metadata(strict_json(self.r.k(["get", "replicaset", rs_ref["name"], "-o", "json"])))
             require(rs["name"] == rs_ref["name"] and rs["uid"] == rs_ref["uid"], reason)
             deployment_ref = controller(rs, "Deployment")
-            require(deployment_ref["name"] == "postgres" and deployment_ref["uid"] == receipt["uid"], reason)
-            deployment = metadata(strict_json(self.r.k(["get", "deployment", "postgres", "-o", "json"])))
-            require(deployment["name"] == "postgres" and deployment["uid"] == receipt["uid"], reason)
-            return pod["name"], pod["uid"]
+            require(deployment_ref["name"] == name and deployment_ref["uid"] == receipt["uid"], reason)
+            deployment = metadata(strict_json(self.r.k(["get", "deployment", name, "-o", "json"])))
+            require(deployment["name"] == name and deployment["uid"] == receipt["uid"], reason)
+            return items[0]
         except (KeyError, TypeError, AttributeError):
             raise Refused(reason) from None
+
+    def _owned_postgres(self):
+        pod = self._owned_singleton_pod("postgres", "app.kubernetes.io/name=postgres", "E2E_POSTGRES_POD_OWNER")
+        return pod["metadata"]["name"], pod["metadata"]["uid"]
 
     def postgres_pod(self, *, expected=None):
         if expected is None:
@@ -502,6 +516,114 @@ COMMIT;"""
                 return
             time.sleep(0.2)
         raise Refused("E2E_IAM_DNS_ACK_MISSING")
+
+    def reserved_transport_topology(self, *, expected_edge, expected_authority):
+        """Collect only the owned aliases and loaded relay part of phase admission."""
+        reason = "E2E_RESERVED_TOPOLOGY_IAM"
+        identity_reason = "E2E_RESERVED_TOPOLOGY_IDENTITY"
+        run_id = self.state.get("run_id")
+        require(isinstance(run_id, str) and re.fullmatch(r"[a-f0-9]{32}", run_id), reason)
+        public = self.state.get("name", "") + "-iam"
+        require(public == f"k6-{run_id}-iam", reason)
+        selector = {"aiforall.dev/k6-run": run_id, "aiforall.dev/k6-role": "iam"}
+        labels = ",".join(f"{key}={value}" for key, value in selector.items())
+
+        def check_edge():
+            require(type(expected_edge) is tuple and self.state.get("edge_identity") == list(expected_edge)
+                    and self.identity() == expected_edge, identity_reason)
+
+        def authority():
+            pod = self._owned_singleton_pod(public, labels, reason)
+            meta, status = pod["metadata"], pod["status"]
+            ready, = [condition for condition in status["conditions"] if condition["type"] == "Ready"]
+            iam, = [container for container in status["containerStatuses"] if container["name"] == "iam"]
+            identity = (meta["uid"], iam["containerID"], iam["restartCount"])
+            require(ready["status"] == "True" and iam["ready"] is True
+                    and isinstance(identity[1], str) and identity[1]
+                    and type(identity[2]) is int and identity[2] >= 0
+                    and all(meta["labels"].get(key) == value for key, value in selector.items())
+                    and ip_address(status["podIP"]).version == 4, reason)
+            require(identity == expected_authority, identity_reason)
+            return meta["name"], meta["uid"], status["podIP"]
+
+        def alias_ip(alias, pod):
+            service = strict_json(self.r.k(["get", "service", alias, "--output", "json"]))
+            meta, spec = service["metadata"], service["spec"]
+            uid = self.receipt("Service", alias)["uid"]
+            ip = spec["clusterIP"]
+            require(meta["name"] == alias and meta["namespace"] == NS and meta["uid"] == uid
+                    and not meta.get("deletionTimestamp") and spec["selector"] == selector
+                    and spec.get("type", "ClusterIP") == "ClusterIP"
+                    and not spec.get("publishNotReadyAddresses") and not spec.get("externalIPs")
+                    and ip_address(ip).version == 4 and spec.get("clusterIPs", [ip]) == [ip], reason)
+            require(spec["ports"] == [{"name": "https", "port": 8443, "targetPort": "https", "protocol": "TCP"}], reason)
+            slices = strict_json(self.r.k(["get", "endpointslices", "--selector", "kubernetes.io/service-name=" + alias,
+                                          "--output", "json"]))
+            item, = slices["items"]
+            slice_meta = item["metadata"]
+            owner, = [ref for ref in slice_meta["ownerReferences"] if ref.get("controller") is True]
+            require(slice_meta["namespace"] == NS and not slice_meta.get("deletionTimestamp")
+                    and slice_meta["labels"]["kubernetes.io/service-name"] == alias
+                    and (owner["apiVersion"], owner["kind"], owner["name"], owner["uid"]) == ("v1", "Service", alias, uid)
+                    and item["addressType"] == "IPv4"
+                    and item["ports"] == [{"name": "https", "port": 8443, "protocol": "TCP"}], reason)
+            endpoint, = item["endpoints"]
+            ref, conditions = endpoint["targetRef"], endpoint["conditions"]
+            require((ref["kind"], ref["namespace"], ref["name"], ref["uid"]) == ("Pod", NS, *pod[:2])
+                    and endpoint["addresses"] == [pod[2]] and conditions["ready"] is True
+                    and conditions.get("serving", True) is True and conditions.get("terminating", False) is False, reason)
+            return ip
+
+        def admin(path):
+            status, raw = self.http("http://127.0.0.1:19901/" + path)
+            require(status == 200, "E2E_RESERVED_TOPOLOGY_ADMIN")
+            return strict_json(raw)
+
+        check_edge()
+        aliases = ((public, "iam"), ("iam", "session_authority"))
+        try:
+            pod = authority()
+            ips = tuple(alias_ip(alias, pod) for alias, _ in aliases)
+            require(len(set(ips)) == len(aliases), reason)
+        except Refused:
+            raise
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise Refused(reason) from None
+
+        relay_reason = "E2E_RESERVED_TRANSPORT_RELAY"
+        try:
+            configs = admin("config_dump")["configs"]
+            listeners, = [item for item in configs if item["@type"] == "type.googleapis.com/envoy.admin.v3.ListenersConfigDump"]
+            clusters, = [item for item in configs if item["@type"] == "type.googleapis.com/envoy.admin.v3.ClustersConfigDump"]
+            routes = recovery_mesh.loaded_reserved_relay(listeners)
+            require(not clusters.get("dynamic_active_clusters") and not clusters.get("dynamic_warming_clusters"), relay_reason)
+            hosts = admin("clusters?format=json")["cluster_statuses"]
+            for (alias, name), ip in zip(aliases, ips, strict=True):
+                cluster, = [item["cluster"] for item in clusters["static_clusters"] if item["cluster"]["name"] == name]
+                assignment = cluster["load_assignment"]
+                group, = assignment["endpoints"]
+                backend, = group["lb_endpoints"]
+                target = backend["endpoint"]["address"]["socket_address"]
+                require(cluster["type"] == "STRICT_DNS" and assignment["cluster_name"] == name
+                        and target["address"] == f"{alias}.{NS}.svc.cluster.local" and target["port_value"] == 8443,
+                        relay_reason)
+                live, = [item for item in hosts if item["name"] == name]
+                host, = live["host_statuses"]
+                address = host["address"]["socket_address"]
+                require(address["address"] == ip and address["port_value"] == 8443, relay_reason)
+        except Refused:
+            raise
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise Refused(relay_reason) from None
+
+        try:
+            require(authority() == pod and tuple(alias_ip(alias, pod) for alias, _ in aliases) == ips, identity_reason)
+        except Refused:
+            raise
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise Refused(reason) from None
+        check_edge()
+        return ReservedTransportTopology(expected_edge, expected_authority, ips, routes)
 
     def certificate(self, phase):
         root = self.root / "private/pki"
@@ -786,14 +908,17 @@ COMMIT;"""
                     "E2E_RESERVED_TRANSPORT_RELAY")
             require(type(receipt.edge_identity) is tuple
                     and self.state.get("edge_identity") == list(receipt.edge_identity)
-                    and receipt.edge_identity == self.identity()
-                    and (previous is None or previous.worker_identity == receipt.worker_identity),
+                    and (previous is None or (previous.worker_identity == receipt.worker_identity
+                                              and previous.authority_identity == receipt.authority_identity)),
                     "E2E_RESERVED_TRANSPORT_IDENTITY")
             require(type(receipt.worker_identity) is tuple and len(receipt.worker_identity) == 4
                     and all(isinstance(receipt.worker_identity[i], str) and receipt.worker_identity[i]
                             for i in (0, 1, 3))
                     and type(receipt.worker_identity[2]) is int and receipt.worker_identity[2] >= 0,
                     "E2E_RESERVED_TRANSPORT_IDENTITY")
+            topology = self.reserved_transport_topology(expected_edge=receipt.edge_identity,
+                                                       expected_authority=receipt.authority_identity)
+            require(topology.private_forward_routes == receipt.private_forward_routes, "E2E_RESERVED_TRANSPORT_RELAY")
             return receipt
 
         direct = admitted(TransportPhase.DIRECT_MIGRATION)

@@ -18,11 +18,16 @@ class ReservedTransportTests(unittest.TestCase):
         self.run_id = "a" * 32
         self.edge = ("edge-pod", "edge-container", 0)
         self.worker = ("worker-pod", "worker-container", 0, "worker")
+        self.authority = ("iam-pod", "iam-container", 0)
         self.parent = c.Campaign(Mock(directory=Path("unused"), state={
             "run_id": self.run_id, "edge_identity": list(self.edge), "replica_bootstrap": True,
             "certificate_phase": "good", "restoration": "NOT_REQUIRED",
         }))
         self.parent.identity = Mock(return_value=self.edge)
+        self.parent.reserved_transport_topology = Mock(return_value=c.ReservedTransportTopology(
+            self.edge, self.authority, ("10.96.0.10", "10.96.0.11"),
+            (("POST", c.recovery_mesh.RESERVED_PATH, "session_authority"),),
+        ))
         self.parent.snapshot = Mock(return_value={IAM_DOWNSTREAM_COUNTER: 0})
         self.parent.start_recovery_controls = Mock()
         self.parent.restore = Mock()
@@ -38,6 +43,7 @@ class ReservedTransportTests(unittest.TestCase):
         return c.ReservedTransportAdmission(
             self.run_id, phase, self.edge, self.worker,
             (("POST", "/iam/internal/auth/session-liveness/fallback", "session_authority"),),
+            self.authority,
         )
 
     def test_missing_admission_does_not_start_or_publish_controls(self):
@@ -45,6 +51,7 @@ class ReservedTransportTests(unittest.TestCase):
             with self.subTest(admit=admit), self.assertRaisesRegex(Refused, "E2E_RESERVED_TRANSPORT_ADMISSION"):
                 self.parent.qualify_reserved_transport(admit=admit)
         self.parent.start_recovery_controls.assert_not_called()
+        self.parent.reserved_transport_topology.assert_not_called()
         self.parent.restore.assert_not_called()
         self.parent.publish.assert_not_called()
 
@@ -80,8 +87,10 @@ class ReservedTransportTests(unittest.TestCase):
     def test_controls_are_ordered_without_companions_and_return_no_transport_verdict(self):
         timeline = Mock()
         admit = Mock(side_effect=self.receipt)
+        topology = call.topology(expected_edge=self.edge, expected_authority=self.authority)
         for name, operation in (
             ("admit", admit), ("start", self.parent.start_recovery_controls),
+            ("topology", self.parent.reserved_transport_topology),
             ("gateway", self.controls.gateway_identity),
             ("authority", self.controls.authority_calls), ("nominal", self.controls.nominal),
             ("late", self.controls.late_response), ("degraded", self.controls.degraded), ("restore", self.parent.restore),
@@ -91,9 +100,10 @@ class ReservedTransportTests(unittest.TestCase):
              patch.object(c, "create_mesh_companions") as mesh:
             result = self.parent.qualify_reserved_transport(admit=admit)
         self.assertEqual(timeline.mock_calls, [
-            call.admit(TransportPhase.DIRECT_MIGRATION), call.start(expected_gateway=self.worker),
-            call.admit(TransportPhase.NOMINAL), call.gateway(), call.authority(), call.nominal(), call.late("fixture-only"),
-            call.admit(TransportPhase.DEGRADED), call.gateway(), call.degraded(), call.restore(),
+            call.admit(TransportPhase.DIRECT_MIGRATION), topology, call.start(expected_gateway=self.worker),
+            call.admit(TransportPhase.NOMINAL), topology, call.gateway(), call.authority(), call.nominal(),
+            call.late("fixture-only"), call.admit(TransportPhase.DEGRADED), topology, call.gateway(),
+            call.degraded(), call.restore(),
         ])
         for deploy in (monolith, standalone, mesh):
             deploy.assert_not_called()
@@ -114,5 +124,24 @@ class ReservedTransportTests(unittest.TestCase):
         self.controls.gateway_identity.side_effect = [self.worker, (*self.worker[:2], 1, self.worker[3])]
         with self.assertRaisesRegex(Refused, "E2E_RESERVED_TRANSPORT_IDENTITY"):
             self.parent.qualify_reserved_transport(admit=self.receipt)
+        self.controls.degraded.assert_not_called()
+        self.parent.restore.assert_called_once_with()
+
+    def test_topology_refusal_prevents_direct_control_even_with_phase_receipt(self):
+        self.parent.reserved_transport_topology.side_effect = Refused("E2E_RESERVED_TOPOLOGY_IAM")
+        with self.assertRaisesRegex(Refused, "E2E_RESERVED_TOPOLOGY_IAM"):
+            self.parent.qualify_reserved_transport(admit=self.receipt)
+        self.parent.start_recovery_controls.assert_not_called()
+
+    def test_phase_receipt_cannot_repin_authority_after_nominal(self):
+        def admit(phase):
+            receipt = self.receipt(phase)
+            if phase is TransportPhase.DEGRADED:
+                return replace(receipt, authority_identity=("replacement", *self.authority[1:]))
+            return receipt
+
+        with self.assertRaisesRegex(Refused, "E2E_RESERVED_TRANSPORT_IDENTITY"):
+            self.parent.qualify_reserved_transport(admit=admit)
+        self.assertEqual(self.parent.reserved_transport_topology.call_count, 2)
         self.controls.degraded.assert_not_called()
         self.parent.restore.assert_called_once_with()

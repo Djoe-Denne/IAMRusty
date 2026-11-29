@@ -30,13 +30,8 @@ def routes(config, listener_name):
     return vhost["routes"]
 
 
-def _select_reserved_relay(config):
-    manager = connection_manager(config, "ci_session_authority")
-    # Match the original request target, including the absence of a query.
-    manager["normalize_path"] = False
-    manager["merge_slashes"] = False
-    host, = manager["route_config"]["virtual_hosts"]
-    host["routes"] = [
+def reserved_relay_routes():
+    return [
         {
             "match": {
                 "path": RESERVED_PATH,
@@ -51,6 +46,60 @@ def _select_reserved_relay(config):
         },
         {"match": {"prefix": "/"}, "direct_response": {"status": 404}},
     ]
+
+
+def loaded_reserved_relay(listener_dump):
+    """Recognize the hosted static private listener and its complete route table."""
+    reason = "E2E_RESERVED_TRANSPORT_RELAY"
+    require(not listener_dump.get("dynamic_listeners"), reason)
+    listener, = [
+        entry["listener"] for entry in listener_dump["static_listeners"]
+        if entry["listener"]["name"] == "ci_session_authority"
+        or entry["listener"].get("address", {}).get("socket_address", {}).get("port_value") == 18447
+    ]
+    require(listener["name"] == "ci_session_authority"
+            and listener["address"]["socket_address"]["port_value"] == 18447
+            and not listener.get("default_filter_chain")
+            and not listener.get("additional_addresses")
+            and not listener.get("listener_filters"), reason)
+    chain, = listener["filter_chains"]
+    http, = chain["filters"]
+    socket = chain["transport_socket"]
+    tls = socket["typed_config"]
+    validation = tls["common_tls_context"]["validation_context"]
+    require(not chain.get("filter_chain_match")
+            and http["name"] == "envoy.filters.network.http_connection_manager"
+            and socket["name"] == "envoy.transport_sockets.tls"
+            and tls.get("@type") == "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext"
+            and tls.get("require_client_certificate") is True and bool(validation.get("trusted_ca"))
+            and validation["match_typed_subject_alt_names"] == [
+                {"san_type": "DNS", "matcher": {"exact": "ext-authz"}},
+            ], reason)
+    manager = http["typed_config"]
+    require(manager.get("@type") == "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager"
+            and manager.get("normalize_path") is False and manager.get("merge_slashes", False) is False
+            and set(manager) <= {"@type", "stat_prefix", "normalize_path", "merge_slashes", "route_config",
+                                 "http_filters", "path_with_escaped_slashes_action"}
+            and manager.get("path_with_escaped_slashes_action", "IMPLEMENTATION_SPECIFIC_DEFAULT")
+            in ("IMPLEMENTATION_SPECIFIC_DEFAULT", "KEEP_UNCHANGED")
+            and manager["http_filters"] == [{"name": "envoy.filters.http.router", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+            }}], reason)
+    route_config = manager["route_config"]
+    host, = route_config["virtual_hosts"]
+    require(set(route_config) <= {"name", "virtual_hosts"}
+            and set(host) <= {"name", "domains", "routes"}
+            and host["domains"] == ["*"] and host["routes"] == reserved_relay_routes(), reason)
+    return (("POST", RESERVED_PATH, "session_authority"),)
+
+
+def _select_reserved_relay(config):
+    manager = connection_manager(config, "ci_session_authority")
+    # Match the original request target, including the absence of a query.
+    manager["normalize_path"] = False
+    manager["merge_slashes"] = False
+    host, = manager["route_config"]["virtual_hosts"]
+    host["routes"] = reserved_relay_routes()
 
 
 def add_companions(config, run_id, *, reserved_fallback=False):
