@@ -1,8 +1,9 @@
 use crate::clock::boot_time;
 use crate::replica_proof::{canonical_epoch, Proof, ReplicaAdmission, ReplicaSource, Snapshot};
-use reqwest::{header::HeaderValue, Certificate, Client, Identity, StatusCode, Url};
+use reqwest::{header::HeaderValue, Certificate, Client, ClientBuilder, Identity, StatusCode, Url};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use std::{
+    path::Path,
     sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
@@ -201,19 +202,49 @@ impl CheckpointClient {
 }
 
 pub fn iam_https_client(ca: &str, identity: &str) -> Result<Client, String> {
-    let mut http = Client::builder()
+    build_iam_https_client(
+        tls_file(ca)?.as_deref(),
+        tls_file(identity)?.as_deref(),
+        false,
+    )
+}
+
+pub fn reserved_iam_https_client(ca: &Path, identity: &Path) -> Result<Client, String> {
+    let ca = std::fs::read(ca).map_err(|_| "cannot read EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE")?;
+    let identity = std::fs::read(identity)
+        .map_err(|_| "cannot read EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE")?;
+    build_iam_https_client(Some(&ca), Some(&identity), true)
+}
+
+pub fn iam_http_policy() -> ClientBuilder {
+    Client::builder()
         .use_rustls_tls()
         .no_proxy()
         .retry(reqwest::retry::never())
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(pem) = tls_file(ca)? {
-        for cert in Certificate::from_pem_bundle(&pem).map_err(|_| "invalid IAM workload CA")? {
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+fn build_iam_https_client(
+    ca: Option<&[u8]>,
+    identity: Option<&[u8]>,
+    reserved: bool,
+) -> Result<Client, String> {
+    let mut http = iam_http_policy();
+    if reserved {
+        http = http.https_only(true);
+    }
+    if let Some(pem) = ca {
+        let certs = Certificate::from_pem_bundle(pem).map_err(|_| "invalid IAM workload CA")?;
+        if reserved && certs.is_empty() {
+            return Err("missing IAM workload CA certificates".into());
+        }
+        for cert in certs {
             http = http.add_root_certificate(cert);
         }
         http = http.tls_built_in_root_certs(false);
     }
-    if let Some(pem) = tls_file(identity)? {
-        let identity = Identity::from_pem(&pem).map_err(|_| "invalid IAM workload TLS identity")?;
+    if let Some(pem) = identity {
+        let identity = Identity::from_pem(pem).map_err(|_| "invalid IAM workload TLS identity")?;
         http = http.identity(identity);
     }
     http.build()
@@ -224,4 +255,19 @@ fn tls_file(variable: &str) -> Result<Option<Vec<u8>>, String> {
     std::env::var_os(variable)
         .map(|path| std::fs::read(path).map_err(|_| format!("cannot read {variable}")))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_iam_https_client;
+
+    #[test]
+    fn reserved_fallback_rejects_an_empty_ca_bundle() {
+        assert_eq!(
+            build_iam_https_client(Some(b""), Some(b""), true)
+                .err()
+                .as_deref(),
+            Some("missing IAM workload CA certificates")
+        );
+    }
 }

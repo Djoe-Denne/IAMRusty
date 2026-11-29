@@ -9,8 +9,10 @@ use iam_application::usecase::{
 use rustycog::http::SessionLivenessChecker;
 
 use crate::{
-    handlers::session_checkpoint::SessionCheckpoint, oauth_browser::OAuthRouteContext,
-    platform_user::PlatformIssuer, rate_limit::AuthRateLimiter,
+    handlers::{session_checkpoint::SessionCheckpoint, session_fallback::SessionFallback},
+    oauth_browser::OAuthRouteContext,
+    platform_user::PlatformIssuer,
+    rate_limit::AuthRateLimiter,
 };
 
 /// Validated dependencies shared by every router of one IAM application.
@@ -22,6 +24,7 @@ pub struct IamHttpSecurityContext {
     totp: Arc<dyn LoginUseCase>,
     session_liveness: Arc<dyn SessionLivenessChecker>,
     session_checkpoint: Option<Arc<SessionCheckpoint>>,
+    session_fallback: Option<Arc<SessionFallback>>,
     reset_delivery: Option<Arc<crate::handlers::reset_delivery::ResetDeliveryCapability>>,
 }
 
@@ -43,6 +46,7 @@ impl IamHttpSecurityContext {
             totp,
             session_liveness,
             session_checkpoint: None,
+            session_fallback: None,
             reset_delivery: None,
         }
     }
@@ -55,6 +59,17 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn session_checkpoint(&self) -> Option<Arc<SessionCheckpoint>> {
         self.session_checkpoint.clone()
+    }
+
+    /// Opt in with one reserved lane shared by all routers of this IAM application.
+    #[must_use]
+    pub fn with_session_fallback(mut self, fallback: SessionFallback) -> Self {
+        self.session_fallback = Some(Arc::new(fallback));
+        self
+    }
+
+    pub(crate) fn session_fallback(&self) -> Option<Arc<SessionFallback>> {
+        self.session_fallback.clone()
     }
 
     #[must_use]

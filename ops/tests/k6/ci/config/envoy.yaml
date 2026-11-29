@@ -29,6 +29,7 @@ static_resources:
                   virtual_hosts:
                     - name: iam
                       domains: ['*']
+                      request_headers_to_remove: [x-iam-session-fallback-token]
                       routes:
                         - match:
                             path: /iam/health
@@ -52,6 +53,10 @@ static_resources:
                             path: /iam/api/auth/github/callback
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        # Reject on the public listener without consulting Check.
+                        - match: {path: /iam/internal/auth/session-liveness/fallback}
+                          direct_response: {status: 404}
                           typed_per_filter_config: *public_route
                         # link, relink and relink-start deliberately not exempted.
                         - match: {prefix: /iam/}

@@ -151,8 +151,10 @@ class CiRenderTests(unittest.TestCase):
         self.assertFalse(tls["require_client_certificate"])
         self.assertIn("tls_certificates", tls["common_tls_context"])
         manager = chain["filters"][0]["typed_config"]
-        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
-        self.assertEqual(len(routes), 5)
+        public, = manager["route_config"]["virtual_hosts"]
+        self.assertIn("x-iam-session-fallback-token", public["request_headers_to_remove"])
+        routes = public["routes"]
+        self.assertEqual(len(routes), 6)
         self.assertEqual(routes[0]["match"]["path"], "/iam/health")
         self.assertEqual(routes[0]["match"]["headers"][0]["string_match"], {"exact": "GET"})
         regex = routes[1]["match"]["safe_regex"]["regex"]
@@ -161,9 +163,19 @@ class CiRenderTests(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
         for suffix in ("link", "relink", "relink-start", "relink-start-alias", "login/extra"):
             self.assertIsNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
-        self.assertEqual(routes[-2]["match"], {"path": "/iam/api/auth/github/callback",
+        self.assertEqual(routes[-3]["match"], {"path": "/iam/api/auth/github/callback",
             "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]})
-        self.assertEqual(routes[-2]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        self.assertEqual(routes[-3]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        deny, iam = routes[-2:]
+        exemption = routes[0]["typed_per_filter_config"]
+        self.assertIs(exemption["envoy.filters.http.ext_authz"]["disabled"], True)
+        self.assertEqual(deny, {
+            "match": {"path": "/iam/internal/auth/session-liveness/fallback"},
+            "direct_response": {"status": 404},
+            "typed_per_filter_config": exemption,
+        })
+        self.assertEqual(iam["match"], {"prefix": "/iam/"})
+        self.assertEqual(iam["route"]["cluster"], "iam")
         self.assertNotIn("typed_per_filter_config", routes[-1])
         filters = manager["http_filters"]
         self.assertEqual([f["name"] for f in filters], ["envoy.filters.http.lua",

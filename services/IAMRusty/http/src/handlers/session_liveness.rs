@@ -7,7 +7,7 @@ use axum::{
 };
 use rustycog::http::{
     SessionLivenessChecker, SessionLivenessDecision as LivenessDecision, SessionLivenessError,
-    SessionLivenessQuery,
+    SessionLivenessOutcome, SessionLivenessQuery,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
@@ -76,6 +76,14 @@ pub async fn session_liveness(
     Extension(checker): Extension<Arc<dyn SessionLivenessChecker>>,
     request: Result<Json<SessionLivenessRequest>, JsonRejection>,
 ) -> Result<(HeaderMap, Json<SessionLivenessResponse>), StatusCode> {
+    let query = parse_query(request)?;
+    let platform_query = platform_issuer.as_str() == query.issuer;
+    liveness_reply(platform_query, checker.check(&query).await)
+}
+
+pub(super) fn parse_query(
+    request: Result<Json<SessionLivenessRequest>, JsonRejection>,
+) -> Result<SessionLivenessQuery, StatusCode> {
     let Json(request) = request.map_err(|_| StatusCode::BAD_REQUEST)?;
     let auth_epoch = request
         .auth_epoch
@@ -83,18 +91,21 @@ pub async fn session_liveness(
         .map(parse_epoch)
         .transpose()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let platform_query = platform_issuer.as_str() == request.issuer;
-    let outcome = checker
-        .check(&SessionLivenessQuery {
-            issuer: request.issuer,
-            subject: request.subject,
-            auth_epoch,
-        })
-        .await
-        .map_err(|error| match error {
-            SessionLivenessError::Revoked => StatusCode::UNAUTHORIZED,
-            SessionLivenessError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
-        })?;
+    Ok(SessionLivenessQuery {
+        issuer: request.issuer,
+        subject: request.subject,
+        auth_epoch,
+    })
+}
+
+pub(super) fn liveness_reply(
+    platform_query: bool,
+    outcome: Result<SessionLivenessOutcome, SessionLivenessError>,
+) -> Result<(HeaderMap, Json<SessionLivenessResponse>), StatusCode> {
+    let outcome = outcome.map_err(|error| match error {
+        SessionLivenessError::Revoked => StatusCode::UNAUTHORIZED,
+        SessionLivenessError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+    })?;
     if platform_query && outcome.decision == LivenessDecision::NotApplicable {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }

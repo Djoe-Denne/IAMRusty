@@ -1,4 +1,4 @@
-use crate::postgres_replica::iam_https_client;
+use crate::postgres_replica::{iam_https_client, reserved_iam_https_client};
 use crate::replica_proof::canonical_epoch;
 use reqwest::{
     header::{HeaderName, HeaderValue},
@@ -12,7 +12,11 @@ use rustycog::{
     },
 };
 use serde::Deserialize;
+use std::path::Path;
 use std::time::Duration;
+
+const RESERVED_PATH: &str = "/iam/internal/auth/session-liveness/fallback";
+const RESERVED_HEADER: &str = "x-iam-session-fallback-token";
 
 pub struct IamFallback {
     http: Client,
@@ -23,6 +27,65 @@ pub struct IamFallback {
 }
 
 impl IamFallback {
+    pub(super) fn reserved_from_env() -> Result<Self, String> {
+        let endpoint = std::env::var("EXT_AUTHZ_RESERVED_FALLBACK_URL").ok();
+        let token = std::env::var("EXT_AUTHZ_RESERVED_FALLBACK_TOKEN").ok();
+        if token.is_some() && token == std::env::var("EXT_AUTHZ_CHECKPOINT_TOKEN").ok() {
+            return Err(
+                "reserved fallback capability must differ from checkpoint capability".into(),
+            );
+        }
+        let ca = std::env::var_os("EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE");
+        let identity = std::env::var_os("EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE");
+        Self::new_reserved(
+            endpoint.as_deref(),
+            token.as_deref(),
+            ca.as_deref().map(Path::new),
+            identity.as_deref().map(Path::new),
+        )
+    }
+
+    fn new_reserved(
+        endpoint: Option<&str>,
+        token: Option<&str>,
+        ca: Option<&Path>,
+        identity: Option<&Path>,
+    ) -> Result<Self, String> {
+        let endpoint = endpoint
+            .filter(|raw| {
+                // Validate the raw path before the URL parser can normalize it.
+                raw.strip_prefix("https://")
+                    .and_then(|rest| rest.split_once('/'))
+                    .is_some_and(|(authority, path)| {
+                        !authority.is_empty()
+                            && !authority.contains(['@', '\\', '%'])
+                            && !authority
+                                .chars()
+                                .any(|c| c.is_whitespace() || c.is_control())
+                            && path == &RESERVED_PATH[1..]
+                    })
+            })
+            .and_then(|raw| Url::parse(raw).ok())
+            .filter(|url| url.host().is_some() && url.path() == RESERVED_PATH)
+            .ok_or("reserved fallback requires the exact private HTTPS IAM fallback URL")?;
+        let token = fallback_token(token)?;
+        let ca = ca.ok_or("EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE is required")?;
+        let identity = identity.ok_or("EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE is required")?;
+        let http = reserved_iam_https_client(ca, identity)?;
+        Ok(Self::reserved_request(http, endpoint, token))
+    }
+
+    const fn reserved_request(http: Client, endpoint: Url, token: HeaderValue) -> Self {
+        Self {
+            http,
+            endpoint,
+            header: HeaderName::from_static(RESERVED_HEADER),
+            token,
+            // Authority enforces the shorter end-to-end dispatch budget.
+            timeout: Duration::from_secs(2),
+        }
+    }
+
     pub(super) fn new(config: &SessionLivenessConfig) -> Result<Self, String> {
         let endpoint = config
             .endpoint
@@ -46,14 +109,11 @@ impl IamFallback {
                 .as_bytes(),
         )
         .map_err(|_| "invalid fallback capability header")?;
-        let mut token = config
+        let token = config
             .token_env
             .as_deref()
-            .and_then(|name| std::env::var(name).ok())
-            .filter(|value| !value.trim().is_empty())
-            .and_then(|value| HeaderValue::from_str(&value).ok())
-            .ok_or("missing or invalid fallback capability")?;
-        token.set_sensitive(true);
+            .and_then(|name| std::env::var(name).ok());
+        let token = fallback_token(token.as_deref())?;
         let timeout = Duration::from_millis(config.timeout_ms.unwrap_or(2_000));
         if timeout.is_zero() {
             return Err("liveness timeout must be positive".into());
@@ -70,6 +130,15 @@ impl IamFallback {
             timeout,
         })
     }
+}
+
+fn fallback_token(value: Option<&str>) -> Result<HeaderValue, String> {
+    let mut token = value
+        .filter(|value| !value.trim().is_empty())
+        .and_then(|value| HeaderValue::from_str(value).ok())
+        .ok_or("missing or invalid fallback capability")?;
+    token.set_sensitive(true);
+    Ok(token)
 }
 
 #[derive(Deserialize)]
@@ -152,17 +221,300 @@ impl SessionLivenessChecker for IamFallback {
 
 #[cfg(test)]
 mod tests {
-    use super::{IamFallback, Reply};
-    use axum::{routing::post, Json, Router};
-    use reqwest::{
-        header::{HeaderName, HeaderValue},
-        Client,
+    use super::{IamFallback, Reply, RESERVED_PATH};
+    use crate::postgres_replica::iam_http_policy;
+    use axum::{
+        http::{header::LOCATION, HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
     };
-    use rustycog::http::{
-        SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError, SessionLivenessQuery,
+    use reqwest::header::{HeaderName, HeaderValue};
+    use rustycog::{
+        config::SessionLivenessConfig,
+        http::{
+            SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError,
+            SessionLivenessQuery,
+        },
     };
-    use std::time::Duration;
+    use std::{
+        path::Path,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        time::Duration,
+    };
     use uuid::Uuid;
+
+    const URL_REJECTED: &str = "replica mode requires the private HTTPS IAM liveness fallback URL";
+    const CAPABILITY_REQUIRED: &str = "missing or invalid fallback capability";
+    const RESERVED_URL: &str =
+        "https://relay.example.test:18447/iam/internal/auth/session-liveness/fallback";
+
+    fn fallback_config(endpoint: &str) -> SessionLivenessConfig {
+        // Omit the token input deliberately. The next validation error shows
+        // that the URL passed, without reading the environment or building TLS.
+        SessionLivenessConfig {
+            endpoint: Some(endpoint.into()),
+            ..SessionLivenessConfig::default()
+        }
+    }
+
+    #[test]
+    fn legacy_fallback_exact_https_path_reaches_capability_validation() {
+        let config =
+            fallback_config("https://relay.example.test:18447/iam/internal/auth/session-liveness");
+        assert_eq!(
+            IamFallback::new(&config).err().as_deref(),
+            Some(CAPABILITY_REQUIRED)
+        );
+    }
+
+    #[test]
+    fn legacy_fallback_rejects_alternate_urls_before_capability_validation() {
+        for endpoint in [
+            "http://relay.example.test:18447/iam/internal/auth/session-liveness",
+            "https://user@relay.example.test:18447/iam/internal/auth/session-liveness",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness?mode=legacy",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness#fragment",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness/",
+            "https://relay.example.test:18447/iam/internal/auth/session-liveness/checkpoint",
+        ] {
+            assert_eq!(
+                IamFallback::new(&fallback_config(endpoint))
+                    .err()
+                    .as_deref(),
+                Some(URL_REJECTED),
+                "fixture URL must be rejected at the URL gate: {endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_fallback_https_path_should_reach_capability_validation() {
+        assert_eq!(
+            IamFallback::new_reserved(Some(RESERVED_URL), None, None, None)
+                .err()
+                .as_deref(),
+            Some(CAPABILITY_REQUIRED),
+            "reserved HTTPS path should pass URL validation in reserved mode"
+        );
+        assert_eq!(
+            IamFallback::new(&fallback_config(RESERVED_URL))
+                .err()
+                .as_deref(),
+            Some(URL_REJECTED)
+        );
+    }
+
+    #[test]
+    fn reserved_fallback_rejects_raw_url_aliases() {
+        for url in [
+            "https://relay.test/iam/internal/auth/session-liveness",
+            "https://relay.test/iam/internal/auth/session-liveness/checkpoint",
+            "https://relay.test/iam/internal/auth/session-liveness/%66allback",
+            "https://relay.test/iam/internal/auth/session-liveness/extra/../fallback",
+            "https://relay.test/iam/internal/auth/session-liveness/fall\tback",
+            "https://relay.test/iam/internal/auth/session-liveness/fallback/",
+            "https://relay.test/iam/internal/auth/session-liveness/fallback?query",
+            "https://relay.test/iam/internal/auth/session-liveness/fallback#fragment",
+            "https://@relay.test/iam/internal/auth/session-liveness/fallback",
+            "http://relay.test/iam/internal/auth/session-liveness/fallback",
+        ] {
+            assert_eq!(
+                IamFallback::new_reserved(Some(url), None, None, None)
+                    .err()
+                    .as_deref(),
+                Some("reserved fallback requires the exact private HTTPS IAM fallback URL"),
+                "fixture URL must be rejected at the URL gate: {url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_fallback_requires_capability_and_both_tls_inputs() {
+        for invalid in [" ", "one\r\ntwo"] {
+            assert_eq!(
+                IamFallback::new_reserved(Some(RESERVED_URL), Some(invalid), None, None)
+                    .err()
+                    .as_deref(),
+                Some(CAPABILITY_REQUIRED)
+            );
+        }
+        let path = Path::new("fixture.pem");
+        for (ca, identity, expected) in [
+            (
+                None,
+                Some(path),
+                "EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE is required",
+            ),
+            (
+                Some(path),
+                None,
+                "EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE is required",
+            ),
+        ] {
+            assert_eq!(
+                IamFallback::new_reserved(Some(RESERVED_URL), Some("fixture"), ca, identity)
+                    .err()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    fn query() -> SessionLivenessQuery {
+        SessionLivenessQuery {
+            issuer: "https://iam.example.test".into(),
+            subject: Uuid::new_v4(),
+            auth_epoch: Some(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_fallback_does_not_follow_redirects() {
+        for status in [
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let origin_calls = Arc::new(AtomicUsize::new(0));
+            let target_calls = Arc::new(AtomicUsize::new(0));
+            let query = query();
+            let expected = serde_json::json!({
+                "issuer": query.issuer,
+                "subject": query.subject,
+                "auth_epoch": "0",
+            });
+            let app = Router::new()
+                .route(
+                    RESERVED_PATH,
+                    post({
+                        let calls = origin_calls.clone();
+                        move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                            let calls = calls.clone();
+                            let expected = expected.clone();
+                            async move {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                assert_eq!(headers["x-iam-session-fallback-token"], "fixture");
+                                assert!(!headers.contains_key("authorization"));
+                                assert!(!headers.contains_key("x-iam-internal-token"));
+                                assert_eq!(body, expected);
+                                (status, [(LOCATION, "/positive")])
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/positive",
+                    post({
+                        let calls = target_calls.clone();
+                        move || {
+                            let calls = calls.clone();
+                            async move {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                Json(serde_json::json!({"decision": "live", "current_epoch": "0"}))
+                            }
+                        }
+                    }),
+                );
+            let server = axum_test::TestServer::builder()
+                .http_transport()
+                .build(app)
+                .expect("local authority");
+            let endpoint = server.server_url(RESERVED_PATH).expect("authority URL");
+            let mut fallback = IamFallback::reserved_request(
+                iam_http_policy().build().expect("worker HTTP policy"),
+                endpoint,
+                HeaderValue::from_static("fixture"),
+            );
+            assert!(matches!(
+                fallback.check(&query).await,
+                Err(SessionLivenessError::Unavailable { .. })
+            ));
+            assert_eq!(origin_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(target_calls.load(Ordering::SeqCst), 0);
+
+            fallback.http = iam_http_policy()
+                .redirect(reqwest::redirect::Policy::limited(1))
+                .build()
+                .expect("redirect-enabled control");
+            assert_eq!(
+                fallback
+                    .check(&query)
+                    .await
+                    .expect("redirect control")
+                    .decision,
+                SessionLivenessDecision::Live
+            );
+            assert_eq!(origin_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(target_calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_fallback_does_not_replay_a_retryable_response() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            RESERVED_PATH,
+            post({
+                let calls = calls.clone();
+                move || {
+                    let calls = calls.clone();
+                    async move {
+                        let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                        if attempt < 2 {
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        } else {
+                            Json(serde_json::json!({"decision": "live", "current_epoch": "0"}))
+                                .into_response()
+                        }
+                    }
+                }
+            }),
+        );
+        let server = axum_test::TestServer::builder()
+            .http_transport()
+            .build(app)
+            .expect("local authority");
+        let endpoint = server.server_url(RESERVED_PATH).expect("authority URL");
+        let retry_once =
+            reqwest::retry::for_host(endpoint.host_str().expect("fixture host").to_owned())
+                .no_budget()
+                .max_retries_per_request(1)
+                .classify_fn(|attempt| {
+                    if attempt.status() == Some(StatusCode::SERVICE_UNAVAILABLE) {
+                        attempt.retryable()
+                    } else {
+                        attempt.success()
+                    }
+                });
+        let mut fallback = IamFallback::reserved_request(
+            iam_http_policy().build().expect("worker HTTP policy"),
+            endpoint,
+            HeaderValue::from_static("fixture"),
+        );
+        let query = query();
+        assert!(matches!(
+            fallback.check(&query).await,
+            Err(SessionLivenessError::Unavailable { .. })
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        fallback.http = iam_http_policy()
+            .retry(retry_once)
+            .build()
+            .expect("retry control");
+        assert_eq!(
+            fallback
+                .check(&query)
+                .await
+                .expect("replay control")
+                .decision,
+            SessionLivenessDecision::Live
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
 
     #[tokio::test]
     async fn fallback_does_not_accept_a_positive_reply_after_the_configured_timeout() {
@@ -178,7 +530,7 @@ mod tests {
             .build(app)
             .expect("local authority");
         let mut fallback = IamFallback {
-            http: Client::new(),
+            http: iam_http_policy().build().expect("worker HTTP policy"),
             endpoint: server.server_url("/liveness").expect("local authority URL"),
             header: HeaderName::from_static("x-test-workload-token"),
             token: HeaderValue::from_static("fixture"),

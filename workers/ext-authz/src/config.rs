@@ -3,6 +3,59 @@
 use rustycog::config::SessionLivenessConfig;
 use std::time::Duration;
 
+const LEGACY_FALLBACK_ENV: &[&str] = &[
+    "EXT_AUTHZ_LIVENESS_URL",
+    "EXT_AUTHZ_LIVENESS_TOKEN_ENV",
+    "EXT_AUTHZ_LIVENESS_TOKEN_HEADER",
+    "EXT_AUTHZ_LIVENESS_TIMEOUT_MS",
+    "EXT_AUTHZ_LIVENESS_CA_FILE",
+    "EXT_AUTHZ_LIVENESS_IDENTITY_FILE",
+];
+
+pub(super) fn reserved_fallback_from_env(config: &ExtAuthzConfig) -> Result<bool, String> {
+    let setting = match std::env::var("EXT_AUTHZ_RESERVED_FALLBACK") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return Err("EXT_AUTHZ_RESERVED_FALLBACK must be true or false".into()),
+    };
+    let legacy = &config.session_liveness;
+    select_reserved_fallback(
+        setting.as_deref(),
+        legacy.endpoint.is_some()
+            || legacy.token_env.is_some()
+            || legacy.token_header.is_some()
+            || legacy.timeout_ms.is_some()
+            || LEGACY_FALLBACK_ENV
+                .iter()
+                .any(|&name| std::env::var_os(name).is_some()),
+        std::env::var_os("EXT_AUTHZ_REPLICA_DSN").is_some(),
+        &config.platform_issuer,
+    )
+}
+
+fn select_reserved_fallback(
+    setting: Option<&str>,
+    has_legacy_settings: bool,
+    has_replica: bool,
+    issuer: &str,
+) -> Result<bool, String> {
+    match setting {
+        None | Some("false") => return Ok(false),
+        Some("true") => {}
+        Some(_) => return Err("EXT_AUTHZ_RESERVED_FALLBACK must be true or false".into()),
+    }
+    if has_legacy_settings {
+        return Err("reserved fallback cannot be combined with legacy liveness settings".into());
+    }
+    if !has_replica {
+        return Err("reserved fallback requires replica admission".into());
+    }
+    if issuer.is_empty() || issuer.chars().any(char::is_whitespace) {
+        return Err("reserved fallback requires an exact platform issuer".into());
+    }
+    Ok(true)
+}
+
 /// Mesh `AuthN` configuration (JWKS URL + local cache intervals).
 #[derive(Debug, Clone, Default)]
 pub struct ExtAuthzConfig {
@@ -67,5 +120,80 @@ impl ExtAuthzConfig {
             poll_interval: Duration::from_secs(poll_secs),
             negative_cache_ttl: Duration::from_secs(neg_secs),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_reserved_fallback;
+
+    #[test]
+    fn reserved_fallback_selection_is_explicit_and_rejects_invalid_profiles() {
+        const ISSUER: &str = "https://iam.example.test/iam";
+
+        assert_eq!(select_reserved_fallback(None, false, false, ""), Ok(false));
+        assert_eq!(
+            select_reserved_fallback(None, true, true, ISSUER),
+            Ok(false)
+        );
+        assert_eq!(
+            select_reserved_fallback(Some("false"), true, true, ISSUER),
+            Ok(false)
+        );
+        assert_eq!(
+            select_reserved_fallback(Some("true"), false, true, ISSUER),
+            Ok(true)
+        );
+        for (mode, legacy, replica, issuer, expected) in [
+            (
+                "yes",
+                false,
+                true,
+                ISSUER,
+                "EXT_AUTHZ_RESERVED_FALLBACK must be true or false",
+            ),
+            (
+                "",
+                false,
+                true,
+                ISSUER,
+                "EXT_AUTHZ_RESERVED_FALLBACK must be true or false",
+            ),
+            (
+                "true",
+                true,
+                true,
+                ISSUER,
+                "reserved fallback cannot be combined with legacy liveness settings",
+            ),
+            (
+                "true",
+                false,
+                false,
+                ISSUER,
+                "reserved fallback requires replica admission",
+            ),
+            (
+                "true",
+                false,
+                true,
+                "",
+                "reserved fallback requires an exact platform issuer",
+            ),
+            (
+                "true",
+                false,
+                true,
+                " https://iam.example.test/iam",
+                "reserved fallback requires an exact platform issuer",
+            ),
+        ] {
+            assert_eq!(
+                select_reserved_fallback(Some(mode), legacy, replica, issuer)
+                    .err()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
     }
 }

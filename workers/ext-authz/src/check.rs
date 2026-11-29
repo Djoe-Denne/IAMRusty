@@ -3,7 +3,7 @@
 
 use crate::authority::Authority;
 use crate::clock::{boot_time, within_boot_budget};
-use crate::config::ExtAuthzConfig;
+use crate::config::{reserved_fallback_from_env, ExtAuthzConfig};
 use crate::iam_fallback::IamFallback;
 use crate::jwks_cache::{JwksCache, KeyStatus};
 use crate::postgres_replica::ReplicaRuntime;
@@ -71,6 +71,30 @@ pub struct AuthzState {
 }
 
 impl AuthzState {
+    /// Compose the worker from environment before starting its background probes.
+    ///
+    /// `EXT_AUTHZ_RESERVED_FALLBACK=true` selects the reserved transport and
+    /// requires `EXT_AUTHZ_RESERVED_FALLBACK_{URL,TOKEN,CA_FILE,IDENTITY_FILE}`
+    /// in addition to the existing replica and platform issuer settings.
+    /// Unset or `false` preserves the ordinary startup path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid worker, replica or fallback configuration.
+    pub fn startup_from_env(config: ExtAuthzConfig) -> Result<Self, String> {
+        if !reserved_fallback_from_env(&config)? {
+            let fallback = config.session_liveness.clone();
+            return Self::new(config)?.with_replica_from_env(&fallback);
+        }
+
+        let fallback = IamFallback::reserved_from_env()?;
+        let mut state = Self::build(config, Some(fallback))?;
+        let runtime =
+            ReplicaRuntime::from_env()?.ok_or("reserved fallback requires replica admission")?;
+        state.replica = Some(runtime.start());
+        Ok(state)
+    }
+
     /// Start the optional replica reader and its single background probe.
     ///
     /// # Errors
@@ -101,6 +125,10 @@ impl AuthzState {
     /// configuration is invalid, or if liveness is enabled without an exact
     /// platform issuer.
     pub fn new(config: ExtAuthzConfig) -> Result<Self, String> {
+        Self::build(config, None)
+    }
+
+    fn build(config: ExtAuthzConfig, reserved: Option<IamFallback>) -> Result<Self, String> {
         if config.audience.trim().is_empty() {
             return Err("EXT_AUTHZ_AUDIENCE is required (fail-closed)".into());
         }
@@ -109,12 +137,14 @@ impl AuthzState {
             config.poll_interval,
             config.negative_cache_ttl,
         )?;
-        let session_liveness: Option<Arc<dyn SessionLivenessChecker>> =
-            HttpSessionLivenessChecker::from_config(&config.session_liveness)
+        let checker: Option<Arc<dyn SessionLivenessChecker>> = match reserved {
+            Some(fallback) => Some(Arc::new(fallback)),
+            None => HttpSessionLivenessChecker::from_config(&config.session_liveness)
                 .map_err(|error| error.to_string())?
-                .map(|checker| {
-                    Arc::new(Authority::new(Arc::new(checker))) as Arc<dyn SessionLivenessChecker>
-                });
+                .map(|checker| Arc::new(checker) as Arc<dyn SessionLivenessChecker>),
+        };
+        let session_liveness = checker
+            .map(|checker| Arc::new(Authority::new(checker)) as Arc<dyn SessionLivenessChecker>);
         if session_liveness.is_some() && config.platform_issuer.trim().is_empty() {
             return Err("EXT_AUTHZ_PLATFORM_ISSUER is required with session liveness".into());
         }

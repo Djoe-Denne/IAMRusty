@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::handlers::mesh_echo::mesh_echo_headers;
 use crate::handlers::profile_email_verification;
 use crate::handlers::session_checkpoint::session_checkpoint;
+use crate::handlers::session_fallback::session_fallback;
 use crate::handlers::session_liveness::session_liveness;
 use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
@@ -30,9 +31,13 @@ pub mod rate_limit;
 pub mod security_context;
 pub mod validation;
 
+#[cfg(test)]
+mod session_liveness_route_tests;
+
 pub use error::{ApiError, AuthError};
 pub use handlers::reset_delivery::ResetDeliveryCapability;
 pub use handlers::session_checkpoint::SessionCheckpoint;
+pub use handlers::session_fallback::{SessionFallback, SessionFallbackLimits};
 pub use handlers::{
     auth::{
         check_username, complete_registration, generate_relink_provider_start_url,
@@ -110,7 +115,7 @@ pub fn create_router(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
         );
-    let builder = session_liveness_routes(builder)
+    let builder = session_liveness_routes(builder, security.session_fallback())
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
         .authenticated()
@@ -177,8 +182,11 @@ pub fn create_router(
         .layer(Extension(security.reset_delivery()))
 }
 
-fn session_liveness_routes(builder: RouteBuilder) -> RouteBuilder {
-    builder
+fn session_liveness_routes(
+    builder: RouteBuilder,
+    fallback: Option<Arc<SessionFallback>>,
+) -> RouteBuilder {
+    let builder = builder
         .route(
             RESET_DELIVERY_CLAIM_PATH,
             post(handlers::reset_delivery::claim).layer(DefaultBodyLimit::max(512)),
@@ -194,7 +202,16 @@ fn session_liveness_routes(builder: RouteBuilder) -> RouteBuilder {
         .route(
             "/internal/auth/session-liveness/checkpoint",
             post(session_checkpoint).layer(DefaultBodyLimit::max(256)),
-        )
+        );
+    match fallback {
+        Some(lane) => builder.route(
+            "/internal/auth/session-liveness/fallback",
+            post(session_fallback)
+                .route_layer(DefaultBodyLimit::max(1024))
+                .route_layer(Extension(lane)),
+        ),
+        None => builder,
+    }
 }
 
 /// Create the IAM router under its bounded-context prefix.

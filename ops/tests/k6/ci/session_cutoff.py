@@ -364,6 +364,44 @@ class HostedRecovery:
         require(self.authority_calls() - authority_before == 1, "E2E_RESET_AUTHORITY_OUTAGE_CALL")
         hold.result()
 
+    def reader_unavailable(self, fresh):
+        sql, database = self.campaign.sql, self.replica.subscriber
+        # The login is cluster-wide, but belongs only to this disposable
+        # fixture. Verify the subscriber generation and refuse other users
+        # of that login before changing it.
+        login = "SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = 'iam_session_admission';"
+        clients = "FROM pg_catalog.pg_stat_activity WHERE usename = 'iam_session_admission'"
+        owned_clients = clients + " AND datname = current_database() AND backend_type = 'client backend'"
+        require(self.replica.observed_marker(sql) and sql(login, database) == "t"
+                and sql(f"SELECT EXISTS (SELECT 1 {owned_clients}) AND NOT EXISTS (SELECT 1 {clients} AND "
+                        "(datname IS DISTINCT FROM current_database() OR backend_type <> 'client backend'));",
+                        database) == "t", "E2E_RESET_READER_SCOPE")
+
+        def offline():
+            return (sql(login, database) == "f"
+                    and sql(f"SELECT NOT EXISTS (SELECT 1 {owned_clients});", database) == "t")
+
+        try:
+            sql("ALTER ROLE iam_session_admission NOLOGIN;", database)
+            sql(f"SELECT pg_catalog.pg_terminate_backend(pid) {owned_clients};", database)
+            wait_for(offline, "E2E_RESET_READER_OUTAGE_UNPROVEN", 5)
+            require(self.profile(fresh, DIRECT_PORT) == 200, "E2E_RESET_READER_WRITER_UNAVAILABLE")
+            before, calls = self.totals(), self.authority_calls()
+            downstream = self.campaign.snapshot()[IAM_DOWNSTREAM_COUNTER]
+            require(self.profile(fresh) == 200 and offline(), "E2E_RESET_READER_OUTAGE_STATUS")
+            after = self.totals()
+            require(tuple(right - left for left, right in zip(before, after, strict=True)) == (0, 1, 0)
+                    and self.authority_calls() - calls == 1
+                    and self.campaign.snapshot()[IAM_DOWNSTREAM_COUNTER] - downstream == 1,
+                    "E2E_RESET_READER_OUTAGE_SOURCE")
+        finally:
+            sql("ALTER ROLE iam_session_admission LOGIN;", database)
+            require(sql(login, database) == "t", "E2E_RESET_READER_RESTORE_LOGIN")
+
+        before, calls = self.totals(require_proof=True), self.authority_calls()
+        require(self.profile(fresh) == 200, "E2E_RESET_READER_RESTORED_STATUS")
+        replica_only(before, self.totals(), calls, self.authority_calls(), 1, "reader-restored")
+
     def degraded(self):
         _, access, refresh = self.make_account("degraded")
         proof = self.pre_reset(access)
@@ -397,9 +435,11 @@ class HostedRecovery:
         before, calls = self.totals(require_proof=True), self.authority_calls()
         require(self.profile(access) == 403 and self.profile(fresh) == 200, "E2E_RESET_CATCHUP_ADMISSION")
         replica_only(before, self.totals(), calls, self.authority_calls(), 2, "degraded-catchup")
+        self.reader_unavailable(fresh)
         return {"first_denial_upper_bound_ms": denial_ms, "post_bound_status": results[-1].status,
                 "authority_calls": fallback_calls, "catchup": True,
-                "direct_denial_upper_bound_ms": direct_ms, "authority_outage_status": 503}
+                "direct_denial_upper_bound_ms": direct_ms, "authority_outage_status": 503,
+                "reader_outage_fallback": True, "reader_outage_restored": True}
 
     def ordered_race(self, rotation_first):
         phase = "renew_first" if rotation_first else "reset_first"

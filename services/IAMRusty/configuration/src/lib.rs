@@ -996,9 +996,27 @@ pub struct AppConfig {
     /// Environment variable holding the dedicated admission checkpoint capability.
     #[serde(default)]
     pub session_checkpoint_token_env: Option<String>,
+    /// Reserved session fallback is unmounted unless explicitly configured.
+    #[serde(default)]
+    pub session_fallback: Option<SessionFallbackConfig>,
     /// Mounted file holding the dedicated reset delivery capability.
     #[serde(default)]
     pub reset_delivery_token_file: Option<std::path::PathBuf>,
+}
+
+/// Explicit, deployment-qualified limits for the reserved IAM lane.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionFallbackConfig {
+    pub token_env: String,
+    pub max_connections: u32,
+    pub concurrency: usize,
+    pub spacing_ms: u64,
+    pub response_ms: u64,
+    pub response_margin_ms: u64,
+    pub checkout_ms: u64,
+    pub statement_ms: u64,
+    pub cleanup_ms: u64,
 }
 
 // Default value functions
@@ -1131,6 +1149,7 @@ impl ConfigLoader<Self> for AppConfig {
             kafka: KafkaConfig::default(),
             internal_service_token: String::new(),
             session_checkpoint_token_env: None,
+            session_fallback: None,
             reset_delivery_token_file: None,
             profile_email_verification: ProfileEmailVerificationConfig::default(),
         }

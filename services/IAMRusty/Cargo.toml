@@ -59,6 +59,7 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+iam-setup = { path = "setup", features = ["test-fallback-probe"] }
 axum-server = { workspace = true }
 rsa = { workspace = true }
 sha2 = { workspace = true, features = ["oid"] }
