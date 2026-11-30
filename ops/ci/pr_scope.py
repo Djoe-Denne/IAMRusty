@@ -32,8 +32,17 @@ def pr_paths(base, head, tested, root=ROOT):
 
 
 def docs_only(paths, base, tested, root=ROOT):
-    """Allow ordinary Markdown blobs anywhere in the exact PR diff."""
-    if not paths or not all(path.lower().endswith(".md") for path in paths):
+    """Allow ordinary Markdown, excluding files that can instruct agents."""
+    instruction_directories = {".agents", ".claude", ".codex", ".cursor", ".opencode"}
+    normalized = [path.lower().split("/") for path in paths or ()]
+    if not normalized or any(
+        not parts[-1].endswith(".md")
+        or parts[-1] in {"agents.md", "claude.md", "gemini.md"}
+        or instruction_directories.intersection(parts[:-1])
+        or (parts[0] == ".github" and
+            (parts[-1] == "copilot-instructions.md" or parts[1] in {"agents", "instructions", "prompts"}))
+        for parts in normalized
+    ):
         return False
     for path in paths:
         entries = [git(root, "ls-tree", "-z", revision, "--", path) for revision in (base, tested)]

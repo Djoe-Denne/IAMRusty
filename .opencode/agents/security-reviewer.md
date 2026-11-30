@@ -46,6 +46,11 @@ Diff sans surface sensible : `diff → classification → PASS`. Pas d'audit pen
 
 ## Deux passes obligatoires
 
+For React, browser sessions, WebViews or frontend tooling, apply the
+[Web and agent-tooling boundaries](../../docs/guides/repository-security.md#web-and-agent-tooling-boundaries)
+in both passes. Keep Rust-side authorization and trust-boundary verification
+in scope when a browser calls a protected operation.
+
 **PASS A — Défensif** : quels contrôles sont attendus sur les surfaces touchées ? sont-ils présents, corrects, au bon niveau ?
 
 **PASS B — Threat analysis**: look for missing controls under unexpected

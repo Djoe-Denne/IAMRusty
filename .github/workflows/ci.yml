@@ -96,6 +96,15 @@ jobs:
         run: npm --prefix web run lint
       - name: Type check
         run: npm --prefix web run typecheck
+      - name: Test Web code and produce independent LCOV
+        run: npm --prefix web run test:coverage
+      - name: Retain Web coverage evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-lcov-${{ github.run_attempt }}
+          path: web/coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 7
       - name: Build the release image
         run: docker build --tag aiforall-web:ci --file runtime/web/Dockerfile .
       - name: Install Chromium
@@ -119,6 +128,22 @@ jobs:
       - name: Stop the isolated smoke stack
         if: always()
         run: docker compose -f ops/tests/web/compose.yaml down
+
+  dependency-review:
+    name: Review introduced dependencies
+    needs: [plan]
+    if: github.event_name == 'pull_request' && fromJSON(needs.plan.outputs.selection).full
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          license-check: false
+          retry-on-snapshot-warnings: true
 
   build-iam:
     name: Build (IAMRusty)
@@ -775,7 +800,7 @@ jobs:
     name: CI scope and result
     if: always()
     runs-on: ubuntu-24.04
-    needs: [fmt, plan, web, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
+    needs: [fmt, plan, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -18,6 +18,7 @@ on:
       - '!.agents/**'
       - '!docs/**'
       - '!obsidian/**'
+      - 'web/**'
       - '.github/codeql/**'
       - '.github/workflows/codeql-automation.yml'
   push:
@@ -35,6 +36,7 @@ on:
       - '!.agents/**'
       - '!docs/**'
       - '!obsidian/**'
+      - 'web/**'
       - '.github/codeql/**'
       - '.github/workflows/codeql-automation.yml'
   schedule:
@@ -70,6 +72,7 @@ jobs:
           build-mode: none
           tools: linked
           config-file: ./.github/codeql/config.yml
+          queries: ${{ matrix.language == 'javascript-typescript' && 'security-extended' || '' }}
       - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         id: codeql
         with:

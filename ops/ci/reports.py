@@ -64,7 +64,9 @@ def status(needs, *, event, ref):
     if (needs["plan"]["outputs"].get("docs_only") == "true") != (selection["mode"] == "docs"):
         raise ValueError("Invalid documentation-only CI selection")
     if selection["mode"] == "docs":
-        expected_skips = (expected - {"plan"}) | all_lanes | HOSTED_E2E_JOBS | {"merge-coverage", "sonar"}
+        expected_skips = (expected - {"plan"}) | all_lanes | HOSTED_E2E_JOBS | {
+            "dependency-review", "merge-coverage", "sonar",
+        }
         unexpected = sorted(
             name for name in (expected_skips | set(needs)) - {"plan"}
             if needs.get(name, {}).get("result") != "skipped"
@@ -78,6 +80,10 @@ def status(needs, *, event, ref):
     }
     if selection["full"]:
         selected_lanes.update(full_only)
+    if event == "pull_request" and selection["full"]:
+        expected.add("dependency-review")
+    elif needs.get("dependency-review", {}).get("result") != "skipped":
+        raise ValueError("Out-of-scope dependency-review job was not skipped")
     expected.update(selected_lanes)
     unexpected = sorted(
         name for name in all_lanes - selected_lanes

@@ -24,6 +24,9 @@ DEFER_TO: <reviewer>  — raison en une phrase
 - Architecture / design / modélisation → `architecte`
 - Sécurité / red-team → `security-reviewer`
 - Perf Rust, ownership, borrowing, lifetimes, allocations → `rust-perf-reviewer` (Clippy + Sonar en CI restent la première couche)
+- Browser performance, memory and re-renders → `frontend-perf-reviewer`. Review
+  user-observable behavior, including changed navigation and error states.
+- Visual direction and design consistency → `senior-product-designer`.
 - Bugs de couverture de tests → `test-reviewer` (toi tu examines le code, lui les tests)
 
 ## Point de départ : le diff, pas le repo

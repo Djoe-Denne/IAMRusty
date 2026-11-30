@@ -8,4 +8,5 @@ paths:
   - workers
   - runtime
   - ops
+  - web
   - .github/actions

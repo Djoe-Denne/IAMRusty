@@ -18,6 +18,9 @@ Deux couches. La méthode ci-dessous voyage si ce profil est copié. Le pin (niv
 
 ## Méthode portable
 
+For Web work, evaluate browser-focused oracles and missing interaction states
+using the [frontend delivery guide](../../docs/guides/frontend-delivery.md).
+
 Use the verification scope in the task and the fixed contract.
 Ton expertise ne rend pas ta revue obligatoire sur chaque lot ou chaque test.
 Une revue light reste ciblée ; proportionate se concentre sur les risques

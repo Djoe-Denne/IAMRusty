@@ -23,6 +23,9 @@ sinon chaque convention de niveau, de mock ou de commande est une hypothèse
 
 ## Méthode portable
 
+For Web work, use the [frontend delivery guide](../../docs/guides/frontend-delivery.md)
+to choose the smallest test that exercises the contract at the right boundary.
+
 Use the task's agreed verification plan or propose a short plan from its
 example IDs and risks. A separate QA document is optional; reuse fixtures and
 valid evidence. Explain the setup cost and an alternative before proposing a

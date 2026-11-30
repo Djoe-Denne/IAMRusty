@@ -18,7 +18,8 @@
   major bumps and any `0.x` minor changes for compatibility; there is no auto-merge.
   Nested legacy lockfiles may produce separate alerts. Match them to the build
   before triage. Image and SDK pins are maintained through their existing release
-  and qualification procedures; no npm or pip application manifest exists.
+  and qualification procedures. The Web application has an npm lockfile under
+  `web/`; the standalone Web runtime has a separate Cargo lockfile.
 - **Secrets — GitHub repository setting pending.** Repository Secret Scanning and
   Push Protection were disabled at inventory time. No second scanner was installed
   to stand in for a setting a repository administrator can enable.
@@ -58,8 +59,9 @@ application build nor permission to run fork code on a privileged runner.
 
 Rust uses [`security-extended`](https://codeql.github.com/codeql-query-help/rust/)
 in addition to the default checks; the bundle used for qualification resolved
-39 queries versus 37 by default, including metrics and diagnostics. Python and
-JavaScript retain the default suites. Reassess precision and duration after the
+  39 queries versus 37 by default, including metrics and diagnostics. Python
+  retains the default suite. JavaScript/TypeScript uses `security-extended`
+  and includes `web/`. Reassess precision and duration after the
 first two hosted runs; do not suppress broad categories just to obtain a green check.
 
 For a local recheck, use the official [CodeQL bundle](https://github.com/github/codeql-action/releases)
@@ -156,6 +158,28 @@ instead of duplicating the same review.
    Mark unknowns explicitly. Keep raw SARIF, test outputs, and triage notes
    local; share only the minimum non-sensitive evidence.
 
+## Web and agent-tooling boundaries
+
+- Treat URL parameters, browser storage, user content and API data as
+  untrusted. Validate at runtime before using external values. Review DOM,
+  redirection, rich content and cross-window messaging sinks. Verify the
+  delivered HTTPS edge's CSP, framing, referrer policy and content-sniffing
+  protection. Keep scripts and origins narrowly scoped.
+- Rust owns authentication state, sensitive validation and authorization.
+  For authenticated pages, agree the browser-session contract before coding.
+  Do not persist bearer credentials in Web storage, URLs or browser caches.
+  Verify cookie flags and CSRF controls whenever cookies authorize mutations;
+  prefer same-origin requests. Cover account/tenant transitions, stale
+  requests, browser restore, logout and denied operations with focused
+  regression assertions. In a future WebView, separately review the native
+  bridge, storage and system-browser sign-in.
+- Review the exact version, lockfile, advisory and license data for production,
+  transitive and build-only dependencies. Keep lifecycle scripts disabled by
+  default. Review skill text as agent instructions and executable tooling
+  separately: downloads, subprocesses, egress, telemetry, stored data, hooks,
+  privileges, and update/rollback paths. Use synthetic data for design proof.
+  The local Impeccable-inspired method adds no executable or external runtime.
+
 ## GitHub rollout requiring authorization
 
 - Publish through the existing PR workflow only after approval. Keep CodeQL
@@ -167,6 +191,9 @@ instead of duplicating the same review.
   and [Push Protection](https://docs.github.com/en/code-security/secret-scanning/enabling-secret-scanning-features/enabling-push-protection-for-your-repository).
   Validate settings without pushing a test secret, and review existing alerts privately.
 - Confirm Dependabot's first workspace update and security group in GitHub.
+  The full PR scope requires GitHub Dependency Review for known vulnerabilities
+  across runtime, development and unknown dependency scopes. License and build
+  provenance review remain explicit until an approved SPDX policy is enforced.
 
 ### What to require on PRs
 
