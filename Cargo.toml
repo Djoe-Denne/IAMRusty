@@ -97,7 +97,7 @@ moka = { version = "0.12", features = ["future"] }
 
 # Database
 sea-orm = { version = "1.1.11", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
-sea-orm-migration = { version = "1.1.11" }
+sea-orm-migration = { version = "2.0.4" }
 sea-orm-cli = "1.1.11"
 sqlx = { version = "0.8.2", features = ["postgres", "runtime-tokio-rustls", "uuid", "chrono"] }
 
