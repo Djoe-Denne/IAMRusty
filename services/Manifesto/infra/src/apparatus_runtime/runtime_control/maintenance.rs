@@ -15,10 +15,9 @@ use crate::apparatus_runtime::admission_proof::{
 };
 use apparatus_contracts::runtime::{
     runtime_serving_name, validate_runtime_uid, FenceRuntimeBindingV1, OpenRuntimeBindingV1,
-    PrepareRuntimeBindingV1, RuntimeAdmissionActionV1, RuntimeAdmissionAttestationV1,
-    RuntimeAdmissionChallengeV1, RuntimeBindingCutoverPlanV1, RuntimeBindingPreparationPermitV1,
-    RuntimeControlFuture, RuntimeDigestV1, RuntimeLegacyFenceInstallationAckV1,
-    ADMISSION_CHALLENGE_TTL_MS,
+    PrepareRuntimeBindingV1, RuntimeAdmissionActionV1, RuntimeAdmissionChallengeV1,
+    RuntimeBindingCutoverPlanV1, RuntimeBindingPreparationPermitV1, RuntimeControlFuture,
+    RuntimeDigestV1, RuntimeLegacyFenceInstallationAckV1, ADMISSION_CHALLENGE_TTL_MS,
 };
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin};
@@ -566,7 +565,7 @@ impl SqlRuntimeMaintenance {
         {
             return Err(error(RuntimeErrorCodeV1::RuntimeInvalidProof));
         }
-        require_prepared_admission(&txn, plan.migration_id, claims).await?;
+        require_prepared_record(&txn, plan.migration_id, &verified).await?;
         check_guard(&txn, &guard, &verified, false).await?;
         let now = db_clock(&txn).await?;
         self.verifier
@@ -847,11 +846,12 @@ fn require_intent(
     }
     Ok(())
 }
-async fn require_prepared_admission(
+async fn require_prepared_record(
     txn: &DatabaseTransaction,
     migration_id: Uuid,
-    claims: &RuntimeAdmissionAttestationV1,
+    verified: &VerifiedRuntimeAdmissionV1,
 ) -> Result<(), RuntimeControlErrorV1> {
+    let claims = verified.claims();
     let prepared = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT j.* FROM apparatus_runtime_admission_journal j JOIN apparatus_runtime_admission_challenges c USING(challenge_id) WHERE c.migration_id=$1 AND c.action='prepare' ORDER BY j.committed_at_unix_ms DESC,c.challenge_id DESC LIMIT 1",
         [migration_id.into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeInvalidProof))?;
