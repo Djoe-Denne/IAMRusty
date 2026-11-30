@@ -1084,9 +1084,6 @@ impl AuthError {
     #[must_use]
     pub fn signup_failed(command_error: &CommandError) -> Self {
         match command_error {
-            CommandError::Business { code, .. } if code == "password_verification_unavailable" => {
-                Self::password_verification_unavailable("signup", code)
-            }
             CommandError::Business { code, .. } if code == "user_already_exists" => Self::OAuth {
                 operation: "signup".to_string(),
                 error_code: code.clone(),
@@ -1116,22 +1113,10 @@ impl AuthError {
         }
     }
 
-    fn password_verification_unavailable(operation: &str, code: &str) -> Self {
-        Self::OAuth {
-            operation: operation.to_string(),
-            error_code: code.to_string(),
-            message: "Password verification service unavailable".to_string(),
-            status: StatusCode::SERVICE_UNAVAILABLE,
-        }
-    }
-
     /// Email/password login failed
     #[must_use]
     pub fn login_failed(command_error: &CommandError) -> Self {
         match command_error {
-            CommandError::Business { code, .. } if code == "password_verification_unavailable" => {
-                Self::password_verification_unavailable("login", code)
-            }
             CommandError::Validation { code, .. } if code == "invalid_credentials" => Self::OAuth {
                 operation: "login".to_string(),
                 error_code: code.clone(),

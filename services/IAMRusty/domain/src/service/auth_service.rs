@@ -46,9 +46,6 @@ pub enum AuthError {
     #[error("Invalid credentials")]
     InvalidCredentials,
 
-    #[error("Password verification service unavailable")]
-    PasswordVerificationUnavailable,
-
     #[error(transparent)]
     Totp(TotpError),
 
@@ -314,29 +311,25 @@ where
     }
 
     fn session_writer(&self) -> Result<&dyn AuthenticationSessionWriter, AuthError> {
-        self.session_writer
-            .as_deref()
-            .ok_or(AuthError::PasswordVerificationUnavailable)
+        self.session_writer.as_deref().ok_or_else(|| {
+            DomainError::RepositoryError("password verification service unavailable".into()).into()
+        })
     }
 
     async fn verify_login_password(
-        &self,
+        verifier: &PS,
         writer: &dyn AuthenticationSessionWriter,
         user_id: Uuid,
         password: &str,
         password_hash: &str,
     ) -> Result<bool, AuthError> {
-        let matches = self
-            .password_service
-            .verify_password(password, password_hash)
-            .await?;
+        let matches = verifier.verify_password(password, password_hash).await?;
         if !matches {
-            // A failed commit acknowledgement is not safe to retry: the
-            // same submitted password could otherwise be charged twice.
+            // Login and signup dispatch once: an ambiguous commit cannot
+            // replay the debit for the same submitted password.
             writer
                 .record_password_mismatch(user_id, password_hash)
-                .await
-                .map_err(|_| AuthError::PasswordVerificationUnavailable)?;
+                .await?;
         }
         Ok(matches)
     }
@@ -421,9 +414,14 @@ where
         let Some(stored_hash) = existing_user.password_hash.as_deref() else {
             return Err(AuthError::UserAlreadyExists);
         };
-        if !self
-            .verify_login_password(writer, existing_user.id, &request.password, stored_hash)
-            .await?
+        if !Self::verify_login_password(
+            &self.password_service,
+            writer,
+            existing_user.id,
+            &request.password,
+            stored_hash,
+        )
+        .await?
             || !writer
                 .can_continue_password_registration(existing_user.id, stored_hash)
                 .await?
@@ -536,9 +534,14 @@ where
             .as_deref()
             .ok_or(AuthError::InvalidCredentials)?;
 
-        if !self
-            .verify_login_password(writer, user.id, &request.password, password_hash)
-            .await?
+        if !Self::verify_login_password(
+            &self.password_service,
+            writer,
+            user.id,
+            &request.password,
+            password_hash,
+        )
+        .await?
         {
             return Err(AuthError::InvalidCredentials);
         }
