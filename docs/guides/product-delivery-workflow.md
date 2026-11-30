@@ -72,8 +72,10 @@ approved intent, or require more authorization.
    `correctness-reviewer` and `test-reviewer` on the exact diff, contract,
    and evidence. Run `security-reviewer` on trust boundaries, access control,
    sensitive data, secrets, and material dependencies; HIGH and CRITICAL
-   findings block delivery. Use `rust-perf-reviewer` for ownership,
-   concurrency, allocation, and measured performance risks.
+   findings block delivery. Use `rust-perf-reviewer` for Rust ownership,
+   concurrency, allocation, and measured performance risks. For Web work,
+   use the [frontend delivery guide](frontend-delivery.md) to select the
+   independent design and frontend performance reviews.
 8. The author fixes findings, reruns the affected checks, and supplies the
    revised diff. Verify closure rather than carrying a stale PASS forward.
 9. The primary session records evidence and updates the corresponding
@@ -82,6 +84,6 @@ approved intent, or require more authorization.
    so it becomes effective with the merge. Use the exact updated PR head for
    CI and apply the repository's publication and cleanup rules.
 
-These are roles, not tool restrictions. All eight profiles share the same
-tool permissions; reviewers record findings and do not implement the fixes
-they review. Use the existing runtime and evidence skills when relevant.
+Reviewers record findings and do not implement the fixes they review.
+Honor the selected profile's tool restrictions as well as its role.
+Use the existing runtime and evidence skills when relevant.

@@ -91,13 +91,28 @@ class EvidenceTests(unittest.TestCase):
         guide = "docs/guides/ci-cache-and-service-lanes.md"
         with patch.object(scope, "git", return_value=b"100644 blob sha\tfile\0"):
             self.assertTrue(scope.docs_only([
-                guide, "README.md", "AGENTS.md", "docs/fixtures/nested/README.MD",
+                guide, "README.md", "docs/fixtures/nested/README.MD",
                 "services/Telegraph/README.md", "obsidian/AI FOR ALL/tasks/story-021.md",
             ], "base", "merge", self.root))
             for paths in ([], [guide, "Cargo.lock"], ["docs/guides/example.rs"],
                           ["docs/guides/example.md.bak"], [".github/workflows/ci.yml"]):
                 with self.subTest(paths=paths):
                     self.assertFalse(scope.docs_only(paths, "base", "merge", self.root))
+
+    def test_docs_fast_path_does_not_skip_agent_instruction_changes(self):
+        instruction_paths = (
+            "AGENTS.md", "web/agents.MD", ".opencode/agents/product-designer.md",
+            ".agents/skills/design/references/method.md", ".cursor/commands/design.md",
+            ".claude/skills/design/SKILL.md", ".github/copilot-instructions.md",
+            ".github/agents/design.md", ".github/instructions/web.md",
+            ".github/prompts/design.md", "CLAUDE.md", "web/GEMINI.md",
+        )
+        with patch.object(scope, "git", return_value=b"100644 blob sha\tfile\0"):
+            for path in instruction_paths:
+                with self.subTest(path=path):
+                    self.assertFalse(scope.docs_only(
+                        ["DESIGN.md", path], "base", "merge", self.root))
+            self.assertTrue(scope.docs_only(["PRODUCT.md", "DESIGN.md"], "base", "merge", self.root))
 
     def test_docs_fast_path_requires_regular_blobs_in_both_trees(self):
         guide = "docs/guides/ci-cache-and-service-lanes.md"

@@ -38,7 +38,7 @@ workshop notes outside the vault.
 ## Native OpenCode workflow
 
 The primary session works directly and owns product workshops with the user.
-Use the eight project profiles in `.opencode/agents/` and native subagents
+Use the project profiles in `.opencode/agents/` and native subagents
 when authorized; do not use an intermediate orchestrator or Ensemble.
 Follow [Product delivery workflow](docs/guides/product-delivery-workflow.md)
 for story refinement, priority, architecture, red/green testing, and review.
@@ -51,7 +51,7 @@ is an independent root Build session, not a specialist subagent.
   evidence, and pass them to each authorized worker. Use isolated worktrees for
   independent writers; reviewers receive the exact diff and an independent
   context. Resume the same worker session for follow-up on the same assignment.
-- Each profile allows all OpenCode tool permissions. Role boundaries still
+- Respect each profile's OpenCode tool permissions. Role boundaries also
   apply: reviewers do not fix the change they review; workers do not launch
   other workers or overstep the approved scope. Host policies, user approvals,
   safety rules, and runtime requirements remain in force.

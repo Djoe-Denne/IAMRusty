@@ -36,6 +36,8 @@ intent comes from the approved story. Do not take over coordination.
   primary session with the diff identity and red/green evidence for independent
   review; fixing a finding requires a targeted rerun.
 - Keep local choices consistent with existing patterns.
+- For React and TypeScript, read the [Web instructions](../../web/AGENTS.md)
+  and relevant design decisions before changing the implementation.
 - Test your work with this repository's conventions. Do not blindly run every command.
 - Before local tests/runtime use, load `.agents/skills/local-runtime-lifecycle/SKILL.md`: IT uses existing testcontainers, not Kind. Record/report owned fixture IDs and cleanup on success/failure under the parent lease; do not stop runtime still needed by the parent. Never wake stopped runtime for static work.
 - For Rust, when applicable, choose the minimum fit among `cargo fmt --check`, `cargo check`, `cargo clippy`, and `cargo test`. Compile tests natively on Windows; Docker only builds the Linux images Kind loads (AGENTS.md).

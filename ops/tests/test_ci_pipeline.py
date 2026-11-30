@@ -644,6 +644,7 @@ class ReportTests(unittest.TestCase):
         needs = {name: {"result": "success"} for name in workflow["jobs"]["ci-status"]["needs"]}
         needs["plan"]["outputs"] = {"selection": json.dumps(p.execution_scope("full"))}
         needs["merge-coverage"]["outputs"] = {"authoritative": "true"}
+        needs["dependency-review"] = {"result": "skipped"}
         return needs
 
     def test_summary_does_not_accept_skipped_selected_jobs_or_an_unevaluated_sonar(self):
@@ -691,6 +692,7 @@ class ReportTests(unittest.TestCase):
 
     def test_full_pr_requires_a_successful_sonar_gate_not_just_a_green_job(self):
         needs = self.full_needs()
+        needs["dependency-review"]["result"] = "success"
         for job in ("k6-e2e", "e2e-pages-stage", "e2e-pages"):
             needs[job]["result"] = "skipped"
         for outcome in ("", "skipped", "failure", "cancelled"):
@@ -703,6 +705,29 @@ class ReportTests(unittest.TestCase):
         needs["sonar"]["result"] = "failure"
         with self.assertRaisesRegex(ValueError, "did not succeed: sonar"):
             reports.status(needs, event="pull_request", ref="refs/pull/1/merge")
+
+    def test_selected_pr_must_have_a_successful_dependency_review(self):
+        needs = self.full_needs()
+        for job in ("k6-e2e", "e2e-pages-stage", "e2e-pages"):
+            needs[job]["result"] = "skipped"
+        needs["sonar"]["outputs"] = {"scan_outcome": "success"}
+        for result in ("skipped", "failure", "cancelled"):
+            needs["dependency-review"]["result"] = result
+            with self.subTest(result=result), self.assertRaisesRegex(ValueError, "dependency-review"):
+                reports.status(needs, event="pull_request", ref="refs/pull/1/merge")
+        needs["dependency-review"]["result"] = "success"
+        self.assertIn("Complete", reports.status(needs, event="pull_request", ref="refs/pull/1/merge"))
+
+    def test_out_of_scope_dependency_review_must_be_skipped(self):
+        for event, selection in (
+            ("push", p.execution_scope("full")),
+            ("pull_request", p.execution_scope("services", integration=["telegraph"])),
+        ):
+            needs = self.full_needs()
+            needs["plan"]["outputs"]["selection"] = json.dumps(selection)
+            needs["dependency-review"]["result"] = "success"
+            with self.subTest(event=event), self.assertRaisesRegex(ValueError, "Out-of-scope dependency-review"):
+                reports.status(needs, event=event, ref="refs/heads/master")
 
     def test_sonar_scanner_waits_for_the_quality_gate_only_on_pull_requests(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
@@ -724,6 +749,9 @@ class ReportTests(unittest.TestCase):
             "docs_only": "true", "selection": json.dumps(selection),
         }}
         self.assertIn("Documentation-only", reports.status(needs, event="pull_request", ref="refs/pull/7/merge"))
+        with patch.dict(needs, {"dependency-review": {"result": "success"}}):
+            with self.assertRaisesRegex(ValueError, "Documentation-only jobs not skipped: dependency-review"):
+                reports.status(needs, event="pull_request", ref="refs/pull/7/merge")
         with self.assertRaises(ValueError):
             reports.status(needs, event="push", ref="refs/heads/master")
         for result in ("success", "failure", "cancelled"):
