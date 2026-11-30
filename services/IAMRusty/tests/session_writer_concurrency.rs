@@ -65,7 +65,7 @@ async fn concurrent_password_mismatches_disable_only_the_current_password_bindin
 
         let db = fixture.db();
         let user = DbFixtures::user()
-            .arthur()
+            .username("concurrentpasswordmismatches")
             .password_hash(OLD_HASH)
             .commit(db.clone())
             .await
@@ -199,7 +199,7 @@ async fn concurrent_resets_and_old_credential_issue_have_one_reset_and_no_surviv
     fixture_cleanup::run(&fixture, async {
     let db = fixture.db();
     let user = DbFixtures::user()
-        .arthur()
+        .username("concurrentresetissuance")
         .password_hash("pre-reset-credential-hash")
         .commit(db.clone())
         .await
@@ -304,7 +304,7 @@ async fn reset_purge_failure_rolls_back_password_and_all_existing_sessions() {
     fixture_cleanup::run(&fixture, async {
     let db = fixture.db();
     let user = DbFixtures::user()
-        .arthur()
+        .username("resetpurgerollback")
         .password_hash("pre-reset-credential-hash")
         .commit(db.clone())
         .await

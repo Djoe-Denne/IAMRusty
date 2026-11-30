@@ -67,17 +67,8 @@ fn decode_jwt_payload(jwt: &str) -> Result<Value, Box<dyn std::error::Error>> {
         return Err("Invalid JWT format".into());
     }
 
-    let payload_encoded = parts[1];
-    // Add padding if needed
-    let payload_padded = match payload_encoded.len() % 4 {
-        0 => payload_encoded.to_string(),
-        n => format!("{}{}", payload_encoded, "=".repeat(4 - n)),
-    };
-
-    let decoded_bytes = general_purpose::STANDARD.decode(payload_padded)?;
-    let payload_str = String::from_utf8(decoded_bytes)?;
-    let payload: Value = serde_json::from_str(&payload_str)?;
-    Ok(payload)
+    let decoded_bytes = general_purpose::URL_SAFE_NO_PAD.decode(parts[1])?;
+    Ok(serde_json::from_slice(&decoded_bytes)?)
 }
 
 /// Helper function to parse redirect URL and extract query parameters
