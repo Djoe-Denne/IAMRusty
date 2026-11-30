@@ -2,11 +2,22 @@
 
 use async_trait::async_trait;
 use iam_domain::{
-    entity::oauth_transaction::{ConsumeOAuthTransaction, OAuthTransaction, OAuthTransactionError},
-    port::repository::OAuthTransactionWriteRepository,
+    entity::{
+        oauth_transaction::{
+            ConsumeOAuthTransaction, ConsumedOAuthTransaction, OAuthTransaction,
+            OAuthTransactionError,
+        },
+        token::RefreshToken,
+        user::User,
+    },
+    port::repository::{
+        oauth_transaction_repository::ProviderSignupError, OAuthTransactionWriteRepository,
+    },
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use std::sync::Arc;
+
+mod provider_signup;
 
 pub struct SeaOrmOAuthTransactionWriteRepository {
     writer: Arc<DatabaseConnection>,
@@ -107,6 +118,41 @@ impl OAuthTransactionWriteRepository for SeaOrmOAuthTransactionWriteRepository {
         };
         tx.commit().await.map_err(storage_error)?;
         Ok(Some(transaction))
+    }
+
+    async fn prepare_signup(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        authentication: idp_connect_contract::ProviderAuthentication,
+    ) -> Result<String, ProviderSignupError> {
+        provider_signup::prepare(&self.writer, consumed, authentication).await
+    }
+
+    async fn confirm_signup(
+        &self,
+        handle: &str,
+        browser_hash: [u8; 32],
+        username: String,
+        refresh: &RefreshToken,
+        issuer: &str,
+    ) -> Result<(User, String), ProviderSignupError> {
+        provider_signup::confirm(
+            &self.writer,
+            handle,
+            browser_hash,
+            username,
+            refresh,
+            issuer,
+        )
+        .await
+    }
+
+    async fn check_signup_preparation(
+        &self,
+        handle: &str,
+        browser_hash: [u8; 32],
+    ) -> Result<(), ProviderSignupError> {
+        provider_signup::check(&self.writer, handle, browser_hash).await
     }
 }
 

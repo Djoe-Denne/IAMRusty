@@ -55,7 +55,7 @@ function queryAt(url, exact) {
 }
 
 function authorization(providerId, action, choice, label, bearer) {
-  const callback = `${iam}/${providerId}/callback`;
+  const callback = `${iam}/${providerId}/${action === 'signup' ? 'signup-callback' : 'callback'}`;
   const jar = http.cookieJar();
   jar.clear(origin);
   const start = http.get(`${iam}/${providerId}/${action}`,
@@ -98,13 +98,13 @@ export function setup() {
     const choice = `owner-${kind}`;
     const username = `s502-${kind}-${run}`;
     const primary = `${run}-${choice}@example.invalid`;
-    const callback = authorization('gitlab', 'login', choice, `${kind}-owner`);
+    const callback = authorization('gitlab', 'signup', choice, `${kind}-owner`);
     const registration = json(callback);
     requireCheck(`${kind}-registration-required`, callback.status === 202
-      && registration?.operation === 'registration_required' && registration.provider_info?.email === primary
-      && typeof registration.registration_token === 'string' && registration.registration_token.length > 0);
-    const response = http.post(`${iam}/complete-registration`, JSON.stringify({
-      registration_token: registration.registration_token, username,
+      && registration?.operation === 'signup_prepared'
+      && typeof registration.preparation_token === 'string' && registration.preparation_token.length > 0);
+    const response = http.post(`${iam}/provider-signup/confirm`, JSON.stringify({
+      preparation_token: registration.preparation_token, username,
     }), request('owner-complete-registration', { 'Content-Type': 'application/json' }, 'text'));
     const account = json(response);
     requireCheck(`${kind}-owner-registered`, response.status === 200 && uuid.test(account?.user?.id)

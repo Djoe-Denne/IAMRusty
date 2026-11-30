@@ -159,7 +159,7 @@ class CiRenderTests(unittest.TestCase):
         self.assertEqual(routes[0]["match"]["headers"][0]["string_match"], {"exact": "GET"})
         regex = routes[1]["match"]["safe_regex"]["regex"]
         import re
-        for suffix in ("login", "callback", "relink-callback"):
+        for suffix in ("login", "callback", "relink-callback", "signup", "signup-callback"):
             self.assertIsNotNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
         for suffix in ("link", "relink", "relink-start", "relink-start-alias", "login/extra"):
             self.assertIsNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))

@@ -13,6 +13,8 @@ const MIN_HMAC_SECRET_LEN: usize = 16;
 pub enum IdpRedirectFlow {
     /// `/callback` (login and link).
     Callback,
+    /// `/signup-callback`.
+    Signup,
     /// `/relink-callback`.
     Relink,
 }
@@ -55,6 +57,7 @@ impl IdpConnectorConfig {
         let wanted = match flow {
             IdpRedirectFlow::Relink => "relink-callback",
             IdpRedirectFlow::Callback => "callback",
+            IdpRedirectFlow::Signup => "signup-callback",
         };
         self.redirect_uris.iter().find_map(|uri| {
             (last_path_segment(uri).as_deref() == Some(wanted)).then_some(uri.as_str())

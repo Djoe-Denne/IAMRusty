@@ -71,6 +71,14 @@ pub async fn login(
 ) -> (String, String) {
     begin(client, base, provider, "login", None, idp).await
 }
+pub async fn signup(
+    client: &Client,
+    base: &str,
+    provider: &str,
+    idp: &IdpConnectMockService,
+) -> (String, String) {
+    begin(client, base, provider, "signup", None, idp).await
+}
 pub async fn link(
     client: &Client,
     base: &str,

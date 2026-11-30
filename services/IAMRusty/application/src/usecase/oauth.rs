@@ -8,8 +8,11 @@ use iam_domain::entity::oauth_transaction::{
 use iam_domain::entity::{provider::Provider, user::User};
 use iam_domain::error::DomainError;
 use iam_domain::port::{
-    repository::{IdentityRepository, TokenRepository, UserEmailRepository, UserRepository},
-    service::{AuthTokenService, RegistrationTokenService},
+    repository::{
+        oauth_transaction_repository::ProviderSignupError, IdentityRepository, TokenRepository,
+        UserEmailRepository, UserRepository,
+    },
+    service::AuthTokenService,
 };
 use iam_domain::service::oauth_service::OAuthService;
 use serde::{Deserialize, Serialize};
@@ -26,23 +29,13 @@ pub enum OAuthError {
     Transaction(#[from] OAuthTransactionError),
 }
 
-/// OAuth response enum for different scenarios
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum OAuthResponse {
-    /// User is complete and can login (has username)
-    Login(OAuthLoginResponse),
-    /// User needs to complete registration (no username)
-    Registration(OAuthRegistrationResponse),
-}
-
 /// OAuth login response for complete users
-#[derive(Debug, Serialize, Deserialize)]
-pub struct OAuthLoginResponse {
+#[derive(Serialize, Deserialize)]
+pub struct OAuthResponse {
     /// User data
     pub user: User,
     /// User's primary email
-    pub email: String,
+    pub email: Option<String>,
     /// JWT access token (our internal token for user authentication)
     pub access_token: String,
     /// Access token expiration time in seconds
@@ -51,24 +44,10 @@ pub struct OAuthLoginResponse {
     pub refresh_token: String,
 }
 
-/// OAuth registration response for incomplete users
-#[derive(Debug, Serialize, Deserialize)]
-pub struct OAuthRegistrationResponse {
-    /// Registration token to complete signup
-    pub registration_token: String,
-    /// Provider information for registration
-    pub provider_info: ProviderInfo,
-}
-
-/// Provider information for registration
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ProviderInfo {
-    /// Email from provider
-    pub email: String,
-    /// Username suggestion from provider (optional)
-    pub username: Option<String>,
-    /// Avatar URL from provider (optional)
-    pub avatar_url: Option<String>,
+impl std::fmt::Debug for OAuthResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OAuthResponse([redacted])")
+    }
 }
 
 /// OAuth use case interface
@@ -95,13 +74,7 @@ pub trait OAuthUseCase: Send + Sync {
         begun: &BegunOAuthTransaction,
     ) -> Result<String, OAuthError>;
 
-    /// Exchange authorization code for tokens and login user
-    /// This handles the OAuth callback and:
-    /// 1. Exchanges the authorization code for provider tokens
-    /// 2. Gets user profile from provider
-    /// 3. Creates or updates user in our system
-    /// 4. Stores provider tokens for future API calls
-    /// 5. Issues JWT tokens for authentication OR registration token if incomplete
+    /// Exchange once and issue a session for a complete, exactly linked account.
     async fn oauth_login(
         &self,
         provider: Provider,
@@ -109,19 +82,34 @@ pub trait OAuthUseCase: Send + Sync {
         redirect_uri: String,
         consumed: ConsumedOAuthTransaction,
     ) -> Result<OAuthResponse, OAuthError>;
+
+    async fn prepare_signup(
+        &self,
+        _code: String,
+        _consumed: ConsumedOAuthTransaction,
+    ) -> Result<String, ProviderSignupError> {
+        Err(ProviderSignupError::Storage)
+    }
+
+    async fn confirm_signup(
+        &self,
+        _handle: String,
+        _username: String,
+        _browser_hash: [u8; 32],
+    ) -> Result<OAuthResponse, ProviderSignupError> {
+        Err(ProviderSignupError::Storage)
+    }
 }
 
 /// OAuth use case implementation - thin orchestration layer
-pub struct OAuthUseCaseImpl<UR, TR, UER, RTS, TS>
+pub struct OAuthUseCaseImpl<UR, TR, UER, TS>
 where
     UR: UserRepository,
     TR: TokenRepository,
     UER: UserEmailRepository,
-    RTS: RegistrationTokenService,
     TS: AuthTokenService,
 {
     oauth: Arc<OAuthService<UR, TR, UER>>,
-    registration_token: Arc<RTS>,
     token: Arc<TS>,
     identity_repo: Arc<dyn IdentityRepository<Error = DomainError>>,
     platform_issuer: String,
@@ -130,25 +118,22 @@ where
         Option<Arc<dyn iam_domain::port::repository::OAuthTransactionWriteRepository>>,
 }
 
-impl<UR, TR, UER, RTS, TS> OAuthUseCaseImpl<UR, TR, UER, RTS, TS>
+impl<UR, TR, UER, TS> OAuthUseCaseImpl<UR, TR, UER, TS>
 where
     UR: UserRepository,
     TR: TokenRepository,
     UER: UserEmailRepository,
-    RTS: RegistrationTokenService,
     TS: AuthTokenService,
 {
     /// Create a new `OAuthUseCaseImpl`
     pub fn new(
         oauth: Arc<OAuthService<UR, TR, UER>>,
-        registration_token: Arc<RTS>,
         token: Arc<TS>,
         identity_repo: Arc<dyn IdentityRepository<Error = DomainError>>,
         platform_issuer: impl Into<String>,
     ) -> Self {
         Self {
             oauth,
-            registration_token,
             token,
             identity_repo,
             platform_issuer: platform_issuer.into(),
@@ -176,12 +161,11 @@ where
 }
 
 #[async_trait]
-impl<UR, TR, UER, RTS, TS> OAuthUseCase for OAuthUseCaseImpl<UR, TR, UER, RTS, TS>
+impl<UR, TR, UER, TS> OAuthUseCase for OAuthUseCaseImpl<UR, TR, UER, TS>
 where
     UR: UserRepository + Send + Sync,
     TR: TokenRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
-    RTS: RegistrationTokenService + Send + Sync,
     TS: AuthTokenService + Send + Sync,
     <UR as UserRepository>::Error: std::error::Error + Send + Sync + 'static,
     <TR as TokenRepository>::Error: std::error::Error + Send + Sync + 'static,
@@ -230,37 +214,20 @@ where
         redirect_uri: String,
         consumed: ConsumedOAuthTransaction,
     ) -> Result<OAuthResponse, OAuthError> {
-        // Delegate to domain service - note: we ignore the JWT token since we'll generate proper tokens
-        let (user, _jwt_token, email) = self
+        let (user, email) = self
             .oauth
             .process_callback(&provider, &code, &redirect_uri, &consumed)
             .await?;
 
-        // Check if user is complete (has username) or needs registration
-        if user.username.is_none() {
-            // User needs to complete registration - generate proper registration token
-            let registration_token = self
-                .registration_token
-                .generate_oauth_registration_token(
-                    user.id,
-                    email.clone(),
-                    iam_domain::entity::registration_token::ProviderInfo {
-                        email: email.clone(),
-                        suggested_username: user.username.clone().unwrap_or_else(String::new), // Default to empty string if no username
-                        avatar: user.avatar_url.clone(),
-                    },
-                )
-                .await
-                .map_err(OAuthError::DomainError)?;
-
-            return Ok(OAuthResponse::Registration(OAuthRegistrationResponse {
-                registration_token,
-                provider_info: ProviderInfo {
-                    email,
-                    username: user.username.clone(),
-                    avatar_url: user.avatar_url.clone(),
-                },
-            }));
+        let identity = self
+            .identity_repo
+            .find_by_issuer_subject(&self.platform_issuer, &user.id.to_string())
+            .await?;
+        if !identity.is_some_and(|identity| {
+            identity.user_id == user.id
+                && identity.kind == iam_domain::entity::identity::IdentityKind::Platform
+        }) {
+            return Err(DomainError::UserNotFound.into());
         }
 
         // User is complete - generate proper access and refresh tokens
@@ -281,23 +248,84 @@ where
         let expires_in =
             u64::try_from((access_token.expires_at - now).num_seconds().max(0)).unwrap_or(0);
 
-        self.identity_repo
-            .ensure_platform_identity(user.id, &self.platform_issuer)
-            .await
-            .map_err(OAuthError::DomainError)?;
-
         self.session_writer
             .as_ref()
             .ok_or_else(|| DomainError::RepositoryError("session writer not configured".into()))?
             .issue(refresh_token.clone(), user.password_hash.clone())
             .await?;
 
-        Ok(OAuthResponse::Login(OAuthLoginResponse {
+        Ok(OAuthResponse {
             user,
             email,
             access_token: access_token.token,
             expires_in,
             refresh_token: refresh_token.token,
-        }))
+        })
+    }
+
+    async fn prepare_signup(
+        &self,
+        code: String,
+        consumed: ConsumedOAuthTransaction,
+    ) -> Result<String, ProviderSignupError> {
+        let writer = self
+            .oauth_transaction_writer
+            .as_ref()
+            .ok_or(ProviderSignupError::Storage)?;
+        let authentication = self
+            .oauth
+            .authenticate_signup(&consumed, &code)
+            .await
+            .map_err(|_| ProviderSignupError::Authentication)?;
+        writer.prepare_signup(&consumed, authentication).await
+    }
+
+    async fn confirm_signup(
+        &self,
+        handle: String,
+        username: String,
+        browser_hash: [u8; 32],
+    ) -> Result<OAuthResponse, ProviderSignupError> {
+        let writer = self
+            .oauth_transaction_writer
+            .as_ref()
+            .ok_or(ProviderSignupError::Storage)?;
+        writer
+            .check_signup_preparation(&handle, browser_hash)
+            .await?;
+        iam_domain::service::registration_service::UsernameValidator::validate(&username)
+            .map_err(|_| ProviderSignupError::InvalidUsername)?;
+        let user_id = uuid::Uuid::new_v4();
+        let access = self
+            .token
+            .generate_access_token(user_id, 0)
+            .await
+            .map_err(|_| ProviderSignupError::Storage)?;
+        let refresh = self
+            .token
+            .generate_refresh_token(user_id, 0)
+            .await
+            .map_err(|_| ProviderSignupError::Storage)?;
+        let (user, email) = writer
+            .confirm_signup(
+                &handle,
+                browser_hash,
+                username,
+                &refresh,
+                &self.platform_issuer,
+            )
+            .await?;
+        Ok(OAuthResponse {
+            user,
+            email: Some(email),
+            access_token: access.token,
+            expires_in: u64::try_from(
+                (access.expires_at - chrono::Utc::now())
+                    .num_seconds()
+                    .max(0),
+            )
+            .unwrap_or(0),
+            refresh_token: refresh.token,
+        })
     }
 }

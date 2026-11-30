@@ -629,7 +629,7 @@ async fn test_login_nonexistent_email_returns_401() {
 
 #[tokio::test]
 #[serial]
-async fn test_oauth_callback_new_user_returns_202_with_registration_token() {
+async fn test_provider_signup_callback_returns_preparation() {
     // Setup
     let (_fixture, base_url, client) = Box::pin(setup_test_server())
         .await
@@ -640,7 +640,7 @@ async fn test_oauth_callback_new_user_returns_202_with_registration_token() {
 
     // Start OAuth flow
     let start_response = client
-        .get(format!("{base_url}/api/auth/github/login"))
+        .get(format!("{base_url}/api/auth/github/signup"))
         .send()
         .await
         .expect("Failed to start OAuth flow");
@@ -658,7 +658,7 @@ async fn test_oauth_callback_new_user_returns_202_with_registration_token() {
 
     // Simulate OAuth callback for new user
     let callback_response = client
-        .get(format!("{base_url}/api/auth/github/callback"))
+        .get(format!("{base_url}/api/auth/github/signup-callback"))
         .header(reqwest::header::COOKIE, browser_cookie(&start_response))
         .query(&[("code", "test_auth_code"), ("state", state)])
         .send()
@@ -680,22 +680,19 @@ async fn test_oauth_callback_new_user_returns_202_with_registration_token() {
     // Verify response structure
     assert_eq!(
         response_body["operation"].as_str().unwrap(),
-        "registration_required"
+        "signup_prepared"
     );
     assert!(
-        response_body["registration_token"].is_string(),
-        "Should return registration token"
+        response_body["preparation_token"].is_string(),
+        "Should return Signup preparation"
     );
-    assert!(
-        response_body["provider_info"]["email"].is_string(),
-        "Should return provider email"
-    );
-    assert!(response_body["requires_username"].as_bool().unwrap());
+    assert!(response_body.get("user").is_none());
+    assert!(response_body.get("access_token").is_none());
 }
 
 #[tokio::test]
 #[serial]
-async fn test_registration_token_contains_oauth_provider_info() {
+async fn test_provider_signup_preparation_does_not_expose_provider_profile_or_account_claims() {
     // Setup
     let (_fixture, base_url, client) = Box::pin(setup_test_server())
         .await
@@ -706,7 +703,7 @@ async fn test_registration_token_contains_oauth_provider_info() {
 
     // Start OAuth flow
     let start_response = client
-        .get(format!("{base_url}/api/auth/github/login"))
+        .get(format!("{base_url}/api/auth/github/signup"))
         .send()
         .await
         .expect("Failed to start OAuth flow");
@@ -724,7 +721,7 @@ async fn test_registration_token_contains_oauth_provider_info() {
 
     // Complete OAuth callback
     let callback_response = client
-        .get(format!("{base_url}/api/auth/github/callback"))
+        .get(format!("{base_url}/api/auth/github/signup-callback"))
         .header(reqwest::header::COOKIE, browser_cookie(&start_response))
         .query(&[("code", "test_auth_code"), ("state", state)])
         .send()
@@ -738,46 +735,25 @@ async fn test_registration_token_contains_oauth_provider_info() {
         .await
         .expect("Should return JSON response");
 
-    // Verify provider info
-    let provider_info = &response_body["provider_info"];
+    let handle = response_body["preparation_token"]
+        .as_str()
+        .expect("preparation");
     assert!(
-        provider_info["email"].is_string(),
-        "Should contain provider email"
+        !handle.is_empty() && !handle.contains('.'),
+        "preparation must be opaque"
     );
-    assert!(
-        provider_info["avatar"].is_string(),
-        "Should contain provider avatar"
-    );
-
-    // Verify registration token contains this info
-    let registration_token = response_body["registration_token"].as_str().unwrap();
-    let payload = decode_jwt_payload(registration_token).expect("Should decode JWT payload");
-
-    // The JWT should contain the provider information
-    assert!(
-        payload["email"].is_string(),
-        "JWT should contain provider info"
-    );
-    assert!(
-        payload["exp"].is_number(),
-        "JWT should contain provider info"
-    );
-    assert!(
-        payload["iat"].is_number(),
-        "JWT should contain provider info"
-    );
-    assert!(
-        payload["sub"].is_string(),
-        "JWT should contain provider info"
-    );
-    assert!(
-        payload["flow"].is_string(),
-        "JWT should contain provider info"
-    );
-    assert!(
-        payload["user_id"].is_string(),
-        "JWT should contain provider info"
-    );
+    for field in [
+        "provider_info",
+        "registration_token",
+        "user",
+        "access_token",
+        "refresh_token",
+    ] {
+        assert!(
+            response_body.get(field).is_none(),
+            "must not expose {field}"
+        );
+    }
 }
 
 // =============================================================================
@@ -1436,7 +1412,7 @@ async fn test_complete_oauth_first_flow() {
 
     // Step 1: OAuth signup
     let start_response = client
-        .get(format!("{base_url}/api/auth/github/login"))
+        .get(format!("{base_url}/api/auth/github/signup"))
         .send()
         .await
         .expect("Failed to start OAuth flow");
@@ -1454,7 +1430,7 @@ async fn test_complete_oauth_first_flow() {
 
     // Complete OAuth callback
     let callback_response = client
-        .get(format!("{base_url}/api/auth/github/callback"))
+        .get(format!("{base_url}/api/auth/github/signup-callback"))
         .header(reqwest::header::COOKIE, browser_cookie(&start_response))
         .query(&[("code", "test_auth_code"), ("state", state)])
         .send()
@@ -1467,16 +1443,17 @@ async fn test_complete_oauth_first_flow() {
         .json()
         .await
         .expect("Should return JSON response");
-    let registration_token = callback_body["registration_token"].as_str().unwrap();
+    let preparation = callback_body["preparation_token"].as_str().unwrap();
 
     // Step 2: Complete registration
     let completion_data = json!({
-        "registration_token": registration_token,
+        "preparation_token": preparation,
         "username": "oauthuser"
     });
 
     let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
+        .post(format!("{base_url}/api/auth/provider-signup/confirm"))
+        .header(reqwest::header::COOKIE, browser_cookie(&start_response))
         .header("Content-Type", "application/json")
         .json(&completion_data)
         .send()

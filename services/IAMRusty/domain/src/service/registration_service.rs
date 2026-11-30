@@ -237,6 +237,9 @@ where
             .registration_token_service
             .validate_registration_token(registration_token)
             .await?;
+        if !token_claims.is_email_password_flow() {
+            return Err(DomainError::InvalidToken);
+        }
 
         let expected_password_epoch = if token_claims.is_email_password_flow() {
             // Legacy tokens omitted the epoch. Treat those as epoch zero so

@@ -18,6 +18,8 @@ use crate::port::service::FederatedOAuthClient;
 pub enum OAuthOperation {
     #[serde(rename = "login")]
     Login,
+    #[serde(rename = "signup")]
+    Signup,
     #[serde(rename = "link")]
     Link { user_id: Uuid },
     #[serde(rename = "relink")]
@@ -29,6 +31,7 @@ impl OAuthOperation {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Login => "login",
+            Self::Signup => "signup",
             Self::Link { .. } => "link",
             Self::Relink { .. } => "relink",
         }
@@ -37,7 +40,7 @@ impl OAuthOperation {
     #[must_use]
     pub const fn target_user_id(&self) -> Option<Uuid> {
         match self {
-            Self::Login => None,
+            Self::Login | Self::Signup => None,
             Self::Link { user_id } | Self::Relink { user_id } => Some(*user_id),
         }
     }
@@ -120,6 +123,11 @@ impl std::fmt::Debug for ConsumedOAuthTransaction {
 }
 
 impl ConsumedOAuthTransaction {
+    #[must_use]
+    pub const fn id(&self) -> Uuid {
+        self.transaction.id
+    }
+
     #[must_use]
     pub const fn provider(&self) -> &Provider {
         &self.transaction.provider

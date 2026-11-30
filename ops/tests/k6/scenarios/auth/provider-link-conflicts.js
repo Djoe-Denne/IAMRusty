@@ -9,7 +9,8 @@ const receiptPath = __ENV.K6_LINK_RECEIPT;
 const summaryPath = __ENV.K6_SUMMARY_PATH;
 const { origin, provider, run_id: runId, cookieName } = target;
 const callback = origin + '/iam/api/auth/gitlab/callback';
-const registration = origin + '/iam/api/auth/complete-registration';
+const signupCallback = origin + '/iam/api/auth/gitlab/signup-callback';
+const registration = origin + '/iam/api/auth/provider-signup/confirm';
 const setupPhase = phase === 'setup';
 
 if (!['setup', 'email', 'identity'].includes(phase)
@@ -92,14 +93,15 @@ function matchesError(value, status, code, message) {
 function authorize(principal, bearer, startCheck, redirectCheck) {
   const jar = http.cookieJar();
   jar.clear(origin);
-  const mode = bearer ? 'link' : 'login';
+  const mode = bearer ? 'link' : 'signup';
+  const expectedCallback = bearer ? callback : signupCallback;
   const begin = http.get(`${origin}/iam/api/auth/gitlab/${mode}`,
     request(mode + '-start', bearer ? { Authorization: 'Bearer ' + bearer } : {}));
   const destination = header(begin, 'location');
   const authorizeQuery = queryAt(destination, provider);
-  const nonce = jar.cookiesForURL(callback)[cookieName];
+  const nonce = jar.cookiesForURL(expectedCallback)[cookieName];
   requireCheck(startCheck, begin.status === 303 && authorizeQuery?.response_type === 'code'
-    && authorizeQuery.redirect_uri === callback && authorizeQuery.client_id === 'native-' + runId
+    && authorizeQuery.redirect_uri === expectedCallback && authorizeQuery.client_id === 'native-' + runId
     && authorizeQuery.state && !Object.prototype.hasOwnProperty.call(authorizeQuery, 'fixture_account')
     && authorizeQuery.code_challenge_method === 'S256'
     && /^[A-Za-z0-9_-]{43}$/.test(authorizeQuery.code_challenge ?? '')
@@ -109,7 +111,7 @@ function authorize(principal, bearer, startCheck, redirectCheck) {
   // any other provider. Keep IAM credentials exclusively on the LINK start.
   const fixture = http.get(destination + '&fixture_account=' + principal, request('fixture-authorize'));
   const returned = header(fixture, 'location');
-  const result = queryAt(returned, callback);
+  const result = queryAt(returned, expectedCallback);
   requireCheck(redirectCheck, fixture.status === 303 && result?.state === authorizeQuery.state
     && typeof result.code === 'string' && result.code.length > 0);
   return http.get(returned, request('iam-callback', {}, 'text'));
@@ -119,11 +121,11 @@ function register(principal, prefix) {
   const response = authorize(principal, null, prefix + '-login-start', prefix + '-provider-redirect');
   const data = json(response);
   requireCheck(prefix + '-registration-required', response.status === 202
-    && data?.operation === 'registration_required'
-    && typeof data.registration_token === 'string' && data.registration_token.length > 0);
+    && data?.operation === 'signup_prepared'
+    && typeof data.preparation_token === 'string' && data.preparation_token.length > 0);
   const username = 'lc' + principal + runId.slice(0, 16);
   const result = http.post(registration, JSON.stringify({
-    registration_token: data.registration_token, username,
+    preparation_token: data.preparation_token, username,
   }), request('complete-registration', { 'Content-Type': 'application/json' }, 'text'));
   const account = json(result);
   requireCheck(prefix + '-registration-completed', result.status === 200 && account?.user?.id

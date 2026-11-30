@@ -52,10 +52,10 @@ class Provider:
                 and (instance != "gitlab" or origin != HOSTED_EDGE or not re.fullmatch(r"[a-f0-9]{32}", run_id)))):
             raise Rejected()
         self.redirects = frozenset(origin + "/iam/api/auth/" + instance + "/" + path
-                                   for path in ("callback", "relink-callback"))
+                                   for path in ("callback", "relink-callback", "signup-callback"))
         if fixture_profile == HOSTED_LINK_EMAIL:
             self.link_redirect = origin + "/iam/api/auth/github/callback"
-            self.owner_redirect = origin + "/iam/api/auth/gitlab/callback"
+            self.owner_redirect = origin + "/iam/api/auth/gitlab/signup-callback"
             self.redirects = self.redirects | {self.link_redirect}
         self.user_id = int.from_bytes(hashlib.sha256(run_id.encode()).digest()[:8], "big") & ((1 << 63) - 1)
         self.fixture_profile = fixture_profile

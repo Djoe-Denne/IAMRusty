@@ -1,7 +1,29 @@
 use crate::entity::oauth_transaction::{
-    ConsumeOAuthTransaction, OAuthTransaction, OAuthTransactionError,
+    ConsumeOAuthTransaction, ConsumedOAuthTransaction, OAuthTransaction, OAuthTransactionError,
 };
+use crate::entity::{token::RefreshToken, user::User};
 use async_trait::async_trait;
+use idp_connect_contract::ProviderAuthentication;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderSignupError {
+    #[error("provider sign-in required")]
+    Linked,
+    #[error("existing account")]
+    Occupied,
+    #[error("provider email required")]
+    MissingEmail,
+    #[error("provider authentication failed")]
+    Authentication,
+    #[error("invalid signup preparation")]
+    InvalidPreparation,
+    #[error("invalid username")]
+    InvalidUsername,
+    #[error("signup conflict")]
+    Conflict,
+    #[error("provider signup unavailable")]
+    Storage,
+}
 
 /// Shared authoritative writer; no replica read authorizes an OAuth callback.
 #[async_trait]
@@ -26,4 +48,32 @@ pub trait OAuthTransactionWriteRepository: Send + Sync {
         &self,
         input: &ConsumeOAuthTransaction,
     ) -> Result<Option<OAuthTransaction>, OAuthTransactionError>;
+
+    async fn prepare_signup(
+        &self,
+        _consumed: &ConsumedOAuthTransaction,
+        _authentication: ProviderAuthentication,
+    ) -> Result<String, ProviderSignupError> {
+        Err(ProviderSignupError::Storage)
+    }
+
+    async fn confirm_signup(
+        &self,
+        _handle: &str,
+        _browser_hash: [u8; 32],
+        _username: String,
+        _refresh: &RefreshToken,
+        _issuer: &str,
+    ) -> Result<(User, String), ProviderSignupError> {
+        Err(ProviderSignupError::Storage)
+    }
+
+    /// Check the binding before any signing. Confirmation rechecks under the lock.
+    async fn check_signup_preparation(
+        &self,
+        _handle: &str,
+        _browser_hash: [u8; 32],
+    ) -> Result<(), ProviderSignupError> {
+        Err(ProviderSignupError::Storage)
+    }
 }

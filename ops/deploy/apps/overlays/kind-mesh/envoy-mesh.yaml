@@ -83,7 +83,7 @@ data:
                             - match:
                                 safe_regex:
                                   google_re2: {}
-                                  regex: '^/iam/api/auth/(verify|username/check|[^/]+/(login|callback))$'
+                                  regex: '^/iam/api/auth/(verify|username/check|[^/]+/(login|callback)|(github|gitlab)/(signup|signup-callback))$'
                                 headers: [{name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}]
                               route:
                                 cluster: iam
@@ -101,7 +101,9 @@ data:
                                   "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                                   disabled: true
                             - match:
-                                path: /iam/api/auth/complete-registration
+                                safe_regex:
+                                  google_re2: {}
+                                  regex: '^/iam/api/auth/(complete-registration|provider-signup/confirm)$'
                                 headers: [{name: ':method', string_match: {exact: POST}}]
                               route:
                                 cluster: iam
