@@ -401,7 +401,7 @@ async fn blocked_writer_pids(db: &DatabaseConnection, holder: i32) -> BTreeSet<i
         // Include indirect waiters: the second row-lock contender may queue
         // behind the first contender rather than directly behind the holder.
         let rows = db
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "WITH RECURSIVE waiting(pid) AS (
                 SELECT $1::int
@@ -521,7 +521,7 @@ async fn run_overlapping_writers(
 ) {
     let [first_event, second_event] = events;
     let hold = db.begin().await.unwrap();
-    hold.query_one(Statement::from_sql_and_values(
+    hold.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT id FROM organization_members WHERE id=$1 FOR UPDATE",
         [id.into()],
@@ -530,7 +530,7 @@ async fn run_overlapping_writers(
     .unwrap()
     .expect("lock the exact target parent");
     let holder: i32 = hold
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT pg_backend_pid() AS pid",
         ))

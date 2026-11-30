@@ -75,7 +75,7 @@ fn t2_backfill_entrypoint_exists() {
 /// `LIKE '%apparatus%'` + `rows[0]` est non déterministe (CI a pris `cleanup_jobs`).
 async fn require_extension_table(db: &Arc<sea_orm::DatabaseConnection>) -> String {
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = 'public' AND table_name = 'apparatus_bindings'"
@@ -91,7 +91,7 @@ async fn require_extension_table(db: &Arc<sea_orm::DatabaseConnection>) -> Strin
 /// Colonne FK de l'extension vers `project_components(id)` (nom décidé par GREEN).
 async fn extension_fk_column(db: &Arc<sea_orm::DatabaseConnection>, table: &str) -> String {
     let rows = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT kcu.column_name FROM information_schema.table_constraints tc \
@@ -131,7 +131,7 @@ async fn t2_legacy_rows_keep_ids_status_and_component_type() {
         .await
         .expect("backfill legacy");
     let before = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT id, component_type, status FROM project_components WHERE id = '{}'",
@@ -151,7 +151,7 @@ async fn t2_legacy_rows_keep_ids_status_and_component_type() {
     // Le backfill marque source=legacy, release/digest non résolus (NULL).
     let fk_col = extension_fk_column(&db, &table).await;
     let ext = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT source, digest FROM {table} WHERE {fk_col} = '{}'",
@@ -188,7 +188,7 @@ async fn t2_backfill_is_idempotent_two_runs_same_state() {
             .await
             .expect("backfill rejouable");
         let count = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!(
                     "SELECT COUNT(*) AS n FROM {table} WHERE {fk_col} = '{}'",
@@ -215,7 +215,7 @@ async fn t2_controller_off_and_zero_workload() {
     let db = fixture.db();
     for pattern in ["%apparatus_workload%", "%apparatus_controller%"] {
         let rows = db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!(
                     "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE '{pattern}'"
@@ -238,7 +238,7 @@ async fn t2_no_valid_verified_status_introduced() {
         setup_test_server().await.expect("serveur de test");
     let db = fixture.db();
     let rows = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT DISTINCT status FROM project_components".to_owned(),
         ))

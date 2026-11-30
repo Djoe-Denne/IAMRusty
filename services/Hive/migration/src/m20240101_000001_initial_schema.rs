@@ -1595,8 +1595,8 @@ mod outbox {
     }
 
     impl Iden for OutboxEvents {
-        fn unquoted(&self, s: &mut dyn std::fmt::Write) {
-            let ident = match self {
+        fn unquoted(&self) -> &str {
+            match self {
                 Self::Table => "rustycog_outbox_events",
                 Self::Id => "id",
                 Self::EventId => "event_id",
@@ -1614,9 +1614,7 @@ mod outbox {
                 Self::LastError => "last_error",
                 Self::CreatedAt => "created_at",
                 Self::UpdatedAt => "updated_at",
-            };
-
-            if s.write_str(ident).is_err() {}
+            }
         }
     }
 }

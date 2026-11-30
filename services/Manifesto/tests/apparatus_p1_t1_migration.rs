@@ -101,7 +101,7 @@ fn t1_migration_registered_in_migrator() {
 /// `LIKE '%apparatus%'` + `rows[0]` est non déterministe (CI a pris `cleanup_jobs`).
 async fn require_extension_table(db: &Arc<sea_orm::DatabaseConnection>) -> String {
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = 'public' AND table_name = 'apparatus_bindings'"
@@ -134,7 +134,7 @@ async fn t1_extension_fk_targets_project_components_id_with_uniqueness() {
 
     // FK vers project_components(id).
     let fks = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT kcu.column_name FROM information_schema.table_constraints tc \
@@ -154,7 +154,7 @@ async fn t1_extension_fk_targets_project_components_id_with_uniqueness() {
 
     // Unicité 1:1 sur la colonne FK (contrainte DB, pas `if` applicatif).
     let uniq = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT tc.constraint_name FROM information_schema.table_constraints tc \
@@ -179,7 +179,7 @@ async fn t1_extension_digest_nullable_and_source_legacy_managed() {
     let table = require_extension_table(&db).await;
 
     let col = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT is_nullable FROM information_schema.columns WHERE table_name = '{table}' AND column_name = 'digest'"
@@ -192,7 +192,7 @@ async fn t1_extension_digest_nullable_and_source_legacy_managed() {
     assert_eq!(nullable, "YES", "RED T1 : digest doit être nullable");
 
     let checks = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT cc.check_clause FROM information_schema.table_constraints tc \

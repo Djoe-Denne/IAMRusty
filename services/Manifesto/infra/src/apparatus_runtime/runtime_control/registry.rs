@@ -2,9 +2,9 @@
 
 use super::{
     counter, current_lease, db_clock, db_error, error, lock_binding, require_projector, row_cas,
-    sql_counter, ConnectionTrait, DbBackend, QueryResult, RuntimeCasV1, RuntimeControlCallerV1,
-    RuntimeControlErrorV1, RuntimeErrorCodeV1, RuntimeWriteAckV1, RuntimeWriterLeaseV1,
-    SqlRuntimeControl, Statement, TransactionTrait, Uuid, OBSERVATION_TTL_MS,
+    sql_counter, ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, RuntimeCasV1,
+    RuntimeControlCallerV1, RuntimeControlErrorV1, RuntimeErrorCodeV1, RuntimeWriteAckV1,
+    RuntimeWriterLeaseV1, SqlRuntimeControl, Statement, TransactionTrait, Uuid, OBSERVATION_TTL_MS,
 };
 use apparatus_contracts::runtime::{RuntimeInstanceRegistrationV1, RuntimeInstanceStateV1};
 
@@ -35,30 +35,20 @@ impl SqlRuntimeControl {
         if observed_at > now || now - observed_at >= OBSERVATION_TTL_MS {
             return Err(error(RuntimeErrorCodeV1::RuntimeProjectionUnavailable));
         }
-        let candidates = txn
-            .query_all(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT * FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 \
-             AND (instance_id=$3 OR pod_uid=$4) FOR UPDATE",
-                [
-                    project_id.into(),
-                    binding_id.into(),
-                    instance_id.into(),
-                    request.pod_uid.clone().into(),
-                ],
-            ))
-            .await
-            .map_err(db_error)?;
-        if candidates.len() > 1 {
-            return Err(error(RuntimeErrorCodeV1::RuntimeIdReused));
-        }
-        let previous = candidates.first();
+        let previous = lock_registration_candidate(
+            &txn,
+            project_id,
+            binding_id,
+            instance_id,
+            &request.pod_uid,
+        )
+        .await?;
         let wire_state = match request.state {
             RuntimeInstanceStateV1::Current => "current",
             RuntimeInstanceStateV1::Closed => "closed",
             RuntimeInstanceStateV1::Tombstone => "tombstone",
         };
-        let identical = if let Some(previous) = previous {
+        let identical = if let Some(previous) = &previous {
             same_registered_instance(previous, instance_id, request, &cas, &lease, wire_state)?
         } else {
             false
@@ -82,7 +72,7 @@ impl SqlRuntimeControl {
             .ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeCounterExhausted))?
             .min(lease.expires_at_unix_ms.get());
         if previous.is_none() {
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "INSERT INTO apparatus_runtime_instances \
                  (project_id,binding_id,instance_id,kind,state,generation,grant_revision,revocation_epoch,projection_version,writer_fence, \
                   pod_uid,revision_uid,namespace,service_account,service_account_uid,release,observed_at_ms,valid_until_ms,closed_at_ms) \
@@ -95,20 +85,20 @@ impl SqlRuntimeControl {
                  (if request.state == RuntimeInstanceStateV1::Current { None } else { Some(now) }).into()]))
                 .await.map_err(db_error)?;
         } else if request.state == RuntimeInstanceStateV1::Current {
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "UPDATE apparatus_runtime_instances SET writer_fence=$4,observed_at_ms=$5,valid_until_ms=$6,projection_version=$7 \
                  WHERE project_id=$1 AND binding_id=$2 AND instance_id=$3 AND state='current'",
                 [project_id.into(),binding_id.into(),instance_id.into(),sql_counter(lease.proof.writer_fence)?.into(),
                  observed_at.into(),valid_until.into(),sql_counter(cas.projection_version)?.into()])).await.map_err(db_error)?;
         } else {
             // Closure retains the historical generation/release/fence/dates.
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "UPDATE apparatus_runtime_instances SET state=$4,closed_at_ms=COALESCE(closed_at_ms,$5),projection_version=$6 \
                  WHERE project_id=$1 AND binding_id=$2 AND instance_id=$3",
                 [project_id.into(),binding_id.into(),instance_id.into(),wire_state.into(),now.into(),sql_counter(cas.projection_version)?.into()]))
                 .await.map_err(db_error)?;
         }
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_bindings SET projection_version=$3,updated_at_ms=$4 WHERE project_id=$1 AND binding_id=$2",
             [project_id.into(),binding_id.into(),sql_counter(cas.projection_version)?.into(),now.into()])).await.map_err(db_error)?;
         txn.commit().await.map_err(db_error)?;
@@ -120,6 +110,33 @@ impl SqlRuntimeControl {
             writer_fence: lease.proof.writer_fence,
         })
     }
+}
+
+async fn lock_registration_candidate(
+    txn: &DatabaseTransaction,
+    project_id: Uuid,
+    binding_id: Uuid,
+    instance_id: Uuid,
+    pod_uid: &str,
+) -> Result<Option<QueryResult>, RuntimeControlErrorV1> {
+    let mut candidates = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT * FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 \
+             AND (instance_id=$3 OR pod_uid=$4) FOR UPDATE",
+            [
+                project_id.into(),
+                binding_id.into(),
+                instance_id.into(),
+                pod_uid.into(),
+            ],
+        ))
+        .await
+        .map_err(db_error)?;
+    if candidates.len() > 1 {
+        return Err(error(RuntimeErrorCodeV1::RuntimeIdReused));
+    }
+    Ok(candidates.pop())
 }
 
 fn validate_registration(

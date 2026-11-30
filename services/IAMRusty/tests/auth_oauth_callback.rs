@@ -184,7 +184,7 @@ async fn test_oauth_callback_links_external_account_with_valid_link_state() {
 
         // ✅ Verify provider token is linked to correct user
         let provider_token_data: Option<sea_orm::QueryResult> = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!(
                     "SELECT user_id, provider FROM provider_tokens WHERE user_id = '{}'",
@@ -296,7 +296,7 @@ async fn test_oauth_callback_associates_new_provider_for_same_user() {
 
         // ✅ Verify both providers are linked to the same user
         let provider_tokens: Vec<sea_orm::QueryResult> = db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!(
                     "SELECT provider FROM provider_tokens WHERE user_id = '{}' ORDER BY provider",

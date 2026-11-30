@@ -161,7 +161,7 @@ async fn browser_binding_provider_intention_expiry_and_replay_fail_before_connec
     .await;
     let (expired, expired_cookie) = start(&client, &base, Some(&cookie)).await;
     // Expire the real persisted BEGIN row; don't fabricate a state or transaction.
-    fixture.db().execute(Statement::from_string(DatabaseBackend::Postgres,
+    fixture.db().execute_raw(Statement::from_string(DatabaseBackend::Postgres,
         "UPDATE oauth_transactions SET expires_at = NOW() - INTERVAL '1 second' WHERE consumed_at IS NULL".to_owned()))
         .await.expect("expire transaction");
     let before = exchange_count(&idp).await;
@@ -249,7 +249,7 @@ async fn oauth_registration_returns_persisted_refresh_without_fixture_token_inse
         let hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
         let row = fixture
             .db()
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT COUNT(*) AS count FROM refresh_tokens WHERE token = $1 AND is_valid",
                 [hash.into()],
@@ -312,7 +312,7 @@ async fn oauth_registration_completion_then_second_login_uses_configured_authori
         assert!(principal.iss == config.jwt.platform_issuer()
             && session["user"]["id"] == principal.sub.to_string(), "login principal mismatch");
         let hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
-        let row = fixture.db().query_one(Statement::from_sql_and_values(
+        let row = fixture.db().query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM refresh_tokens WHERE token = $1 AND user_id = $2 AND is_valid",
             [hash.into(), principal.sub.into()],
@@ -358,7 +358,7 @@ async fn replica_race_consumes_the_browser_transaction_once() {
         "only the committed consumer may complete"
     );
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
-    let row = fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM oauth_transactions WHERE state_hash=$1 AND consumed_at IS NOT NULL AND pkce_verifier IS NULL AND authentication_nonce IS NULL", [hash.into()]))
         .await.expect("read committed consumption").expect("count row");
     assert_eq!(row.try_get::<i64>("", "count").expect("count"), 1);
@@ -383,7 +383,7 @@ async fn relink_start_requires_platform_auth_but_bound_callback_needs_no_bearer(
     let signup: Value = signup.json().await.expect("signup JSON");
     // The account contract issues access/refresh only after email verification.
     // This test targets browser binding, not delivery of the verification email.
-    let verified = fixture.db().execute(Statement::from_sql_and_values(
+    let verified = fixture.db().execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE user_emails SET is_verified=true WHERE email=$1",
         ["browser-relink@example.com".into()],
@@ -503,7 +503,7 @@ async fn relink_start_requires_platform_auth_but_bound_callback_needs_no_bearer(
     )
     .await;
     assert_eq!(completed.status(), 200);
-    let linked = fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let linked = fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM provider_tokens WHERE user_id = $1 AND provider = 'github'", [user.into()]))
         .await.expect("read canonical target link").expect("count row");
     assert_eq!(linked.try_get::<i64>("", "count").expect("count"), 1);
@@ -537,7 +537,7 @@ async fn mock_writer_observed_flow(
     let runtime = tokio::runtime::Handle::current();
     idp.mock_authorize_observed("github", move |request| {
             let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(request.state.as_bytes()).to_vec();
-            let row = std::thread::scope(|scope| scope.spawn(|| runtime.block_on(db.query_one(
+            let row = std::thread::scope(|scope| scope.spawn(|| runtime.block_on(db.query_one_raw(
                 Statement::from_sql_and_values(DatabaseBackend::Postgres,
                     "SELECT id,authentication_nonce,pkce_verifier,redirect_uri,consumed_at IS NULL AS pending FROM oauth_transactions WHERE state_hash=$1", [hash.into()])
             ))).join().expect("authorize observer joined"))
@@ -569,7 +569,7 @@ async fn mock_writer_observed_flow(
             assert!(request.redirect_uri == *redirect && request.code == "test_auth_code", "complete context binding");
             let id = *id;
             drop(context);
-            let row = std::thread::scope(|scope| scope.spawn(|| runtime.block_on(db.query_one(
+            let row = std::thread::scope(|scope| scope.spawn(|| runtime.block_on(db.query_one_raw(
                 Statement::from_sql_and_values(DatabaseBackend::Postgres,
                     "SELECT consumed_at IS NOT NULL AND authentication_nonce IS NULL AND pkce_verifier IS NULL AS purged FROM oauth_transactions WHERE id=$1", [id.into()])
             ))).join().expect("complete observer joined"))
@@ -709,7 +709,7 @@ async fn stored_target_and_redirect_mismatch_deny_but_query_cannot_retarget_cons
     let state_hash =
         iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
     let original = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT redirect_uri FROM oauth_transactions WHERE state_hash=$1",
             [state_hash.clone().into()],
@@ -720,7 +720,7 @@ async fn stored_target_and_redirect_mismatch_deny_but_query_cannot_retarget_cons
         .try_get::<String>("", "redirect_uri")
         .expect("redirect binding");
     let changed = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE oauth_transactions SET target_user_id=$2 WHERE state_hash=$1",
             [state_hash.clone().into(), attacker.id().into()],
@@ -735,7 +735,7 @@ async fn stored_target_and_redirect_mismatch_deny_but_query_cannot_retarget_cons
         before,
     )
     .await;
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "UPDATE oauth_transactions SET target_user_id=$2,redirect_uri='https://attacker.example/callback' WHERE state_hash=$1", [state_hash.clone().into(), owner.id().into()]))
         .await.expect("redirect mismatch arrangement");
     assert_denied_without_exchange(
@@ -744,7 +744,7 @@ async fn stored_target_and_redirect_mismatch_deny_but_query_cannot_retarget_cons
         before,
     )
     .await;
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE oauth_transactions SET redirect_uri=$2 WHERE state_hash=$1",
         [state_hash.into(), original.into()],
@@ -771,7 +771,7 @@ async fn stored_target_and_redirect_mismatch_deny_but_query_cannot_retarget_cons
     );
     let result: Value = result.json().await.expect("link response");
     assert_eq!(result["user"]["id"], owner.id().to_string());
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) FILTER (WHERE user_id=$1) AS owner, COUNT(*) FILTER (WHERE user_id=$2) AS attacker FROM provider_tokens WHERE provider='github'",
         [owner.id().into(), attacker.id().into()])).await.expect("canonical mutation target").expect("count row");
     assert_eq!(row.try_get::<i64>("", "owner").expect("owner links"), 1);
@@ -795,7 +795,7 @@ async fn writer_consume_failure_is_unavailable_and_has_no_connector_call_or_cons
     let (state, cookie) = start(&client, &base, None).await;
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
     let original = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT id, authentication_nonce, pkce_verifier FROM oauth_transactions WHERE state_hash=$1",
             [hash.into()],
@@ -832,7 +832,7 @@ async fn writer_consume_failure_is_unavailable_and_has_no_connector_call_or_cons
     assert_eq!(body["error"]["error_code"], "oauth_transaction_unavailable");
     assert_eq!(exchange_count(&idp).await, before);
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT consumed_at IS NULL AS untouched, authentication_nonce=$2 AND pkce_verifier IS NOT DISTINCT FROM $3 AS secrets_retained FROM oauth_transactions WHERE id=$1",
             [id.into(), nonce.into(), verifier.into()],
@@ -855,7 +855,7 @@ async fn writer_consume_failure_is_unavailable_and_has_no_connector_call_or_cons
 // G5/G6/G7: compare durable business rows, not only counts. Never print this
 // snapshot on assertion failure: it includes fixture token values.
 async fn business_snapshot(db: &sea_orm::DatabaseConnection) -> String {
-    db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+    db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT jsonb_build_object(
             'users',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb) FROM users t),
             'emails',(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb) FROM user_emails t),
@@ -868,7 +868,7 @@ async fn business_snapshot(db: &sea_orm::DatabaseConnection) -> String {
 
 async fn assert_consumed_and_purged(db: &sea_orm::DatabaseConnection, state: &str) {
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT consumed_at IS NOT NULL AND authentication_nonce IS NULL AND pkce_verifier IS NULL AS purged FROM oauth_transactions WHERE state_hash=$1", [hash.into()]))
         .await.expect("consumption snapshot").expect("transaction retained");
     assert!(
@@ -884,7 +884,7 @@ async fn mock_refusal_after_committed_consume(
     incomplete: bool,
 ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
-    let original = writer.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let original = writer.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT id,authentication_nonce,pkce_verifier,redirect_uri FROM oauth_transactions WHERE state_hash=$1 AND consumed_at IS NULL", [hash.into()]))
         .await.expect("original BEGIN context").expect("pending transaction");
     let id: uuid::Uuid = original.try_get("", "id").expect("transaction id");
@@ -903,7 +903,7 @@ async fn mock_refusal_after_committed_consume(
     idp.mock_complete_with("github", move |request| {
         assert!(request.expected_nonce == nonce && request.code_verifier.as_deref() == verifier.as_deref(), "complete must use the original consumed secrets");
         assert!(request.redirect_uri == redirect && request.code == "test_auth_code", "complete context must stay bound");
-        let row = std::thread::scope(|scope| scope.spawn(|| runtime.block_on(writer.query_one(
+        let row = std::thread::scope(|scope| scope.spawn(|| runtime.block_on(writer.query_one_raw(
             Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "SELECT consumed_at IS NOT NULL AND authentication_nonce IS NULL AND pkce_verifier IS NULL AS purged FROM oauth_transactions WHERE id=$1", [id.into()])
         ))).join().expect("refusal observer joined"))
@@ -1001,7 +1001,7 @@ async fn no_email_allows_link_and_relink() {
             assert_eq!(result["new_email_added"], false);
             assert!(owner.check(db.clone()).await.expect("owner unchanged"));
             assert!(email.check(db.clone()).await.expect("primary email preserved"));
-            let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "SELECT provider_user_id=$2 AND access_token=$3 AS expected FROM provider_tokens WHERE user_id=$1 AND provider='github'",
                 [owner.id().into(), profile.id.clone().into(), tokens.access_token.into()]))
                 .await.expect("link contents").expect("persisted link");
@@ -1029,7 +1029,7 @@ async fn legacy_or_corrupt_nonce_is_consumed_and_double_purged_without_complete_
             idp.mock_github_happy_arthur().await;
             let (state, cookie) = start(&client, &base, None).await;
             let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
-            let changed = db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let changed = db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "UPDATE oauth_transactions SET authentication_nonce=$2 WHERE state_hash=$1 AND consumed_at IS NULL AND pkce_verifier IS NOT NULL",
                 [hash.into(), nonce.map(str::to_owned).into()])).await.expect("legacy/corrupt row arrangement");
             assert_eq!(changed.rows_affected(), 1, "arrange exactly the persisted PKCE transaction");
@@ -1230,7 +1230,7 @@ async fn assert_linked_login_preserves_addresses_and_links(
             assert_eq!(me["id"], owner.id().to_string());
 
             let hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
-            let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id=$1 AND token=$2 AND is_valid AND expires_at>NOW()",
                 [owner.id().into(), hash.into()])).await.expect("persisted LOGIN session").expect("count row");
             assert_eq!(row.try_get::<i64>("", "count").expect("valid refresh count"), 1);
@@ -1346,7 +1346,7 @@ async fn identical_opaque_ids_in_two_provider_instances_stay_distinct_and_replic
                 assert_consumed_and_purged(&db, &state).await;
             }
             let row = db
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT COUNT(*) FILTER (WHERE provider='github' AND user_id=$1) AS github,
                     COUNT(*) FILTER (WHERE provider='gitlab' AND user_id=$2) AS gitlab,
@@ -1367,7 +1367,7 @@ async fn identical_opaque_ids_in_two_provider_instances_stay_distinct_and_replic
 
 // T-1/G7: exact email snapshots catch reassignment, promotion and extra rows.
 async fn email_rows_snapshot(db: &sea_orm::DatabaseConnection) -> String {
-    db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+    db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb)::text AS snapshot FROM user_emails t".to_owned()))
         .await.expect("email snapshot").expect("snapshot row")
         .try_get("", "snapshot").expect("email snapshot JSON")
@@ -1375,7 +1375,7 @@ async fn email_rows_snapshot(db: &sea_orm::DatabaseConnection) -> String {
 
 // Q1: do not print snapshots containing fixture credentials on failure.
 async fn provider_links_snapshot(db: &sea_orm::DatabaseConnection) -> String {
-    db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+    db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb)::text AS snapshot FROM provider_tokens t".to_owned()))
         .await.expect("provider links snapshot").expect("snapshot row")
         .try_get("", "snapshot").expect("provider links snapshot JSON")
@@ -1508,7 +1508,7 @@ async fn signup_callback(
 
 async fn signup_business_snapshot(db: &sea_orm::DatabaseConnection) -> (String, String) {
     let identities = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.id), '[]'::jsonb)::text AS snapshot \
              FROM identities i"
@@ -1526,7 +1526,7 @@ async fn assert_consumed_without_signup_preparation(db: &sea_orm::DatabaseConnec
     assert_consumed_and_purged(db, state).await;
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT preparation_digest IS NULL AND preparation_payload IS NULL AS absent
          FROM oauth_transactions WHERE state_hash=$1 AND operation='signup'",
@@ -1739,7 +1739,7 @@ async fn provider_signup_refuses_invalid_claimed_and_expired_confirmation() {
             let hash =
                 iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
             let expired = db
-                .execute(Statement::from_sql_and_values(
+                .execute_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "UPDATE oauth_transactions SET expires_at=clock_timestamp()-INTERVAL '1 second'
              WHERE state_hash=$1 AND operation='signup' AND consumed_at IS NOT NULL
@@ -1758,7 +1758,7 @@ async fn provider_signup_refuses_invalid_claimed_and_expired_confirmation() {
                 "Invalid signup preparation",
             )
             .await;
-            let retained = db.query_one(Statement::from_sql_and_values(
+            let retained = db.query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT 1 FROM oauth_transactions WHERE state_hash=$1 AND preparation_digest IS NOT NULL
              AND preparation_payload IS NOT NULL AND expires_at<=clock_timestamp()",
@@ -2037,12 +2037,12 @@ async fn confirm_signup_after_writer_failure_and_race(
     cookie: &str,
     before: &(String, String),
 ) -> Response {
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         "ALTER TABLE refresh_tokens ADD CONSTRAINT provider_signup_test_refuse_session CHECK (false) NOT VALID".to_owned(),
     )).await.expect("install late writer failure");
     let failed = confirm_signup(client, base, preparation, username, Some(cookie)).await;
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         "ALTER TABLE refresh_tokens DROP CONSTRAINT provider_signup_test_refuse_session".to_owned(),
     ))
@@ -2079,7 +2079,7 @@ async fn assert_signup_rows(
 ) {
     let refresh_hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT
               (SELECT count(*) = 1 AND count(*) FILTER (WHERE id=$1::uuid AND username=$2) = 1
@@ -2314,7 +2314,7 @@ async fn relink_with_another_users_primary_email_replaces_tokens_without_reassig
         assert_eq!(response["user"]["id"], owner.id().to_string());
         assert_eq!(response["new_email_added"], false);
         assert!(email_rows_snapshot(&db).await == before_emails, "RELINK must not reassign, verify or add the other user's email");
-        let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM provider_tokens WHERE user_id=$1 AND provider='github' AND provider_user_id='12345' AND access_token=$2 AND refresh_token=$3 AND expires_in=3600",
             [owner.id().into(), tokens.access_token.into(), tokens.refresh_token.into()]))
             .await.expect("replaced relink tokens").expect("count row");
@@ -2352,7 +2352,7 @@ async fn assert_link_imports_secondary_email_with_verification(proof: Option<boo
         idp.mock_complete_with("github", move |_| {
             wiremock::ResponseTemplate::new(200).set_body_json(&authentication)
         }).await;
-        let absent = db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let absent = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM user_emails WHERE email='provider-new@example.com'".to_owned()))
             .await.expect("new email precondition").expect("count row");
         assert_eq!(absent.try_get::<i64>("", "count").expect("absent email"), 0);
@@ -2363,7 +2363,7 @@ async fn assert_link_imports_secondary_email_with_verification(proof: Option<boo
         let response: Value = response.json().await.expect("LINK response");
         assert_eq!(response["user"]["id"], owner.id().to_string());
         assert_eq!(response["new_email_added"], true);
-        let row = db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT user_id,is_primary,is_verified FROM user_emails WHERE email='provider-new@example.com'".to_owned()))
             .await.expect("added provider email").expect("new email row");
         assert_eq!(row.try_get::<uuid::Uuid>("", "user_id").expect("email target"), owner.id());

@@ -68,7 +68,7 @@ where
     C: ConnectionTrait,
 {
     let declared_json = serde_json::Value::from(declared_capabilities).to_string();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         INSERT_MANAGED_BINDING,
         [component_id.into(), digest.into(), declared_json.into()],
@@ -92,7 +92,7 @@ pub(crate) async fn insert_cleanup_job<C>(
 where
     C: ConnectionTrait,
 {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         INSERT_CLEANUP_JOB,
         [
@@ -119,7 +119,7 @@ where
     C: ConnectionTrait,
 {
     let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT source, digest, desired_generation \
              FROM apparatus_bindings WHERE component_id = $1",
@@ -182,7 +182,7 @@ where
     C: ConnectionTrait,
 {
     let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             SELECT_BINDING_SOURCE_GENERATION,
             [component_id.into()],
@@ -197,7 +197,7 @@ where
     }
     let expected: i64 = row.try_get("", "desired_generation")?;
     let updated = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             BUMP_MANAGED_DESIRED_GENERATION,
             [component_id.into(), expected.into()],

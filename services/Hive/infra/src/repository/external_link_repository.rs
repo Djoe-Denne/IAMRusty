@@ -9,7 +9,7 @@ use hive_domain::port::repository::{
 use rustycog::core::error::DomainError;
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter,
+    ExprTrait, PaginatorTrait, QueryFilter,
 };
 use std::str::FromStr;
 use std::sync::Arc;

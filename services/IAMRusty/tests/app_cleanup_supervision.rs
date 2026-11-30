@@ -32,7 +32,7 @@ async fn actual_app_root_signals_and_joins_outbox_and_cleanup_during_primary_io(
             let separate = writer_barrier::independent_writer(db.as_ref()).await;
             let held = separate.begin().await.expect("primary I/O barrier");
             let pid: i32 = held
-                .query_one(Statement::from_string(
+                .query_one_raw(Statement::from_string(
                     DatabaseBackend::Postgres,
                     "SELECT pg_backend_pid() AS pid".to_owned(),
                 ))

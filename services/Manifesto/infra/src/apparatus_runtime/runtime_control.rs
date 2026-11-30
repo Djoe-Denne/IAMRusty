@@ -60,25 +60,7 @@ impl SqlRuntimeControl {
         request: &RuntimeObservationV1,
     ) -> Result<RuntimeWriteAckV1, RuntimeControlErrorV1> {
         require_projector(caller)?;
-        apparatus_contracts::runtime::validate_runtime_uid(&request.service_uid).map_err(error)?;
-        apparatus_contracts::runtime::validate_runtime_uid(&request.revision_uid).map_err(error)?;
-        apparatus_contracts::runtime::validate_runtime_dns_name(&request.revision_name, true)
-            .map_err(error)?;
-        if request.schema_version != 1 {
-            return Err(error(RuntimeErrorCodeV1::RuntimeUnsupportedVersion));
-        }
-        if request.project_id != project_id
-            || request.binding_id != binding_id
-            || request.service_uid.is_empty()
-            || request.revision_uid.is_empty()
-            || request.revision_name.is_empty()
-            || request.endpoint.is_empty()
-            || request.endpoint.len() > 2048
-            || (request.route_ready
-                && request.resource_generation != request.observed_resource_generation)
-        {
-            return Err(error(RuntimeErrorCodeV1::RuntimeInvalidRequest));
-        }
+        validate_observation_request(project_id, binding_id, request)?;
         let txn = self.db.begin().await.map_err(db_error)?;
         let row = lock_binding(&txn, project_id, binding_id).await?;
         let mut cas = row_cas(&row)?;
@@ -96,7 +78,7 @@ impl SqlRuntimeControl {
         if observed_at > now || now - observed_at >= OBSERVATION_TTL_MS {
             return Err(error(RuntimeErrorCodeV1::RuntimeProjectionUnavailable));
         }
-        let previous = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        let previous = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_observations WHERE project_id=$1 AND binding_id=$2",
             [project_id.into(), binding_id.into()])).await.map_err(db_error)?;
         let identical = previous
@@ -118,7 +100,7 @@ impl SqlRuntimeControl {
                 return Err(error(RuntimeErrorCodeV1::RuntimeStaleState));
             }
             cas.projection_version = cas.projection_version.checked_next().map_err(error)?;
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "INSERT INTO apparatus_runtime_observations \
                 (project_id,binding_id,generation,grant_revision,revocation_epoch,projection_version,writer_fence, \
                  service_uid,revision_uid,revision_name,endpoint,observed_at_ms,resource_generation,observed_resource_generation,release,route_ready) \
@@ -137,14 +119,14 @@ impl SqlRuntimeControl {
                  sql_counter(request.resource_generation)?.into(),sql_counter(request.observed_resource_generation)?.into(),
                  request.release.as_str().into(),request.route_ready.into()]))
                 .await.map_err(db_error)?;
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "UPDATE apparatus_runtime_bindings SET projection_version=$3,updated_at_ms=$4 WHERE project_id=$1 AND binding_id=$2",
                 [project_id.into(),binding_id.into(),sql_counter(cas.projection_version)?.into(),now.into()]))
                 .await.map_err(db_error)?;
         }
         // First valid observation binds the actual create-response UID. Never
         // replace it on a replay, a takeover, a missing object or a new digest.
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_bindings SET owned_service_uid=$3 WHERE project_id=$1 AND binding_id=$2 AND owned_service_uid IS NULL",
             [project_id.into(),binding_id.into(),request.service_uid.clone().into()])).await.map_err(db_error)?;
         txn.commit().await.map_err(db_error)?;
@@ -234,7 +216,7 @@ impl SqlRuntimeControl {
                 )?,
             }
         };
-        txn.execute(Statement::from_sql_and_values(
+        txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "UPDATE apparatus_runtime_bindings SET writer_fence=$3, lease_id=$4, lease_holder=$5, \
              lease_principal=$6, lease_issued_at_ms=$7, lease_expires_at_ms=$8 \
@@ -255,6 +237,33 @@ impl SqlRuntimeControl {
         txn.commit().await.map_err(db_error)?;
         Ok(lease)
     }
+}
+
+fn validate_observation_request(
+    project_id: Uuid,
+    binding_id: Uuid,
+    request: &RuntimeObservationV1,
+) -> Result<(), RuntimeControlErrorV1> {
+    apparatus_contracts::runtime::validate_runtime_uid(&request.service_uid).map_err(error)?;
+    apparatus_contracts::runtime::validate_runtime_uid(&request.revision_uid).map_err(error)?;
+    apparatus_contracts::runtime::validate_runtime_dns_name(&request.revision_name, true)
+        .map_err(error)?;
+    if request.schema_version != 1 {
+        return Err(error(RuntimeErrorCodeV1::RuntimeUnsupportedVersion));
+    }
+    if request.project_id != project_id
+        || request.binding_id != binding_id
+        || request.service_uid.is_empty()
+        || request.revision_uid.is_empty()
+        || request.revision_name.is_empty()
+        || request.endpoint.is_empty()
+        || request.endpoint.len() > 2048
+        || (request.route_ready
+            && request.resource_generation != request.observed_resource_generation)
+    {
+        return Err(error(RuntimeErrorCodeV1::RuntimeInvalidRequest));
+    }
+    Ok(())
 }
 
 fn validate_observation_binding(
@@ -330,7 +339,7 @@ async fn lock_binding(
     project_id: Uuid,
     binding_id: Uuid,
 ) -> Result<QueryResult, RuntimeControlErrorV1> {
-    txn.query_one(Statement::from_sql_and_values(
+    txn.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "SELECT * FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2 FOR UPDATE",
         [project_id.into(), binding_id.into()],
@@ -342,7 +351,7 @@ async fn lock_binding(
 
 async fn db_clock(txn: &DatabaseTransaction) -> Result<i64, RuntimeControlErrorV1> {
     let row = txn
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms",
         ))
@@ -437,14 +446,14 @@ pub async fn close_binding_in_transaction(
     grant_revision: RuntimeCounterV1,
     tombstone: bool,
 ) -> Result<(), RuntimeControlErrorV1> {
-    let row = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let row = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT * FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2 FOR UPDATE",
         [project_id.into(),binding_id.into()])).await.map_err(db_error)?;
     let Some(row) = row else {
         return Ok(());
     };
     let cas = row_cas(&row)?;
-    txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "UPDATE apparatus_runtime_admission_challenges SET invalidated=true WHERE project_id=$1 AND binding_id=$2 AND consumed_at_unix_ms IS NULL",
         [project_id.into(), binding_id.into()])).await.map_err(db_error)?;
     if generation < cas.generation || grant_revision < cas.grant_revision {
@@ -468,7 +477,7 @@ pub async fn close_binding_in_transaction(
     let now = db_clock(txn).await?;
     let epoch = cas.revocation_epoch.checked_next().map_err(error)?;
     let version = cas.projection_version.checked_next().map_err(error)?;
-    txn.execute(Statement::from_sql_and_values(
+    txn.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE apparatus_runtime_bindings SET state=$3,generation=$4,grant_revision=$5, \
          cutover_phase=CASE WHEN cutover_phase IS NULL THEN NULL ELSE 'fenced' END, \
@@ -488,7 +497,7 @@ pub async fn close_binding_in_transaction(
     ))
     .await
     .map_err(db_error)?;
-    txn.execute(Statement::from_sql_and_values(
+    txn.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "UPDATE apparatus_runtime_instances SET closed_at_ms=COALESCE(closed_at_ms,$3), \
          state=CASE WHEN $4 THEN 'tombstone' ELSE 'closed' END \
@@ -517,14 +526,14 @@ pub(crate) async fn fence_business_change(
     binding_id: Uuid,
     tombstone: bool,
 ) -> Result<bool, RuntimeControlErrorV1> {
-    let row = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let row = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT 1 FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2 FOR UPDATE",
         [project_id.into(),binding_id.into()])).await.map_err(db_error)?;
     if row.is_none() {
         return Ok(false);
     }
     let domain = txn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT ab.desired_generation,ab.grant_revision FROM apparatus_bindings ab \
          JOIN project_components pc ON pc.id=ab.component_id \
@@ -559,7 +568,7 @@ pub(crate) async fn close_project_in_transaction(
     tombstone: bool,
 ) -> Result<(), RuntimeControlErrorV1> {
     let rows = txn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT binding_id,generation,grant_revision FROM apparatus_runtime_bindings \
          WHERE project_id=$1 ORDER BY binding_id FOR UPDATE",

@@ -587,7 +587,7 @@ async fn recovery_commit_advances_primary_replication_projection() {
         );
 
         let account = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT auth_epoch FROM public.users WHERE id = $1",
                 [user.id().into()],
@@ -606,7 +606,7 @@ async fn recovery_commit_advances_primary_replication_projection() {
         // Catalog lookup keeps an absent production relation an observable
         // assertion failure, rather than an undefined-table SQL setup error.
         let catalog = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 "SELECT to_regclass('public.iam_session_liveness_epochs')::text AS relation",
             ))
@@ -617,7 +617,7 @@ async fn recovery_commit_advances_primary_replication_projection() {
             .try_get("", "relation")
             .expect("read production projection relation identity");
         let projected_epoch: Option<String> = if relation.is_some() {
-            db.query_one(Statement::from_sql_and_values(
+            db.query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT auth_epoch FROM public.iam_session_liveness_epochs WHERE subject = $1",
                 [user.id().into()],
@@ -1070,7 +1070,7 @@ async fn verified_recovery_restores_durably_disabled_password_sign_in() {
         }
         assert_eq!(login(original).await.unwrap().status(), StatusCode::OK);
         let state = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT password_failure_count, password_sign_in_disabled FROM users WHERE id = $1",
                 [user.id().into()],
@@ -1434,7 +1434,7 @@ async fn password_change_effect_counts(
     user_id: uuid::Uuid,
 ) -> (i64, i64) {
     let state = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT (SELECT COUNT(*) FROM refresh_tokens WHERE user_id = $1) AS refresh_rows, \
                     (SELECT COUNT(*) FROM rustycog_outbox_events \

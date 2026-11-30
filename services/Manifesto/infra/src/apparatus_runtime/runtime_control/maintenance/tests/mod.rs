@@ -214,7 +214,7 @@ fn maintenance_actions_use_the_closed_admission_action_literals() {
 }
 
 fn configured_profile_without_channel() -> SqlRuntimeMaintenance {
-    let mut maintenance = SqlRuntimeMaintenance::disabled(DatabaseConnection::Disconnected);
+    let mut maintenance = SqlRuntimeMaintenance::disabled(DatabaseConnection::default());
     maintenance.profile = Some(RuntimeMaintenanceProfile {
         authority_id: Uuid::from_u128(0x66666666_6666_4666_8666_666666666666),
         installation_id: Uuid::from_u128(0x77777777_7777_4777_8777_777777777777),
@@ -228,7 +228,7 @@ fn configured_profile_without_channel() -> SqlRuntimeMaintenance {
 
 #[tokio::test]
 async fn disabled_configuration_refuses_every_maintenance_act_without_sql() {
-    let maintenance = SqlRuntimeMaintenance::disabled(DatabaseConnection::Disconnected);
+    let maintenance = SqlRuntimeMaintenance::disabled(DatabaseConnection::default());
     let plan = cutover_plan();
     for (scenario, act) in [
         ("inspect", RuntimeMaintenanceAct::Inspect),

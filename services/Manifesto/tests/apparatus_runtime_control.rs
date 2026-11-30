@@ -16,7 +16,7 @@ async fn runtime_row_counts(db: &DatabaseConnection, project_id: Uuid) -> Vec<i6
         "apparatus_runtime_effects",
     ] {
         let row = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 format!("SELECT COUNT(*) AS count FROM {table} WHERE project_id = $1"),
                 vec![project_id.into()],

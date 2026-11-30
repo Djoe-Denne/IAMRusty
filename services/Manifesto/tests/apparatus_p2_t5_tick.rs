@@ -79,7 +79,7 @@ async fn create_managed_with_digest(
     let created: serde_json::Value = resp.json().await.expect("JSON");
     let component_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
     let digest = sample_digest();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE apparatus_bindings \
          SET digest = $1, next_retry_at = NOW() + INTERVAL '1 hour' \
@@ -95,7 +95,7 @@ async fn create_managed_with_digest(
 /// laissé par un test précédent (backoff alphabétique, `retry_count` déjà à 1)
 /// redevient dû dès que `now` avance de 301s — d'où 15 = 1 + 7×2 `bind`.
 async fn quarantine_other_due_managed_bindings(db: &DatabaseConnection, keep: Uuid) {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE apparatus_bindings \
          SET next_retry_at = TIMESTAMPTZ '2099-01-01+00' \
@@ -111,7 +111,7 @@ async fn quarantine_other_due_managed_bindings(db: &DatabaseConnection, keep: Uu
 
 async fn lease_row(db: &DatabaseConnection, component_id: Uuid) -> (i64, String) {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT lease_epoch, lease_owner FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],
@@ -127,7 +127,7 @@ async fn lease_row(db: &DatabaseConnection, component_id: Uuid) -> (i64, String)
 
 async fn observed_generation(db: &DatabaseConnection, component_id: Uuid) -> i64 {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT observed_generation FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],
@@ -143,7 +143,7 @@ async fn retry_state(
     component_id: Uuid,
 ) -> (i32, Option<String>, Option<chrono::DateTime<Utc>>) {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT retry_count, last_error_code, next_retry_at \
              FROM apparatus_bindings WHERE component_id = $1",
@@ -275,7 +275,7 @@ async fn t5_expired_claim_is_stolen() {
         setup_test_server().await.expect("serveur de test");
     let db = fixture.db();
     let component_id = create_managed_with_digest(&db, &base_url, &client, &openfga).await;
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE apparatus_bindings \
          SET lease_epoch = 4, lease_owner = 'other', \

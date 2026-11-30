@@ -97,7 +97,7 @@ async fn lock_effect_bindings(
         .await
         .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
     let project = txn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT 1 FROM projects WHERE id=$1 AND status='active'",
             [project_id.into()],
@@ -111,7 +111,7 @@ async fn lock_effect_bindings(
     let mut domains = BTreeMap::new();
     for id in &ids {
         let domain = txn
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT ab.*,pc.status AS component_status FROM apparatus_bindings ab \
                  JOIN project_components pc ON pc.id=ab.component_id \
@@ -248,7 +248,7 @@ async fn reserve_effect(
     now: i64,
 ) -> Result<RuntimeEffectReservationV1, RuntimeControlErrorV1> {
     let context = &request.context;
-    let existing = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let existing = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT effect_sha256 FROM apparatus_runtime_effects WHERE project_id=$1 AND binding_id=$2 AND effect_id=$3",
             [project_id.into(),binding_id.into(),request.effect_id.into()])).await.map_err(db_error)?;
     if let Some(existing) = existing {
@@ -265,7 +265,7 @@ async fn reserve_effect(
     }
     let context_json =
         serde_json::to_value(context).map_err(|_| error(RuntimeErrorCodeV1::RuntimeInternal))?;
-    let previous_context = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let previous_context = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT execution_context FROM apparatus_runtime_effects WHERE project_id=$1 AND binding_id=$2 AND execution_id=$3 LIMIT 1",
             [project_id.into(),binding_id.into(),context.execution_id.into()])).await.map_err(db_error)?;
     if let Some(previous) = previous_context {
@@ -277,7 +277,7 @@ async fn reserve_effect(
             return Err(error(RuntimeErrorCodeV1::RuntimeIdReused));
         }
     }
-    let count = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let count = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT count(*)::bigint AS total FROM apparatus_runtime_effects WHERE project_id=$1 AND binding_id=$2 AND deadline_ms>$3",
             [project_id.into(),binding_id.into(),now.into()])).await.map_err(db_error)?
             .ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeInternal))?;
@@ -288,7 +288,7 @@ async fn reserve_effect(
         now.checked_add(5_000)
             .ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeCounterExhausted))?,
     );
-    txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO apparatus_runtime_effects \
              (project_id,binding_id,execution_id,effect_id,instance_id,authorization_id,execution_context,source_binding_id,source_instance_id, \
               source_revocation_epoch,target_revocation_epoch,grant_revision,operation_sha256,effect_sha256,deadline_ms,begun_at_ms) \
@@ -326,7 +326,7 @@ pub(super) async fn require_consent(
     {
         return Err(error(RuntimeErrorCodeV1::RuntimeCallerForbidden));
     }
-    let consent = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let consent = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT 1 FROM apparatus_capability_consents WHERE component_id=$1 AND capability=$2 AND status='consented' AND grant_revision=$3",
         [binding_id.into(),capability.into(),sql_counter(revision)?.into()])).await.map_err(db_error)?;
     if consent.is_none() {
@@ -344,7 +344,7 @@ async fn require_current_instance(
     cas: &RuntimeCasV1,
     now: i64,
 ) -> Result<(), RuntimeControlErrorV1> {
-    let instance = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let instance = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT * FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 AND instance_id=$3",
         [project_id.into(),binding_id.into(),instance_id.into()])).await.map_err(db_error)?
         .ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeProjectionUnavailable))?;

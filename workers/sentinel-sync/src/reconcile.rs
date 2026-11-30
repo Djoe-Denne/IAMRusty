@@ -95,7 +95,7 @@ async fn paginated_query(db: &DatabaseConnection, sql: &str) -> Result<Vec<sea_o
     let page_size = usize::try_from(PAGE_SIZE).context("PAGE_SIZE exceeds usize")?;
     loop {
         let page = db
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 format!("{sql} LIMIT {PAGE_SIZE} OFFSET {offset}"),
                 [],

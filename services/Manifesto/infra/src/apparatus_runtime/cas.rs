@@ -22,7 +22,7 @@ pub async fn claim_binding(
         .map_err(|error| DbErr::Custom(error.to_string()))?;
     let expires = now + chrono::Duration::seconds(ttl_secs);
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE apparatus_bindings \
              SET lease_epoch = lease_epoch + 1, \
@@ -68,7 +68,7 @@ pub async fn write_observed(
 ) -> Result<u64, DbErr> {
     let owner = truncate_owner(owner);
     let result = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE apparatus_bindings \
              SET observed_generation = $1, \
@@ -112,7 +112,7 @@ pub async fn write_bind_failure(
 ) -> Result<u64, DbErr> {
     let owner = truncate_owner(owner);
     let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT retry_count FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],
@@ -124,7 +124,7 @@ pub async fn write_bind_failure(
     let current: i32 = row.try_get("", "retry_count")?;
     let (new_count, next_retry_at) = next_backoff(current, now);
     let result = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE apparatus_bindings \
              SET retry_count = $1, \

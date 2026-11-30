@@ -96,10 +96,10 @@ rustls = { version = "0.23", features = ["aws_lc_rs"] }
 moka = { version = "0.12", features = ["future"] }
 
 # Database
-sea-orm = { version = "1.1.11", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros"] }
+sea-orm = { version = "2.0.4", features = ["sqlx-postgres", "runtime-tokio-rustls", "macros", "postgres-use-serial-pk"] }
 sea-orm-migration = { version = "2.0.4" }
-sea-orm-cli = "1.1.11"
-sqlx = { version = "0.8.2", features = ["postgres", "runtime-tokio-rustls", "uuid", "chrono"] }
+sea-orm-cli = "2.0.4"
+sqlx = { version = "0.9.1", features = ["postgres", "runtime-tokio", "tls-rustls-ring", "uuid", "chrono"] }
 
 # Auth
 openidconnect = { version = "4.0.0", features = ["reqwest"] }

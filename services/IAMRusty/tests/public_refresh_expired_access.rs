@@ -124,7 +124,7 @@ async fn expired_access_is_rejected_by_me_but_cannot_block_public_persisted_refr
         replacement != refresh,
         "rotation must replace the actual session"
     );
-    let row = fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id=$1 AND token=$2 AND is_valid AND expires_at>NOW()",
         [user.id().into(), iam_domain::entity::token::RefreshToken::hash_token(replacement).into()]))
         .await.expect("persisted replacement").expect("count row");

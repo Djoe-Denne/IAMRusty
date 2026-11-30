@@ -39,7 +39,7 @@ async fn lock_unverified_address(
     address_id: Uuid,
 ) -> VerificationResult<String> {
     let row = writer_failure(
-        txn.query_one(sql(
+        txn.query_one_raw(sql(
             "SELECT email FROM user_emails
              WHERE id = $1 AND user_id = $2 AND NOT is_verified FOR UPDATE",
             [address_id.into(), user_id.into()],
@@ -64,7 +64,7 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
     async fn list(&self, user_id: Uuid) -> VerificationResult<Vec<SavedAddress>> {
         writer_failure(
             self.writer
-                .query_all(sql(
+                .query_all_raw(sql(
                     r#"SELECT e.id, e.email, e.is_primary,
                               (e.is_verified OR p.confirmed_at IS NOT NULL) AS is_verified
                        FROM user_emails e LEFT JOIN profile_email_verifications p
@@ -94,7 +94,7 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
         )?;
         let email = lock_unverified_address(&txn, user_id, address_id).await?;
         if let Some(current) = writer_failure(
-            txn.query_one(sql(
+            txn.query_one_raw(sql(
                 "SELECT confirmed_at IS NOT NULL AS confirmed,
                         issued_at + interval '60 seconds' > clock_timestamp() AS cooling_off
                  FROM profile_email_verifications
@@ -111,7 +111,7 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
             }
         }
         writer_failure(
-            txn.execute(sql(
+            txn.execute_raw(sql(
                 "WITH stamp AS (SELECT clock_timestamp() AS stamped_at)
                  INSERT INTO profile_email_verifications
                      (address_id, user_id, email, token_digest, issued_at, expires_at, confirmed_at)
@@ -143,7 +143,7 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
         )?;
         let digest = digest.to_vec();
         let row = writer_failure(
-            txn.query_one(sql(
+            txn.query_one_raw(sql(
                 "SELECT address_id FROM profile_email_verifications
                  WHERE token_digest = $1 AND user_id = $2 AND confirmed_at IS NULL",
                 [digest.clone().into(), user_id.into()],
@@ -154,7 +154,7 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
         let address_id = writer_failure(row.try_get::<Uuid>("", "address_id"))?;
         let email = lock_unverified_address(&txn, user_id, address_id).await?;
         let updated = writer_failure(
-            txn.execute(sql(
+            txn.execute_raw(sql(
                 "WITH stamp AS (SELECT clock_timestamp() AS stamped_at)
                  UPDATE profile_email_verifications SET confirmed_at = stamped_at FROM stamp
                  WHERE address_id = $1 AND user_id = $2 AND email = $3

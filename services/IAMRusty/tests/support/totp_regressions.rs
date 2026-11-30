@@ -33,7 +33,7 @@ async fn active_setup_cannot_restart_or_cancel_and_expired_setup_cannot_activate
             "invalid_totp_confirmation",
             &[malformed],
         ).await?;
-        let arranged = db.execute(Statement::from_sql_and_values(
+        let arranged = db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE totp_credentials SET expires_at = NOW() - INTERVAL '1 minute' \
              WHERE user_id = $1 AND enrollment_id = $2 AND last_used_step IS NULL AND expires_at > NOW()",
@@ -70,7 +70,7 @@ async fn active_setup_cannot_restart_or_cancel_and_expired_setup_cannot_activate
             "totp_required",
             &[],
         ).await?;
-        let retained = db.query_one(Statement::from_sql_and_values(
+        let retained = db.query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT last_used_step FROM totp_credentials \
              WHERE user_id = $1 AND enrollment_id = $2 AND last_used_step IS NOT NULL",
@@ -107,7 +107,7 @@ async fn next_totp_submission_at_the_resolved_account_limit_cannot_issue_session
 
         // Arrange an earlier activation and a near-limit account. No wait for a
         // time step and no burst of requests to fill the rate window.
-        let arranged = db.execute(Statement::from_sql_and_values(
+        let arranged = db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE totp_credentials \
              SET last_used_step = 0, login_window_started_at = NOW(), login_attempts = $3 \
@@ -153,7 +153,7 @@ async fn listener_without_a_totp_key_cannot_enroll_or_issue_a_protected_password
             let access = password_session(&client, &base, protected).await?;
             let (id, seed) = activate(&client, &format!("{base}{ENROLLMENT}"), &access).await?;
             let arranged = db
-                .execute(Statement::from_sql_and_values(
+                .execute_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "UPDATE totp_credentials SET last_used_step = 0 \
              WHERE user_id = $1 AND enrollment_id = $2 AND last_used_step > 0",
@@ -203,7 +203,7 @@ async fn listener_without_a_totp_key_cannot_enroll_or_issue_a_protected_password
             )
             .await?;
             let unexpected = db
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT user_id FROM totp_credentials WHERE user_id = $1",
                     [eligible.into()],
@@ -295,7 +295,7 @@ async fn assert_attempt_state(
     id: Uuid,
 ) -> anyhow::Result<()> {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT login_attempts, last_used_step FROM totp_credentials \
          WHERE user_id = $1 AND enrollment_id = $2",

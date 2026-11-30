@@ -143,7 +143,7 @@ async fn missing_and_other_org_credentials_never_resolve_or_touch_vendor_but_val
         assert_eq!(requests[0].method.as_str(), "GET");
         assert_eq!(requests[1].method.as_str(), "POST");
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&requests[1].body).expect("sign body")["key_version"], 1);
-        let row = fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let row = fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM signing_keys WHERE organization_id=$1 AND status='active'",[org.into()]))
             .await.expect("actual configured epoch").expect("count row");
         assert_eq!(row.try_get::<i64>("","count").expect("active count"),1);
@@ -159,7 +159,7 @@ async fn missing_and_other_org_credentials_never_resolve_or_touch_vendor_but_val
         assert_ne!(second.kid, configured.kid);
         assert_eq!(second.status, "active");
         assert_eq!(workload.calls.load(Ordering::SeqCst), 4);
-        let rows = fixture.db().query_all(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let rows = fixture.db().query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT kid,status,provider_key_version FROM signing_keys WHERE organization_id=$1 ORDER BY provider_key_version", [org.into()])).await.unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].try_get::<String>("", "status").unwrap(), "retiring");
@@ -195,7 +195,7 @@ async fn missing_and_other_org_credentials_never_resolve_or_touch_vendor_but_val
             let after_requests = vendor.received_requests().await.unwrap();
             assert_eq!(after_requests.len(), before_requests + 1);
             assert_eq!(after_requests.last().unwrap().method.as_str(), "GET");
-            let state = fixture.db().query_all(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let state = fixture.db().query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "SELECT kid,status,provider_key_version FROM signing_keys WHERE organization_id=$1 ORDER BY provider_key_version", [org.into()])).await.unwrap();
             assert_eq!(state.len(), 2, "invalid metadata must not admit Pending");
             assert_eq!(state[0].try_get::<String>("", "status").unwrap(), "retiring");

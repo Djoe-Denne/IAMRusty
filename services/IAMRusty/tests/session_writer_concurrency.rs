@@ -40,7 +40,7 @@ fn refresh(user: Uuid) -> RefreshToken {
 }
 
 async fn count(db: &sea_orm::DatabaseConnection, user: Uuid) -> i64 {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id = $1 AND is_valid",
         [user.into()],
@@ -266,7 +266,7 @@ async fn concurrent_resets_and_old_credential_issue_have_one_reset_and_no_surviv
     ));
     assert_eq!(count(db.as_ref(), user.id()).await, 0);
     let winner = if one.1.is_ok() { one.0 } else { two.0 };
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT password_hash, auth_epoch, (SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = $1) AS resets FROM users WHERE id = $1", [user.id().into()]))
         .await.expect("committed reset state").expect("user row");
     assert!(
@@ -326,13 +326,13 @@ async fn reset_purge_failure_rolls_back_password_and_all_existing_sessions() {
         .expect("valid recovery proof");
     let proof_hash = PasswordResetToken::hash_token(proof.token());
     let name = format!("test_purge_{}", Uuid::new_v4().simple());
-    db.execute(Statement::from_string(DatabaseBackend::Postgres, format!(
+    db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, format!(
         "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.user_id = '{}' THEN RAISE EXCEPTION 'test session purge failure'; END IF; RETURN OLD; END $$", user.id())))
         .await.expect("fixture-owned SQL failure seam");
-    let trigger = db.execute(Statement::from_string(DatabaseBackend::Postgres, format!(
+    let trigger = db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, format!(
         "CREATE TRIGGER {name} BEFORE DELETE ON refresh_tokens FOR EACH ROW EXECUTE FUNCTION {name}()"))).await;
     if trigger.is_err() {
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!("DROP FUNCTION {name}()"),
         ))
@@ -344,13 +344,13 @@ async fn reset_purge_failure_rolls_back_password_and_all_existing_sessions() {
         .recover_password(user.id(), old.clone(), "must-not-persist".into(), proof_hash.clone())
         .await;
     // Remove test-owned objects before assertions, including the unexpected-success case.
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!("DROP TRIGGER {name} ON refresh_tokens"),
     ))
     .await
     .expect("cleanup trigger");
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!("DROP FUNCTION {name}()"),
     ))

@@ -49,7 +49,7 @@ impl SeaOrmSessionLivenessChecker {
         let tx = self.db.begin().await?;
         // All IAM instances sharing this writer use this transaction-scoped lock.
         // Contention refuses the probe instead of queuing marker writes.
-        let locked = tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let locked = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT pg_try_advisory_xact_lock(20847615, 317) AND NOT pg_is_in_recovery() AS acquired"))
             .await?
             .ok_or_else(|| sea_orm::DbErr::Custom("missing checkpoint lock result".into()))?
@@ -59,7 +59,7 @@ impl SeaOrmSessionLivenessChecker {
             return Ok(false);
         }
         let inserted = tx
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "WITH added AS (
                 INSERT INTO public.iam_session_liveness_checkpoints (challenge)

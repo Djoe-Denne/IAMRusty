@@ -277,7 +277,7 @@ async fn organization_deleted_oracle_events(
     db: &impl ConnectionTrait,
     organization: Uuid,
 ) -> Vec<hive_events::HiveDomainEvent> {
-    db.query_all(Statement::from_sql_and_values(
+    db.query_all_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "SELECT payload_json FROM rustycog_outbox_events WHERE aggregate_id=$1 AND event_type=$2",
         [organization.into(), "organization_deleted".into()],
@@ -503,14 +503,14 @@ async fn unresolved_legacy_owner_cannot_be_deleted_or_projected() {
             .commit(fixture.db().as_ref()).await.unwrap();
         openfga.allow(Subject::new(user), Permission::Admin, ResourceRef::new("organization", organization.id)).await.unwrap();
         let count_statement = || Statement::from_string(DbBackend::Postgres, "SELECT COUNT(*) AS count FROM rustycog_outbox_events".to_owned());
-        let before: i64 = fixture.db().query_one(count_statement()).await.unwrap().unwrap().try_get("", "count").unwrap();
+        let before: i64 = fixture.db().query_one_raw(count_statement()).await.unwrap().unwrap().try_get("", "count").unwrap();
         let response = client.delete(format!("{base}/api/organizations/{}", organization.id))
             .bearer_auth(token).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "authorized request must reach unresolved writer provenance, not an authentication denial");
         assert!(response.text().await.unwrap().contains("EVENT_PRINCIPAL_UNRESOLVED"));
         let remaining = organizations::Entity::find_by_id(organization.id).one(fixture.db().as_ref()).await.unwrap().unwrap();
         assert!(remaining == organization, "unresolved owner must leave the whole writer row unchanged");
-        let after: i64 = fixture.db().query_one(count_statement()).await.unwrap().unwrap().try_get("", "count").unwrap();
+        let after: i64 = fixture.db().query_one_raw(count_statement()).await.unwrap().unwrap().try_get("", "count").unwrap();
         assert_eq!(before, after, "unresolved owner must not emit a projection event");
     }).catch_unwind().await;
     let cleanup = common::cleanup_test_servers(&fixture).await;
@@ -687,7 +687,7 @@ async fn role_permission_scope_state(
 }
 
 async fn role_permission_scope_indexes(db: &impl ConnectionTrait) -> Vec<String> {
-    db.query_all(Statement::from_string(
+    db.query_all_raw(Statement::from_string(
         DbBackend::Postgres,
         "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() \
          AND indexname IN ('idx_role_permissions_unique_combo', \
@@ -797,7 +797,7 @@ async fn organization_migration_oracle_snapshot(
              FROM (SELECT to_jsonb(source) AS row_data FROM {physical_table} source) AS source_rows"
         );
         let row = db
-            .query_one(Statement::from_string(DbBackend::Postgres, sql))
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
             .await
             .unwrap()
             .unwrap();
@@ -807,7 +807,7 @@ async fn organization_migration_oracle_snapshot(
         ("columns", "SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.table_name, c.ordinal_position), '[]'::jsonb) AS snapshot FROM information_schema.columns c WHERE c.table_schema = current_schema()"),
         ("indexes", "SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.tablename, i.indexname), '[]'::jsonb) AS snapshot FROM pg_indexes i WHERE i.schemaname = current_schema()"),
     ] {
-        let row = db.query_one(Statement::from_string(DbBackend::Postgres, sql))
+        let row = db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
             .await.unwrap().unwrap();
         snapshot.insert(key.to_owned(), row.try_get("", "snapshot").unwrap());
     }
@@ -831,7 +831,7 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
         let organization = DbFixtures::create_org_with_owner(db.as_ref(), owner).await.unwrap();
         insert_qualified_oracle_member(db.as_ref(), organization.id, owner,
             "https://independent-reset.example/iam", "Active").await;
-        db.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        db.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO rustycog_outbox_events \
              (id,event_id,event_type,aggregate_id,version,occurred_at,payload_json,metadata_json,status) \
              VALUES ($1,$2,'fixture_reset_probe',$3,1,now(),'{}'::jsonb,'{}'::jsonb,'pending')",
@@ -964,7 +964,7 @@ async fn owner_issuer_upgrade_preserves_legacy_rows_without_backfill() {
             (Uuid::new_v4(), Uuid::new_v4(), "apparently-platform-owner"),
         ];
         for (id, owner, label) in legacy {
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 r#"INSERT INTO organizations
                    (id, name, slug, description, avatar_url, owner_user_id, settings,
                     signing_status, created_at, updated_at)
@@ -1033,7 +1033,7 @@ async fn owner_issuer_down_refuses_without_modifying_data() {
 
 async fn assert_role_permission_schema_dropped(db: &impl ConnectionTrait) {
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT to_regclass('role_permissions') IS NULL AND \
              to_regclass('organization_member_role_permissions') IS NULL AS dropped",

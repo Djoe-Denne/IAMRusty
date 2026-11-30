@@ -28,7 +28,7 @@ pub async fn assert_initial_schema_roundtrip(db: &DatabaseConnection, required_t
     };
     migration.up(&manager).await.expect("initial up");
     let before: Vec<String> = tx
-        .query_all(inventory())
+        .query_all_raw(inventory())
         .await
         .unwrap()
         .iter()
@@ -47,12 +47,12 @@ pub async fn assert_initial_schema_roundtrip(db: &DatabaseConnection, required_t
         .await
         .expect("initial down in isolated transaction");
     assert!(
-        tx.query_all(inventory()).await.unwrap().is_empty(),
+        tx.query_all_raw(inventory()).await.unwrap().is_empty(),
         "initial down must remove all initial tables and columns"
     );
     migration.up(&manager).await.expect("initial up after down");
     let after: Vec<String> = tx
-        .query_all(inventory())
+        .query_all_raw(inventory())
         .await
         .unwrap()
         .iter()

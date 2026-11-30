@@ -96,7 +96,7 @@ async fn upgrade_snapshot(db: &impl ConnectionTrait, remove_nonce: bool) -> Stri
             'emails',(SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM user_emails e)
         )::text AS snapshot"
     );
-    db.query_one(Statement::from_string(DatabaseBackend::Postgres, sql))
+    db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql))
         .await
         .expect("G-3: snapshot fixture-owned rows")
         .expect("snapshot row")
@@ -105,7 +105,7 @@ async fn upgrade_snapshot(db: &impl ConnectionTrait, remove_nonce: bool) -> Stri
 }
 
 async fn schema_integrity_snapshot(db: &impl ConnectionTrait) -> String {
-    let row = db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT jsonb_build_object(
             'indexes',(SELECT jsonb_agg(indexdef ORDER BY tablename,indexname) FROM pg_indexes WHERE schemaname=current_schema()),
             'constraints',(SELECT jsonb_agg(jsonb_build_array(c.relname,k.conname,pg_get_constraintdef(k.oid)) ORDER BY c.relname,k.conname)
@@ -116,7 +116,7 @@ async fn schema_integrity_snapshot(db: &impl ConnectionTrait) -> String {
 }
 
 async fn applied_migrations(db: &impl ConnectionTrait) -> Vec<String> {
-    db.query_all(Statement::from_string(
+    db.query_all_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         "SELECT version FROM seaql_migrations ORDER BY version".to_owned(),
     ))
@@ -211,22 +211,22 @@ async fn registered_upgrade_preserves_legacy_transactions_accounts_and_constrain
         tx.execute_unprepared(&format!("CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema}"))
             .await.expect("fresh schema, not a reset of an existing database");
         Migrator::up(&tx, Some(1)).await.expect("registered initial migration only");
-        let before_column = tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let before_column = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS total FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='oauth_transactions' AND column_name='authentication_nonce'".to_owned()))
             .await.expect("pre-upgrade column query").expect("column count row");
         assert_eq!(before_column.try_get::<i64>("", "total").expect("column count"), 0,
             "G-3: initial migration must remain the real preimage without the nonce column");
         let user = Uuid::new_v4();
-        tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "INSERT INTO users(id,username) VALUES ($1,'upgrade-fixture-user')", [user.into()]))
             .await.expect("legacy user sentinel");
-        tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "INSERT INTO provider_tokens(user_id,provider,provider_user_id,access_token,refresh_token) VALUES ($1,'github','000042','upgrade-fixture-access','upgrade-fixture-refresh')", [user.into()]))
             .await.expect("legacy identity/token sentinel");
-        tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "INSERT INTO user_emails(id,user_id,email,is_primary,is_verified) VALUES ($1,$2,'upgrade-fixture@example.test',true,true)", [Uuid::new_v4().into(), user.into()]))
             .await.expect("legacy email sentinel");
-        tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "INSERT INTO oauth_transactions(id,nonce_hash,state_hash,browser_nonce_hash,provider,operation,target_user_id,redirect_uri,pkce_verifier,expires_at,consumed_at)
              SELECT gen_random_uuid(),decode(repeat(lpad(to_hex(n),2,'0'),32),'hex'),decode(repeat(lpad(to_hex(n+32),2,'0'),32),'hex'),decode(repeat(lpad(to_hex(n+64),2,'0'),32),'hex'),
                 'github',CASE n%3 WHEN 1 THEN 'login' WHEN 2 THEN 'link' ELSE 'relink' END,
@@ -242,13 +242,13 @@ async fn registered_upgrade_preserves_legacy_transactions_accounts_and_constrain
             "G-3: upgrade must preserve UUIDs, links, tokens, emails and all legacy transaction values");
         assert!(integrity == schema_integrity_snapshot(&tx).await,
             "G-3: upgrade must preserve existing indexes and constraints");
-        let column = tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let column = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT data_type,is_nullable,column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='oauth_transactions' AND column_name='authentication_nonce'".to_owned()))
             .await.expect("upgraded column metadata").expect("G-3: registered migration added nonce");
         assert_eq!(column.try_get::<String>("", "data_type").expect("type"), "text");
         assert_eq!(column.try_get::<String>("", "is_nullable").expect("nullable"), "YES");
         assert!(column.try_get::<Option<String>>("", "column_default").expect("default").is_none());
-        let rows = tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let rows = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS total,COUNT(*) FILTER (WHERE authentication_nonce IS NULL) AS legacy_null FROM oauth_transactions".to_owned()))
             .await.expect("upgrade rows").expect("count row");
         assert_eq!(rows.try_get::<i64>("", "total").expect("rows"), 6);
@@ -342,7 +342,7 @@ async fn e2_same_refresh_rotation_has_one_success_one_record_not_found_and_no_or
     };
     assert!(matches!(loser, Err(DbErr::RecordNotFound(_))));
     let winner = winner.expect("rotation winner");
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE id=$2 AND is_valid) AS winner, COUNT(*) FILTER (WHERE id=$3) AS old FROM refresh_tokens WHERE user_id=$1",
         [user.id().into(), winner.id.into(), old.id.into()])).await.expect("rotation state").expect("count row");
     assert_eq!(row.try_get::<i64>("", "total").expect("total"), 1);
@@ -363,7 +363,7 @@ async fn e3_consume_uses_writer_lock_one_committed_capability_and_erases_db_veri
     let record = transaction();
     writer.create(&record).await.expect("real transaction");
     let separate = writer_barrier::independent_writer(db.as_ref()).await;
-    let persisted = separate.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let persisted = separate.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT authentication_nonce=$2 AS nonce_matches, pkce_verifier=$3 AS verifier_matches FROM oauth_transactions WHERE id=$1",
         [record.id.into(), AUTHENTICATION_NONCE.into(), record.pkce_verifier.clone().into()]))
         .await.expect("G-2: independent durable BEGIN read").expect("persisted transaction");
@@ -398,7 +398,7 @@ async fn e3_consume_uses_writer_lock_one_committed_capability_and_erases_db_veri
         "G-2: winner retains the exact original nonce, not a generated replacement");
     assert!(winner.pkce_verifier == record.pkce_verifier,
         "G-2: winner retains the original verifier");
-    let row = separate.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = separate.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT consumed_at IS NOT NULL AS consumed, pkce_verifier IS NULL AS erased, authentication_nonce IS NULL AS nonce_erased FROM oauth_transactions WHERE id=$1", [record.id.into()]))
         .await.expect("committed consume").expect("transaction row");
     assert!(row.try_get::<bool>("", "consumed").expect("consumed"));
@@ -415,7 +415,7 @@ async fn e3_consume_uses_writer_lock_one_committed_capability_and_erases_db_veri
         .await
         .expect("transaction before expiry");
     expired.expires_at = chrono::Utc::now().timestamp() - 60;
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE oauth_transactions SET expires_at=to_timestamp($2) WHERE id=$1",
         [
@@ -433,7 +433,7 @@ async fn e3_consume_uses_writer_lock_one_committed_capability_and_erases_db_veri
         .await
         .expect("expired consume")
         .is_none());
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT consumed_at IS NULL AS untouched, pkce_verifier IS NOT NULL AS retained, authentication_nonce=$2 AS nonce_retained FROM oauth_transactions WHERE id=$1", [expired.id.into(), AUTHENTICATION_NONCE.into()]))
         .await.expect("expired state").expect("expired row remains");
     assert!(row.try_get::<bool>("", "untouched").expect("untouched"));
@@ -472,7 +472,7 @@ async fn mismatched_bindings_preserve_nonce_and_verifier_until_authentic_consume
             }
             assert!(writer.consume(&input).await.expect("mismatched consume").is_none(),
                 "G-2: mismatched {binding} must not consume");
-            let row = separate.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let row = separate.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "SELECT consumed_at IS NULL AS untouched, authentication_nonce=$2 AS nonce_retained, pkce_verifier=$3 AS verifier_retained FROM oauth_transactions WHERE id=$1",
                 [record.id.into(), AUTHENTICATION_NONCE.into(), record.pkce_verifier.clone().into()]))
                 .await.expect("independent mismatch read").expect("row retained");
@@ -511,14 +511,14 @@ async fn legacy_and_corrupt_nonce_are_committed_and_purged_before_capability_ref
             writer.create(&record).await.expect("valid BEGIN before fixture corruption");
             // Explicit fixture corruption also supports writers that require a
             // nonce for new BEGINs; legacy NULL is not a new production default.
-            db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "UPDATE oauth_transactions SET authentication_nonce=$2 WHERE id=$1",
                 [record.id.into(), nonce.map(str::to_owned).into()]))
                 .await.expect("arrange legacy/corrupt fixture row");
             let result = ConsumedOAuthTransaction::consume(&writer, consume(&record)).await;
             assert!(matches!(result, Err(OAuthTransactionError::InvalidTransaction)),
                 "G-3: {case} must not grant a callback capability");
-            let row = separate.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let row = separate.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "SELECT consumed_at IS NOT NULL AS consumed, authentication_nonce IS NULL AS nonce_erased, pkce_verifier IS NULL AS verifier_erased FROM oauth_transactions WHERE id=$1",
                 [record.id.into()])).await.expect("independent post-refusal read").expect("replay marker retained");
             for column in ["consumed", "nonce_erased", "verifier_erased"] {
@@ -585,7 +585,7 @@ async fn e4_login_target_check_rejects_real_existing_user_target() {
         .await
         .expect("existing target");
     let tx = db.begin().await.expect("CHECK transaction");
-    let result = tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let result = tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "INSERT INTO oauth_transactions(id,nonce_hash,state_hash,browser_nonce_hash,provider,operation,target_user_id,redirect_uri,expires_at) VALUES ($1,$2,$3,$4,'github','login',$5,'http://127.0.0.1/callback',NOW()+INTERVAL '10 minutes')",
         [Uuid::new_v4().into(), vec![1u8;32].into(), vec![2u8;32].into(), vec![3u8;32].into(), user.id().into()])).await;
     let check_failure = result
@@ -628,7 +628,7 @@ async fn e5_stale_registration_password_cannot_write_username_or_refresh() {
         result,
         Err(iam_domain::error::DomainError::InvalidToken)
     ));
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT username IS NULL AS unchanged, (SELECT COUNT(*) FROM refresh_tokens WHERE user_id=$1) AS sessions FROM users WHERE id=$1", [user.id().into()]))
         .await.expect("registration effects").expect("user row");
     assert!(row.try_get::<bool>("", "unchanged").expect("username"));
@@ -682,7 +682,7 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
             assert!(&saved == account.model(), "refusal changed an account");
         }
         let row = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT COUNT(*) AS total FROM refresh_tokens WHERE user_id=$1",
                 [applicant.id().into()],
@@ -731,7 +731,7 @@ async fn cleanup_cap_skip_locked_and_two_replicas_preserve_valid_transactions() 
                 .expect("consume")
                 .is_some());
         }
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE oauth_transactions SET expires_at=NOW()-INTERVAL '1 minute' WHERE id=$1",
             [record.id.into()],
@@ -767,7 +767,7 @@ async fn cleanup_cap_skip_locked_and_two_replicas_preserve_valid_transactions() 
     );
     held.commit().await.expect("release expired row");
     assert_eq!(writer.purge_expired(1).await.expect("remaining batch"), 1);
-    let row = db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE expires_at<=clock_timestamp()) AS expired FROM oauth_transactions".to_owned()))
         .await.expect("purge effects").expect("count row");
     assert_eq!(row.try_get::<i64>("", "total").expect("valid rows"), 2);
@@ -778,7 +778,7 @@ async fn cleanup_cap_skip_locked_and_two_replicas_preserve_valid_transactions() 
     );
     // G-3: bounded cleanup removes whole expired rows, but neither strips the
     // valid BEGIN's secrets nor restores the valid consumed row's secrets.
-    let row = separate.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = separate.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT (SELECT authentication_nonce=$3 AND pkce_verifier IS NOT NULL AND consumed_at IS NULL FROM oauth_transactions WHERE id=$1) AS valid_retained,
                 (SELECT authentication_nonce IS NULL AND pkce_verifier IS NULL AND consumed_at IS NOT NULL FROM oauth_transactions WHERE id=$2) AS consumed_purged",
         [valid.id.into(), valid_consumed.id.into(), AUTHENTICATION_NONCE.into()]))

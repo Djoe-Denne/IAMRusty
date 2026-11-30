@@ -590,7 +590,7 @@ async fn test_complete_registration_updates_user_record() {
     // Verify user record was updated in database
     let db = fixture.db();
     let user_record = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!("SELECT username FROM users WHERE id = '{user_id}'"),
         ))
@@ -655,7 +655,7 @@ async fn test_complete_registration_user_can_login_afterward() {
 
     // Get verification token from database
     let verification_record = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT verification_token FROM user_email_verification WHERE email = 'loginafter@example.com'".to_string(),
         ))

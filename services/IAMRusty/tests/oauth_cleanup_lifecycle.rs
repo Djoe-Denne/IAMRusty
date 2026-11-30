@@ -71,7 +71,7 @@ impl Capture {
 
 async fn expired_row(db: &impl ConnectionTrait) -> uuid::Uuid {
     let id = uuid::Uuid::new_v4();
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "INSERT INTO oauth_transactions(id,nonce_hash,state_hash,browser_nonce_hash,provider,operation,redirect_uri,expires_at,pkce_verifier) VALUES ($1,$2,$3,$4,'github','login','http://127.0.0.1/callback',NOW()-INTERVAL '1 minute','SentinelABC-expired-PKCE-verifier')",
         [id.into(), id.as_bytes().repeat(2).into(), id.as_bytes().repeat(2).into(), id.as_bytes().repeat(2).into()]))
         .await.expect("expired PKCE fixture");
@@ -144,7 +144,7 @@ async fn real_cleanup_failure_is_observable_redacted_and_retries_after_writer_re
         "expired verifier and database error payload must not appear in DEBUG logs"
     );
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM oauth_transactions WHERE id=$1",
             [id.into()],
@@ -168,7 +168,7 @@ async fn stop_joins_cleanup_while_real_primary_io_is_blocked() {
         let separate = writer_barrier::independent_writer(db.as_ref()).await;
         let held = separate.begin().await.expect("independent primary lock");
         let pid: i32 = held
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 "SELECT pg_backend_pid() AS pid".to_owned(),
             ))

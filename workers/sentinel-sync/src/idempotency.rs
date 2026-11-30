@@ -112,7 +112,7 @@ impl PostgresEventLedger {
 
     async fn ensure_table(&self) -> Result<()> {
         self.db
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Postgres,
                 r"
                 CREATE TABLE IF NOT EXISTS sentinel_sync_event_ledger (
@@ -127,7 +127,7 @@ impl PostgresEventLedger {
             ))
             .await?;
         self.db
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Postgres,
                 r"
                 CREATE TABLE IF NOT EXISTS sentinel_sync_visibility_revisions (
@@ -148,7 +148,7 @@ impl EventLedger for PostgresEventLedger {
         let txn = self.db.begin().await?;
         let event_id = event_id.to_string();
         let row = txn
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 r"
                 INSERT INTO sentinel_sync_event_ledger
@@ -171,7 +171,7 @@ impl EventLedger for PostgresEventLedger {
 
     async fn complete(&self, event_id: Uuid) -> Result<()> {
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 r"
                 UPDATE sentinel_sync_event_ledger
@@ -188,7 +188,7 @@ impl EventLedger for PostgresEventLedger {
 
     async fn fail(&self, event_id: Uuid, error: &str) -> Result<()> {
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 r"
                 UPDATE sentinel_sync_event_ledger
@@ -206,7 +206,7 @@ impl EventLedger for PostgresEventLedger {
     async fn begin_visibility_change(&self, project_id: Uuid, revision: i64) -> Result<bool> {
         let row = self
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT last_applied_revision FROM sentinel_sync_visibility_revisions WHERE project_id = $1",
                 [project_id.into()],
@@ -223,7 +223,7 @@ impl EventLedger for PostgresEventLedger {
             return Err(anyhow::anyhow!("visibility revision must be positive"));
         }
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 r"
                 INSERT INTO sentinel_sync_visibility_revisions
@@ -240,7 +240,7 @@ impl EventLedger for PostgresEventLedger {
 
         let row = self
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT last_applied_revision FROM sentinel_sync_visibility_revisions WHERE project_id = $1",
                 [project_id.into()],

@@ -97,7 +97,7 @@ async fn apply_due_once_inner(
 
 async fn select_due(db: &DatabaseConnection, now: DateTime<Utc>) -> Result<Vec<DueRow>, DbErr> {
     let rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT b.component_id, b.digest, b.desired_generation, pc.component_type \
              FROM apparatus_bindings b \

@@ -74,7 +74,7 @@ async fn test_resend_verification_success() {
 
     // ✅ Verify new verification token was created in database
     let verification_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -96,7 +96,7 @@ async fn test_resend_verification_success() {
         .await
         .expect("Failed to check user email"));
     let email_status = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT is_verified FROM user_emails WHERE email = '{}'",
@@ -175,7 +175,7 @@ async fn test_resend_verification_email_already_verified() {
 
     // ✅ Verify no new verification token was created
     let verification_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -453,7 +453,7 @@ async fn test_resend_verification_multiple_times_same_email() {
 
     // ✅ Verify new verification tokens were created
     let verification_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -570,7 +570,7 @@ async fn test_resend_verification_database_consistency() {
 
     // Get initial verification token count
     let initial_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -602,7 +602,7 @@ async fn test_resend_verification_database_consistency() {
 
     // ✅ Verify database state after resend
     let final_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -634,7 +634,7 @@ async fn test_resend_verification_database_consistency() {
 
     // ✅ Check verification token properties
     let token_data = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT verification_token, expires_at, created_at FROM user_email_verification WHERE email = '{}' ORDER BY created_at DESC LIMIT 1", 
@@ -698,7 +698,7 @@ async fn test_resend_verification_invalidates_old_tokens() {
 
     // Verify initial token exists
     let initial_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -739,7 +739,7 @@ async fn test_resend_verification_invalidates_old_tokens() {
 
     // ✅ Verify only one token exists after resend (old token should be invalidated)
     let final_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -760,7 +760,7 @@ async fn test_resend_verification_invalidates_old_tokens() {
 
     // ✅ Verify the token is different from the initial one (new token created)
     let current_token_data = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT verification_token FROM user_email_verification WHERE email = '{}' LIMIT 1",
@@ -789,7 +789,7 @@ async fn test_resend_verification_invalidates_old_tokens() {
 
     // ✅ Verify email is still unverified (only resend, not auto-verify)
     let email_status = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT is_verified FROM user_emails WHERE email = '{}'",

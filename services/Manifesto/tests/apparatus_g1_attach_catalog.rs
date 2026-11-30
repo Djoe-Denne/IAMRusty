@@ -67,7 +67,7 @@ async fn g1_reference_kv_inserts_catalog_digest_and_declared() {
     let component_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
 
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT digest, declared_capabilities::text AS declared \
              FROM apparatus_bindings WHERE component_id = $1",
@@ -130,7 +130,7 @@ async fn g1_reference_kv_without_digest_does_not_insert() {
     );
 
     let count = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS n FROM apparatus_bindings ab \
              INNER JOIN project_components pc ON pc.id = ab.component_id \
@@ -180,7 +180,7 @@ async fn g1_wiki_without_digest_still_inserts_binding() {
     let created: serde_json::Value = resp.json().await.expect("JSON");
     let component_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT digest FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],

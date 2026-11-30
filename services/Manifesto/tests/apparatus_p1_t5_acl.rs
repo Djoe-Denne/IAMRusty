@@ -180,7 +180,7 @@ async fn t5_extension_row_commits_with_component_write() {
     // n'a pas de FK vers project_components (ADR-0006). LIKE '%apparatus%' + rows[0]
     // est non déterministe.
     let table: String = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = 'public' AND table_name = 'apparatus_bindings'"
@@ -192,7 +192,7 @@ async fn t5_extension_row_commits_with_component_write() {
         .try_get("", "table_name")
         .expect("table_name");
     let fk_col: String = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT kcu.column_name FROM information_schema.table_constraints tc \
@@ -238,7 +238,7 @@ async fn t5_extension_row_commits_with_component_write() {
     let cid = created["id"].as_str().expect("id composant");
 
     let count = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!("SELECT COUNT(*) AS n FROM {table} WHERE {fk_col} = '{cid}'::uuid"),
         ))

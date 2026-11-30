@@ -58,7 +58,7 @@ async fn test_user_email_verified_event_creates_database_notification() {
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
         notifications_after = db
-            .query_all(sea_orm::Statement::from_string(
+            .query_all_raw(sea_orm::Statement::from_string(
                 sea_orm::DatabaseBackend::Postgres,
                 format!("SELECT * FROM notifications WHERE user_id = '{user_id}'"),
             ))
@@ -129,7 +129,7 @@ async fn test_user_email_verified_event_creates_database_notification() {
 
     // ✅ Verify that a delivery record was created
     let deliveries = db
-        .query_all(sea_orm::Statement::from_string(
+        .query_all_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT * FROM notification_deliveries WHERE notification_id = '{}'",
@@ -210,7 +210,7 @@ async fn test_multiple_email_verified_events_create_separate_notifications() {
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
         notifications = db
-            .query_all(sea_orm::Statement::from_string(
+            .query_all_raw(sea_orm::Statement::from_string(
                 sea_orm::DatabaseBackend::Postgres,
                 format!("SELECT * FROM notifications WHERE user_id = '{user_id}'"),
             ))
@@ -308,7 +308,7 @@ async fn test_different_users_email_verified_events() {
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
         let notifications = db
-            .query_all(sea_orm::Statement::from_string(
+            .query_all_raw(sea_orm::Statement::from_string(
                 sea_orm::DatabaseBackend::Postgres,
                 "SELECT * FROM notifications",
             ))
@@ -322,7 +322,7 @@ async fn test_different_users_email_verified_events() {
     // ✅ Verify each user has exactly one notification
     for (user_id, email) in &users {
         let user_notifications = db
-            .query_all(sea_orm::Statement::from_string(
+            .query_all_raw(sea_orm::Statement::from_string(
                 sea_orm::DatabaseBackend::Postgres,
                 format!("SELECT * FROM notifications WHERE user_id = '{user_id}'"),
             ))

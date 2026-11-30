@@ -25,7 +25,7 @@ pub async fn hold(db: &DatabaseConnection, table: &str, id: Uuid) -> (DatabaseTr
     assert!(matches!(table, "users" | "oauth_transactions"));
     let tx = db.begin().await.expect("lock transaction");
     let pid = tx
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT pg_backend_pid() AS pid".to_owned(),
         ))
@@ -35,7 +35,7 @@ pub async fn hold(db: &DatabaseConnection, table: &str, id: Uuid) -> (DatabaseTr
         .try_get("", "pid")
         .expect("PID");
     let locked = tx
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             format!("SELECT id FROM {table} WHERE id = $1 FOR UPDATE"),
             [id.into()],
@@ -49,7 +49,7 @@ pub async fn hold(db: &DatabaseConnection, table: &str, id: Uuid) -> (DatabaseTr
 pub async fn wait_for_blocked(db: &DatabaseConnection, holder: i32, minimum: i64) {
     tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
-            let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "WITH RECURSIVE blocked AS (SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) UNION SELECT a.pid FROM pg_stat_activity a JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))) SELECT COUNT(*) AS count FROM blocked",
                 [holder.into()])).await.expect("observe actual lock waits").expect("count row");
             if row.try_get::<i64>("", "count").expect("wait count") >= minimum { break; }

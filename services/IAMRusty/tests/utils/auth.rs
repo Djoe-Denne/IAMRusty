@@ -13,7 +13,7 @@ impl AuthTestUtils {
         table: &str,
     ) -> Result<i64, sea_orm::DbErr> {
         let count: i64 = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Postgres,
                 format!("SELECT COUNT(*) as count FROM {table}"),
             ))

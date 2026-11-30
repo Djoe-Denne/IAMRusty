@@ -49,7 +49,7 @@ async fn put_async(
     identity: &WorkloadIdentity,
 ) -> Result<(), IdentityError> {
     let inserted = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             r"
 INSERT INTO apparatus_enrollments
@@ -76,7 +76,7 @@ RETURNING fingerprint
         return Ok(());
     }
     let existing = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT binding_id FROM apparatus_enrollments WHERE fingerprint = $1",
             [fingerprint.into()],
@@ -104,7 +104,7 @@ async fn get_async(
     fingerprint: &str,
 ) -> Result<Option<WorkloadIdentity>, IdentityError> {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             r"
 SELECT instance, binding_id, release, generation, grant_revision
@@ -126,7 +126,7 @@ async fn binding_enrolled_async(
     binding: Uuid,
 ) -> Result<bool, IdentityError> {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT 1 FROM apparatus_enrollments WHERE binding_id = $1",
             [binding.into()],
@@ -140,7 +140,7 @@ async fn binding_enrolled_async(
 }
 
 async fn revoke_binding_async(db: &DatabaseConnection, binding: Uuid) -> Result<(), IdentityError> {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "DELETE FROM apparatus_enrollments WHERE binding_id = $1",
         [binding.into()],

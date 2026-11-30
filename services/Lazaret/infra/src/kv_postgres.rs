@@ -158,7 +158,7 @@ impl AsyncKvStore for PostgresKvStore {
         let binding_id = binding_uuid(binding)?;
         let row = self
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT value FROM apparatus_kv_entries WHERE binding_id = $1 AND key = $2",
                 [binding_id.into(), key.into()],
@@ -197,7 +197,7 @@ impl AsyncKvStore for PostgresKvStore {
         if let Some(expected) = expected_cas {
             let row = self
                 .db
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DbBackend::Postgres,
                     PUT_CAS,
                     [
@@ -217,7 +217,7 @@ impl AsyncKvStore for PostgresKvStore {
         }
         let row = self
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 PUT_UPSERT,
                 [
@@ -241,7 +241,7 @@ impl AsyncKvStore for PostgresKvStore {
         let binding_id = binding_uuid(binding)?;
         let result = self
             .db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "DELETE FROM apparatus_kv_entries WHERE binding_id = $1 AND key = $2",
                 [binding_id.into(), key.into()],
@@ -256,7 +256,7 @@ impl AsyncKvStore for PostgresKvStore {
             return Ok(());
         };
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "DELETE FROM apparatus_kv_entries WHERE binding_id = $1",
                 [binding_id.into()],

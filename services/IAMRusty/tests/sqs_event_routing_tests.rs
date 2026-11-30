@@ -244,7 +244,7 @@ async fn routes_user_email_verified_to_telegraph_queue() {
         .expect("failed to create user email");
 
     let verification_token = "sqs_verification_token";
-    db.execute(sea_orm::Statement::from_string(
+    db.execute_raw(sea_orm::Statement::from_string(
         sea_orm::DatabaseBackend::Postgres,
         format!(
             "INSERT INTO user_email_verification (id, email, verification_token, expires_at, created_at)

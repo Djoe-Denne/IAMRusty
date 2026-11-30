@@ -109,7 +109,7 @@ impl StoredPublication {
 pub(super) async fn lock_snapshot(
     tx: &DatabaseTransaction,
 ) -> Result<StoredPublication, DomainError> {
-    let row=tx.query_one(Statement::from_string(DbBackend::Postgres,
+    let row=tx.query_one_raw(Statement::from_string(DbBackend::Postgres,
         "SELECT revision,dirty,payload,as_of,next_expiration,access_token_ttl,retire_skew FROM signing_jwks_publication WHERE singleton=1 FOR UPDATE"))
         .await.map_err(registry_error)?.ok_or_else(conflict)?;
     StoredPublication::decode(&row)
@@ -121,7 +121,7 @@ pub(super) async fn counts(
     now: DateTime<Utc>,
     org: Option<Uuid>,
 ) -> Result<SigningSlotCounts, DomainError> {
-    let row=tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let row=tx.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         format!("SELECT count(*)::bigint AS global, count(*) FILTER(WHERE k.trust_scope='organization')::bigint AS global_organization, count(*) FILTER(WHERE k.trust_scope='platform' AND k.organization_id IS NULL)::bigint AS platform, count(*) FILTER(WHERE k.trust_scope='organization' AND k.organization_id=$3::uuid)::bigint AS organization FROM signing_keys k WHERE {PUBLISHABLE}"),
         vec![cutoff.naive_utc().into(),now.naive_utc().into(),org.into()])).await.map_err(registry_error)?.ok_or_else(conflict)?;
     let count = |field| -> Result<usize, DomainError> {
@@ -156,7 +156,7 @@ pub(super) async fn load_view(
     } else {
         format!(" OR k.id IN ({})", identities.join(","))
     };
-    let rows=tx.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+    let rows=tx.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         format!("SELECT k.*,p.public_n,p.public_e,p.binding_fingerprint,p.longest_entry_bytes FROM signing_keys k LEFT JOIN signing_public_entries p ON p.signing_key_id=k.id WHERE {PUBLISHABLE} OR (k.status='retiring' AND k.updated_at>$2::timestamp){extra} ORDER BY k.id"),values)).await.map_err(registry_error)?;
     let mut keys = Vec::with_capacity(rows.len());
     let mut publics = BTreeMap::new();
@@ -299,7 +299,7 @@ pub(super) async fn persist_prepared(
     prepared: &PreparedSigningPublicKey,
 ) -> Result<(), DomainError> {
     prepared.project(key)?;
-    tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "INSERT INTO signing_public_entries(signing_key_id,public_n,public_e,binding_fingerprint,longest_entry_bytes) VALUES($1,$2,$3,$4,$5)",
         vec![key.id.into(),prepared.n().to_string().into(),prepared.e().to_string().into(),prepared.binding_fingerprint().to_vec().into(),i32::try_from(prepared.longest_entry_bytes()).map_err(|_|conflict())?.into()])).await.map_err(registry_error)?;
     Ok(())
@@ -313,7 +313,7 @@ pub(super) async fn write(
     ttl: u64,
 ) -> Result<(), DomainError> {
     previous.checked_add(1).ok_or_else(conflict)?;
-    let result=tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    let result=tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "UPDATE signing_jwks_publication SET revision=revision+1,dirty=false,payload=$1,as_of=$2,next_expiration=$3,access_token_ttl=$4,retire_skew=$5 WHERE singleton=1 AND revision=$6",
         vec![plan.publication.payload().to_string().into(),now.into(),plan.next_expiration.into(),i64::try_from(ttl).map_err(|_|conflict())?.into(),JWKS_RETIRE_SKEW_SECONDS.into(),previous.into()])).await.map_err(registry_error)?;
     if result.rows_affected() != 1 {
@@ -515,7 +515,7 @@ mod tests {
                 .append_query_results([vec![value]])
                 .into_connection();
             let row = db
-                .query_one(Statement::from_string(
+                .query_one_raw(Statement::from_string(
                     DbBackend::Postgres,
                     "SELECT fixture",
                 ))

@@ -79,7 +79,7 @@ async fn password_registration_retains_24h_claims_and_provider_preparation_is_no
             }
             // Verification is fixture arrangement, never an inserted auth session.
             // Completion may emit access only for a genuinely verified-email row.
-            let verified = fixture.db().execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            let verified = fixture.db().execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "UPDATE user_emails SET is_verified=true WHERE email=$1", [claims["email"].as_str().expect("email").into()]))
                 .await.expect("verified-email arrangement");
             assert_eq!(verified.rows_affected(),1);

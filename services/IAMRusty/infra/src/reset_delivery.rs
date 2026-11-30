@@ -28,7 +28,7 @@ impl PostgresResetDeliveryAuthority {
         txn: &DatabaseTransaction,
         event_id: Uuid,
     ) -> Result<bool, DomainError> {
-        txn.query_one(Statement::from_sql_and_values(
+        txn.query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT c.normalized_email FROM password_reset_email_cooldowns c \
              JOIN password_reset_delivery_events e USING (normalized_email) \
@@ -57,7 +57,7 @@ impl ResetDeliveryAuthority for PostgresResetDeliveryAuthority {
         // The clock is sampled after acquiring the common issuance/delivery lock.
         // A grant burns this attempt before returning; replay never grants again.
         let granted = txn
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS now), \
              granted AS ( \
@@ -109,7 +109,7 @@ impl ResetDeliveryAuthority for PostgresResetDeliveryAuthority {
             ResetDeliveryOutcome::PermanentRejection => (0, false),
         };
         let result = txn
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "WITH stamp AS MATERIALIZED (SELECT clock_timestamp() AS now), \
              completed AS ( \

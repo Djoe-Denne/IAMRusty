@@ -419,7 +419,7 @@ async fn test_verify_email_success() {
     let verification_token = "test_verification_token_123";
     let verification_id = Uuid::new_v4();
 
-    db.execute(sea_orm::Statement::from_string(
+    db.execute_raw(sea_orm::Statement::from_string(
         sea_orm::DatabaseBackend::Postgres,
         format!(
             "INSERT INTO user_email_verification (id, email, verification_token, expires_at, created_at) 
@@ -454,7 +454,7 @@ async fn test_verify_email_success() {
 
     // ✅ Verify email is marked as verified in database
     let email_verified = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT is_verified FROM user_emails WHERE email = '{}'",
@@ -472,7 +472,7 @@ async fn test_verify_email_success() {
 
     // ✅ Verify verification token is deleted
     let token_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
@@ -521,7 +521,7 @@ async fn test_verify_email_invalid_token() {
     let correct_token = "correct_token_123";
     let verification_id = Uuid::new_v4();
 
-    db.execute(sea_orm::Statement::from_string(
+    db.execute_raw(sea_orm::Statement::from_string(
         sea_orm::DatabaseBackend::Postgres,
         format!(
             "INSERT INTO user_email_verification (id, email, verification_token, expires_at, created_at) 
@@ -587,7 +587,7 @@ async fn test_verify_email_expired_token() {
     let verification_token = "expired_token_123";
     let verification_id = Uuid::new_v4();
 
-    db.execute(sea_orm::Statement::from_string(
+    db.execute_raw(sea_orm::Statement::from_string(
         sea_orm::DatabaseBackend::Postgres,
         format!(
             "INSERT INTO user_email_verification (id, email, verification_token, expires_at, created_at) 

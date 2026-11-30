@@ -535,7 +535,7 @@ async fn test_no_duplicate_user_records_created_on_retry() {
     // Verify only one user record exists
     let db = fixture.db();
     let user_count = db
-        .query_one(sea_orm::Statement::from_string(
+        .query_one_raw(sea_orm::Statement::from_string(
             sea_orm::DatabaseBackend::Postgres,
             "SELECT COUNT(*) as count FROM user_emails WHERE email = 'duplicatetest@example.com'"
                 .to_string(),

@@ -43,17 +43,18 @@ impl SeaOrmIdentityRepository {
 }
 
 fn is_identity_conflict(error: &DbErr) -> bool {
-    match error {
-        DbErr::Exec(RuntimeErr::SqlxError(sea_orm::sqlx::Error::Database(error)))
-        | DbErr::Query(RuntimeErr::SqlxError(sea_orm::sqlx::Error::Database(error))) => {
-            error.code().as_deref() == Some("23505")
-                && matches!(
-                    error.constraint(),
-                    Some("idx_identities_issuer_subject" | "idx_identities_user_issuer_kind")
-                )
-        }
-        _ => false,
-    }
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return false;
+    };
+    error.as_database_error().is_some_and(|error| {
+        error.code().as_deref() == Some("23505")
+            && matches!(
+                error.constraint(),
+                Some("idx_identities_issuer_subject" | "idx_identities_user_issuer_kind")
+            )
+    })
 }
 
 fn to_domain(model: identities::Model) -> Result<Identity, DomainError> {

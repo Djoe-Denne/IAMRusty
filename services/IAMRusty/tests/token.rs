@@ -26,7 +26,7 @@ async fn create_test_refresh_token(
 ) -> Result<Uuid, sea_orm::DbErr> {
     let token_id = Uuid::new_v4();
 
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!(
             "INSERT INTO refresh_tokens (id, user_id, token, is_valid, created_at, expires_at) VALUES ('{}', '{}', '{}', {}, NOW(), '{}')",
@@ -42,7 +42,7 @@ async fn invalidate_refresh_token(
     db: std::sync::Arc<sea_orm::DatabaseConnection>,
     token_id: Uuid,
 ) -> Result<(), sea_orm::DbErr> {
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!("UPDATE refresh_tokens SET is_valid = false WHERE id = '{token_id}'"),
     ))
@@ -57,7 +57,7 @@ async fn refresh_token_exists(
     token: &str,
 ) -> Result<bool, sea_orm::DbErr> {
     let result = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) as count FROM refresh_tokens WHERE token = '{}'",
@@ -528,7 +528,7 @@ async fn test_refresh_token_invalidates_expired_token_automatically() {
 
     // ✅ Should have automatically invalidated the token in the database
     let is_valid: bool = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!("SELECT is_valid FROM refresh_tokens WHERE id = '{token_id}'"),
         ))
@@ -699,7 +699,7 @@ async fn test_refresh_token_concurrent_requests_with_same_token() {
         "Rotation must replace the consumed token"
     );
     let active = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id = $1 AND is_valid = true AND expires_at > NOW()",
             [user.id().into()],
@@ -709,7 +709,7 @@ async fn test_refresh_token_concurrent_requests_with_same_token() {
         .expect("COUNT returns a row");
     assert_eq!(active.try_get::<i64>("", "count").expect("count"), 1);
     let replacement = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id = $1 AND token = $2 AND is_valid = true AND expires_at > NOW()",
             [user.id().into(), iam_domain::entity::token::RefreshToken::hash_token(&winner).into()],

@@ -143,7 +143,7 @@ async fn t4_binding_consent_write_failure_rolls_back_atomically() {
     // n'a pas de FK vers project_components (ADR-0006). LIKE '%apparatus%' + rows[0]
     // est non déterministe.
     let table: String = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = 'public' AND table_name = 'apparatus_bindings'"
@@ -155,7 +155,7 @@ async fn t4_binding_consent_write_failure_rolls_back_atomically() {
         .try_get("", "table_name")
         .expect("table_name");
     let fk_col: String = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT kcu.column_name FROM information_schema.table_constraints tc \
@@ -195,7 +195,7 @@ async fn t4_binding_consent_write_failure_rolls_back_atomically() {
     );
 
     let count = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT COUNT(*) AS n FROM {table} WHERE {fk_col} = '{}'",
@@ -219,7 +219,7 @@ async fn t4_binding_consent_write_failure_rolls_back_atomically() {
     .await
     .expect("commit succès");
     let committed = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT source, digest FROM {table} WHERE {fk_col} = '{}'",
