@@ -57,6 +57,12 @@ class UpstreamServerIdentityTests(unittest.TestCase):
 
     def test_compose_clusters_require_their_server_dns_identity(self):
         config = yaml.safe_load((ROOT / "ops/deploy/mesh/envoy.yaml").read_text(encoding="utf-8"))
+        clusters = config["static_resources"]["clusters"]
+        web, = [cluster for cluster in clusters if cluster["name"] == "web"]
+        self.assertNotIn("transport_socket", web)
+        endpoint = web["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
+        self.assertEqual(endpoint["address"]["socket_address"], {"address": "web", "port_value": 8085})
+        clusters.remove(web)
         self.assert_identities(config, SHORT_NAMES)
 
     def test_kind_clusters_require_their_server_dns_identity(self):

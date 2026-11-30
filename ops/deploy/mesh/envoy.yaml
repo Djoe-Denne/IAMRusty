@@ -150,6 +150,16 @@ static_resources:
                             prefix: "/manifesto/"
                           route:
                             cluster: manifesto
+                        - name: web_static
+                          match:
+                            safe_regex:
+                              google_re2: {}
+                              regex: '^(/|/status/?|/assets(/.*)?)$'
+                            headers:
+                              - {name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}
+                          route: {cluster: web}
+                          typed_per_filter_config: *anonymous_optional_authz
+                          request_headers_to_remove: [authorization, cookie]
                 http_filters:
                   - name: envoy.filters.http.lua
                     typed_config:
@@ -195,6 +205,16 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 
   clusters:
+    - name: web
+      connect_timeout: 2s
+      type: STRICT_DNS
+      load_assignment:
+        cluster_name: web
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: web, port_value: 8085}
     - name: ext_authz
       connect_timeout: 5s
       type: STRICT_DNS

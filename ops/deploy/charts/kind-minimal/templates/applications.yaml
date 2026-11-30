@@ -144,6 +144,11 @@ spec:
 {{- $items = append $items (dict "apiVersion" "v1" "kind" "Service" "metadata" (dict "name" $name "namespace" $.Release.Namespace) "spec" (dict "selector" (dict "app.kubernetes.io/name" $name) "ports" (list (dict "name" "https" "port" $app.port "targetPort" "https")))) -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.applications.web.enabled -}}
+{{- range (include "kind-minimal.web" $ | fromYamlArray) -}}
+{{- $items = append $items . -}}
+{{- end -}}
+{{- end -}}
 {{- range $items }}
 ---
 {{ . | toJson }}

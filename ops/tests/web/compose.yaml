@@ -1,0 +1,18 @@
+services:
+  web:
+    image: aiforall-web:ci
+  iam-fixture:
+    image: node:24.11.1-bookworm-slim
+    command: ["node", "/fixture/iam.mjs"]
+    volumes:
+      - ./iam.mjs:/fixture/iam.mjs:ro
+  envoy:
+    image: envoyproxy/envoy:v1.31.2@sha256:c56804e9fc8d5184c45862ad851173a925ff383151cb94156f86bed047da29bc
+    ports:
+      - "127.0.0.1:18085:10000"
+    command: ["-c", "/etc/envoy/web-smoke.json", "--log-level", "warning"]
+    volumes:
+      - ${WEB_SMOKE_ENVOY:?Set WEB_SMOKE_ENVOY to the generated Envoy configuration}:/etc/envoy/web-smoke.json:ro
+    depends_on:
+      - web
+      - iam-fixture

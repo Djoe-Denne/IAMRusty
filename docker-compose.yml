@@ -476,6 +476,15 @@ services:
     networks:
       - aiforall-network
 
+  web:
+    profiles: ["mesh"]
+    image: aiforall-web:local
+    build:
+      context: .
+      dockerfile: runtime/web/Dockerfile
+    networks:
+      - aiforall-network
+
   envoy-mesh:
     profiles: ["mesh"]
     image: envoyproxy/envoy:v1.31-latest
@@ -497,6 +506,8 @@ services:
       telegraph-service:
         condition: service_started
       manifesto-service:
+        condition: service_started
+      web:
         condition: service_started
     networks:
       - aiforall-network

@@ -14,8 +14,8 @@ The goal is to let people start projects, discover work they can contribute
 to, and collaborate on behalf of organizations. Reading a project, proposing
 a contribution, and changing the project are distinct actions.
 
-This repository provides the Rust backend and deployment tooling, not a
-general-purpose web UI. The APIs already support accounts, organizations,
+This repository provides the Rust backend, deployment tooling, and a
+[web foundation](web/README.md). The APIs already support accounts, organizations,
 and public project discovery. A structured contribution proposal and review
 workflow is not implemented.
 

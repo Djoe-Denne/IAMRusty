@@ -70,7 +70,8 @@ class ServiceScopeTests(unittest.TestCase):
             plan = scope.service_scope([source], "base", "merge", self.data, self.root)
             self.assertEqual({k for k, v in plan["build"].items() if v}, {"telegraph"})
             for paths in (None, [source, "Cargo.lock"], ["crates/readiness/src/lib.rs"],
-                          [source, "docs/guides/notes.md"], ["unclassified.rs"]):
+                           [source, "docs/guides/notes.md"], ["web/src/main.tsx"],
+                           ["runtime/web/src/main.rs"], ["unclassified.rs"]):
                 with self.subTest(paths=paths):
                     self.assertTrue(scope.service_scope(
                         paths, "base", "merge", self.data, self.root

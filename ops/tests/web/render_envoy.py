@@ -1,0 +1,65 @@
+"""Use the checked-in edge matches with an isolated, HTTP-only IAM fixture."""
+
+import json
+from pathlib import Path
+import sys
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[3]
+HCM = "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager"
+ROUTER = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"
+
+
+def fixture_cluster():
+    return {
+        "name": "iam", "type": "STRICT_DNS", "connect_timeout": "2s",
+        "load_assignment": {"cluster_name": "iam", "endpoints": [
+            {"lb_endpoints": [{"endpoint": {"address": {
+                "socket_address": {"address": "iam-fixture", "port_value": 8080},
+            }}}]},
+        ]},
+    }
+
+
+def render():
+    source = yaml.safe_load((ROOT / "ops/deploy/mesh/envoy.yaml").read_text(encoding="utf-8"))
+    resources = source["static_resources"]
+    chain, = resources["listeners"][0]["filter_chains"]
+    manager, = chain["filters"]
+    routes = manager["typed_config"]["route_config"]["virtual_hosts"][0]["routes"]
+    wanted = [
+        route for route in routes
+        if route.get("name") == "web_static"
+        or route["match"].get("path") == "/iam/.well-known/jwks.json"
+        or route["match"].get("prefix") == "/iam/"
+    ]
+    if len(wanted) != 3:
+        raise ValueError("Expected the web, public JWKS and IAM fallback edge routes")
+    web_cluster, = (cluster for cluster in resources["clusters"] if cluster["name"] == "web")
+    return {"static_resources": {
+        "listeners": [{
+            "name": "web_smoke", "address": {"socket_address": {"address": "0.0.0.0", "port_value": 10000}},
+            "filter_chains": [{"filters": [{
+                "name": "envoy.filters.network.http_connection_manager",
+                "typed_config": {
+                    "@type": HCM,
+                    "stat_prefix": "web_smoke",
+                    "route_config": {"name": "web_smoke", "virtual_hosts": [{
+                        "name": "web", "domains": ["*"],
+                        "routes": [
+                            {key: value for key, value in route.items() if key != "typed_per_filter_config"}
+                            for route in wanted
+                        ],
+                    }]},
+                    "http_filters": [{"name": "envoy.filters.http.router", "typed_config": {"@type": ROUTER}}],
+                },
+            }]}],
+        }],
+        "clusters": [web_cluster, fixture_cluster()],
+    }}
+
+
+if __name__ == "__main__":
+    Path(sys.argv[1]).write_text(json.dumps(render()), encoding="utf-8")
