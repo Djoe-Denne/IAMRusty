@@ -187,10 +187,20 @@ pub struct OAuthRouteContext {
 /// Intention selected by the router, never a request parameter.
 pub enum CallbackIntent {
     LoginOrLink,
+    Signup,
     Relink,
 }
 
 impl OAuthRouteContext {
+    pub(crate) fn confirmation_browser_hash(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<[u8; 32], &'static str> {
+        self.browser
+            .callback_nonce(headers)
+            .map(|nonce| nonce.hash())
+    }
+
     /// Persist all bindings before an authorize request or successful cookie response.
     ///
     /// # Errors
@@ -239,6 +249,7 @@ impl OAuthRouteContext {
                 CallbackIntent::LoginOrLink,
                 OAuthOperation::Login | OAuthOperation::Link { .. }
             ) | (CallbackIntent::Relink, OAuthOperation::Relink { .. })
+                | (CallbackIntent::Signup, OAuthOperation::Signup)
         );
         if !permitted || state.provider != provider.as_str() {
             return Err(AuthError::oauth_invalid_state("callback"));

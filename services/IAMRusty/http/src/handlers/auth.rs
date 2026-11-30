@@ -4,7 +4,7 @@ use crate::platform_user::PlatformUser;
 use crate::{error::AuthError, idp_registry, oauth_state::OAuthState};
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::Redirect,
     Extension, Json,
 };
@@ -27,6 +27,7 @@ use iam_application::command::{
 use iam_configuration::{IdpConfig, IdpRedirectFlow};
 use iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction;
 use iam_domain::entity::provider::Provider;
+use iam_domain::port::repository::oauth_transaction_repository::ProviderSignupError;
 use rustycog::http::AppState;
 use rustycog::http::{AuthUser, ValidatedJson};
 use serde::{Deserialize, Serialize};
@@ -130,33 +131,27 @@ pub struct OAuthLinkResponse {
 pub enum OAuthResponse {
     Login(OAuthLoginResponse),
     Link(OAuthLinkResponse),
-    RegistrationRequired(OAuthRegistrationRequiredResponse),
 }
 
-/// OAuth registration required response
 #[derive(Serialize)]
-pub struct OAuthRegistrationRequiredResponse {
-    /// Operation type
-    pub operation: String,
-    /// Registration token
-    pub registration_token: String,
-    /// Provider information
-    pub provider_info: ProviderInfo,
-    /// Whether username is required
-    pub requires_username: bool,
+pub struct ProviderSignupPreparation {
+    operation: &'static str,
+    preparation_token: String,
 }
 
-/// Provider information from OAuth
-#[derive(Debug, Serialize)]
-pub struct ProviderInfo {
-    /// Email from provider
-    pub email: String,
-    /// Avatar URL from provider (optional)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub avatar: Option<String>,
-    /// Suggested username based on provider data
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suggested_username: Option<String>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSignupConfirmation {
+    preparation_token: String,
+    username: String,
+}
+
+#[derive(Serialize)]
+pub struct ProviderSignupSession {
+    user: UserData,
+    access_token: String,
+    expires_in: u64,
+    refresh_token: String,
 }
 
 /// Email/password signup request (username now chosen separately)
@@ -302,30 +297,78 @@ pub async fn oauth_login_start(
     Path(provider_path): Path<ProviderPath>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Redirect), AuthError> {
+    public_oauth_start(
+        state,
+        &idp,
+        &oauth,
+        provider_path,
+        &headers,
+        IdpRedirectFlow::Callback,
+    )
+    .await
+}
+
+/// Start an explicitly chosen provider Signup.
+///
+/// # Errors
+///
+/// Refuses unknown providers, unconfigured redirects, or failed authorization.
+pub async fn oauth_signup_start(
+    State(state): State<AppState>,
+    Extension(idp): Extension<Arc<IdpConfig>>,
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Path(provider_path): Path<ProviderPath>,
+    headers: HeaderMap,
+) -> Result<(HeaderMap, Redirect), AuthError> {
+    public_oauth_start(
+        state,
+        &idp,
+        &oauth,
+        provider_path,
+        &headers,
+        IdpRedirectFlow::Signup,
+    )
+    .await
+}
+
+async fn public_oauth_start(
+    state: AppState,
+    idp: &IdpConfig,
+    oauth: &OAuthRouteContext,
+    provider_path: ProviderPath,
+    headers: &HeaderMap,
+    flow: IdpRedirectFlow,
+) -> Result<(HeaderMap, Redirect), AuthError> {
+    let signup = flow == IdpRedirectFlow::Signup;
+    let operation = if signup {
+        "signup_start"
+    } else {
+        "login_start"
+    };
     debug!(
         "OAuth login start for provider: {}",
         provider_path.provider_name
     );
 
-    let (provider, redirect_uri) = resolve_provider_redirect(
-        &idp,
-        &provider_path.provider_name,
-        IdpRedirectFlow::Callback,
-        "login_start",
-    )?;
+    let (provider, redirect_uri) =
+        resolve_provider_redirect(idp, &provider_path.provider_name, flow, operation)?;
 
     // Create login state
     debug!("Creating login state");
-    let oauth_state = OAuthState::new_login(provider.as_str());
+    let oauth_state = if signup {
+        OAuthState::new_signup(provider.as_str())
+    } else {
+        OAuthState::new_login(provider.as_str())
+    };
 
     // Encode the state
     let encoded_state = oauth_state
         .encode()
-        .map_err(|_e| AuthError::oauth_state_encoding_failed("login_start"))?;
+        .map_err(|_e| AuthError::oauth_state_encoding_failed(operation))?;
     let nonce = oauth
         .browser
-        .start_nonce(&headers)
-        .map_err(|_| AuthError::oauth_invalid_state("login_start"))?;
+        .start_nonce(headers)
+        .map_err(|_| AuthError::oauth_invalid_state(operation))?;
     let pkce_required = idp
         .connector(provider.as_str())
         .is_some_and(|cfg| cfg.pkce_supported);
@@ -342,7 +385,7 @@ pub async fn oauth_login_start(
 
     // Generate provider authorization URL using the command service
     let context = CommandContext::new()
-        .with_metadata("operation".to_string(), "login_start".to_string())
+        .with_metadata("operation".to_string(), operation.to_string())
         .with_metadata("provider".to_string(), provider.as_str().to_string());
 
     let command = GenerateOAuthStartUrlCommand::new(
@@ -355,11 +398,11 @@ pub async fn oauth_login_start(
         .command_service
         .execute(command, context)
         .await
-        .map_err(|_e| AuthError::oauth_url_generation_failed("login_start"))?;
+        .map_err(|_e| AuthError::oauth_url_generation_failed(operation))?;
 
     // Parse the URL and replace the state parameter with our own
-    let mut url = url::Url::parse(&base_auth_url)
-        .map_err(|_e| AuthError::oauth_invalid_url("login_start"))?;
+    let mut url =
+        url::Url::parse(&base_auth_url).map_err(|_e| AuthError::oauth_invalid_url(operation))?;
     oauth.browser.validate_authorization_url(&url)?;
     validate_authorization_pkce(&url, &begun)?;
 
@@ -386,7 +429,7 @@ pub async fn oauth_login_start(
     let cookies = oauth
         .browser
         .cookie_headers(&nonce)
-        .map_err(|_| AuthError::oauth_invalid_state("login_start"))?;
+        .map_err(|_| AuthError::oauth_invalid_state(operation))?;
     Ok((cookies, Redirect::to(url.as_str())))
 }
 
@@ -607,44 +650,170 @@ async fn handle_login_callback(
             AuthError::oauth_login_failed("login", &e)
         })?;
 
-    // Handle both login and registration scenarios
-    match response {
-        iam_application::usecase::oauth::OAuthResponse::Login(login_response) => {
-            // Existing complete user - return 200 with login tokens
-            Ok((
-                StatusCode::OK,
-                Json(OAuthResponse::Login(OAuthLoginResponse {
-                    operation: "login".to_string(),
-                    user: UserData {
-                        id: login_response.user.id.to_string(),
-                        username: login_response.user.username.clone(),
-                        email: Some(login_response.email),
-                        avatar_url: login_response.user.avatar_url,
-                    },
-                    access_token: login_response.access_token,
-                    expires_in: login_response.expires_in, // Now using actual expiration from domain service
-                    refresh_token: login_response.refresh_token, // Now using actual refresh token from domain service
-                })),
-            ))
-        }
-        iam_application::usecase::oauth::OAuthResponse::Registration(reg_response) => {
-            // New user needs to complete registration - return 202 with registration token
-            Ok((
-                StatusCode::ACCEPTED,
-                Json(OAuthResponse::RegistrationRequired(
-                    OAuthRegistrationRequiredResponse {
-                        operation: "registration_required".to_string(),
-                        registration_token: reg_response.registration_token,
-                        provider_info: ProviderInfo {
-                            email: reg_response.provider_info.email,
-                            avatar: reg_response.provider_info.avatar_url,
-                            suggested_username: reg_response.provider_info.username,
-                        },
-                        requires_username: true,
-                    },
-                )),
-            ))
-        }
+    Ok((
+        StatusCode::OK,
+        Json(OAuthResponse::Login(OAuthLoginResponse {
+            operation: "login".to_owned(),
+            user: UserData {
+                id: response.user.id.to_string(),
+                username: response.user.username,
+                email: response.email,
+                avatar_url: response.user.avatar_url,
+            },
+            access_token: response.access_token,
+            expires_in: response.expires_in,
+            refresh_token: response.refresh_token,
+        })),
+    ))
+}
+
+/// Consume a Signup-only callback and return a browser-bound preparation.
+///
+/// # Errors
+///
+/// Refuses invalid bindings, failed provider completion, and ineligible Signup.
+pub async fn oauth_signup_callback(
+    Extension(idp): Extension<Arc<IdpConfig>>,
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Path(provider_path): Path<ProviderPath>,
+    headers: HeaderMap,
+    Valid(Query(query)): Valid<Query<OAuthCallbackQuery>>,
+) -> Result<
+    (
+        StatusCode,
+        [(header::HeaderName, &'static str); 1],
+        Json<ProviderSignupPreparation>,
+    ),
+    AuthError,
+> {
+    let operation = "signup_callback";
+    let (provider, redirect) = resolve_provider_redirect(
+        &idp,
+        &provider_path.provider_name,
+        IdpRedirectFlow::Signup,
+        operation,
+    )?;
+    let signed = query
+        .state
+        .as_deref()
+        .ok_or_else(|| AuthError::oauth_missing_state(operation))?;
+    let consumed = oauth
+        .consume_callback(signed, &headers, provider, redirect, CallbackIntent::Signup)
+        .await?;
+    if query.error.is_some() {
+        return Err(provider_signup_error(
+            operation,
+            ProviderSignupError::Authentication,
+        ));
+    }
+    let code = query
+        .code
+        .filter(|code| !code.trim().is_empty())
+        .ok_or_else(|| AuthError::oauth_missing_code(operation))?;
+    let preparation_token = oauth
+        .use_case
+        .prepare_signup(code, consumed)
+        .await
+        .map_err(|error| provider_signup_error(operation, error))?;
+    Ok((
+        StatusCode::ACCEPTED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(ProviderSignupPreparation {
+            operation: "signup_prepared",
+            preparation_token,
+        }),
+    ))
+}
+
+/// Confirm a browser-bound provider Signup and return the committed first session.
+///
+/// # Errors
+///
+/// Refuses an invalid preparation, invalid username, conflict, or failed commit.
+pub async fn confirm_provider_signup(
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    headers: HeaderMap,
+    Json(request): Json<ProviderSignupConfirmation>,
+) -> Result<
+    (
+        [(header::HeaderName, &'static str); 1],
+        Json<ProviderSignupSession>,
+    ),
+    AuthError,
+> {
+    let operation = "signup_confirm";
+    let browser_hash = oauth
+        .confirmation_browser_hash(&headers)
+        .map_err(|_| provider_signup_error(operation, ProviderSignupError::InvalidPreparation))?;
+    let response = oauth
+        .use_case
+        .confirm_signup(request.preparation_token, request.username, browser_hash)
+        .await
+        .map_err(|error| provider_signup_error(operation, error))?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(ProviderSignupSession {
+            user: UserData {
+                id: response.user.id.to_string(),
+                username: response.user.username,
+                email: response.email,
+                avatar_url: response.user.avatar_url,
+            },
+            access_token: response.access_token,
+            expires_in: response.expires_in,
+            refresh_token: response.refresh_token,
+        }),
+    ))
+}
+
+fn provider_signup_error(operation: &str, error: ProviderSignupError) -> AuthError {
+    let (status, error_code, message) = match error {
+        ProviderSignupError::Linked => (
+            StatusCode::CONFLICT,
+            "provider_sign_in_required",
+            "Sign in with the linked provider",
+        ),
+        ProviderSignupError::Occupied => (
+            StatusCode::CONFLICT,
+            "existing_account",
+            "Use an existing sign-in method",
+        ),
+        ProviderSignupError::MissingEmail => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "provider_email_required",
+            "The provider did not supply an email",
+        ),
+        ProviderSignupError::Authentication => (
+            StatusCode::UNAUTHORIZED,
+            "authentication_failed",
+            "Provider authentication failed",
+        ),
+        ProviderSignupError::InvalidPreparation => (
+            StatusCode::BAD_REQUEST,
+            "invalid_preparation",
+            "Invalid signup preparation",
+        ),
+        ProviderSignupError::InvalidUsername => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_username",
+            "Invalid username",
+        ),
+        ProviderSignupError::Conflict => (
+            StatusCode::CONFLICT,
+            "signup_conflict",
+            "Signup could not be completed",
+        ),
+        ProviderSignupError::Storage => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "signup_unavailable",
+            "Provider signup unavailable",
+        ),
+    };
+    AuthError::OAuth {
+        operation: operation.into(),
+        error_code: error_code.into(),
+        message: message.into(),
+        status,
     }
 }
 
@@ -1239,7 +1408,9 @@ macro_rules! redacted_auth_debug {
 
 redacted_auth_debug!(
     OAuthLoginResponse,
-    OAuthRegistrationRequiredResponse,
+    ProviderSignupPreparation,
+    ProviderSignupConfirmation,
+    ProviderSignupSession,
     SignupRequest,
     SignupResponse,
     LoginRequest,

@@ -74,7 +74,7 @@ static_resources:
                         - match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^/iam/api/auth/(verify|username/check|[^/]+/(login|callback))$'
+                              regex: '^/iam/api/auth/(verify|username/check|[^/]+/(login|callback)|(github|gitlab)/(signup|signup-callback))$'
                             headers: [{name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}]
                           route:
                             cluster: iam
@@ -85,7 +85,7 @@ static_resources:
                         - match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^/iam/(api/auth/(resend-verification|complete-registration|password/(reset-request|reset-validate|reset-confirm))|api/token/refresh)$'
+                              regex: '^/iam/(api/auth/(resend-verification|complete-registration|provider-signup/confirm|password/(reset-request|reset-validate|reset-confirm))|api/token/refresh)$'
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route:
                             cluster: iam

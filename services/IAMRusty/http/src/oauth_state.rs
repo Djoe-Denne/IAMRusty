@@ -104,6 +104,15 @@ impl OAuthState {
         }
     }
 
+    /// Create a separate provider Signup state.
+    #[must_use]
+    pub fn new_signup(provider: impl Into<String>) -> Self {
+        Self {
+            operation: OAuthOperation::Signup,
+            ..Self::new_login(provider)
+        }
+    }
+
     /// Create a new link provider state for `provider` (canonical slug).
     #[must_use]
     pub fn new_link(user_id: Uuid, provider: impl Into<String>) -> Self {
@@ -187,7 +196,7 @@ impl OAuthState {
     pub const fn get_link_user_id(&self) -> Option<Uuid> {
         match &self.operation {
             OAuthOperation::Link { user_id } => Some(*user_id),
-            OAuthOperation::Login | OAuthOperation::Relink { .. } => None,
+            OAuthOperation::Login | OAuthOperation::Signup | OAuthOperation::Relink { .. } => None,
         }
     }
 }

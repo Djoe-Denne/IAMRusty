@@ -1,7 +1,7 @@
 use crate::entity::{
-    provider::{Provider, ProviderTokens, ProviderUserProfile},
+    oauth_transaction::{ConsumedOAuthTransaction, OAuthOperation},
+    provider::{Provider, ProviderTokens},
     user::User,
-    user_email::UserEmail,
 };
 use crate::error::DomainError;
 use crate::port::{
@@ -9,10 +9,8 @@ use crate::port::{
     service::FederatedOAuthClient,
 };
 use idp_connect_contract::{AuthorizeAuthenticationRequest, ProviderAuthentication};
-use tracing::{debug, info};
+use tracing::debug;
 use uuid::Uuid;
-
-use super::TokenService;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,7 +25,6 @@ where
     user_repository: U,
     token_repository: T,
     user_email_repository: UE,
-    token_service: TokenService,
     provider_clients: Arc<HashMap<Provider, Arc<dyn FederatedOAuthClient>>>,
 }
 
@@ -42,14 +39,12 @@ where
         user_repository: U,
         token_repository: T,
         user_email_repository: UE,
-        token_service: TokenService,
         provider_clients: Arc<HashMap<Provider, Arc<dyn FederatedOAuthClient>>>,
     ) -> Self {
         Self {
             user_repository,
             token_repository,
             user_email_repository,
-            token_service,
             provider_clients,
         }
     }
@@ -99,69 +94,73 @@ where
         Ok(response.authorization_url)
     }
 
-    /// Process `OAuth2` callback and return user and JWT token.
+    /// Resolve the exact linked account without changing any business rows.
     ///
     /// # Errors
     ///
     /// Returns [`DomainError`] if the provider is unsupported, authentication completion
-    /// fails, the profile has no email, persistence fails, or JWT generation fails.
+    /// fails, the account is not eligible, or the lookup fails.
     pub async fn process_callback(
         &self,
         provider: &Provider,
         code: &str,
         redirect_uri: &str,
         consumed: &crate::entity::oauth_transaction::ConsumedOAuthTransaction,
-    ) -> Result<(User, String, String), DomainError> {
+    ) -> Result<(User, Option<String>), DomainError> {
         if consumed.provider() != provider
             || consumed.redirect_uri() != redirect_uri
             || consumed.operation() != &crate::entity::oauth_transaction::OAuthOperation::Login
         {
             return Err(DomainError::InvalidToken);
         }
-        debug!(
-            "Processing OAuth2 callback for provider: {}",
-            provider.as_str()
-        );
+        let authentication = self.authenticate(consumed, code).await?;
+        let user = self
+            .user_repository
+            .find_by_provider_user_id(provider, &authentication.profile.id)
+            .await
+            .map_err(|_| DomainError::RepositoryError("provider identity lookup failed".into()))?
+            .filter(User::is_registration_complete)
+            .ok_or(DomainError::UserNotFound)?;
+        let email = self
+            .user_email_repository
+            .find_by_user_id(user.id)
+            .await
+            .map_err(|_| DomainError::RepositoryError("saved address lookup failed".into()))?
+            .into_iter()
+            .find(|email| email.is_primary)
+            .map(|email| email.email);
+        Ok((user, email))
+    }
 
-        let client = self.get_provider_client(provider)?;
+    /// Authenticate the consumed Signup intent once.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a different intent or an invalid provider completion.
+    pub async fn authenticate_signup(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        code: &str,
+    ) -> Result<ProviderAuthentication, DomainError> {
+        if consumed.operation() != &OAuthOperation::Signup {
+            return Err(DomainError::InvalidToken);
+        }
+        self.authenticate(consumed, code).await
+    }
 
-        let ProviderAuthentication { tokens, profile } = consumed
+    async fn authenticate(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        code: &str,
+    ) -> Result<ProviderAuthentication, DomainError> {
+        let client = self.get_provider_client(consumed.provider())?;
+        let authentication = consumed
             .complete_authorization(client.as_ref(), code)
             .await?;
-
-        debug!("Successfully completed OAuth authorization");
-
-        debug!("Retrieved user profile: {}", profile.username);
-
-        // Store the provider user ID and email before moving the profile
-        let provider_user_id = profile.id.clone();
-        let email = profile.email.clone().ok_or_else(|| {
-            DomainError::UserProfileError("Email is required from OAuth provider".to_string())
-        })?;
-
-        // Find or create the user
-        let user = self.find_or_create_user(provider, profile).await?;
-
-        info!(user_id = %user.id, "User authenticated successfully");
-
-        // Save the tokens
-        self.token_repository
-            .save_provider_tokens(user.id, provider, provider_user_id, tokens)
-            .await
-            .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
-
-        // Check if user has a username (complete registration)
-        if let Some(username) = user.username.as_ref() {
-            // Generate a JWT token for complete users
-            let jwt_token = self
-                .token_service
-                .generate_token(&user.id.to_string(), username)
-                .await?;
-            Ok((user, jwt_token, email))
-        } else {
-            // Return incomplete user - let the use case handle the registration flow
-            Ok((user, String::new(), email)) // Empty JWT token indicates registration needed
+        if authentication.profile.id.trim().is_empty() {
+            return Err(DomainError::UserNotFound);
         }
+        Ok(authentication)
     }
 
     /// Find a user by their ID.
@@ -183,69 +182,6 @@ where
         debug!(user_id = %user.id, "Found user by ID");
 
         Ok(user)
-    }
-
-    /// Find or create a user based on their provider profile
-    async fn find_or_create_user(
-        &self,
-        provider: &Provider,
-        profile: ProviderUserProfile,
-    ) -> Result<User, DomainError> {
-        // Email is required for linking
-        let email = profile.email.ok_or_else(|| {
-            DomainError::UserProfileError("Email is required from OAuth provider".to_string())
-        })?;
-
-        // Returning OAuth user: already linked to this provider identity.
-        if let Some(user) = self
-            .user_repository
-            .find_by_provider_user_id(provider, &profile.id)
-            .await
-            .map_err(|e| DomainError::RepositoryError(e.to_string()))?
-        {
-            debug!(user_id = %user.id, "Found existing user by provider identity");
-            return Ok(user);
-        }
-
-        // Merge onto an existing email account only when the IdP marked it verified.
-        if let Some(user) = self
-            .user_repository
-            .find_by_email(&email)
-            .await
-            .map_err(|e| DomainError::RepositoryError(e.to_string()))?
-        {
-            if !profile.email_verified {
-                return Err(DomainError::BusinessRuleViolation(
-                    "OAuth email is not verified; sign in and link the provider".to_string(),
-                ));
-            }
-            debug!(user_id = %user.id, "Found existing user by verified email");
-            return Ok(user);
-        }
-
-        // Create a new incomplete user (requires registration completion)
-        let user = User::new_incomplete(profile.avatar_url);
-
-        let created_user = self
-            .user_repository
-            .create(user)
-            .await
-            .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
-
-        info!(user_id = %created_user.id, "Created new user");
-
-        // Create the user's primary email record
-        let user_email =
-            UserEmail::new_primary(created_user.id, email.clone(), profile.email_verified);
-
-        self.user_email_repository
-            .create(user_email)
-            .await
-            .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
-
-        debug!(user_id = %created_user.id, email = %email, "Created primary email for OAuth user");
-
-        Ok(created_user)
     }
 
     /// Get provider tokens for a user.
@@ -327,14 +263,11 @@ mod missing_client_tests {
 
     use super::*;
     use crate::entity::provider_link::ProviderLink;
-    use crate::entity::token::JwkSet;
     use crate::entity::user_email::UserEmail;
     use crate::port::repository::{
         TokenReadRepository, TokenWriteRepository, UserEmailReadRepository,
         UserEmailWriteRepository, UserReadRepository, UserWriteRepository,
     };
-    use crate::port::service::JwtTokenEncoder;
-    use chrono::Duration;
 
     #[derive(Debug)]
     struct StubError;
@@ -350,7 +283,6 @@ mod missing_client_tests {
     struct StubUser;
     struct StubTokens;
     struct StubEmails;
-    struct StubEncoder;
 
     #[async_trait::async_trait]
     impl UserReadRepository for StubUser {
@@ -457,36 +389,9 @@ mod missing_client_tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl JwtTokenEncoder for StubEncoder {
-        async fn encode(
-            &self,
-            _: &crate::entity::token::TokenClaims,
-        ) -> Result<String, DomainError> {
-            Err(DomainError::InvalidToken)
-        }
-        fn decode(&self, _: &str) -> Result<crate::entity::token::TokenClaims, DomainError> {
-            Err(DomainError::InvalidToken)
-        }
-        fn jwks(&self) -> JwkSet {
-            JwkSet { keys: vec![] }
-        }
-    }
-
     #[tokio::test]
     async fn empty_client_map_returns_connector_not_configured() {
-        let service = OAuthService::new(
-            StubUser,
-            StubTokens,
-            StubEmails,
-            TokenService::new(
-                Arc::new(StubEncoder),
-                Duration::hours(1),
-                crate::entity::token::DEFAULT_JWT_ISSUER.to_owned(),
-                crate::entity::token::DEFAULT_JWT_AUDIENCE.to_owned(),
-            ),
-            Arc::new(HashMap::new()),
-        );
+        let service = OAuthService::new(StubUser, StubTokens, StubEmails, Arc::new(HashMap::new()));
         let provider = Provider::parse_slug("github").expect("github slug");
         let err = service
             .generate_authorize_url(

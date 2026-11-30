@@ -706,14 +706,20 @@ async fn create_auth_transactions(manager: &SchemaManager<'_>) -> Result<(), DbE
             state_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(state_hash)=32),
             browser_nonce_hash BYTEA NOT NULL CHECK (octet_length(browser_nonce_hash)=32),
             provider VARCHAR(50) NOT NULL,
-            operation VARCHAR(8) NOT NULL CHECK (operation IN ('login','link','relink')),
+            operation VARCHAR(8) NOT NULL CHECK (operation IN ('login','signup','link','relink')),
             target_user_id UUID REFERENCES users(id) ON DELETE CASCADE,
             redirect_uri TEXT NOT NULL,
             pkce_verifier TEXT,
             expires_at TIMESTAMPTZ NOT NULL,
             consumed_at TIMESTAMPTZ,
-            CHECK ((operation = 'login' AND target_user_id IS NULL) OR
-                   (operation IN ('link','relink') AND target_user_id IS NOT NULL))
+            preparation_digest BYTEA UNIQUE,
+            preparation_payload BYTEA,
+            CHECK ((operation IN ('login','signup') AND target_user_id IS NULL) OR
+                   (operation IN ('link','relink') AND target_user_id IS NOT NULL)),
+            CHECK ((preparation_digest IS NULL AND preparation_payload IS NULL) OR
+                   (operation = 'signup' AND consumed_at IS NOT NULL AND
+                    preparation_payload IS NOT NULL AND preparation_digest IS NOT NULL AND
+                    octet_length(preparation_digest) = 32))
         )",
     )
     .await?;

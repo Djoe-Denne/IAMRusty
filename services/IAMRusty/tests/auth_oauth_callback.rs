@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 #[serial]
-async fn test_oauth_callback_gitlab_successful_flow_creates_jwt_for_new_user() {
+async fn test_gitlab_signup_confirmation_creates_jwt_for_new_user() {
     // Setup test environment
     let (fixture, base_url, client) = Box::pin(setup_test_server())
         .await
@@ -35,49 +35,30 @@ async fn test_oauth_callback_gitlab_successful_flow_creates_jwt_for_new_user() {
         idp.mock_gitlab_happy_alice().await;
 
         // Create valid state for login operation
-        let (state, cookie) = browser_flow::login(&client, &base_url, "gitlab", &idp).await;
+        let (state, cookie) = browser_flow::signup(&client, &base_url, "gitlab", &idp).await;
 
         // Make callback request with authorization code
         let response = client
-            .get(format!("{base_url}/api/auth/gitlab/callback"))
+            .get(format!("{base_url}/api/auth/gitlab/signup-callback"))
             .query(&[("code", "test_auth_code"), ("state", &state)])
             .header("cookie", &cookie)
             .send()
             .await
             .expect("Failed to send callback request");
 
-        // ✅ Should return 200 OK with JWT token
-        assert_eq!(
-            response.status(),
-            202,
-            "Should return 200 OK for successful GitLab OAuth callback"
-        );
-
+        assert_eq!(response.status(), 202);
         let response_json: Value = response.json().await.expect("Should return JSON response");
-
+        assert_eq!(response_json["operation"], "signup_prepared");
+        let confirmation = client.post(format!("{base_url}/api/auth/provider-signup/confirm"))
+            .header("cookie", &cookie)
+            .json(&serde_json::json!({"preparation_token": response_json["preparation_token"], "username": "gitlabsignup"}))
+            .send().await.expect("Signup confirmation");
+        assert_eq!(confirmation.status(), 200);
+        let body: Value = confirmation.json().await.expect("Signup session");
+        assert!(JwtTestUtils::verify_jwt_structure(body["access_token"].as_str().expect("first access token")));
         assert_eq!(
-            response_json["operation"],
-            "registration_required".to_string()
-        );
-
-        // ✅ Should return registration token
-        let registration_token = response_json["registration_token"]
-            .as_str()
-            .expect("Response should contain registration token");
-        assert!(
-            JwtTestUtils::verify_jwt_structure(registration_token),
-            "Registration token should have valid structure"
-        );
-
-        // ✅ Should return provider info
-        let provider_info = response_json["provider_info"]
-            .as_object()
-            .expect("Response should contain provider info");
-        assert_eq!(
-            provider_info["email"]
-                .as_str()
-                .expect("Provider info should contain email"),
-            "alice@example.com"
+            body["user"]["email"].as_str(),
+            Some("alice@example.com")
         );
     })
     .await;
@@ -93,8 +74,8 @@ async fn test_oauth_callback_replay_same_state_returns_400_invalid_state() {
         let idp = IdpConnectFixtures::service().await;
         idp.mock_gitlab_happy_alice().await;
 
-        let (state, cookie) = browser_flow::login(&client, &base_url, "gitlab", &idp).await;
-        let callback = format!("{base_url}/api/auth/gitlab/callback");
+        let (state, cookie) = browser_flow::signup(&client, &base_url, "gitlab", &idp).await;
+        let callback = format!("{base_url}/api/auth/gitlab/signup-callback");
 
         let first = client
             .get(&callback)
@@ -1007,7 +988,7 @@ async fn test_oauth_callback_case_insensitive_providers() {
         ];
 
         for (provider_input, auth_code) in valid_cases {
-            let (state, cookie) = browser_flow::login(
+            let (state, cookie) = browser_flow::signup(
                 &client,
                 &base_url,
                 &provider_input.to_ascii_lowercase(),
@@ -1016,7 +997,9 @@ async fn test_oauth_callback_case_insensitive_providers() {
             .await;
 
             let response = client
-                .get(format!("{base_url}/api/auth/{provider_input}/callback"))
+                .get(format!(
+                    "{base_url}/api/auth/{provider_input}/signup-callback"
+                ))
                 .query(&[("code", auth_code), ("state", &state)])
                 .header("cookie", &cookie)
                 .send()
@@ -1032,10 +1015,7 @@ async fn test_oauth_callback_case_insensitive_providers() {
 
             let response_json: Value = response.json().await.expect("Should return JSON response");
 
-            assert_eq!(
-                response_json["operation"],
-                "registration_required".to_string()
-            );
+            assert_eq!(response_json["operation"], "signup_prepared");
         }
     })
     .await;

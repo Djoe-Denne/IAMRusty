@@ -12,6 +12,7 @@ K6 = Path(__file__).resolve().parents[1]
 RUN = "a" * 32
 ORIGIN = "https://127.0.0.1:18443"
 GITLAB = ORIGIN + "/iam/api/auth/gitlab/callback"
+GITLAB_SIGNUP = ORIGIN + "/iam/api/auth/gitlab/signup-callback"
 GITHUB = ORIGIN + "/iam/api/auth/github/callback"
 GITHUB_RELINK = ORIGIN + "/iam/api/auth/github/relink-callback"
 
@@ -54,7 +55,7 @@ class LinkEmailFixtureTests(unittest.TestCase):
         fixtures = [(GITLAB, {}, f"{RUN}@example.invalid", True)]
         for kind, verification in (("attested", True), ("false", False), ("omitted", None)):
             for redirect, selector, verified in (
-                (GITLAB, "owner-" + kind, True), (GITHUB, "link-" + kind, verification),
+                (GITLAB_SIGNUP, "owner-" + kind, True), (GITHUB, "link-" + kind, verification),
             ):
                 fixtures.append((redirect, {"fixture_account": selector}, f"{RUN}-{selector}@example.invalid", verified))
 

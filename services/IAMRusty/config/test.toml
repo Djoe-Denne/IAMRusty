@@ -41,6 +41,7 @@ hmac_secret = "iam-idp-connect-test-hmac"
 redirect_uris = [
   "http://127.0.0.1:8081/iam/api/auth/github/callback",
   "http://127.0.0.1:8081/iam/api/auth/github/relink-callback",
+  "http://127.0.0.1:8081/iam/api/auth/github/signup-callback",
 ]
 
 [[idp.connectors]]
@@ -51,6 +52,7 @@ hmac_secret = "iam-idp-connect-test-hmac"
 redirect_uris = [
   "http://127.0.0.1:8081/iam/api/auth/gitlab/callback",
   "http://127.0.0.1:8081/iam/api/auth/gitlab/relink-callback",
+  "http://127.0.0.1:8081/iam/api/auth/gitlab/signup-callback",
 ]
 
 [jwt]

@@ -1,14 +1,13 @@
 //! G-5/G-8: LOGIN orchestration against the real v2 domain port.
 //! Contract §§3/5/8 is the oracle; local writer state is not SQL evidence.
 
-use super::{StubEmails, StubEncoder, StubTokens, StubUser};
+use super::{StubEmails, StubTokens, StubUser};
 use crate::entity::oauth_transaction::{
     BegunOAuthTransaction, ConsumeOAuthTransaction, ConsumedOAuthTransaction, OAuthOperation,
     OAuthTransaction, OAuthTransactionError,
 };
 use crate::entity::provider::Provider;
 use crate::entity::provider_link::ProviderLink;
-use crate::entity::token::{JwkSet, TokenClaims, DEFAULT_JWT_AUDIENCE, DEFAULT_JWT_ISSUER};
 use crate::entity::user::User;
 use crate::entity::user_email::UserEmail;
 use crate::error::DomainError;
@@ -16,11 +15,10 @@ use crate::port::repository::{
     OAuthTransactionWriteRepository, TokenReadRepository, TokenWriteRepository,
     UserEmailReadRepository, UserEmailWriteRepository, UserReadRepository, UserWriteRepository,
 };
-use crate::port::service::JwtTokenEncoder;
-use crate::service::{OAuthService, TokenService};
+use crate::service::OAuthService;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use idp_connect_contract::{
     AuthorizeAuthenticationRequest, AuthorizeResponse, CompleteAuthorizationRequest,
     FederatedOAuthClient, FederatedOAuthError, ProviderAuthentication, ProviderTokens,
@@ -41,8 +39,7 @@ fn assert_redacted_equality(equal: bool, label: &'static str) {
     assert!(equal, "{label}");
 }
 
-// No expectations: ANY repository or JWT invocation fails immediately. These
-// are port guards for the pure refusal path, not mocked business use cases.
+// Unconfigured expectations fail immediately, including any email lookup or write.
 mock! {
     Users {}
     #[async_trait]
@@ -95,16 +92,6 @@ mock! {
         async fn update(&self, email: UserEmail) -> Result<UserEmail, std::io::Error>;
         async fn delete(&self, id: Uuid) -> Result<(), std::io::Error>;
         async fn set_as_primary(&self, user_id: Uuid, email_id: Uuid) -> Result<(), std::io::Error>;
-    }
-}
-
-mock! {
-    Encoder {}
-    #[async_trait]
-    impl JwtTokenEncoder for Encoder {
-        async fn encode(&self, claims: &TokenClaims) -> Result<String, DomainError>;
-        fn decode(&self, token: &str) -> Result<TokenClaims, DomainError>;
-        fn jwks(&self) -> JwkSet;
     }
 }
 
@@ -204,15 +191,6 @@ fn clients(spy: &Arc<Spy>) -> Arc<HashMap<Provider, Arc<dyn FederatedOAuthClient
         "github".parse().expect("known provider"),
         client,
     )]))
-}
-
-fn token_service(encoder: Arc<dyn JwtTokenEncoder>) -> TokenService {
-    TokenService::new(
-        encoder,
-        Duration::hours(1),
-        DEFAULT_JWT_ISSUER.into(),
-        DEFAULT_JWT_AUDIENCE.into(),
-    )
 }
 
 fn begun(pkce: bool) -> BegunOAuthTransaction {
@@ -324,13 +302,7 @@ async fn login_start_forwards_begin_context_to_v2_authorize(#[case] pkce: bool) 
         writer: None,
         refuse_complete: false,
     });
-    let service = OAuthService::new(
-        StubUser,
-        StubTokens,
-        StubEmails,
-        token_service(Arc::new(StubEncoder)),
-        clients(&spy),
-    );
+    let service = OAuthService::new(StubUser, StubTokens, StubEmails, clients(&spy));
     let begun = begun(pkce);
     let provider = "github".parse().expect("known provider");
     let result = service
@@ -359,16 +331,13 @@ async fn login_start_forwards_begin_context_to_v2_authorize(#[case] pkce: bool) 
     assert!(matches!(result, Ok(ref url) if url == AUTHORIZATION_URL));
 }
 
-// Obligations G-5/G-8 and existing LOGIN email guard (§5), not new email policy.
-// Scenario: real consumed LOGIN; complete refuses, or succeeds with email absent.
-// Oracle: one exact complete, zero legacy, generic respective error, and strict
-// repository/JWT mocks have ZERO calls. Stored secrets remain consumed/purged.
-// Mutation caught: existing split v1 flow, lookup before email, effects after refusal.
+// Successful completion without email still resolves the exact link. Connector
+// refusal never calls the repository. Neither outcome may write or fall back.
 #[rstest::rstest]
 #[case::complete_refused(true)]
 #[case::email_absent(false)]
 #[tokio::test]
-async fn login_complete_refusal_or_missing_email_precedes_all_business_io(
+async fn login_completion_refusal_or_absent_link_has_no_business_writes(
     #[case] refuse_complete: bool,
 ) {
     let (writer, capability) = consumed_login().await;
@@ -377,13 +346,18 @@ async fn login_complete_refusal_or_missing_email_precedes_all_business_io(
         writer: Some(writer.clone()),
         refuse_complete,
     });
-    let service = OAuthService::new(
-        MockUsers::new(),
-        MockTokens::new(),
-        MockEmails::new(),
-        token_service(Arc::new(MockEncoder::new())),
-        clients(&spy),
-    );
+    let mut users = MockUsers::new();
+    if !refuse_complete {
+        users
+            .expect_find_by_provider_user_id()
+            .once()
+            .returning(|provider, subject| {
+                assert_eq!(provider.as_str(), "github");
+                assert!(!subject.is_empty());
+                Ok(None)
+            });
+    }
+    let service = OAuthService::new(users, MockTokens::new(), MockEmails::new(), clients(&spy));
     let provider = "github".parse().expect("known provider");
     let result = service
         .process_callback(&provider, CODE, REDIRECT, &capability)
@@ -409,12 +383,12 @@ async fn login_complete_refusal_or_missing_email_precedes_all_business_io(
     );
     drop(calls);
     let Err(error) = result else {
-        panic!("G-5: refused completion/missing email must not authenticate");
+        panic!("G-5: refused completion or absent link must not authenticate");
     };
     if refuse_complete {
         assert!(matches!(error, DomainError::OAuth2Error(_)));
     } else {
-        assert!(matches!(error, DomainError::UserProfileError(_)));
+        assert!(matches!(error, DomainError::UserNotFound));
     }
     for secret in [
         CODE.to_string(),

@@ -11,13 +11,14 @@ mod registry;
 mod utils;
 
 use iam_domain::entity::signing_key::SigningKeyStatus;
+use iam_domain::port::service::RegistrationTokenService;
 use rustycog::testing::http::jwt::test_rs256_public_pem;
 use serde_json::{json, Value};
 use serial_test::serial;
 
 #[tokio::test]
 #[serial]
-async fn password_and_oauth_registration_preserve_real_24h_claims_and_cannot_be_account_bearers() {
+async fn password_registration_retains_24h_claims_and_provider_preparation_is_not_registration() {
     let mut key = registry::registry_key(SigningKeyStatus::Active, None);
     key.kid = iam_domain::entity::signing_key::opaque_kid();
     let (fixture, base, client) =
@@ -33,8 +34,8 @@ async fn password_and_oauth_registration_preserve_real_24h_claims_and_cannot_be_
         let password: Value = signup.json().await.expect("signup JSON");
         let idp = fixtures::IdpConnectFixtures::service().await;
         idp.mock_gitlab_happy_alice().await;
-        let (state, cookie) = browser_flow::login(&client, &base, "gitlab", &idp).await;
-        let oauth = client.get(format!("{base}/api/auth/gitlab/callback"))
+        let (state, cookie) = browser_flow::signup(&client, &base, "gitlab", &idp).await;
+        let oauth = client.get(format!("{base}/api/auth/gitlab/signup-callback"))
             .header("cookie", &cookie).query(&[("code","test_auth_code"),("state",state.as_str())])
             .send().await.unwrap_or_else(|_| panic!("callback transport failed (state URL redacted)"));
         assert_eq!(oauth.status(), 202);
@@ -45,8 +46,17 @@ async fn password_and_oauth_registration_preserve_real_24h_claims_and_cannot_be_
         assert!(published["keys"].as_array().expect("keys").iter().any(|jwk| jwk["kid"]==key.kid && jwk["iss"]==key.issuer));
         let extractor = rustycog::http::UserIdExtractor::from_inline_jwks(published.to_string(), Some("aiforall"))
             .expect("publisher-bound account verifier");
-        for (result, flow, username) in [(&password,"email_password","regpassword"),(&oauth,"oauth","regoauth")] {
-            let token = result["registration_token"].as_str().expect("real registration issuance");
+        assert_eq!(oauth["operation"], "signup_prepared");
+        let preparation = oauth["preparation_token"].as_str().expect("Signup preparation");
+        assert!(extractor.extract_principal(preparation).await.is_err());
+        assert_eq!(client.get(format!("{base}/api/me")).bearer_auth(preparation)
+            .send().await.expect("account guard for preparation").status(), 401);
+        assert!(client.post(format!("{base}/api/auth/complete-registration"))
+            .header("cookie", &cookie)
+            .json(&json!({"registration_token":preparation,"username":"notpasswordregistration"}))
+            .send().await.expect("password registration guard").status().is_client_error());
+        {
+            let token = password["registration_token"].as_str().expect("real registration issuance");
             let header = jsonwebtoken::decode_header(token).expect("registration header");
             assert_eq!(header.alg, jsonwebtoken::Algorithm::RS256);
             assert_eq!(header.kid.as_deref(), Some(key.kid.as_str()));
@@ -58,11 +68,10 @@ async fn password_and_oauth_registration_preserve_real_24h_claims_and_cannot_be_
             let claims = jsonwebtoken::decode::<Value>(token,
                 &jsonwebtoken::DecodingKey::from_rsa_pem(test_rs256_public_pem().as_bytes()).expect("published public material"), &validation)
                 .expect("genuinely valid registration signature/kid bindings and registration claims").claims;
-            assert_eq!(claims["flow"], flow);
+            assert_eq!(claims["flow"], "email_password");
             assert_eq!(claims["exp"].as_i64().expect("exp")-claims["iat"].as_i64().expect("iat"), 86400);
             assert!(claims["jti"].as_str().is_some_and(|v| !v.is_empty()));
             assert!(claims["email"].as_str().is_some_and(|v| !v.is_empty()));
-            if flow=="oauth" { assert!(claims["provider_info"].is_object()); }
             assert!(extractor.extract_principal(token).await.is_err(), "valid registration must not become a principal");
             for route in ["me","auth/github/link","auth/github/relink-start"] {
                 assert_eq!(client.get(format!("{base}/api/{route}")).bearer_auth(token)
@@ -74,8 +83,25 @@ async fn password_and_oauth_registration_preserve_real_24h_claims_and_cannot_be_
                 "UPDATE user_emails SET is_verified=true WHERE email=$1", [claims["email"].as_str().expect("email").into()]))
                 .await.expect("verified-email arrangement");
             assert_eq!(verified.rows_affected(),1);
+            let (codec, _) = common::fixture_jwt_codec(&fixture).expect("same issuer codec");
+            let email = claims["email"].as_str().expect("registered email").to_owned();
+            let retired = iam_infra::token::RegistrationTokenServiceImpl::new(codec)
+                .expect("registration codec")
+                .generate_oauth_registration_token(
+                    claims["user_id"].as_str().expect("draft ID").parse().expect("draft UUID"),
+                    email.clone(),
+                    iam_domain::entity::registration_token::ProviderInfo {
+                        email,
+                        suggested_username: String::new(),
+                        avatar: None,
+                    },
+                )
+                .await.expect("valid retired OAuth capability fixture");
+            assert!(client.post(format!("{base}/api/auth/complete-registration"))
+                .json(&json!({"registration_token":retired,"username":"retiredflow"}))
+                .send().await.expect("retired capability refusal").status().is_client_error());
             let complete = client.post(format!("{base}/api/auth/complete-registration"))
-                .json(&json!({"registration_token":token,"username":username})).send().await.expect("actual completion");
+                .json(&json!({"registration_token":token,"username":"regpassword"})).send().await.expect("actual completion");
             assert_eq!(complete.status(),200,"dedicated registration use must remain valid");
             let complete: Value = complete.json().await.expect("completion JSON");
             let access = complete["access_token"].as_str().expect("account access after completion");

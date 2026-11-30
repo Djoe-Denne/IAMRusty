@@ -25,7 +25,9 @@ const ORIGIN = target.origin;
 const PROVIDER = target.provider;
 const LOGIN = '/iam/api/auth/gitlab/login';
 const CALLBACK = '/iam/api/auth/gitlab/callback';
-const REGISTER = '/iam/api/auth/complete-registration';
+const SIGNUP = '/iam/api/auth/gitlab/signup';
+const SIGNUP_CALLBACK = '/iam/api/auth/gitlab/signup-callback';
+const REGISTER = '/iam/api/auth/provider-signup/confirm';
 const START = '/iam/api/auth/gitlab/relink-start';
 const RELINK = '/iam/api/auth/gitlab/relink-callback';
 const NEGATIVES = [
@@ -33,7 +35,7 @@ const NEGATIVES = [
   [START, 'negative-relink-start'],
   ['/iam/api/auth/gitlab/relink/callback', 'negative-relink-alias'],
 ];
-const PATHS = [LOGIN, CALLBACK, REGISTER, START, RELINK, ...NEGATIVES.map(([path]) => path)];
+const PATHS = [LOGIN, CALLBACK, SIGNUP, SIGNUP_CALLBACK, REGISTER, START, RELINK, ...NEGATIVES.map(([path]) => path)];
 
 export const options = {
   scenarios: {
@@ -149,20 +151,20 @@ export default async function () {
       expect(name, valid);
       nonces.push(nonce.value);
     }
-    const first = await page.goto(ORIGIN + LOGIN, { timeout: 15000 });
-    expect('registration-callback', first && first.status() === 202 && exactPath(first.url(), CALLBACK));
+    const first = await page.goto(ORIGIN + SIGNUP, { timeout: 15000 });
+    expect('registration-callback', first && first.status() === 202 && exactPath(first.url(), SIGNUP_CALLBACK));
     const registration = await first.json();
-    expect('registration-required', registration.operation === 'registration_required'
-      && typeof registration.registration_token === 'string' && registration.registration_token.length > 0);
+    expect('registration-required', registration.operation === 'signup_prepared'
+      && typeof registration.preparation_token === 'string' && registration.preparation_token.length > 0);
     await observeNonce('registration-nonce');
-    const registered = await page.evaluate(async ({ registration_token, username }) => {
-      const response = await fetch('/iam/api/auth/complete-registration', {
+    const registered = await page.evaluate(async ({ preparation_token, username, url }) => {
+      const response = await fetch(url, {
         method: 'POST', credentials: 'same-origin', redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ registration_token, username }),
+        body: JSON.stringify({ preparation_token, username }),
       });
       return response.status;
-    }, { registration_token: registration.registration_token, username: runId });
+    }, { preparation_token: registration.preparation_token, username: runId, url: REGISTER });
     expect('registration-completed', registered === 200);
 
     // A fresh navigation is required: 202 preparation is never accepted as login.
@@ -201,29 +203,38 @@ export default async function () {
       && [...requests, ...responses, ...providerRequests].every((record) => record.headers !== null));
     const req = (path) => requests.filter((record) => record.path === path);
     const res = (path) => responses.filter((record) => record.path === path);
-    const cardinalities = [[LOGIN, 2], [CALLBACK, 2], [REGISTER, 1], [START, 2], [RELINK, 1],
+    const cardinalities = [[SIGNUP, 1], [SIGNUP_CALLBACK, 1], [LOGIN, 1], [CALLBACK, 1],
+      [REGISTER, 1], [START, 2], [RELINK, 1],
       [NEGATIVES[0][0], 1], [NEGATIVES[2][0], 1]];
     expect('oauth-iam-cardinality', requests.length === 10 && responses.length === 10
       && cardinalities.every(([path, count]) => req(path).length === count && res(path).length === count));
-    expect('login-redirects', req(LOGIN).every((r) => r.method === 'GET' && header(r.headers, 'authorization') === undefined)
-      && res(LOGIN).every((r, index) => r.status === 303
-        && authorization(header(r.headers, 'location'), CALLBACK)
-        && header(r.headers, 'location') === providerRequests[index]?.url));
-    const cookieResponses = [...res(LOGIN), ...res(START).filter((r) => r.status === 200)];
-    expect('oauth-cookie-attributes', cookieAttributes(header(res(LOGIN)[0].headers, 'set-cookie'))
+    const publicStarts = requests.filter((record) => [SIGNUP, LOGIN].includes(record.path));
+    expect('login-redirects', [[SIGNUP, SIGNUP_CALLBACK], [LOGIN, CALLBACK]].every(([path, redirect], index) => {
+      const request = publicStarts[index];
+      const response = res(path)[0];
+      return request?.path === path && request.method === 'GET'
+        && header(request.headers, 'authorization') === undefined && response?.status === 303
+        && authorization(header(response.headers, 'location'), redirect)
+        && header(response.headers, 'location') === providerRequests[index]?.url;
+    }));
+    const cookieResponses = [...res(SIGNUP), ...res(LOGIN), ...res(START).filter((r) => r.status === 200)];
+    expect('oauth-cookie-attributes', cookieAttributes(header(res(SIGNUP)[0].headers, 'set-cookie'))
       && cookieResponses.every((r) => header(r.headers, 'set-cookie') === undefined
         || cookieAttributes(header(r.headers, 'set-cookie'))));
-    const callbacks = [...req(CALLBACK), ...req(RELINK)];
-    expect('oauth-callback-headers', callbacks.length === 3 && callbacks.every((r, index) => r.method === 'GET'
-      && header(r.headers, 'authorization') === undefined && nonceValue(header(r.headers, 'cookie')) === nonces[index])
-      && [...res(CALLBACK), ...res(RELINK)].every((r) => header(r.headers, 'set-cookie') === undefined));
+    const callbackPaths = [SIGNUP_CALLBACK, CALLBACK, RELINK];
+    const callbacks = requests.filter((record) => callbackPaths.includes(record.path));
+    expect('oauth-callback-headers', callbacks.length === 3 && callbacks.every((r, index) =>
+      r.path === callbackPaths[index] && r.method === 'GET'
+       && header(r.headers, 'authorization') === undefined && nonceValue(header(r.headers, 'cookie')) === nonces[index])
+      && callbackPaths.flatMap(res).every((r) => header(r.headers, 'set-cookie') === undefined));
     expect('registration-request-headers', req(REGISTER)[0].method === 'POST'
-      && header(req(REGISTER)[0].headers, 'authorization') === undefined);
+      && header(req(REGISTER)[0].headers, 'authorization') === undefined
+      && nonceValue(header(req(REGISTER)[0].headers, 'cookie')) === nonces[0]);
     const authenticated = req(START).filter((r) => header(r.headers, 'authorization') !== undefined);
     expect('relink-start-authorization', authenticated.length === 1 && authenticated[0].method === 'GET'
       && header(authenticated[0].headers, 'authorization') === 'Bearer ' + result.access_token);
     expect('provider-authorizations', providerRequests.length === 3
-      && providerRequests.every((r, index) => r.method === 'GET' && authorization(r.url, index < 2 ? CALLBACK : RELINK))
+       && providerRequests.every((r, index) => r.method === 'GET' && authorization(r.url, callbackPaths[index]))
       && providerRequests[2].url === start.body.auth_url);
     expect('provider-no-credentials', providerRequests.every((r) => header(r.headers, 'authorization') === undefined
       && header(r.headers, 'cookie') === undefined));

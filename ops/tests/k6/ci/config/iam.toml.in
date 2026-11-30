@@ -26,7 +26,7 @@ id = "gitlab"
 base_url = "https://$name-oauth.aiforall-local-full.svc.cluster.local:8443/oauth-connect/gitlab"
 hmac_secret = "$hmac_secret"
 pkce_supported = true
-redirect_uris = ["https://127.0.0.1:18443/iam/api/auth/gitlab/callback", "https://127.0.0.1:18443/iam/api/auth/gitlab/relink-callback"]
+redirect_uris = ["https://127.0.0.1:18443/iam/api/auth/gitlab/callback", "https://127.0.0.1:18443/iam/api/auth/gitlab/relink-callback", "https://127.0.0.1:18443/iam/api/auth/gitlab/signup-callback"]
 # The registry requires both URIs. Only the new LINK case's callback is exposed
 # by the hosted edge and accepted by the synthetic IdP.
 [[idp.connectors]]

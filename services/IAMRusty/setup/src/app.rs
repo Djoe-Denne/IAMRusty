@@ -1,6 +1,5 @@
 use anyhow::Result;
 use axum::Router;
-use chrono::Duration;
 use futures::future::select_all;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -637,7 +636,6 @@ where
             token_service: token_service.clone(),
             registration_token_service,
             outbox_unit_of_work,
-            audience: config.jwt.audience.clone(),
         },
     );
     let oauth = Arc::new(OAuthRouteContext {
@@ -867,7 +865,6 @@ struct IamRepos {
     user_email_repo: UserEmailRepo,
     email_verification_repo: CombinedEmailVerificationRepository,
     password_reset_repo: PasswordResetRepo,
-    token_repo_login: TokenRepo,
     token_repo_link: TokenRepo,
     refresh_token_repo: RefreshRepo,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
@@ -893,14 +890,11 @@ struct OauthLinkDeps {
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     user_repo: UserRepo,
     user_email_repo: UserEmailRepo,
-    token_repo_login: TokenRepo,
     token_repo_link: TokenRepo,
     clients: OauthClients,
     token_service: Arc<JwtTokenService>,
-    registration_token_service: Arc<iam_infra::token::RegistrationTokenServiceImpl>,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
     platform_issuer: String,
-    audience: String,
 }
 
 struct AuthRegistrationDeps<EP> {
@@ -931,10 +925,10 @@ struct IamUsecasesDeps<EP> {
     token_service: Arc<JwtTokenService>,
     registration_token_service: Arc<iam_infra::token::RegistrationTokenServiceImpl>,
     outbox_unit_of_work: Arc<IamOutboxUnitOfWorkImpl>,
-    audience: String,
 }
 
 fn setup_oauth_and_link(
+    db_pool: &DbConnectionPool,
     deps: OauthLinkDeps,
 ) -> (Arc<dyn OAuthUseCase>, Arc<dyn LinkProviderUseCase>) {
     let OauthLinkDeps {
@@ -942,32 +936,32 @@ fn setup_oauth_and_link(
         oauth_transaction_writer,
         user_repo,
         user_email_repo,
-        token_repo_login,
         token_repo_link,
         clients,
         token_service,
-        registration_token_service,
         identity_repo,
         platform_issuer,
-        audience,
     } = deps;
     let clients = Arc::new(clients.by_slug);
+    let writer = db_pool.get_write_connection();
     let oauth_service = iam_domain::service::oauth_service::OAuthService::new(
-        user_repo.clone(),
-        token_repo_login,
-        user_email_repo.clone(),
-        iam_domain::service::TokenService::new(
-            token_service.clone(),
-            Duration::hours(1),
-            platform_issuer.clone(),
-            audience,
+        CombinedUserRepository::new(
+            UserReadRepositoryImpl::new(writer.clone()),
+            UserWriteRepositoryImpl::new(writer.clone()),
+        ),
+        CombinedTokenRepository::new(
+            TokenReadRepositoryImpl::new(db_pool.get_read_connection()),
+            TokenWriteRepositoryImpl::new(db_pool.get_write_connection()),
+        ),
+        CombinedUserEmailRepository::new(
+            UserEmailReadRepositoryImpl::new(writer.clone()),
+            UserEmailWriteRepositoryImpl::new(writer),
         ),
         clients.clone(),
     );
     let oauth = Arc::new(
         OAuthUseCaseImpl::new(
             Arc::new(oauth_service),
-            registration_token_service,
             token_service,
             identity_repo,
             platform_issuer,
@@ -1080,7 +1074,6 @@ struct ProviderUserTokenDeps {
         Arc<dyn iam_domain::port::repository::SigningKeyRegistry<Error = DomainError>>,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
     platform_issuer: String,
-    audience: String,
     access_token_expiration_seconds: u64,
 }
 
@@ -1100,7 +1093,6 @@ fn setup_provider_user_token(
         signing_key_registry,
         identity_repo,
         platform_issuer,
-        audience,
         access_token_expiration_seconds,
     } = deps;
     let token_repo_provider = CombinedTokenRepository::new(
@@ -1111,12 +1103,6 @@ fn setup_provider_user_token(
         user_repo.clone(),
         token_repo_provider,
         user_email_repo.clone(),
-        iam_domain::service::token_service::TokenService::new(
-            token_service.clone(),
-            Duration::hours(1),
-            platform_issuer.clone(),
-            audience,
-        ),
         Arc::new(HashMap::new()),
     );
     let provider = Arc::new(ProviderUseCaseImpl::new(Arc::new(provider_auth_service)));
@@ -1158,14 +1144,12 @@ where
         token_service,
         registration_token_service,
         outbox_unit_of_work,
-        audience,
     } = deps;
     let IamRepos {
         user_repo,
         user_email_repo,
         email_verification_repo,
         password_reset_repo,
-        token_repo_login,
         token_repo_link,
         refresh_token_repo,
         identity_repo,
@@ -1175,20 +1159,20 @@ where
     let session_writer: Arc<dyn AuthenticationSessionWriter> = Arc::new(
         SeaOrmAuthenticationSessionWriter::new(db_pool.get_write_connection()),
     );
-    let (oauth, link_provider) = setup_oauth_and_link(OauthLinkDeps {
-        session_writer: session_writer.clone(),
-        oauth_transaction_writer,
-        user_repo: user_repo.clone(),
-        user_email_repo: user_email_repo.clone(),
-        token_repo_login,
-        token_repo_link,
-        clients,
-        token_service: token_service.clone(),
-        registration_token_service: registration_token_service.clone(),
-        identity_repo: identity_repo.clone(),
-        platform_issuer: platform_issuer.clone(),
-        audience: audience.clone(),
-    });
+    let (oauth, link_provider) = setup_oauth_and_link(
+        db_pool,
+        OauthLinkDeps {
+            session_writer: session_writer.clone(),
+            oauth_transaction_writer,
+            user_repo: user_repo.clone(),
+            user_email_repo: user_email_repo.clone(),
+            token_repo_link,
+            clients,
+            token_service: token_service.clone(),
+            identity_repo: identity_repo.clone(),
+            platform_issuer: platform_issuer.clone(),
+        },
+    );
     let (login_auth, registration, password_reset) = setup_auth_registration_password(
         db_pool,
         AuthRegistrationDeps {
@@ -1218,7 +1202,6 @@ where
             signing_key_registry,
             identity_repo,
             platform_issuer,
-            audience,
             access_token_expiration_seconds: token_service.access_token_expiration_seconds(),
         },
     );
@@ -1263,10 +1246,6 @@ fn setup_repositories(
             db_pool.get_write_connection(),
         )),
     );
-    let token_repo_login = CombinedTokenRepository::new(
-        TokenReadRepositoryImpl::new(db_pool.get_read_connection()),
-        TokenWriteRepositoryImpl::new(db_pool.get_write_connection()),
-    );
     let token_repo_link = CombinedTokenRepository::new(
         TokenReadRepositoryImpl::new(db_pool.get_read_connection()),
         TokenWriteRepositoryImpl::new(db_pool.get_write_connection()),
@@ -1286,7 +1265,6 @@ fn setup_repositories(
         user_email_repo,
         email_verification_repo,
         password_reset_repo,
-        token_repo_login,
         token_repo_link,
         refresh_token_repo,
         identity_repo,

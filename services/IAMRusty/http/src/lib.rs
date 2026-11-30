@@ -40,8 +40,9 @@ pub use handlers::session_checkpoint::SessionCheckpoint;
 pub use handlers::session_fallback::{SessionFallback, SessionFallbackLimits};
 pub use handlers::{
     auth::{
-        check_username, complete_registration, generate_relink_provider_start_url,
-        internal_provider_token, jwks, login, oauth_callback, oauth_link_start, oauth_login_start,
+        check_username, complete_registration, confirm_provider_signup,
+        generate_relink_provider_start_url, internal_provider_token, jwks, login, oauth_callback,
+        oauth_link_start, oauth_login_start, oauth_signup_callback, oauth_signup_start,
         relink_provider_callback, resend_verification_email, revoke_provider_token, signup,
         verify_email,
     },
@@ -93,6 +94,15 @@ pub fn create_router(
         )
         .get("/api/auth/{provider_name}/login", oauth_login_start)
         .get("/api/auth/{provider_name}/callback", oauth_callback)
+        .get("/api/auth/{provider_name}/signup", oauth_signup_start)
+        .get(
+            "/api/auth/{provider_name}/signup-callback",
+            oauth_signup_callback,
+        )
+        .route(
+            "/api/auth/provider-signup/confirm",
+            post(confirm_provider_signup).layer(DefaultBodyLimit::max(1024)),
+        )
         .post("/api/token/refresh", refresh_token)
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(

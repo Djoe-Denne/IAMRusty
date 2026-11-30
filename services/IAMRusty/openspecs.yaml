@@ -17,11 +17,10 @@ info:
     - Users can have multiple emails, but only one is primary.
     - The system supports multi-provider login and account linking.
     
-    **OAuth Flow Enhancement:**
-    - The same `/start` and `/callback` endpoints handle both login and provider linking operations.
-    - When an authenticated user accesses `/start`, it initiates a "link provider" flow.
-    - When an unauthenticated user accesses `/start`, it initiates a "login" flow.
-    - The operation type is encoded in the OAuth `state` parameter for security.
+    **Provider authentication:**
+    - Login, Signup, Link and Relink have separate START routes.
+    - Login and Link share a callback. Signup and Relink each have a dedicated callback.
+    - Signed state and the browser cookie bind each callback to its original operation.
     
     It also supports issuing JWT tokens and serving public keys for token validation.
 
@@ -436,16 +435,10 @@ paths:
 
   /api/auth/{provider}/login:
     get:
-      summary: Start OAuth2 authentication or provider linking
+      summary: Start linked-provider Login
       description: |
-        Redirects the user to the external OAuth2 provider's consent page.
-        
-        **Dual Purpose:**
-        - **Login Flow** (no Authorization header): Creates new user or logs in existing user
-        - **Link Provider Flow** (with Authorization header): Links provider to authenticated user's account
-        
-        The operation type is determined by the presence of a valid JWT token in the Authorization header.
-        For linking operations, the user context is securely encoded in the OAuth `state` parameter.
+        Starts Login with the configured provider and redirects to its authorization page.
+        The route always selects Login. To link a provider, call the authenticated `/link` route.
       parameters:
         - in: path
           name: provider
@@ -454,56 +447,64 @@ paths:
           schema:
             type: string
             enum: [github, gitlab]
-        - in: header
-          name: Authorization
-          required: false
-          description: |
-            Bearer JWT token for linking operations. 
-            If present and valid, initiates provider linking for the authenticated user.
-            If absent, initiates login flow.
-          schema:
-            type: string
-            pattern: '^Bearer .+'
       responses:
         "303":
-          description: Temporary redirect to OAuth2 provider
-          headers:
-            Location:
-              description: OAuth2 provider authorization URL with state parameter
-              schema:
-                type: string
-        "401":
-          description: Invalid JWT token in Authorization header (for linking operations)
-        "422":
-          description: Unknown or unsupported provider
-          content:
+          $ref: '#/components/responses/ProviderAuthorizationRedirect'
+        "400":
+          description: Invalid provider syntax or browser binding
+          content: &oauthErrorContent
             application/json:
-              schema:
-                type: object
-                properties:
-                  provider_name: {type: string}
-                  error: {type: string}
+              schema: {$ref: '#/components/schemas/OAuthError'}
+        "422":
+          description: Provider or Login redirect is not configured
+          content: *oauthErrorContent
+        "500":
+          description: Unable to generate a valid provider authorization redirect
+          content: *oauthErrorContent
+        "503":
+          description: OAuth transaction storage unavailable
+          content: *oauthErrorContent
+
+  /api/auth/{provider}/link:
+    get:
+      summary: Start explicit provider Link
+      description: Requires a platform Bearer token. Binds the Link transaction to that account and redirects to the provider.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      responses:
+        "303":
+          $ref: '#/components/responses/ProviderAuthorizationRedirect'
+        "400":
+          description: Invalid provider syntax or browser binding
+          content: *oauthErrorContent
+        "401":
+          description: Platform account authentication required or invalid
+        "403":
+          description: Platform account admission refused
+        "422":
+          description: Provider or shared callback redirect is not configured
+          content: *oauthErrorContent
+        "500":
+          description: Unable to generate a valid provider authorization redirect
+          content: *oauthErrorContent
+        "503":
+          description: OAuth transaction storage unavailable
+          content: *oauthErrorContent
 
   /api/auth/{provider}/callback:
     get:
       summary: OAuth2 callback handler for login and provider linking
       description: |
-        Handles the redirect from the provider after user authorization.
-        Exchanges the authorization code for an access token and fetches user info.
-        
-        **Behavior depends on the operation type encoded in the state parameter:**
-        
-        **Login Flow:**
-        - Creates new user if email doesn't exist (returns 202 for username selection)
-        - Logs in existing user if email matches (returns 200)
-        - Returns JWT token for authentication
-        
-        **Link Provider Flow:**
-        - Links provider to existing authenticated user (returns 200)
-        - Adds new email as secondary if it doesn't exist for the user
-        - Returns updated user profile and email list
-        
-        **Note:** The `email` field in responses is always the user's primary email (if available).
+        Requires the browser cookie from START and signed state bound to this provider and redirect.
+        Accepts only Login and Link transactions. A valid callback consumes its transaction once.
+        Login resolves the exact configured provider and opaque subject of a complete linked account.
+        It returns the saved primary email (or null), regardless of the provider's returned email.
+        Login does not create, link or update an account. Link adds a provider to the account
+        bound at authenticated Link START and may add the provider address as a secondary address.
+        The callback does not require a Bearer token. A valid cancellation consumes the transaction
+        without an authorization-code exchange.
       parameters:
         - in: path
           name: provider
@@ -514,24 +515,24 @@ paths:
             enum: [github, gitlab]
         - in: query
           name: code
-          required: true
-          description: Authorization code received from the provider.
+          required: false
+          description: Authorization code received from the provider; required on success.
           schema:
             type: string
         - in: query
           name: state
-          required: false
-          description: |
-            OAuth state parameter containing operation context.
-            For linking operations, contains signed user information.
+          required: true
+          description: Signed state from START.
           schema:
             type: string
+        - $ref: '#/components/parameters/OAuthProviderError'
       responses:
         "200":
           description: Successfully processed OAuth callback
           content:
             application/json:
-              oneOf:
+              schema:
+                oneOf:
                 - title: Login Response
                   description: Response for login operations (existing user)
                   type: object
@@ -547,11 +548,10 @@ paths:
                         username:
                           type: string
                         email:
-                          type: string
-                          description: Primary email address
-                        avatar:
-                          type: string
-                          nullable: true
+                          type: [string, 'null']
+                          description: Saved primary email address, or null
+                        avatar_url:
+                          type: [string, 'null']
                     access_token:
                       type: string
                       description: JWT access token
@@ -567,7 +567,7 @@ paths:
                       id: "123e4567-e89b-12d3-a456-426614174000"
                       username: "henri"
                       email: "henri@example.com"
-                      avatar: "https://gitlab.com/uploads/avatar.png"
+                      avatar_url: "https://gitlab.com/uploads/avatar.png"
                     access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
                     expires_in: 900
                     refresh_token: "def502004f8c7..."
@@ -588,9 +588,10 @@ paths:
                           type: string
                         username:
                           type: string
-                        avatar:
-                          type: string
-                          nullable: true
+                        email:
+                          type: [string, 'null']
+                        avatar_url:
+                          type: [string, 'null']
                     emails:
                       type: array
                       items:
@@ -617,7 +618,8 @@ paths:
                     user:
                       id: "123e4567-e89b-12d3-a456-426614174000"
                       username: "henri"
-                      avatar: "https://gitlab.com/uploads/avatar.png"
+                      email: "henri@example.com"
+                      avatar_url: "https://gitlab.com/uploads/avatar.png"
                     emails:
                       - id: "456e7890-e89b-12d3-a456-426614174001"
                         email: "henri@example.com"
@@ -629,26 +631,12 @@ paths:
                         is_verified: false
                     new_email_added: true
                     new_email: "henri@github.com"
-        "202":
-          description: New user - username selection required
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  operation: {type: string, enum: [registration_required]}
-                  registration_token: {type: string, description: "RSA-signed JWT"}
-                  provider_info:
-                    type: object
-                    properties:
-                      email: {type: string}
-                      avatar: {type: string, nullable: true}
-                      suggested_username: {type: string}
-                  requires_username: {type: boolean, example: true}
         "400":
-          description: Missing or invalid authorization code / invalid state parameter / missing required parameters
+          description: Missing code/state, invalid browser transaction, or provider cancellation (`oauth_provider_error`)
+          content: *oauthErrorContent
         "401":
-          description: Authentication rejected by the provider / invalid authorization code
+          description: Provider completion refused or no eligible complete linked account (`authentication_failed`)
+          content: *oauthErrorContent
         "409":
           description: Explicit provider linking conflict. The response does not identify another account.
           content:
@@ -687,23 +675,165 @@ paths:
                       message: "Provider email address cannot be used"
                       status: 409
         "422":
-          description: Unsupported provider
+          description: Unconfigured provider or shared callback redirect, or invalid query fields
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OAuthError'}
+        "500":
+          description: Unable to process Login or Link
+          content: *oauthErrorContent
+        "503":
+          description: OAuth transaction storage unavailable
+          content: *oauthErrorContent
+
+  /api/auth/{provider}/signup:
+    get:
+      summary: Start provider Signup
+      description: Selects Signup and redirects to the provider with its exact registered Signup callback.
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      responses:
+        "303":
+          $ref: '#/components/responses/ProviderAuthorizationRedirect'
+        "400":
+          description: Invalid provider syntax or browser binding
+          content: *oauthErrorContent
+        "422":
+          description: Provider or Signup redirect is not configured (`connector_not_configured`)
+          content: *oauthErrorContent
+        "500":
+          description: Unable to generate a valid provider authorization redirect
+          content: *oauthErrorContent
+        "503":
+          description: OAuth transaction storage unavailable
+          content: *oauthErrorContent
+
+  /api/auth/{provider}/signup-callback:
+    get:
+      summary: Prepare provider Signup
+      description: |
+        Requires the browser cookie from START and accepts only signed, unexpired Signup state
+        for this provider and redirect. After one successful provider completion, an available
+        supplied address yields a preparation without creating an account or session.
+        A valid cancellation consumes the transaction without an authorization-code exchange.
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+        - in: query
+          name: state
+          required: true
+          schema: {type: string}
+        - in: query
+          name: code
+          description: Authorization code; required on success.
+          schema: {type: string}
+        - $ref: '#/components/parameters/OAuthProviderError'
+      responses:
+        "202":
+          description: Browser-bound preparation, valid until the original START deadline
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
           content:
             application/json:
               schema:
                 type: object
+                required: [operation, preparation_token]
                 properties:
-                  provider_name: {type: string}
-                  error: {type: string}
-        "500":
-          description: Error while communicating with the OAuth provider
+                  operation: {type: string, const: signup_prepared}
+                  preparation_token: {type: string, description: Opaque single-use Signup handle}
+        "400":
+          description: Missing code/state or invalid browser transaction
+          content: *oauthErrorContent
+        "401":
+          description: Provider cancellation or failed provider completion (`authentication_failed`)
+          content: *oauthErrorContent
+        "409":
+          description: |
+            The identity is already linked (`provider_sign_in_required`) or the supplied address
+            is already registered (`existing_account`). No account details or preparation are returned.
+          content: *oauthErrorContent
+        "422":
+          description: Missing supplied email (`provider_email_required`), unconfigured provider/redirect, or invalid query fields
+          content: *oauthErrorContent
+        "503":
+          description: OAuth transaction or Signup preparation storage unavailable
+          content: *oauthErrorContent
+
+  /api/auth/provider-signup/confirm:
+    post:
+      summary: Confirm provider Signup and issue the first session
+      description: |
+        Send the same OAuth browser cookie used for Signup START and callback
+        (`__Host-iam-oauth-browser` on HTTPS; `iam-oauth-browser` in local HTTP mode).
+        No Bearer token is needed. Confirmation creates the account and first session in one commit.
+        Verification is set only from trusted proof for the supplied address. An unverified
+        supplied address does not prevent successful provider Signup or first-session issuance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [preparation_token, username]
+              properties:
+                preparation_token: {type: string}
+                username: {type: string}
+      responses:
+        "200":
+          description: Confirmed account and first committed platform session
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, access_token, expires_in, refresh_token]
+                properties:
+                  user:
+                    type: object
+                    required: [id, username, email, avatar_url]
+                    properties:
+                      id: {type: string, format: uuid}
+                      username: {type: string}
+                      email: {type: string}
+                      avatar_url: {type: [string, 'null']}
+                  access_token: {type: string}
+                  expires_in: {type: integer, description: Remaining access-token lifetime in seconds}
+                  refresh_token: {type: string}
+        "400":
+          description: Invalid, expired, used or unmatched preparation/browser binding (`invalid_preparation`); malformed JSON is rejected by the HTTP extractor.
+          content:
+            <<: *oauthErrorContent
+            text/plain:
+              schema: {type: string}
+        "409":
+          description: Non-identifying account uniqueness conflict (`signup_conflict`)
+          content: *oauthErrorContent
+        "413":
+          description: Confirmation body exceeds the route body limit
+        "415":
+          description: Request content type is not JSON
+        "422":
+          description: Invalid username (`invalid_username`) or invalid JSON body shape
+          content:
+            <<: *oauthErrorContent
+            text/plain:
+              schema: {type: string}
+        "503":
+          description: Signup could not be completed (`signup_unavailable`)
+          content: *oauthErrorContent
 
   /api/auth/complete-registration:
     post:
-      summary: Complete user registration with username choice
+      summary: Complete email/password registration with username choice
       description: |
-        Used once per user to complete registration. Validates RSA-signed registration_token
-        containing user email. Triggers user_signed_up domain event.
+        Accepts only a password registration token. Retired OAuth registration tokens
+        and provider Signup preparations are refused. Provider Signup uses `/provider-signup/confirm`.
+        Password registration retains its email verification requirement for session issuance.
+        Completion with an unverified address can succeed with empty access and refresh tokens
+        and `expires_in: 0`.
       requestBody:
         required: true
         content:
@@ -713,7 +843,7 @@ paths:
               properties:
                 registration_token:
                   type: string
-                  description: RSA-signed JWT containing email, user_id, exp
+                  description: Signed password registration JWT
                 username:
                   type: string
                   minLength: 3
@@ -739,7 +869,7 @@ paths:
                   expires_in: {type: integer}
                   refresh_token: {type: string}
         "400":
-          description: Invalid or expired registration token
+          description: Invalid, expired or wrong-purpose registration token
           content:
             application/json:
               schema:
@@ -1208,6 +1338,39 @@ paths:
           description: Internal server error during OAuth flow
 
 components:
+  parameters:
+    OAuthProvider:
+      in: path
+      name: provider
+      required: true
+      description: Configured provider instance slug, case-insensitive.
+      schema: {type: string}
+    OAuthProviderError:
+      in: query
+      name: error
+      description: Provider cancellation or failure instead of an authorization code.
+      schema: {type: string}
+  responses:
+    ProviderAuthorizationRedirect:
+      description: Redirect to the provider authorization URL
+      headers:
+        Location:
+          schema: {type: string, format: uri}
+        Set-Cookie:
+          description: HttpOnly OAuth browser cookie used to bind callback and Signup confirmation.
+          schema: {type: string}
+  schemas:
+    OAuthError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [error_code, message, status]
+          properties:
+            error_code: {type: string}
+            message: {type: string}
+            status: {type: integer}
   securitySchemes:
     bearerAuth:
       type: http
