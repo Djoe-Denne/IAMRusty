@@ -7,7 +7,7 @@ endpoint without creating a session or showing key contents.
 
 ## Windows development
 
-Use Node.js 24 and run these commands from `web/`:
+Use Node.js 26 LTS and run these commands from `web/`:
 
 ```powershell
 npm ci --ignore-scripts
@@ -21,6 +21,9 @@ Vite forwards service-relative paths to `http://127.0.0.1:8080`. Set
 setting, not a value embedded in the bundle.
 
 Use `npm run lint`, `npm run typecheck`, and `npm run build` for local checks.
+`typecheck` invokes the native TypeScript 7 compiler explicitly because the
+TypeScript 6 compatibility package also installs a `tsc` binary.
+ESLint uses the TypeScript 6 compiler API through the `typescript` alias.
 The deployment image compiles the browser assets and the independent Rust
 static server in separate Docker stages. It runs only the server and `dist/`.
 
