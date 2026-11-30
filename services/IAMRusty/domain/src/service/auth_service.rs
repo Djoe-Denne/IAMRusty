@@ -8,7 +8,10 @@ use crate::entity::{
 };
 use crate::error::DomainError;
 use crate::port::{
-    repository::{EmailVerificationRepository, UserEmailRepository, UserRepository},
+    repository::{
+        AuthenticationSessionWriter, EmailVerificationRepository, UserEmailRepository,
+        UserRepository,
+    },
     service::{AuthTokenService, RegistrationTokenService},
     totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStore},
 };
@@ -213,6 +216,7 @@ where
     signup_transaction: Option<Arc<dyn SignupTransaction>>,
     outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
     totp_store: Option<Arc<dyn TotpStore>>,
+    session_writer: Option<Arc<dyn AuthenticationSessionWriter>>,
 }
 
 pub struct AuthServiceDependencies<UR, UER, EVR, PS, TS, RTS, EP>
@@ -284,6 +288,7 @@ where
             signup_transaction,
             outbox_unit_of_work,
             totp_store: None,
+            session_writer: None,
         }
     }
 
@@ -296,6 +301,37 @@ where
 
     fn totp_store(&self) -> Result<&dyn TotpStore, TotpError> {
         self.totp_store.as_deref().ok_or(TotpError::Unavailable)
+    }
+
+    /// Bind the writer authority for password verification state.
+    #[must_use]
+    pub fn with_session_writer(mut self, writer: Arc<dyn AuthenticationSessionWriter>) -> Self {
+        self.session_writer = Some(writer);
+        self
+    }
+
+    fn session_writer(&self) -> Result<&dyn AuthenticationSessionWriter, AuthError> {
+        self.session_writer.as_deref().ok_or_else(|| {
+            DomainError::RepositoryError("password verification service unavailable".into()).into()
+        })
+    }
+
+    async fn verify_login_password(
+        verifier: &PS,
+        writer: &dyn AuthenticationSessionWriter,
+        user_id: Uuid,
+        password: &str,
+        password_hash: &str,
+    ) -> Result<bool, AuthError> {
+        let matches = verifier.verify_password(password, password_hash).await?;
+        if !matches {
+            // Login and signup dispatch once: an ambiguous commit cannot
+            // replay the debit for the same submitted password.
+            writer
+                .record_password_mismatch(user_id, password_hash)
+                .await?;
+        }
+        Ok(matches)
     }
 
     /// Generate a verification token using UUID v4
@@ -365,39 +401,41 @@ where
         request: SignupRequest,
         existing_email: UserEmail,
     ) -> Result<SignupResponse, AuthError> {
-        let existing_user = self
-            .user_repository
-            .find_by_id(existing_email.user_id)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
-            .ok_or(AuthError::UserNotFound)?;
+        let writer = self.session_writer()?;
+        let existing_user = writer
+            .find_password_user(existing_email.user_id)
+            .await?
+            .ok_or(AuthError::UserAlreadyExists)?;
 
         if existing_user.is_registration_complete() {
-            return Err(AuthError::UserAlreadyExists);
-        }
-
-        // Incomplete OAuth account (no password): do not attach a password
-        // from the public signup. Linking a password requires an authenticated
-        // session.
-        if !existing_user.has_password() {
             return Err(AuthError::UserAlreadyExists);
         }
 
         let Some(stored_hash) = existing_user.password_hash.as_deref() else {
             return Err(AuthError::UserAlreadyExists);
         };
-        let password_matches = self
-            .password_service
-            .verify_password(&request.password, stored_hash)
-            .await
-            .unwrap_or(false);
-        if !password_matches {
+        if !Self::verify_login_password(
+            &self.password_service,
+            writer,
+            existing_user.id,
+            &request.password,
+            stored_hash,
+        )
+        .await?
+            || !writer
+                .can_continue_password_registration(existing_user.id, stored_hash)
+                .await?
+        {
             return Err(AuthError::UserAlreadyExists);
         }
 
         let registration_token = self
             .registration_token_service
-            .generate_registration_token(existing_user.id, request.email.clone())
+            .generate_registration_token(
+                existing_user.id,
+                request.email.clone(),
+                existing_user.auth_epoch,
+            )
             .await
             .map_err(AuthError::RepositoryError)?;
         Ok(SignupResponse::RegistrationRequired {
@@ -451,7 +489,11 @@ where
 
         let registration_token = self
             .registration_token_service
-            .generate_registration_token(created_user.id, request.email.clone())
+            .generate_registration_token(
+                created_user.id,
+                request.email.clone(),
+                created_user.auth_epoch,
+            )
             .await
             .map_err(AuthError::RepositoryError)?;
         Ok(SignupResponse::RegistrationRequired {
@@ -481,37 +523,42 @@ where
             .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
             .ok_or(AuthError::InvalidCredentials)?; // Don't leak user existence
 
-        // Get the user
-        let user = self
-            .user_repository
-            .find_by_id(user_email.user_id)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
+        let writer = self.session_writer()?;
+        let user = writer
+            .find_password_user(user_email.user_id)
+            .await?
             .ok_or(AuthError::InvalidCredentials)?;
 
-        // Check if user has a password (should not happen if signup worked correctly)
         let password_hash = user
             .password_hash
-            .as_ref()
+            .as_deref()
             .ok_or(AuthError::InvalidCredentials)?;
 
-        // Verify password first
-        let is_valid = self
-            .password_service
-            .verify_password(&request.password, password_hash)
-            .await?;
-
-        if !is_valid {
+        if !Self::verify_login_password(
+            &self.password_service,
+            writer,
+            user.id,
+            &request.password,
+            password_hash,
+        )
+        .await?
+        {
             return Err(AuthError::InvalidCredentials);
         }
 
         // Check if user has completed registration (has username) BEFORE checking email verification
         // This is because incomplete users cannot have verified emails
         if user.username.is_none() {
+            if !writer
+                .can_continue_password_registration(user.id, password_hash)
+                .await?
+            {
+                return Err(AuthError::InvalidCredentials);
+            }
             // Generate registration token (RSA-signed JWT)
             let registration_token = self
                 .registration_token_service
-                .generate_registration_token(user.id, request.email.clone())
+                .generate_registration_token(user.id, request.email.clone(), user.auth_epoch)
                 .await
                 .map_err(AuthError::RepositoryError)?;
 

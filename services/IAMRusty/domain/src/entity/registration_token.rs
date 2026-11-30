@@ -41,6 +41,14 @@ pub struct RegistrationTokenClaims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aud: Option<String>,
 
+    /// Account epoch when the password authorized this continuation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::token::deserialize_auth_epoch"
+    )]
+    pub auth_epoch: Option<String>,
+
     /// JWT expiration timestamp
     pub exp: i64,
 
@@ -92,6 +100,7 @@ impl RegistrationTokenClaims {
             provider_info: None,
             iss: None,
             aud: None,
+            auth_epoch: None,
         }
     }
 

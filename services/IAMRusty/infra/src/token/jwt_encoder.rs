@@ -858,7 +858,7 @@ mod emission_fence_tests {
                 .await
         } else {
             service
-                .generate_registration_token(user_id, "unit@example.test".into())
+                .generate_registration_token(user_id, "unit@example.test".into(), 0)
                 .await
         }
     }

@@ -406,6 +406,27 @@ where
 /// compare the credential snapshot before issuing a refresh session.
 #[async_trait::async_trait]
 pub trait AuthenticationSessionWriter: Send + Sync {
+    /// Read the current password binding and login profile from the writer.
+    /// An absent or disabled binding is not usable.
+    async fn find_password_user(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<crate::entity::user::User>, crate::error::DomainError>;
+
+    /// Count a definitive mismatch only if the binding is still current and enabled.
+    async fn record_password_mismatch(
+        &self,
+        user_id: Uuid,
+        expected_password_hash: &str,
+    ) -> Result<(), crate::error::DomainError>;
+
+    /// Recheck a verified password before granting a registration continuation.
+    async fn can_continue_password_registration(
+        &self,
+        user_id: Uuid,
+        expected_password_hash: &str,
+    ) -> Result<bool, crate::error::DomainError>;
+
     async fn issue(
         &self,
         token: RefreshToken,
@@ -414,12 +435,14 @@ pub trait AuthenticationSessionWriter: Send + Sync {
 
     /// Complete registration and persist its optional verified-email session in
     /// the same user-row transaction, without writing a stale password snapshot.
+    /// The expected epoch is present only for password continuations.
     async fn complete_registration(
         &self,
         user_id: Uuid,
         expected_password_hash: Option<String>,
         username: String,
         token: Option<RefreshToken>,
+        expected_password_epoch: Option<u64>,
     ) -> Result<crate::entity::user::User, crate::error::DomainError>;
 
     /// Change a signed-in user's password without advancing the account epoch.

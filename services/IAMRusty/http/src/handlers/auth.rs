@@ -729,7 +729,9 @@ pub async fn signup(
     let command = SignupCommand::new(request.email, request.password);
     let response = state
         .command_service
-        .execute(command, context)
+        // Resuming signup can record a password mismatch. Do not replay a
+        // debit if the writer's commit result is ambiguous.
+        .execute_once(command, context)
         .await
         .map_err(|e| {
             error!("Signup failed");

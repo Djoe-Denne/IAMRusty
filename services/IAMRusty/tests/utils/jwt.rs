@@ -104,7 +104,7 @@ pub async fn create_valid_registration_token_with_codec(
     codec: Arc<JwtTokenService>,
 ) -> Result<String> {
     RegistrationTokenServiceImpl::new(codec)?
-        .generate_registration_token(user_id, email)
+        .generate_registration_token(user_id, email, 0)
         .await
         .map_err(anyhow::Error::from)
 }
@@ -126,6 +126,7 @@ pub async fn create_expired_registration_token_with_codec(
         provider_info: None,
         iss: Some(platform_issuer.to_owned()),
         aud: Some("registration".to_owned()),
+        auth_epoch: Some("0".to_owned()),
         exp: (Utc::now() - Duration::hours(1)).timestamp(),
         iat: (Utc::now() - Duration::hours(2)).timestamp(),
         jti: Uuid::new_v4().to_string(),
@@ -233,7 +234,7 @@ impl JwtTestUtils {
         let service = create_registration_token_service_from_config(config)?;
 
         service
-            .generate_registration_token(user_id, email)
+            .generate_registration_token(user_id, email, 0)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to generate registration token: {e}"))
     }

@@ -36,6 +36,8 @@ impl SignupTransaction for SignupTransactionImpl {
                 username: Set(user.username.clone()),
                 password_hash: Set(user.password_hash.clone()),
                 auth_epoch: sea_orm::ActiveValue::NotSet,
+                password_failure_count: sea_orm::ActiveValue::NotSet,
+                password_sign_in_disabled: sea_orm::ActiveValue::NotSet,
                 avatar_url: Set(user.avatar_url.clone()),
                 created_at: Set(user.created_at.naive_utc()),
                 updated_at: Set(user.updated_at.naive_utc()),

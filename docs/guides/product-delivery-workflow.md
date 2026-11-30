@@ -76,8 +76,11 @@ approved intent, or require more authorization.
    concurrency, allocation, and measured performance risks.
 8. The author fixes findings, reruns the affected checks, and supplies the
    revised diff. Verify closure rather than carrying a stale PASS forward.
-   The primary session records evidence and applies the repository's
-   publication, CI, and cleanup rules.
+9. The primary session records evidence and updates the corresponding
+   Backlog task or story through the CLI in the implementation pull request.
+   Check only verified criteria; stage `Done` only for a fully delivered item,
+   so it becomes effective with the merge. Use the exact updated PR head for
+   CI and apply the repository's publication and cleanup rules.
 
 These are roles, not tool restrictions. All eight profiles share the same
 tool permissions; reviewers record findings and do not implement the fixes

@@ -238,6 +238,15 @@ where
             .validate_registration_token(registration_token)
             .await?;
 
+        let expected_password_epoch = if token_claims.is_email_password_flow() {
+            // Legacy tokens omitted the epoch. Treat those as epoch zero so
+            // they cannot cross a verified password recovery.
+            let epoch = token_claims.auth_epoch.as_deref().unwrap_or("0");
+            Some(crate::entity::token::parse_auth_epoch(epoch).ok_or(DomainError::InvalidToken)?)
+        } else {
+            None
+        };
+
         // Get user by ID from token
         let user_id = token_claims
             .get_user_id()
@@ -294,7 +303,13 @@ where
             .session_writer
             .as_ref()
             .ok_or_else(|| DomainError::RepositoryError("session writer not configured".into()))?
-            .complete_registration(user_id, user.password_hash, username.clone(), session)
+            .complete_registration(
+                user_id,
+                user.password_hash,
+                username.clone(),
+                session,
+                expected_password_epoch,
+            )
             .await?;
 
         // Publish UserSignedUp event only for email/password flows

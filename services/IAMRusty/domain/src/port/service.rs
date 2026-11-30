@@ -47,6 +47,7 @@ pub trait RegistrationTokenService: Send + Sync {
         &self,
         user_id: Uuid,
         email: String,
+        auth_epoch: u64,
     ) -> Result<String, DomainError>;
 
     /// Generate a registration token for OAuth flow.

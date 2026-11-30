@@ -184,6 +184,8 @@ mod atomic_writer_tests {
             username: Some("registered".into()),
             password_hash: Some("hash".into()),
             auth_epoch: "0".into(),
+            password_failure_count: 0,
+            password_sign_in_disabled: false,
             avatar_url: None,
             created_at: now,
             updated_at: now,

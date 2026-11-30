@@ -34,10 +34,11 @@ impl RegistrationTokenService for RegistrationTokenServiceImpl {
         &self,
         user_id: Uuid,
         email: String,
+        auth_epoch: u64,
     ) -> Result<String, DomainError> {
-        self.jwt_codec
-            .encode_registration(&RegistrationTokenClaims::new(user_id, email))
-            .await
+        let mut claims = RegistrationTokenClaims::new(user_id, email);
+        claims.auth_epoch = Some(auth_epoch.to_string());
+        self.jwt_codec.encode_registration(&claims).await
     }
 
     async fn generate_oauth_registration_token(

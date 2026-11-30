@@ -32,3 +32,7 @@ status, old search result or retroactive story map is not approval.
   is missing, ask for it. If no work is needed, return that conclusion without
   creating a ticket. Do not create delivery tasks or start implementation
   unless separately requested.
+- During authorized delivery, use the Backlog CLI to include verified
+  acceptance results in the implementation pull request. Stage `Done` only
+  when the full item is delivered by that merge. Leave a partially delivered
+  parent open; no separate verification status is needed.

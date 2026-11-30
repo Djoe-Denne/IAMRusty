@@ -94,7 +94,7 @@ pub fn parse_auth_epoch(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-fn deserialize_auth_epoch<'de, D: serde::Deserializer<'de>>(
+pub(super) fn deserialize_auth_epoch<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     let value = String::deserialize(deserializer)?;

@@ -621,6 +621,7 @@ async fn e5_stale_registration_password_cannot_write_username_or_refresh() {
             Some("pre-reset-stale-proof".into()),
             "mustnotpersist".into(),
             Some(refresh(user.id())),
+            Some(0),
         )
         .await;
     assert!(matches!(
@@ -668,6 +669,7 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
                 applicant.model().password_hash.clone(),
                 claimed.into(),
                 Some(session.clone()),
+                Some(0),
             )
             .await;
         assert!(matches!(result, Err(DomainError::UsernameTaken)));
@@ -697,6 +699,7 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
                 applicant.model().password_hash.clone(),
                 "available-registration-name".into(),
                 Some(session),
+                Some(0),
             )
             .await
             .expect("complete registration with a free username");
