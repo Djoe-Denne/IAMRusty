@@ -718,6 +718,17 @@ class ReportTests(unittest.TestCase):
         needs["dependency-review"]["result"] = "success"
         self.assertIn("Complete", reports.status(needs, event="pull_request", ref="refs/pull/1/merge"))
 
+    def test_out_of_scope_dependency_review_must_be_skipped(self):
+        for event, selection in (
+            ("push", p.execution_scope("full")),
+            ("pull_request", p.execution_scope("services", integration=["telegraph"])),
+        ):
+            needs = self.full_needs()
+            needs["plan"]["outputs"]["selection"] = json.dumps(selection)
+            needs["dependency-review"]["result"] = "success"
+            with self.subTest(event=event), self.assertRaisesRegex(ValueError, "Out-of-scope dependency-review"):
+                reports.status(needs, event=event, ref="refs/heads/master")
+
     def test_sonar_scanner_waits_for_the_quality_gate_only_on_pull_requests(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         sonar = workflow["jobs"]["sonar"]
@@ -738,6 +749,9 @@ class ReportTests(unittest.TestCase):
             "docs_only": "true", "selection": json.dumps(selection),
         }}
         self.assertIn("Documentation-only", reports.status(needs, event="pull_request", ref="refs/pull/7/merge"))
+        with patch.dict(needs, {"dependency-review": {"result": "success"}}):
+            with self.assertRaisesRegex(ValueError, "Documentation-only jobs not skipped: dependency-review"):
+                reports.status(needs, event="pull_request", ref="refs/pull/7/merge")
         with self.assertRaises(ValueError):
             reports.status(needs, event="push", ref="refs/heads/master")
         for result in ("success", "failure", "cancelled"):

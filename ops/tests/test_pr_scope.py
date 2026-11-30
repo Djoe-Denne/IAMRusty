@@ -104,6 +104,8 @@ class EvidenceTests(unittest.TestCase):
             "AGENTS.md", "web/agents.MD", ".opencode/agents/product-designer.md",
             ".agents/skills/design/references/method.md", ".cursor/commands/design.md",
             ".claude/skills/design/SKILL.md", ".github/copilot-instructions.md",
+            ".github/agents/design.md", ".github/instructions/web.md",
+            ".github/prompts/design.md", "CLAUDE.md", "web/GEMINI.md",
         )
         with patch.object(scope, "git", return_value=b"100644 blob sha\tfile\0"):
             for path in instruction_paths:

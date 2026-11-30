@@ -80,6 +80,28 @@ replacement or removal reason. This pilot covers all ten catalog entries
 labelled inactive vulnerabilities; the remaining rules and behavioral
 qualification still need a recorded disposition before profile promotion.
 
+### Active parameterized rules
+
+The pilot keeps the observed effective settings. These are acceptance
+criteria for comparing analyzer behavior, not unaudited overrides.
+
+| Key (`typescript:`) | Observed parameter and decision |
+|---|---|
+| `S101` | Keep the inherited PascalCase format (optionally `$`-prefixed). It fits TypeScript class names and has no current React component naming impact. |
+| `S107` | Keep the maximum of 7 function parameters; use a cohesive object when callers have too many independent inputs. |
+| `S1479` | Keep 30 switch cases; review genuinely large finite-state dispatches individually. |
+| `S2004` | Keep a maximum nesting of 5; review complexity in component callbacks before creating abstractions. |
+| `S2068` | Keep the four password terms (`password`, `pwd`, `passwd`, `passphrase`). Distinguish labels and synthetic fixtures from credentials during triage. |
+| `S2999` | Keep `considerJSDoc=false` for typed application code. Qualify JavaScript build tooling separately. |
+| `S3776` | Keep cognitive complexity 15; compare realistic loader and component branches. |
+| `S4275` | Keep `allowImplicit=false`; a property accessor should clearly use the backing field it exposes. |
+| `S5693` | Keep catalog sizes 2,000,000 and 8,000,000 bytes for the rule. These are not AIForAll API limits; the Rust/Envoy contract owns runtime admission. |
+| `S5843` | Keep regex complexity 20; investigate readability separately from the ReDoS finding `S5852`. |
+| `S6418` | Keep sensitivity 5.0 and inherited secret terms. Independently validate true/false positives and keep GitHub-native prevention. |
+| `S6478` | Keep `allowAsProps=false` and the inherited render-prop name pattern. Verify approved render-prop usage and rejected nested component definitions separately. |
+| `S6747` | Keep the unset whitelist. Qualify known DOM attributes and legitimate framework/custom tags before any scoped exception. |
+| `S7718` | Keep the inherited catch-name expression. It is a convention, not a guarantee of correct error handling. |
+
 ## Promotion
 
 Run representative good/bad type and framework fixtures with the
