@@ -15,7 +15,8 @@ use iam_domain::{
 };
 use idp_connect_contract::{dto::ProviderTokens, ProviderAuthentication};
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement, TransactionTrait,
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, RuntimeErr,
+    Statement, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -207,43 +208,7 @@ pub(super) async fn confirm(
     }
 
     let timestamp = now.naive_utc();
-    tx.execute(statement(
-        "INSERT INTO users (id,username,avatar_url,created_at,updated_at) VALUES ($1,$2,$3,$4,$4)",
-        [
-            user_id.into(),
-            username.as_str().into(),
-            pending.avatar.clone().into(),
-            timestamp.into(),
-        ],
-    ))
-    .await
-    .map_err(write_error)?;
-    tx.execute(statement(
-        "INSERT INTO identities (id,user_id,issuer,subject,kind,created_at,updated_at)
-         VALUES ($1,$2,$3,$4,'platform',$5,$5)",
-        [
-            Uuid::new_v4().into(),
-            user_id.into(),
-            issuer.into(),
-            user_id.to_string().into(),
-            timestamp.into(),
-        ],
-    ))
-    .await
-    .map_err(write_error)?;
-    tx.execute(statement(
-        "INSERT INTO user_emails (id,user_id,email,is_primary,is_verified,created_at,updated_at)
-         VALUES ($1,$2,$3,true,$4,$5,$5)",
-        [
-            Uuid::new_v4().into(),
-            user_id.into(),
-            pending.email.as_str().into(),
-            pending.verified.into(),
-            timestamp.into(),
-        ],
-    ))
-    .await
-    .map_err(write_error)?;
+    insert_signup_account(&tx, user_id, &username, issuer, &pending, timestamp).await?;
     tx.execute(statement(
         "INSERT INTO provider_tokens (user_id,provider,provider_user_id,access_token,refresh_token,expires_in,created_at,updated_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
@@ -278,4 +243,52 @@ pub(super) async fn confirm(
         },
         pending.email,
     ))
+}
+
+async fn insert_signup_account(
+    tx: &DatabaseTransaction,
+    user_id: Uuid,
+    username: &str,
+    issuer: &str,
+    pending: &PendingSignup,
+    timestamp: chrono::NaiveDateTime,
+) -> Result<(), Error> {
+    tx.execute(statement(
+        "INSERT INTO users (id,username,avatar_url,created_at,updated_at) VALUES ($1,$2,$3,$4,$4)",
+        [
+            user_id.into(),
+            username.into(),
+            pending.avatar.clone().into(),
+            timestamp.into(),
+        ],
+    ))
+    .await
+    .map_err(write_error)?;
+    tx.execute(statement(
+        "INSERT INTO identities (id,user_id,issuer,subject,kind,created_at,updated_at)
+         VALUES ($1,$2,$3,$4,'platform',$5,$5)",
+        [
+            Uuid::new_v4().into(),
+            user_id.into(),
+            issuer.into(),
+            user_id.to_string().into(),
+            timestamp.into(),
+        ],
+    ))
+    .await
+    .map_err(write_error)?;
+    tx.execute(statement(
+        "INSERT INTO user_emails (id,user_id,email,is_primary,is_verified,created_at,updated_at)
+         VALUES ($1,$2,$3,true,$4,$5,$5)",
+        [
+            Uuid::new_v4().into(),
+            user_id.into(),
+            pending.email.as_str().into(),
+            pending.verified.into(),
+            timestamp.into(),
+        ],
+    ))
+    .await
+    .map_err(write_error)?;
+    Ok(())
 }

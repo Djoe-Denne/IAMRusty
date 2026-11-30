@@ -703,7 +703,7 @@ pub async fn oauth_signup_callback(
     if query.error.is_some() {
         return Err(provider_signup_error(
             operation,
-            ProviderSignupError::Authentication,
+            &ProviderSignupError::Authentication,
         ));
     }
     let code = query
@@ -714,7 +714,7 @@ pub async fn oauth_signup_callback(
         .use_case
         .prepare_signup(code, consumed)
         .await
-        .map_err(|error| provider_signup_error(operation, error))?;
+        .map_err(|error| provider_signup_error(operation, &error))?;
     Ok((
         StatusCode::ACCEPTED,
         [(header::CACHE_CONTROL, "no-store")],
@@ -744,12 +744,12 @@ pub async fn confirm_provider_signup(
     let operation = "signup_confirm";
     let browser_hash = oauth
         .confirmation_browser_hash(&headers)
-        .map_err(|_| provider_signup_error(operation, ProviderSignupError::InvalidPreparation))?;
+        .map_err(|_| provider_signup_error(operation, &ProviderSignupError::InvalidPreparation))?;
     let response = oauth
         .use_case
         .confirm_signup(request.preparation_token, request.username, browser_hash)
         .await
-        .map_err(|error| provider_signup_error(operation, error))?;
+        .map_err(|error| provider_signup_error(operation, &error))?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(ProviderSignupSession {
@@ -766,7 +766,7 @@ pub async fn confirm_provider_signup(
     ))
 }
 
-fn provider_signup_error(operation: &str, error: ProviderSignupError) -> AuthError {
+fn provider_signup_error(operation: &str, error: &ProviderSignupError) -> AuthError {
     let (status, error_code, message) = match error {
         ProviderSignupError::Linked => (
             StatusCode::CONFLICT,

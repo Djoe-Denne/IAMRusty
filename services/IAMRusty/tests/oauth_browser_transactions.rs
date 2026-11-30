@@ -1895,74 +1895,26 @@ async fn assert_signup_confirmation_issues_first_session(
             let username = "confirmedprovider";
             let before = signup_business_snapshot(&db).await;
 
-            let (response, cookie, _) = signup_callback(&client, &base, &idp, profile.clone()).await;
-            assert_eq!(
-                response.status(),
-                202,
-                "available email must yield preparation"
-            );
-            let prepared: Value = response.json().await.expect("Signup preparation JSON");
-            assert_eq!(prepared["operation"], "signup_prepared");
-            let preparation = prepared["preparation_token"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .expect("opaque Signup preparation");
-            for field in [
-                "user",
-                "user_id",
-                "access_token",
-                "refresh_token",
-                "registration_token",
-                "suggested_username",
-            ] {
-                assert!(
-                    prepared.get(field).is_none(),
-                    "preparation must not return {field}"
-                );
-            }
-            assert!(
-                signup_business_snapshot(&db).await == before,
-                "preparation must not create business rows"
-            );
-
-            assert_signup_confirmation_refused(
-                confirm_signup(&client, &base, preparation, username, None).await,
+            let (response, cookie, _) =
+                signup_callback(&client, &base, &idp, profile.clone()).await;
+            let preparation = assert_signup_preparation_requires_browser_binding(
+                response, &db, &client, &base, username, &before,
             )
             .await;
-            assert!(
-                signup_business_snapshot(&db).await == before,
-                "missing browser binding must not create business rows"
-            );
 
             let response = if exercise_writer_failure {
-                db.execute(Statement::from_string(
-                    DatabaseBackend::Postgres,
-                    "ALTER TABLE refresh_tokens ADD CONSTRAINT provider_signup_test_refuse_session CHECK (false) NOT VALID".to_owned(),
-                )).await.expect("install late writer failure");
-                let failed = confirm_signup(&client, &base, preparation, username, Some(&cookie)).await;
-                db.execute(Statement::from_string(
-                    DatabaseBackend::Postgres,
-                    "ALTER TABLE refresh_tokens DROP CONSTRAINT provider_signup_test_refuse_session".to_owned(),
-                )).await.expect("remove late writer failure");
-                assert_eq!(failed.status(), 503);
-                let body: Value = failed.json().await.expect("writer failure JSON");
-                assert!(body.get("access_token").is_none() && body.get("refresh_token").is_none());
-                assert!(signup_business_snapshot(&db).await == before,
-                    "late refresh insert failure must roll back every business row");
-
-                let (first, second) = tokio::join!(
-                    confirm_signup(&client, &base, preparation, username, Some(&cookie)),
-                    confirm_signup(&client, &base, preparation, username, Some(&cookie)),
-                );
-                let (winner, loser) = if first.status() == 200 {
-                    (first, second)
-                } else {
-                    (second, first)
-                };
-                assert_signup_confirmation_refused(loser).await;
-                winner
+                confirm_signup_after_writer_failure_and_race(
+                    &db,
+                    &client,
+                    &base,
+                    &preparation,
+                    username,
+                    &cookie,
+                    &before,
+                )
+                .await
             } else {
-                confirm_signup(&client, &base, preparation, username, Some(&cookie)).await
+                confirm_signup(&client, &base, &preparation, username, Some(&cookie)).await
             };
             assert_eq!(
                 response.status(),
@@ -2005,7 +1957,7 @@ async fn assert_signup_confirmation_issues_first_session(
 
             let committed = signup_business_snapshot(&db).await;
             assert_signup_confirmation_refused(
-                confirm_signup(&client, &base, preparation, username, Some(&cookie)).await,
+                confirm_signup(&client, &base, &preparation, username, Some(&cookie)).await,
             )
             .await;
             assert!(
@@ -2027,6 +1979,94 @@ async fn assert_signup_confirmation_issues_first_session(
         }),
     )
     .await;
+}
+
+async fn assert_signup_preparation_requires_browser_binding(
+    response: Response,
+    db: &sea_orm::DatabaseConnection,
+    client: &Client,
+    base: &str,
+    username: &str,
+    before: &(String, String),
+) -> String {
+    assert_eq!(
+        response.status(),
+        202,
+        "available email must yield preparation"
+    );
+    let prepared: Value = response.json().await.expect("Signup preparation JSON");
+    assert_eq!(prepared["operation"], "signup_prepared");
+    let preparation = prepared["preparation_token"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .expect("opaque Signup preparation");
+    for field in [
+        "user",
+        "user_id",
+        "access_token",
+        "refresh_token",
+        "registration_token",
+        "suggested_username",
+    ] {
+        assert!(
+            prepared.get(field).is_none(),
+            "preparation must not return {field}"
+        );
+    }
+    assert!(
+        signup_business_snapshot(db).await == *before,
+        "preparation must not create business rows"
+    );
+    assert_signup_confirmation_refused(
+        confirm_signup(client, base, preparation, username, None).await,
+    )
+    .await;
+    assert!(
+        signup_business_snapshot(db).await == *before,
+        "missing browser binding must not create business rows"
+    );
+    preparation.to_owned()
+}
+
+async fn confirm_signup_after_writer_failure_and_race(
+    db: &sea_orm::DatabaseConnection,
+    client: &Client,
+    base: &str,
+    preparation: &str,
+    username: &str,
+    cookie: &str,
+    before: &(String, String),
+) -> Response {
+    db.execute(Statement::from_string(
+        DatabaseBackend::Postgres,
+        "ALTER TABLE refresh_tokens ADD CONSTRAINT provider_signup_test_refuse_session CHECK (false) NOT VALID".to_owned(),
+    )).await.expect("install late writer failure");
+    let failed = confirm_signup(client, base, preparation, username, Some(cookie)).await;
+    db.execute(Statement::from_string(
+        DatabaseBackend::Postgres,
+        "ALTER TABLE refresh_tokens DROP CONSTRAINT provider_signup_test_refuse_session".to_owned(),
+    ))
+    .await
+    .expect("remove late writer failure");
+    assert_eq!(failed.status(), 503);
+    let body: Value = failed.json().await.expect("writer failure JSON");
+    assert!(body.get("access_token").is_none() && body.get("refresh_token").is_none());
+    assert!(
+        signup_business_snapshot(db).await == *before,
+        "late refresh insert failure must roll back every business row"
+    );
+
+    let (first, second) = tokio::join!(
+        confirm_signup(client, base, preparation, username, Some(cookie)),
+        confirm_signup(client, base, preparation, username, Some(cookie)),
+    );
+    let (winner, loser) = if first.status() == 200 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_signup_confirmation_refused(loser).await;
+    winner
 }
 
 async fn assert_signup_rows(
