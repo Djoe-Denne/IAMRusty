@@ -75,6 +75,14 @@ is an independent root Build session, not a specialist subagent.
 - Si une étape indispensable reste bloquée, poursuivre les actions indépendantes autorisées, consigner les preuves et la condition précise de reprise, puis signaler la mission non clôturée ; ne pas annoncer un succès ni relancer les mêmes opérations en boucle.
 - Le retour final indique le commit publié, la branche distante vérifiée, les validations effectuées et l'état du nettoyage/archivage. Cette règle est propre à AIForAll ; rappel clients : `.cursor/rules/mission-closeout.mdc`.
 
+## Rust function length
+
+- Every new or modified Rust function or method, including tests, must be at
+  most **100 source lines** after `rustfmt`, counted from its signature through
+  its closing brace. Extract cohesive private helpers when needed. Do not
+  compress formatting, suppress `clippy::too_many_lines`, or raise its
+  threshold to avoid splitting a function.
+
 ## Compilation et tests locaux (décision utilisateur 2026-10-07)
 
 L’hôte est Windows : **la compilation et les tests développement tournent nativement sous Windows**, pas dans Docker. Docker ne sert qu’à deux choses : (a) construire les images Linux destinées à Kind (`docker compose build`, `build-artifacts`, `kind load` — Kind ne compile pas), et (b) l’infrastructure tierce démarrée automatiquement par les fixtures testcontainers des tests d’intégration (Postgres, LocalStack, OpenFGA, etc.).

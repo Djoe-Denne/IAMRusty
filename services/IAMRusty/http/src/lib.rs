@@ -76,34 +76,7 @@ pub fn create_router(
     signer: Option<Arc<SignerRouteContext>>,
     security: &IamHttpSecurityContext,
 ) -> Router {
-    let builder = RouteBuilder::new(state)
-        .health_check()
-        // Public authentication routes
-        .get("/.well-known/jwks.json", jwks)
-        .post("/api/auth/signup", signup)
-        .post("/api/auth/login", login)
-        .get("/api/auth/verify", verify_email)
-        .post("/api/auth/resend-verification", resend_verification_email)
-        .post("/api/auth/complete-registration", complete_registration)
-        .get("/api/auth/username/check", check_username)
-        .post("/api/auth/password/reset-request", request_password_reset)
-        .post("/api/auth/password/reset-validate", validate_reset_token)
-        .post(
-            "/api/auth/password/reset-confirm",
-            reset_password_unauthenticated,
-        )
-        .get("/api/auth/{provider_name}/login", oauth_login_start)
-        .get("/api/auth/{provider_name}/callback", oauth_callback)
-        .get("/api/auth/{provider_name}/signup", oauth_signup_start)
-        .get(
-            "/api/auth/{provider_name}/signup-callback",
-            oauth_signup_callback,
-        )
-        .route(
-            "/api/auth/provider-signup/confirm",
-            post(confirm_provider_signup).layer(DefaultBodyLimit::max(1024)),
-        )
-        .post("/api/token/refresh", refresh_token)
+    let builder = public_auth_routes(RouteBuilder::new(state).health_check())
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(
             "/internal/organizations/{org_id}/signer/configure",
@@ -190,6 +163,35 @@ pub fn create_router(
         .layer(Extension(security.session_liveness()))
         .layer(Extension(security.session_checkpoint()))
         .layer(Extension(security.reset_delivery()))
+}
+
+fn public_auth_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .get("/.well-known/jwks.json", jwks)
+        .post("/api/auth/signup", signup)
+        .post("/api/auth/login", login)
+        .get("/api/auth/verify", verify_email)
+        .post("/api/auth/resend-verification", resend_verification_email)
+        .post("/api/auth/complete-registration", complete_registration)
+        .get("/api/auth/username/check", check_username)
+        .post("/api/auth/password/reset-request", request_password_reset)
+        .post("/api/auth/password/reset-validate", validate_reset_token)
+        .post(
+            "/api/auth/password/reset-confirm",
+            reset_password_unauthenticated,
+        )
+        .get("/api/auth/{provider_name}/login", oauth_login_start)
+        .get("/api/auth/{provider_name}/callback", oauth_callback)
+        .get("/api/auth/{provider_name}/signup", oauth_signup_start)
+        .get(
+            "/api/auth/{provider_name}/signup-callback",
+            oauth_signup_callback,
+        )
+        .route(
+            "/api/auth/provider-signup/confirm",
+            post(confirm_provider_signup).layer(DefaultBodyLimit::max(1024)),
+        )
+        .post("/api/token/refresh", refresh_token)
 }
 
 fn session_liveness_routes(

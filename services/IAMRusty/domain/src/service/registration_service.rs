@@ -205,6 +205,43 @@ where
                 .map_err(|e| e.to_string())
         }
     }
+
+    async fn record_user_signed_up(
+        &self,
+        user_id: uuid::Uuid,
+        user_email: &UserEmail,
+        username: &str,
+    ) {
+        let verification_token = if user_email.is_verified {
+            None
+        } else if let Ok(Some(verification)) = self
+            .email_verification_repo
+            .find_by_email(&user_email.email)
+            .await
+        {
+            Some(verification.verification_token)
+        } else {
+            tracing::warn!(
+                "No verification token found for unverified email: {}",
+                user_email.email
+            );
+            None
+        };
+
+        // Telegraph builds the verification link using this URL and token.
+        let event = DomainEvent::UserSignedUp(UserSignedUpEvent::new(
+            user_id,
+            user_email.email.clone(),
+            username.to_owned(),
+            user_email.is_verified,
+            verification_token,
+            Some(utils::UrlUtils::build_verification_url()),
+        ));
+
+        if let Err(e) = self.record_or_publish_event(event.into()).await {
+            tracing::warn!("Failed to record/publish UserSignedUp event: {}", e);
+        }
+    }
 }
 
 #[async_trait]
@@ -229,10 +266,8 @@ where
         registration_token: &str,
         username: String,
     ) -> Result<RegistrationCompletionResult, DomainError> {
-        // Validate username format
         UsernameValidator::validate(&username)?;
 
-        // Validate and decode registration token
         let token_claims = self
             .registration_token_service
             .validate_registration_token(registration_token)
@@ -241,16 +276,12 @@ where
             return Err(DomainError::InvalidToken);
         }
 
-        let expected_password_epoch = if token_claims.is_email_password_flow() {
-            // Legacy tokens omitted the epoch. Treat those as epoch zero so
-            // they cannot cross a verified password recovery.
-            let epoch = token_claims.auth_epoch.as_deref().unwrap_or("0");
-            Some(crate::entity::token::parse_auth_epoch(epoch).ok_or(DomainError::InvalidToken)?)
-        } else {
-            None
-        };
+        // Legacy tokens omitted the epoch. Treat those as epoch zero so
+        // they cannot cross a verified password recovery.
+        let epoch = token_claims.auth_epoch.as_deref().unwrap_or("0");
+        let expected_password_epoch =
+            crate::entity::token::parse_auth_epoch(epoch).ok_or(DomainError::InvalidToken)?;
 
-        // Get user by ID from token
         let user_id = token_claims
             .get_user_id()
             .map_err(|_| DomainError::InvalidToken)?;
@@ -311,45 +342,12 @@ where
                 user.password_hash,
                 username.clone(),
                 session,
-                expected_password_epoch,
+                Some(expected_password_epoch),
             )
             .await?;
 
-        // Publish UserSignedUp event only for email/password flows
-        // OAuth flows don't need this event since the email is already verified by the provider
-        if token_claims.is_email_password_flow() {
-            // Get verification token if email is not verified
-            // Telegraph will build the verification URL from environment variables
-            let verification_token = if user_email.is_verified {
-                None
-            } else if let Ok(Some(verification)) = self
-                .email_verification_repo
-                .find_by_email(&user_email.email)
-                .await
-            {
-                Some(verification.verification_token)
-            } else {
-                tracing::warn!(
-                    "No verification token found for unverified email: {}",
-                    user_email.email
-                );
-                None
-            };
-
-            let event = DomainEvent::UserSignedUp(UserSignedUpEvent::new(
-                user_id,
-                user_email.email.clone(),
-                username.clone(),
-                user_email.is_verified,
-                verification_token,
-                Some(utils::UrlUtils::build_verification_url()),
-            ));
-
-            if let Err(e) = self.record_or_publish_event(event.into()).await {
-                tracing::warn!("Failed to record/publish UserSignedUp event: {}", e);
-                // Don't fail the registration for event publishing errors
-            }
-        }
+        self.record_user_signed_up(user_id, &user_email, &username)
+            .await;
 
         let expires_in = if access_token.is_empty() { 0 } else { 900 };
 
