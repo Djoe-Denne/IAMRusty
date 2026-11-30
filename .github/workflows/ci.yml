@@ -80,7 +80,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.selection).full
     runs-on: ubuntu-24.04
     env:
-      WEB_SMOKE_ENVOY: ${{ runner.temp }}/aiforall-web-envoy.json
+      WEB_SMOKE_ENVOY: ${{ github.workspace }}/.tmp/aiforall-web-envoy.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,6 +104,7 @@ jobs:
       - name: Start the smoke edge and IAM fixture
         run: |
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+          mkdir -p .tmp
           python3 -B ops/tests/web/render_envoy.py "$WEB_SMOKE_ENVOY"
           docker compose -f ops/tests/web/compose.yaml up -d
           curl --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 \
