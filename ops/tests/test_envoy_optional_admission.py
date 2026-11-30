@@ -29,6 +29,26 @@ def routes(config):
 
 
 class OptionalAdmissionTests(unittest.TestCase):
+    def test_static_web_exception_does_not_match_api_or_health_routes(self):
+        source = ROOT / "ops/deploy/mesh/envoy.yaml"
+        web, = [route for route in routes(yaml.safe_load(source.read_text(encoding="utf-8")))
+                if route.get("name") == "web_static"]
+        self.assertEqual(web["route"], {"cluster": "web"})
+        self.assertCountEqual(web["request_headers_to_remove"], ("authorization", "cookie"))
+        self.assertTrue(web["typed_per_filter_config"]["envoy.filters.http.ext_authz"]["disabled"])
+        header, = web["match"]["headers"]
+        self.assertEqual(header["name"], ":method")
+        methods = re.compile(header["string_match"]["safe_regex"]["regex"])
+        for method in ("GET", "HEAD"):
+            self.assertIsNotNone(methods.fullmatch(method))
+        for method in ("POST", "PUT", "DELETE", "OPTIONS"):
+            self.assertIsNone(methods.fullmatch(method))
+        paths = re.compile(web["match"]["safe_regex"]["regex"])
+        for path in ("/", "/status", "/status/", "/assets/entry.js"):
+            self.assertIsNotNone(paths.fullmatch(path), path)
+        for path in ("/iam/api/me", "/manifesto/api/projects", "/assets-api", "/_web/health"):
+            self.assertIsNone(paths.fullmatch(path), path)
+
     def test_both_envoys_exempt_only_anonymous_optional_reads(self):
         mesh = ROOT / "ops/deploy/mesh/envoy.yaml"
         overlay = ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml"

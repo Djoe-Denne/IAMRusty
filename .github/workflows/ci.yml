@@ -74,6 +74,52 @@ jobs:
           python3 -B ops/ci/pr_scope.py plan --event "$EVENT_NAME" \
             --base "$BASE_SHA" --head "$HEAD_SHA" --tested "$TESTED_SHA" "${args[@]}"
 
+  web:
+    name: Web (build and Envoy smoke)
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.selection).full
+    runs-on: ubuntu-24.04
+    env:
+      WEB_SMOKE_ENVOY: ${{ github.workspace }}/.tmp/aiforall-web-envoy.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24.11.1"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked web dependencies
+        run: npm --prefix web ci --ignore-scripts
+      - name: Lint
+        run: npm --prefix web run lint
+      - name: Type check
+        run: npm --prefix web run typecheck
+      - name: Build the release image
+        run: docker build --tag aiforall-web:ci --file runtime/web/Dockerfile .
+      - name: Install Chromium
+        working-directory: web
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Start the smoke edge and IAM fixture
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+          mkdir -p .tmp
+          python3 -B ops/tests/web/render_envoy.py "$WEB_SMOKE_ENVOY"
+          docker compose -f ops/tests/web/compose.yaml up -d
+          curl --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 \
+            --fail --fail-early --silent --show-error \
+            --output /dev/null http://127.0.0.1:18085/ \
+            --output /dev/null http://127.0.0.1:18085/iam/.well-known/jwks.json
+      - name: Check the delivered site through Envoy
+        run: npm --prefix web run test:e2e
+      - name: Collect smoke logs on failure
+        if: failure()
+        run: docker compose -f ops/tests/web/compose.yaml logs --no-color
+      - name: Stop the isolated smoke stack
+        if: always()
+        run: docker compose -f ops/tests/web/compose.yaml down
+
   build-iam:
     name: Build (IAMRusty)
     needs: [fmt, plan]
@@ -729,7 +775,7 @@ jobs:
     name: CI scope and result
     if: always()
     runs-on: ubuntu-24.04
-    needs: [fmt, plan, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
+    needs: [fmt, plan, web, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

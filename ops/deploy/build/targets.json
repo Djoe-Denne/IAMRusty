@@ -6,7 +6,8 @@
     "workspace": ["iam", "hive", "telegraph", "manifesto", "lazaret", "sentinel", "ext-authz", "controller", "oauth"],
     "openbao": ["oauth", "lazaret"]
   },
-  "extra_outputs": {"workspace": {"oodhive-monolith": "oodhive-monolith"}},
+   "extra_outputs": {"workspace": {"oodhive-monolith": "oodhive-monolith"}},
+   "web": {"repository": "aiforall-web", "dockerfile": "runtime/web/Dockerfile"},
   "targets": {
     "iam": {
       "source": "aiforall-iam-service:latest", "dockerfile": "services/IAMRusty/Dockerfile",

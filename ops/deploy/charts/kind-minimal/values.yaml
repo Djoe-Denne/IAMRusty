@@ -2,6 +2,8 @@
 buildTag: ""
 applications:
   enabled: false
+  web:
+    enabled: false
   services:
     iam: {target: iam, enabled: true, port: 8443, prefix: IAM, ready: /iam/ready, configPath: /app/config/development.toml, user: 1000, mtls: true}
     hive: {target: hive, enabled: true, port: 8443, prefix: HIVE, ready: /hive/ready, configPath: /app/config/development.toml, user: 1000, mtls: true}

@@ -28,7 +28,15 @@ group "default" { targets = inventory.groups["local-full"] }
 group "local-full" { targets = inventory.groups["local-full"] }
 group "workspace" { targets = inventory.groups.workspace }
 group "openbao" { targets = inventory.groups.openbao }
-group "kind-local-images" { targets = inventory.groups.workspace }
+group "kind-local-images" { targets = concat(inventory.groups.workspace, ["web"]) }
+
+target "web" {
+  context = "."
+  dockerfile = inventory.web.dockerfile
+  platforms = ["linux/amd64"]
+  tags = ["${inventory.web.repository}:${BUILD_TAG != "" ? BUILD_TAG : "local"}"]
+  output = ["type=docker"]
+}
 
 target "artifacts" {
   context = "."

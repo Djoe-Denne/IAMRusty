@@ -59,7 +59,7 @@ def status(needs, *, event, ref):
         raise ValueError("Only PRs may use a reduced CI scope")
     expected = {"fmt", "plan", "clippy"}
     job_groups = {"build": BUILD_JOBS, "integration": INTEGRATION_JOBS}
-    full_only = {"infra-static", "apparatus-p0"}
+    full_only = {"infra-static", "apparatus-p0", "web"}
     all_lanes = set(BUILD_JOBS.values()) | set(INTEGRATION_JOBS.values()) | full_only
     if (needs["plan"]["outputs"].get("docs_only") == "true") != (selection["mode"] == "docs"):
         raise ValueError("Invalid documentation-only CI selection")

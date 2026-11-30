@@ -247,6 +247,8 @@ try {
         $container = $deployment.spec.template.spec.containers[0]
         if ($container.PSObject.Properties['envFrom']) { Secret "kind-local-$name-env" @() -EnvFile (Join-Path $folder 'environment.env') }
         if ($deployment.metadata.annotations.'aiforall.dev/config-file') { Secret "kind-local-$name-config" @($folder) }
+        $pod = $deployment.spec.template.spec
+        if (-not $pod.PSObject.Properties['volumes'] -or $pod.volumes.name -notcontains 'certs') { continue }
         $files = @("ca.crt=$(Join-Path $certs 'mesh/ca.crt')", "ca-bundle.crt=$(Join-Path $certs 'ca-bundle.crt')")
         $leaf = $deployment.metadata.annotations.'aiforall.dev/tls-leaf'
         if ($leaf) {
