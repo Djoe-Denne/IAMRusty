@@ -4,7 +4,7 @@ title: Bound prior access after successful password reset
 status: Done
 assignee: []
 created_date: '2026-11-22T15:54:52Z'
-updated_date: '2026-11-29T12:36:53Z'
+updated_date: '2026-11-29T19:45:21Z'
 labels:
   - iam
   - backend-alignment
@@ -18,6 +18,7 @@ documentation:
   - >-
     obsidian/AI FOR
     ALL/projects/aiforall/references/session-iam-recovery-delivery-20261129.md
+  - docs/guides/current-test-scope.md
 parent_task_id: STORY-003
 priority: high
 type: bug
@@ -41,4 +42,6 @@ Backend scope for STORY-003 E3 (approved v4) and STORY-010 E2. PR #57 already sh
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Closed at the owner's request with the [hosted single-worker evidence](https://github.com/Djoe-Denne/IAMRusty/actions/runs/46144607978) in [PR #62](https://github.com/Djoe-Denne/IAMRusty/pull/62). The five-second bound was observed on the tested paths. This closure does not qualify aggregate fallback under load or authorize mesh activation. The separate reset-email task STORY-003.01 subsequently reached Done in PR #63; its scope and evidence remain separate.
+
+The current delivery accepts the documented evidence limitation and leaves E3 closed in its qualified scope. See [current test scope and deferred qualification](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/guides/current-test-scope.md). Shared fallback capacity is deferred to a separate pre-rollout qualification.
 <!-- SECTION:FINAL_SUMMARY:END -->
