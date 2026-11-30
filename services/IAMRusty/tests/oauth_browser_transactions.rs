@@ -12,6 +12,8 @@ mod utils;
 
 use common::setup_test_server;
 use fixtures::{idp_connect::service::IdpConnectMockService, IdpConnectFixtures};
+use iam_domain::port::repository::IdentityRepository;
+use iam_infra::repository::SeaOrmIdentityRepository;
 use reqwest::{Client, Response};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde_json::{json, Value};
@@ -943,11 +945,10 @@ async fn complete_refusal_and_tokens_without_profile_have_no_effect_for_login_li
     }).await;
 }
 
-/// G6/G7: no-email is allowed for LINK/RELINK, but even an already linked
-/// identity cannot LOGIN without an email. RELINK may replace the opaque ID.
+/// G6/G7: no-email is allowed for LINK/RELINK. RELINK may replace the opaque ID.
 #[tokio::test]
 #[serial]
-async fn no_email_allows_link_and_relink_but_denies_login_for_the_linked_identity() {
+async fn no_email_allows_link_and_relink() {
     let (fixture, base, _) = Box::pin(setup_test_server()).await.expect("IAM harness");
     fixture_cleanup::run(&fixture, async {
         let db = fixture.db();
@@ -957,6 +958,7 @@ async fn no_email_allows_link_and_relink_but_denies_login_for_the_linked_identit
         let client = browser_client();
         let mut profile = fixtures::idp_connect::resources::github_arthur();
         profile.email = None;
+        profile.email_verified = false;
         for operation in ["link", "relink"] {
             idp.reset().await;
             let mut tokens = fixtures::idp_connect::resources::success_tokens();
@@ -987,31 +989,6 @@ async fn no_email_allows_link_and_relink_but_denies_login_for_the_linked_identit
             assert_consumed_and_purged(&db, &state).await;
             assert_eq!(idp.endpoint_counts().await, [1, 1, 0, 0, 0]);
         }
-        idp.reset().await;
-        let authentication = idp_connect_contract::dto::ProviderAuthentication {
-            tokens: fixtures::idp_connect::resources::success_tokens(), profile,
-        };
-        let delivered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let receipt = delivered.clone();
-        idp.mock_complete_with("github", move |_| {
-            receipt.store(true, std::sync::atomic::Ordering::SeqCst);
-            wiremock::ResponseTemplate::new(200).set_body_json(&authentication)
-        }).await;
-        let (state, cookie) = browser_flow::login(&client, &base, "github", &idp).await;
-        let before = business_snapshot(&db).await;
-        let result = callback(&client, &base, "github/callback", &state, Some(&cookie)).await;
-        assert!(delivered.load(std::sync::atomic::Ordering::SeqCst), "valid complete with email=None must actually reach LOGIN");
-        // Characterize the existing mapper: UserProfileError -> provider_error -> 401.
-        assert_eq!(result.status(), 401, "LOGIN without provider email is an authentication failure");
-        let body: Value = result.json().await.expect("LOGIN denial");
-        assert_eq!(body["error"]["error_code"], "authentication_failed");
-        assert_eq!(body["error"]["status"], 401);
-        for credential in ["access_token", "refresh_token", "registration_token"] {
-            assert!(body.get(credential).is_none(), "no-email LOGIN must not mint credentials");
-        }
-        assert!(business_snapshot(&db).await == before, "no-email LOGIN must preserve tokens, emails, users and sessions");
-        assert_consumed_and_purged(&db, &state).await;
-        assert_denied_without_exchange(callback(&client, &base, "github/callback", &state, Some(&cookie)).await, &idp, 1).await;
     }).await;
 }
 
@@ -1046,43 +1023,205 @@ async fn legacy_or_corrupt_nonce_is_consumed_and_double_purged_without_complete_
     }).await;
 }
 
-/// G6: the provider+opaque-ID link has priority over another user's email,
-/// even when the provider now marks that email unverified.
+#[tokio::test]
+#[serial]
+async fn linked_identity_signs_in_without_provider_email() {
+    assert_linked_login_preserves_addresses_and_links(&[(None, false)]).await;
+}
+
+/// An exact link still wins when the provider returns another account's address.
 #[tokio::test]
 #[serial]
 async fn linked_identity_keeps_its_uuid_when_provider_email_changes_to_another_accounts_email() {
+    assert_linked_login_preserves_addresses_and_links(&[
+        (Some("bob@example.com"), true),
+        (Some("bob@example.com"), false),
+    ])
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn unlinked_login_refuses_verified_registered_address() {
+    assert_unlinked_login_refused("arthur@example.com").await;
+}
+
+#[tokio::test]
+#[serial]
+async fn unlinked_login_refuses_available_address() {
+    assert_unlinked_login_refused("available@example.com").await;
+}
+
+async fn assert_unlinked_login_refused(provider_email: &str) {
     let (fixture, base, _) = Box::pin(setup_test_server()).await.expect("IAM harness");
-    fixture_cleanup::run(&fixture, async {
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let owner = fixtures::DbFixtures::user()
+                .arthur()
+                .commit(db.clone())
+                .await
+                .expect("complete account");
+            fixtures::DbFixtures::user_email()
+                .arthur_primary(owner.id())
+                .commit(db.clone())
+                .await
+                .expect("verified registered address");
+            let config = iam_configuration::load_config_fresh::<iam_configuration::AppConfig>()
+                .expect("test authority configuration");
+            SeaOrmIdentityRepository::new(db.clone())
+                .ensure_platform_identity(owner.id(), &config.jwt.platform_issuer())
+                .await
+                .expect("canonical platform identity");
+
+            // No provider link is seeded for this normalized subject.
+            let idp = IdpConnectFixtures::service().await;
+            let mut profile = fixtures::idp_connect::resources::github_arthur();
+            profile.email = Some(provider_email.to_owned());
+            profile.email_verified = true;
+            let delivered = mock_delivered_authentication(
+                &idp,
+                fixtures::idp_connect::resources::success_tokens(),
+                profile,
+            )
+            .await;
+            let client = browser_client();
+            let (state, cookie) = browser_flow::login(&client, &base, "github", &idp).await;
+            let before = business_snapshot(&db).await;
+            let response = callback(&client, &base, "github/callback", &state, Some(&cookie)).await;
+            assert!(
+                delivered.load(std::sync::atomic::Ordering::SeqCst),
+                "unlinked LOGIN must reach the successful v2 completion responder"
+            );
+            assert_eq!(idp.endpoint_counts().await, [1, 1, 0, 0, 0]);
+
+            let status = response.status();
+            assert!(
+                status.is_client_error(),
+                "unlinked LOGIN must be refused; got {status}"
+            );
+            let body: Value = response.json().await.expect("LOGIN refusal JSON");
+            for field in ["access_token", "refresh_token", "registration_token"] {
+                assert!(
+                    body.get(field).is_none(),
+                    "unlinked LOGIN must not return {field}"
+                );
+            }
+            assert!(
+                body["operation"] != "registration_required" && body["requires_username"] != true,
+                "unlinked LOGIN must not offer registration continuation"
+            );
+            assert!(
+                business_snapshot(&db).await == before,
+                "unlinked LOGIN must preserve users, addresses, provider links and sessions"
+            );
+        }),
+    )
+    .await;
+}
+
+async fn assert_linked_login_preserves_addresses_and_links(
+    provider_profiles: &[(Option<&str>, bool)],
+) {
+    let (fixture, base, _) = Box::pin(setup_test_server()).await.expect("IAM harness");
+    fixture_cleanup::run(&fixture, Box::pin(async {
         let db = fixture.db();
         let owner = fixtures::DbFixtures::user().arthur().commit(db.clone()).await.expect("linked owner");
-        let owner_email = fixtures::DbFixtures::user_email().arthur_primary(owner.id()).commit(db.clone()).await.expect("owner email");
+        let owner_email = fixtures::DbFixtures::user_email()
+            .arthur_primary(owner.id())
+            .commit(db.clone())
+            .await
+            .expect("owner email");
         let other = fixtures::DbFixtures::user().bob().commit(db.clone()).await.expect("other account");
-        let other_email = fixtures::DbFixtures::user_email().bob_primary(other.id()).commit(db.clone()).await.expect("other email");
-        fixtures::DbFixtures::provider_token().arthur_github(owner.id()).provider_user_id("12345")
+        fixtures::DbFixtures::user_email().bob_primary(other.id()).commit(db.clone()).await.expect("other email");
+        let config = iam_configuration::load_config_fresh::<iam_configuration::AppConfig>()
+            .expect("test authority configuration");
+        SeaOrmIdentityRepository::new(db.clone())
+            .ensure_platform_identity(owner.id(), &config.jwt.platform_issuer())
+            .await
+            .expect("canonical platform identity");
+        let mut profile = fixtures::idp_connect::resources::github_arthur();
+        fixtures::DbFixtures::provider_token().arthur_github(owner.id())
+            .provider_user_id(profile.id.clone())
+            .access_token("stored_provider_access_token")
             .commit(db.clone()).await.expect("exact linked external ID");
         let idp = IdpConnectFixtures::service().await;
         let client = browser_client();
-        for verified in [true, false] {
+        for &(email, verified) in provider_profiles {
             idp.reset().await;
-            let mut profile = fixtures::idp_connect::resources::github_arthur();
-            profile.email = Some("bob@example.com".to_owned());
+            profile.email = email.map(str::to_owned);
             profile.email_verified = verified;
-            idp.mock_complete_success("github", fixtures::idp_connect::resources::success_tokens(), profile).await;
+            let delivered = mock_delivered_authentication(
+                &idp,
+                fixtures::idp_connect::resources::success_tokens(),
+                profile.clone(),
+            )
+            .await;
             let (state, cookie) = browser_flow::login(&client, &base, "github", &idp).await;
+            let emails_before = email_rows_snapshot(&db).await;
+            let links_before = provider_links_snapshot(&db).await;
             let result = callback(&client, &base, "github/callback", &state, Some(&cookie)).await;
-            assert_eq!(result.status(), 200, "an existing identity must not be rematched by email");
-            let result: Value = result.json().await.expect("LOGIN result");
-            assert_eq!(result["user"]["id"], owner.id().to_string());
-            assert!(owner_email.check(db.clone()).await.expect("owner email unchanged"));
-            assert!(other_email.check(db.clone()).await.expect("other email unchanged"));
-            assert!(other.check(db.clone()).await.expect("other account unchanged"));
-            let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-                "SELECT COUNT(*) AS count FROM provider_tokens WHERE provider='github' AND provider_user_id='12345' AND user_id=$1",
-                [owner.id().into()])).await.expect("stable identity link").expect("count row");
-            assert_eq!(row.try_get::<i64>("", "count").expect("owner link"), 1);
+            assert!(
+                delivered.load(std::sync::atomic::Ordering::SeqCst),
+                "LOGIN must reach the successful v2 completion responder"
+            );
             assert_eq!(idp.endpoint_counts().await, [1, 1, 0, 0, 0]);
+            assert_consumed_and_purged(&db, &state).await;
+            assert_eq!(
+                result.status(),
+                200,
+                "an exact linked identity must sign in regardless of provider email"
+            );
+            let result: Value = result.json().await.expect("LOGIN result");
+            assert_eq!(result["operation"], "login");
+            assert_eq!(result["user"]["id"], owner.id().to_string());
+            assert!(
+                email_rows_snapshot(&db).await == emails_before,
+                "LOGIN must preserve saved addresses"
+            );
+            assert!(
+                provider_links_snapshot(&db).await == links_before,
+                "LOGIN must preserve provider links and stored provider tokens"
+            );
+            assert!(other.check(db.clone()).await.expect("other account unchanged"));
+            assert_eq!(
+                result["user"]["email"].as_str(),
+                Some(owner_email.email()),
+                "LOGIN must return the linked account's saved primary email"
+            );
+
+            let access = result["access_token"]
+                .as_str()
+                .filter(|token| !token.is_empty())
+                .expect("LOGIN access token");
+            let refresh = result["refresh_token"]
+                .as_str()
+                .filter(|token| !token.is_empty())
+                .expect("LOGIN refresh token");
+            let me = client
+                .get(format!("{base}/api/me"))
+                .bearer_auth(access)
+                .send()
+                .await
+                .unwrap_or_else(|_| panic!("LOGIN access token could not be checked at /api/me"));
+            assert_eq!(me.status(), 200, "LOGIN session must admit the linked account");
+            let me: Value = me.json().await.expect("linked account profile");
+            assert_eq!(me["id"], owner.id().to_string());
+
+            let hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
+            let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+                "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id=$1 AND token=$2 AND is_valid AND expires_at>NOW()",
+                [owner.id().into(), hash.into()])).await.expect("persisted LOGIN session").expect("count row");
+            assert_eq!(row.try_get::<i64>("", "count").expect("valid refresh count"), 1);
+            assert_denied_without_exchange(
+                callback(&client, &base, "github/callback", &state, Some(&cookie)).await,
+                &idp,
+                1,
+            )
+            .await;
         }
-    }).await;
+    })).await;
 }
 
 /// G7/G8: opaque subject IDs belong to the configured provider namespace;
