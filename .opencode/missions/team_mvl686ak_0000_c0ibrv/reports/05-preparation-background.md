@@ -2,7 +2,7 @@
 
 ## Objectif / autorisation
 L'utilisateur autorise explicitement la reconstruction RPG en arrière-plan avec
-monitoring et, si possible, pourcentage. AIForAll seul, Luna xhigh conservé.
+monitoring et, si possible, pourcentage. oodhive seul, Luna xhigh conservé.
 
 ## Mise en place
 - Démarrage exclusivement par le lifecycle partagé 1MCP, pas de watcher manuel.

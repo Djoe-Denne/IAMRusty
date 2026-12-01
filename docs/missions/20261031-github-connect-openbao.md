@@ -4,7 +4,7 @@
 
 Faire résoudre par GitHubConnect ses secrets d'amorçage depuis OpenBao, au lieu de dépendre de valeurs sensibles directement fournies dans sa configuration. Le mécanisme doit être utilisable à l'identique en local, en CI Linux et dans le cloud ; endpoints, identités et références changent selon l'environnement, pas le code métier.
 
-Fiche de mission à exécuter, **pas une ADR Accepted**. Base d'observation : AIForAll `master@8698d5a`, SDK au gitlink `02e5db2` ; vérifier les versions au démarrage et préserver le travail préexistant.
+Fiche de mission à exécuter, **pas une ADR Accepted**. Base d'observation : oodhive `master@8698d5a`, SDK au gitlink `02e5db2` ; vérifier les versions au démarrage et préserver le travail préexistant.
 
 ## Périmètre
 
@@ -25,10 +25,10 @@ Fiche de mission à exécuter, **pas une ADR Accepted**. Base d'observation : AI
 
 ## Volet SDK RustyCog
 
-- Rechercher d'abord les ports/adaptateurs de secrets et d'identité existants. La capacité mutualisée éventuelle est agnostique GitHub : résolution asynchrone d'une référence, erreurs expurgées, adaptateur OpenBao KV v2 ; aucune logique OAuth, aucun client GitHub et aucune dépendance vers un service AIForAll dans le SDK.
+- Rechercher d'abord les ports/adaptateurs de secrets et d'identité existants. La capacité mutualisée éventuelle est agnostique GitHub : résolution asynchrone d'une référence, erreurs expurgées, adaptateur OpenBao KV v2 ; aucune logique OAuth, aucun client GitHub et aucune dépendance vers un service oodhive dans le SDK.
 - Garder le chargement de configuration déclaratif ; ne pas rendre `load_config_fresh()` dépendant d'OpenBao pour tous les services. Dépendance/feature optionnelle si un nouveau composant partagé est retenu.
 - Étudier la réutilisation du comportement de Lazaret sans le déplacer ou le migrer de force. OpenBao **KV** pour lire des secrets est distinct de **Transit** pour signer : ne pas réutiliser les clés ou permissions de signature comme magasin d'API keys.
-- Si le SDK change : livrer/publier son commit, puis la consommation et le gitlink AIForAll correspondant, conformément au workflow sous-module. Aucune copie locale divergente ni modification étrangère embarquée.
+- Si le SDK change : livrer/publier son commit, puis la consommation et le gitlink oodhive correspondant, conformément au workflow sous-module. Aucune copie locale divergente ni modification étrangère embarquée.
 
 ## Sources vérifiées à reprendre, sans réexploration générale
 

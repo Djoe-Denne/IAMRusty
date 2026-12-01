@@ -2,7 +2,7 @@
 
 ## État et objectif
 
-**Suite : implémentation autorisée, qualification runtime distincte.** Base de préparation AIForAll `c3da69f`, GitHubConnect livré en `21caa8b`, SDK consommé `93b890f`. GO ultérieur pour le code, Lazaret 8 h/expurgation/CA, puis correctif HTTPS/CA P4 explicitement autorisé ; [livraison et preuves](20261101-openbao-deployment-implementation.md). Aucun Docker/Kind ou credential réel utilisé dans cette phase. Préserver le travail étranger et les anciens laboratoires.
+**Suite : implémentation autorisée, qualification runtime distincte.** Base de préparation oodhive `c3da69f`, GitHubConnect livré en `21caa8b`, SDK consommé `93b890f`. GO ultérieur pour le code, Lazaret 8 h/expurgation/CA, puis correctif HTTPS/CA P4 explicitement autorisé ; [livraison et preuves](20261101-openbao-deployment-implementation.md). Aucun Docker/Kind ou credential réel utilisé dans cette phase. Préserver le travail étranger et les anciens laboratoires.
 
 Fournir au connecteur le coffre, la confiance TLS, les références et le fichier d'identité attendus par le [contrat SDK/service](../contracts/startup-secrets-openbao.md). Le même mécanisme doit pouvoir servir au développement Windows et à une CI Linux. Les adaptateurs cloud et la mise en production d'OpenBao restent ultérieurs ; un coffre DEV n'est pas une garantie de durabilité/HA/HSM.
 

@@ -39,7 +39,7 @@ Pas de faux certificat, canal permissif, délai arbitraire ou retry du `POST` m�
 ## Publication SDK
 
 RustyCog **1feb766fe270744849e8674905d6c6874b60f76b**, publié et référence
-`origin/main` vérifiée avant mise à jour du sous-module AIForAll.
+`origin/main` vérifiée avant mise à jour du sous-module oodhive.
 
 Le contrôle de sa CI43483286637a ensuite trouvé un défaut de formatage préexistant
 dans `rustycog-http/src/jwks_seed_tests.rs` (job Format uniquement). Correction
@@ -64,7 +64,7 @@ Clippy `--lib --tests` réussissent, aucun diagnostic sur le fichier corrigé.
 Ces tests hermétiques de sortie de processus ne sont pas présentés comme une
 preuve Docker ; le nettoyage réel des deux fixtures T6 reste prouvé séparément.
 
-Correctif AIForAll initial : **c2ecda96427eac25d07d667c26b9e68f3400a590**, publié
+Correctif oodhive initial : **c2ecda96427eac25d07d667c26b9e68f3400a590**, publié
 sur `origin/master`, référence vérifiée. Le suivi final porte sur la révision
 intégrant aussi ce dernier pin SDK ; résultat CI conservé dans le ledger du lot.
 
@@ -142,6 +142,6 @@ limite du harness, non une preuve d'identité par TCP. Aucun nouveau contrat pub
 de listener prélié n'est introduit dans cette réparation bornée.
 
 Pas de worktree, branche temporaire ou équipe créé pour ce lot. Les modifications
-étrangères du wiki AIForAll et le fichier non suivi `nul` du SDK sont conservés.
+étrangères du wiki oodhive et le fichier non suivi `nul` du SDK sont conservés.
 Ledger : `.cursor/handoffs/20261113-manifesto-it-ci-repair.md` ; QA approuvée :
 `.cursor/qa-plans/20261113-manifesto-it-ci-repair.md`.

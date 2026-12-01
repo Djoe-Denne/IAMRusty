@@ -13,7 +13,7 @@
 
 ## Contexte
 
-La [mission utilisateur](../missions/20261031-github-connect-openbao.md) demande de sortir les valeurs OAuth/HMAC de la configuration nominale GitHubConnect, sans changer les protocoles OAuth ou IAM↔Connect. La base vérifiée est AIForAll `4d1a137944e38c855291bee2edaf5ed4e7d56b85`, SDK/gitlink `02e5db23aac6016aab062c3078696d5f7fd464ef` ; les chemins GitHubConnect n’ont pas changé depuis la base de mission `8698d5a` selon le handoff du parent.
+La [mission utilisateur](../missions/20261031-github-connect-openbao.md) demande de sortir les valeurs OAuth/HMAC de la configuration nominale GitHubConnect, sans changer les protocoles OAuth ou IAM↔Connect. La base vérifiée est oodhive `4d1a137944e38c855291bee2edaf5ed4e7d56b85`, SDK/gitlink `02e5db23aac6016aab062c3078696d5f7fd464ef` ; les chemins GitHubConnect n’ont pas changé depuis la base de mission `8698d5a` selon le handoff du parent.
 
 Les constats suivants décrivent cette **base initiale, avant implémentation** ; l’état actualisé et ses limites figurent dans « Réalité et preuves » ci-dessous.
 
@@ -48,10 +48,10 @@ Les constats suivants décrivent cette **base initiale, avant implémentation** 
 
 **Implemented** décrit la capacité SDK et son adoption GitHubConnect dans l’arbre validé ; **Statut reste Proposed**. Ni acceptation humaine ni publication finale du service ne sont déduites de ce champ.
 
-- SDK implémenté et publié sur `main` : `93b890ff7b821e9cb2e7d0aeb81957d098778a2f`, checkout `rustycog/` consommé par l’arbre AIForAll. Continuité préalable : préexistant `9a0a794`, merge du distant `9e9ef27` puis du pin `02e5db2` en `54d435e`, fixtures principal policy `2bdbc2a`. Cette intégration autorisée ne modifie pas la décision secrets ni ne ratifie l’ADR.
+- SDK implémenté et publié sur `main` : `93b890ff7b821e9cb2e7d0aeb81957d098778a2f`, checkout `rustycog/` consommé par l’arbre oodhive. Continuité préalable : préexistant `9a0a794`, merge du distant `9e9ef27` puis du pin `02e5db2` en `54d435e`, fixtures principal policy `2bdbc2a`. Cette intégration autorisée ne modifie pas la décision secrets ni ne ratifie l’ADR.
 - Validation SDK **Windows**, rapportée par le parent : **11 tests config avec feature `secrets`** verts (pas 11 nouveaux tests secrets), `check` avec `config` seule et Clippy avec `secrets` / `-D warnings` verts.
 - Adoption service dans l’arbre : loader strict, configuration exclusive, setup async, consommation explicite OAuth/HMAC et snapshot sans refresh. Campagne Windows des packages `github-connect-{configuration,infra,setup,service}` : **17 tests verts** (`1 + 2 + 4 + 7 + 3`), dont **3 nouveaux tests startup**. Résumés lus dans `.tmp/githubconnect-openbao/service-final.log` ; cet artefact local n’est pas destiné à être committé. Usage effectif du secret OAuth résolu et HMAC conservant `trim()` / minimum 16 octets vérifiés par cette campagne.
-- Rapport durable du parent : [résultats GitHubConnect OpenBao](../missions/20261031-github-connect-openbao-results.md), propriétaire de la référence finale de publication AIForAll, **encore en cours** lors de cette actualisation. Le checkout SDK validé ne vaut pas preuve de gitlink/service publiés dans AIForAll.
+- Rapport durable du parent : [résultats GitHubConnect OpenBao](../missions/20261031-github-connect-openbao-results.md), propriétaire de la référence finale de publication oodhive, **encore en cours** lors de cette actualisation. Le checkout SDK validé ne vaut pas preuve de gitlink/service publiés dans oodhive.
 - Limites : **pas de CI Linux exécutée, de fixture TLS live, de coffre réel ou de déploiement qualifiés** ; aucun runtime Docker/Kind/WSL ni conteneur créé pour ce lot. Les résultats ciblés ne constituent pas une validation implicite de tous les oracles du contrat ni une qualification sécurité/production globale. L’architecte n’a exécuté aucun code, test, runtime, commit ou push.
 
 ## Alternatives rejetées

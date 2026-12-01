@@ -3,7 +3,7 @@
 ## Demande explicite et périmètre
 
 L'utilisateur remplace l'installation dans ARTIST-Ubuntu par une nouvelle instance
-WSL sur I:, nom exact **AI for All**, et autorise toutes les installations utiles
+WSL sur I:, nom exact **oodhive**, et autorise toutes les installations utiles
 dans cette instance dédiée au projet. Ne pas redemander une autorisation pour les
 quatre bibliothèques ou les outils nécessaires à cet hôte neuf. Cette autorisation
 ne s'étend pas à Docker, aux autres distros, à un changement Windows global,

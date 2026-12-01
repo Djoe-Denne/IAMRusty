@@ -25,7 +25,7 @@ Il n'y a ni nouveau choix d'hôte ni GO général à redemander.
 - Python3 natif UID/EUID1000, unittest discover sous Child et environnement fermé :
   **165/0.949s/exit0/0skip**, diagnostic nul, cleanup réussi,6identités/0restantes.
 - Résultat fermé native-unit-result.json dans la campagne k6-20261030-19b1cfe.
-- À la libération du bail, AIForAll est déjà Stopped : aucun stop explicite.
+- À la libération du bail, oodhive est déjà Stopped : aucun stop explicite.
   ARTIST-Ubuntu Stopped et Docker Desktop Running sont inchangés ; disque/outils
   conservés, pas de suppression, Docker créé ou arrêt global.
 - Aucune publication source ou relance CI pendant la revue ; dernier distant

@@ -38,5 +38,5 @@ conditions réelles. Aucun nouveau système ou hôte n'est choisi par ce rapport
 - Contrat ratifié : `docs/contracts/k6-ldd-parser-completion.md`, Accepted/Unimplemented.
 - Rapport73 :27tests/exit0/sansskip déjà acquis et réutilisés. Aucune nouvelle
   suite, mesure Linux, vérification HTTP ou exécution navigateur à ce stade.
-- Bail historique libéré et AIForAll observée arrêtée lors du dernier inventaire ;
+- Bail historique libéré et oodhive observée arrêtée lors du dernier inventaire ;
   ce fait sera recontrôlé avant toute nouvelle opération.

@@ -153,7 +153,7 @@ variant vérifié est `max`. Ce mapping ne prétend pas mesurer coût ou perform
 
 - `rust-code-mcp` : backend natif partagé via 1MCP port 3062 ; exposé dans les
   configurations projet OpenCode, Cursor et Codex. Recherche Rust et graphe HIR.
-- `grepai` : désactivé uniquement pour AIForAll (2026-10-24), anciens index et
+- `grepai` : désactivé uniquement pour oodhive (2026-10-24), anciens index et
   autres projets conservés. Aucun fallback automatique.
 - `serena` : connexion projet partagée des trois clients, édition symbolique
   prioritaire directement inscrite dans leurs profils écrivains.

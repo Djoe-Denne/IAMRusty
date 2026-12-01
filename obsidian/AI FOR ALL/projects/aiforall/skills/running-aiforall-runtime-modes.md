@@ -1,6 +1,6 @@
 ---
 title: >-
-  Running AIForAll Runtime Modes
+  Running oodhive Runtime Modes
 category: skills
 tags: [platform, operations, rust, architecture, visibility/internal]
 sources:
@@ -14,7 +14,7 @@ sources:
   - services/Hive/http/src/lib.rs
   - services/Manifesto/http/src/lib.rs
 summary: >-
-  Operational workflow for choosing, compiling, and smoke-testing AIForAll as standalone microservices or as the oodhive-monolith modular monolith.
+  Operational workflow for choosing, compiling, and smoke-testing oodhive as standalone microservices or as the oodhive-monolith modular monolith.
 provenance:
   extracted: 0.83
   inferred: 0.14
@@ -23,9 +23,9 @@ created: 2026-04-25T10:10:00Z
 updated: 2026-04-25T10:10:00Z
 ---
 
-# Running AIForAll Runtime Modes
+# Running oodhive Runtime Modes
 
-Use this workflow when you need to validate whether AIForAll is being run as independent Rust services or as the `oodhive-monolith` modular monolith.
+Use this workflow when you need to validate whether oodhive is being run as independent Rust services or as the `oodhive-monolith` modular monolith.
 
 ## Choose The Runtime
 

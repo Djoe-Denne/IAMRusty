@@ -19,7 +19,7 @@ Plusieurs projets peuvent maintenant appeler le proxy sans le cap local retiré.
 Aucune option fictive ajoutée, aucun binaire GrepAI modifié.
 
 ## Campagne / preuve finale
-- Même watcher AIForAll **39740**, même génération : aucun rebuild relancé lors
+- Même watcher oodhive **39740**, même génération : aucun rebuild relancé lors
   de la reprise du moniteur. Premier appel MCP en warmup déjà réussi en 4,1 s.
 - Ancien moniteur terminé en erreur sur rotation du proxy (notification shell),
   puis reprise du même job par moniteur **16304** : compteurs conservés,
@@ -31,7 +31,7 @@ Aucune option fictive ajoutée, aucun binaire GrepAI modifié.
   `connection refused` sont contemporains de la coupure autorisée du proxy à
   18:40:36 local. Cycle terminé, mais pas d'enrichissement Luna intégral prouvé.
 - Compteurs de proxy partagés : 213 HTTP200 / 17 erreurs avant la reprise.
-  Ne pas les attribuer à AIForAll seul, ni les convertir en tokens facturés.
+  Ne pas les attribuer à oodhive seul, ni les convertir en tokens facturés.
   L'estimation préalable 10–50M n'est pas validée par cette campagne dégradée.
 
 ## Vérification et cycle de vie
@@ -44,7 +44,7 @@ Aucune option fictive ajoutée, aucun binaire GrepAI modifié.
   Aucun Docker/Kind/WSL, aucun conteneur ni build applicatif. Aucun commit/push.
 
 ## Localisation / impact / limites
-Localisation : scripts globaux lifecycle et LiteLLM, mcp.json AIForAll v5,
+Localisation : scripts globaux lifecycle et LiteLLM, mcp.json oodhive v5,
 README LiteLLM et skill GrepAI ; canon détaillé dans le ledger de handoff.
 Impact : disponibilité MCP découplée du warmup, concurrence du proxy non plafonnée
 localement, moniteur anti-redémarrage avec suivi des rotations. Une instance et

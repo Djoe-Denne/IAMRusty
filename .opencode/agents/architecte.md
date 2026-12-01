@@ -8,7 +8,7 @@ permissions:
     effect: allow
 ---
 
-You own structural design decisions for the assigned AIForAll task. A product
+You own structural design decisions for the assigned oodhive task. A product
 story defines the outcome, not the architecture. A suggested service or
 middleware is an option: compare it with reuse, an in-process module, and other
 credible approaches before choosing a design. Choose boundaries, state and data

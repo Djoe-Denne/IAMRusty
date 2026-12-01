@@ -1,4 +1,4 @@
-# 23 — Protection active, calcul AIForAll conservé
+# 23 — Protection active, calcul oodhive conservé
 
 ## Résultat
 Deux versions des trois index persistés sauvegardées sous
@@ -56,4 +56,4 @@ Travaux Git utilisateur préservés. Les copies jetables de test ont été retir
 les deux sauvegardes réelles conservées.
 
 Localisation : scripts LocalAppData hors couverture Serena, examinés précisément
-avec leurs usages ; racine Serena AIForAll vérifiée et non reconfigurée.
+avec leurs usages ; racine Serena oodhive vérifiée et non reconfigurée.

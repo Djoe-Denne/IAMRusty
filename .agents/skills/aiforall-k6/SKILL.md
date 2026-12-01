@@ -1,9 +1,9 @@
 ---
 name: aiforall-k6
-description: Author, run, and diagnose AIForAll functional k6 E2E tests. Load for scenario registration, API fixtures, direct Linux or WSL runs, GitHub PR comment qualification, the hosted Kind campaign, Chromium OAuth, SAN restoration, or k6 evidence and cleanup. This skill does not cover Rust unit or integration tests.
+description: Author, run, and diagnose oodhive functional k6 E2E tests. Load for scenario registration, API fixtures, direct Linux or WSL runs, GitHub PR comment qualification, the hosted Kind campaign, Chromium OAuth, SAN restoration, or k6 evidence and cleanup. This skill does not cover Rust unit or integration tests.
 ---
 
-# AIForAll k6: fixture-first E2E
+# oodhive k6: fixture-first E2E
 
 ## Choose the execution boundary
 

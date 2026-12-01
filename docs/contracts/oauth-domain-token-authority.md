@@ -78,7 +78,7 @@ n'a exécuté aucun run ni inspecté ce journal ; attestationparent distincte.
    Dans oauth_service.rs SEULE la fixture missing-client est adaptée.
 
 Autorité locale8080/iam et redirects18080 inchangés. Audience exacte configurée,
-défautplateforme aiforall inchangé, pas audience d'organisation ou issue du Host.
+défautplateforme oodhive inchangé, pas audience d'organisation ou issue du Host.
 
 ## Invariants et limites
 

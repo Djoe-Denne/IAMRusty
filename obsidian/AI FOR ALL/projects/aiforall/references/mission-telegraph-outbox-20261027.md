@@ -58,4 +58,4 @@ Le bundle immuable contient **14 sources écrites**, empreintes et copies exacte
 - [[projects/aiforall/skills/proving-leased-outbox-recovery]] — recette de preuve bornée.
 - [[projects/telegraph/references/telegraph-http-and-notification-api]] — droits réellement observés.
 - [[projects/aiforall/decisions/0300-events-authz]] — photographie canonique et évolution du code.
-- [[projects/aiforall/aiforall]] — hub de plateforme.
+- [[projects/aiforall/aiforall|oodhive]] — hub de plateforme.

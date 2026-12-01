@@ -8,7 +8,7 @@ survivant ou fichier réel altéré n'est actuellement observé par cette campag
 ## Fichiers et processus concernés
 
 Ce sont les fichiers de la distribution portable Chrome for Testing156, pas le
-Chrome149 installé ni les services AIForAll. L'archive officielle vérifiée contient
+Chrome149 installé ni les services oodhive. L'archive officielle vérifiée contient
 notamment `chrome-win64/chrome.exe`, `chrome-win64/chrome.dll` et
 `chrome-win64/chrome_elf.dll`. Les DLL sont des bibliothèques contenant du code
 chargé par le navigateur ; vérifier seulement l'exécutable ne suffit donc pas.
@@ -43,7 +43,7 @@ persistante contre les acteurs non fiables, dans la frontière déjà déclarée
 opérateur/administrateur compromis n'est ajoutée.
 
 Le blocage est donc une condition d'admission de **notre lanceur de test**, pas une
-panne démontrée d'AIForAll ou de Chrome. Derniers points à fermer : provenance privée
+panne démontrée d'oodhive ou de Chrome. Derniers points à fermer : provenance privée
 connue, sorties/profils hors du lot d'outils et conservation non mutatrice sur fin
 incertaine. Une maintenance légitime trop précoce ne doit pas modifier ce lot.
 

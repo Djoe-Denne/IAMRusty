@@ -18,7 +18,7 @@ Le contrat actuel borne encore chaque commande à une exécution par voie. Une
 implémentation de son consommateur ou runtime. Elle ne sera pas autorisée par le
 seul succès des tests ni cachée sous un changement de nom de voie.
 
-Dernier état runtime vérifié : AIForAll arrêtée, baux libérés, copies retirées ;
+Dernier état runtime vérifié : oodhive arrêtée, baux libérés, copies retirées ;
 ARTIST arrêtée et docker-desktop actif inchangés. Chromium et HTTP non qualifiés,
 cause Chrome inconnue, aucun push/dispatch implicite.
 

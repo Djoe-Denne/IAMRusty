@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Reality:** Partial. The Web build and Envoy smoke already exist. The independent Sonar profile and required Web verdict are not yet provisioned or qualified.
-- **Decision owner:** AIForAll repository owner.
+- **Decision owner:** oodhive repository owner.
 - **Relation to [ADR 0501](0501-qualite-fmt-clippy-sonar.md):** Preserve the Rust project and history; the second project is only for the separately built Web component.
 
 ## Decision

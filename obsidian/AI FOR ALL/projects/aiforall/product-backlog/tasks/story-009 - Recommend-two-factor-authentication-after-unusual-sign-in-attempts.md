@@ -4,6 +4,7 @@ title: Recommend two-factor authentication after unusual sign-in attempts
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T18:49:50Z'
+updated_date: '2026-12-01T18:37:15Z'
 labels: []
 dependencies: []
 documentation:
@@ -17,7 +18,7 @@ ordinal: 9000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A person who has not enabled two-factor authentication (2FA) gets a clear recommendation to protect their AIForAll account after unusual sign-in attempts. This is separate from enabling 2FA in STORY-004.
+A person who has not enabled two-factor authentication (2FA) gets a clear recommendation to protect their oodhive account after unusual sign-in attempts. This is separate from enabling 2FA in STORY-004.
 
 ## Trigger and presentation
 

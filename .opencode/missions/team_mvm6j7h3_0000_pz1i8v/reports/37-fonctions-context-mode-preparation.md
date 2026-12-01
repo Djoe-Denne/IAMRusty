@@ -11,11 +11,11 @@ Travail direct, aucun membre supplémentaire, aucun serveur ou paquet à install
   préserver ces changements, pas de commit/stash/reset.
 - opencode.jsonc charge déjà .agents/skills ; aucun changement de configuration
   nécessaire pour le nouveau skill local.
-- Serena initialisé, racine AIForAll vérifiée, pas de changement symbolique Rust.
+- Serena initialisé, racine oodhive vérifiée, pas de changement symbolique Rust.
   Nouveaux scripts et edits docs : patch ciblé, pas d'exploration Rust requise.
 - Consignes globales identifiées : OpenCode AGENTS.md, Codex AGENTS.md et règles
   Cursor. Les règles Cursor anciennes sur le déploiement MCP ne sont pas corrigées
-  dans ce lot. Le contrat local garde sa priorité pour AIForAll.
+  dans ce lot. Le contrat local garde sa priorité pour oodhive.
 - Sources de conception : rapport36, skill MCP/fallbacks actuels, documentation
   officielle V2 skills/instructions consultée. Pas de nouveau framework nécessaire.
 

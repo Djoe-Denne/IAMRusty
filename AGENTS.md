@@ -1,4 +1,4 @@
-## Contrat MCP local — AIForAll (2026-10-24)
+## Local MCP contract — oodhive (2026-10-24)
 
 ## Documentation language
 
@@ -73,7 +73,7 @@ is an independent root Build session, not a specialist subagent.
 - After verifying integration on `origin/master`, stop agents that are no longer needed, remove only the mission's temporary worktrees and branches (local and remote), and archive the team through the native tools if one was used. Verify Git refs, worktree paths, and the native team inventory where applicable before calling cleanup complete.
 - Avant tout retrait d'un arbre modifié ou non committé, préserver et vérifier une sauvegarde récupérable, puis respecter l'autorisation de suppression applicable. Une sauvegarde locale ne remplace pas l'intégration et le push des livrables durables. Préserver le checkout principal, les modifications étrangères et les ressources d'autres missions, sauf demande utilisateur distincte et explicite.
 - Si une étape indispensable reste bloquée, poursuivre les actions indépendantes autorisées, consigner les preuves et la condition précise de reprise, puis signaler la mission non clôturée ; ne pas annoncer un succès ni relancer les mêmes opérations en boucle.
-- Le retour final indique le commit publié, la branche distante vérifiée, les validations effectuées et l'état du nettoyage/archivage. Cette règle est propre à AIForAll ; rappel clients : `.cursor/rules/mission-closeout.mdc`.
+- The final response records the published commit, verified remote branch, validations performed, and cleanup or archival status. This rule applies to oodhive; see the client reminder in `.cursor/rules/mission-closeout.mdc`.
 
 ## Rust function length
 
@@ -128,7 +128,7 @@ unlisted context.
 ### Local test credentials
 
 The repository owner grants standing authorization to locate, read, and use
-credentials and private configuration identified as AIForAll local test
+credentials and private configuration identified as oodhive local test
 fixtures, when needed for an authorized task. Do not ask for a new approval
 each time. This is explicit authorization for the local test fixtures covered
 here under the secret-read rule in `.cursor/rules/infra-safety.mdc`; it does not

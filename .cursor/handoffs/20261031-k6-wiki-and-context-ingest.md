@@ -42,7 +42,7 @@
 - Sources et métadonnées de neuf documents nouveaux/deux modifiés contrôlées.
   Manifeste initial : 1341 sources, 250 pages suivant son périmètre de comptage.
   QMD est antérieur à cette ingestion ; aucune réindexation globale engagée.
-- Page k6, hub AIForAll, référence OAuth, page du harness et deux index relus.
+- Page k6, hub oodhive, référence OAuth, page du harness et deux index relus.
   Baseline étrangère : workspace Obsidian, rustycog dirty, ancienne mission auth
   et candidate AST non suivies. Ne rien ajouter, retirer ou normaliser de ces fichiers.
 

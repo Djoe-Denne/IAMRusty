@@ -1,6 +1,6 @@
 ---
 name: aiforall-context-ingest
-description: "Capitalise explicitement les scripts utiles d'une mission terminée dans la bibliothèque locale AIForAll : inspection des exécutions et corrections, sélection, préparation de candidates et revue avant promotion. À invoquer manuellement après une mission ; ni ingestion wiki, ni archivage de réponses métier, ni exécution automatique des scripts extraits."
+description: "Capitalise explicitement les scripts utiles d'une mission terminée dans la bibliothèque locale oodhive : inspection des exécutions et corrections, sélection, préparation de candidates et revue avant promotion. À invoquer manuellement après une mission ; ni ingestion wiki, ni archivage de réponses métier, ni exécution automatique des scripts extraits."
 disable-model-invocation: true
 ---
 

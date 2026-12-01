@@ -30,7 +30,7 @@ account before signup confirmation also leaves an abandoned account draft and
 provider link. Finally, signup completion issues a first session only when the
 supplied address was already marked verified, although STORY-006 E1 approves
 first issuance after provider authentication and signup completion without a
-separate AIForAll email-verification step.
+separate oodhive email-verification step.
 
 ADR-0412 already supplies the required browser security machinery: a durable,
 browser-bound, single-consumption transaction with provider, intent, target,
@@ -154,7 +154,7 @@ The supplied primary address is verified **if and only if** the normalized
 provider profile contains the exact same address and an affirmative
 `email_verified` assertion. False, absent, malformed or non-exact proof leaves
 it unverified. Provider authentication still satisfies this signup's admission;
-address verification remains a separate stored property. No separate AIForAll
+address verification remains a separate stored property. No separate oodhive
 email confirmation is required before the first session for this approved
 supplied-email flow.
 

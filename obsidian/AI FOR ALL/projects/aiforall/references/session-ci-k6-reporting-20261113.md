@@ -73,5 +73,5 @@ Clippy TOML, corrigé sans admettre flags LLVM/wrappers/env/target.
 > Aucun nouveau 90 % Sonar, aucune qualification production ou promotion ADR.
 
 Suite de [[projects/aiforall/references/session-iac-k6-qa-20261112]], rattachée
-à [[projects/aiforall/aiforall]]. La session coverage voisine n'est pas un
+à [[projects/aiforall/aiforall|oodhive]]. La session coverage voisine n'est pas un
 descendant : ses 16 unités `--lib` et ses 22 binaries `--test` restent distincts.

@@ -1,6 +1,6 @@
-# AIForAll UX/UI Bible
+# oodhive UX/UI Bible
 
-This file is the canonical index of approved AIForAll design decisions.
+This file is the canonical index of approved oodhive design decisions.
 It is maintained in Git by the Senior Product Designer. Impeccable, other
 skills, design generators, and models may suggest changes; they do not
 define this record or approve decisions.

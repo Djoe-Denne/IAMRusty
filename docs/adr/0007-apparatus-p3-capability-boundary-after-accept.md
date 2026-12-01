@@ -5,7 +5,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-13
-- Décideurs : Architecture AIForAll — Accept explicite utilisateur (« accepté », 2026-09-13) ; checklist 1–14 figée pendant Proposed puis ratifiée ; A-DEC Réalité Implemented 2026-09-20 (holes = hors-jalon)
+- Décideurs : Architecture oodhive — Accept explicite utilisateur (« accepté », 2026-09-13) ; checklist 1–14 figée pendant Proposed puis ratifiée ; A-DEC Réalité Implemented 2026-09-20 (holes = hors-jalon)
 - Jalon concerné : P3
 - SuperSède : aucune
 - SuperSédée par : —

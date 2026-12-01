@@ -29,7 +29,7 @@ Dépendances locales liées IAM / plateforme : `iam-events` (déclarée, **non u
 
 | Outil | Statut |
 |---|---|
-| **Serena** | OK — `initial_instructions` + `activate_project` AIForAll ; overview / `find_symbol` / références / patterns |
+| **Serena** | OK — `initial_instructions` + `activate_project` oodhive ; overview / `find_symbol` / références / patterns |
 | **GrepAI** (`user-grepai`) | Index MCP **hors sujet** (corpus Alcoholic Java, ~0,53 similarité). RPG désactivé. Traces `create_router` vides. **Non fiable pour ce repo.** |
 | **Context Mode** | **Indisponible** — aucun namespace MCP `context-mode` / `ctx_*` dans le catalogue de session |
 | **QMD** (CLI) | OK — collection `aiforall-wiki` (wiki ~118 j., utile mais pas à jour à 100 %) |

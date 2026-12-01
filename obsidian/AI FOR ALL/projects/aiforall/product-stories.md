@@ -1,6 +1,6 @@
 # Product stories
 
-AIForAll's approved public product stories live in `product-backlog/tasks/`
+oodhive's approved public product stories live in `product-backlog/tasks/`
 next to this note. They are the original Backlog.md files, not copies.
 
 - Find a story by its `STORY-…` ID in the vault or QMD's `aiforall-wiki`

@@ -2,7 +2,7 @@
 
 ## Livré et vérifié
 
-**AIForAll est enregistrée sur I:** avec un GUID nouveau et un disque ext4.vhdx
+**oodhive est enregistrée sur I:** avec un GUID nouveau et un disque ext4.vhdx
 dans le dossier demandé. Le nom technique choisi a été accepté. Le défaut WSL et
 les anciennes distributions n'ont pas changé.
 

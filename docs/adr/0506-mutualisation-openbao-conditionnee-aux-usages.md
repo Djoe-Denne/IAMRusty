@@ -12,7 +12,7 @@
 
 ## Contexte et faits de référence
 
-L’[audit publié de réutilisation OpenBao](../missions/20261031-openbao-lazaret-iam-reuse-audit.md) est la base de cette proposition : AIForAll `master@2d00e5af0e3d727e48fd2b5897837ba7e4ac83ab`, SDK/gitlink `93b890ff7b821e9cb2e7d0aeb81957d098778a2f`. L’audit porte sur les sources au commit applicatif `8785cc9` ; sa publication documentaire ne constitue pas une migration. Ses sources, consommateurs et tests ont été inspectés ; les tests n’ont **pas été exécutés pendant l’audit**. La présente ADR ne refait ni exploration générale ni qualification runtime.
+L’[audit publié de réutilisation OpenBao](../missions/20261031-openbao-lazaret-iam-reuse-audit.md) est la base de cette proposition : oodhive `master@2d00e5af0e3d727e48fd2b5897837ba7e4ac83ab`, SDK/gitlink `93b890ff7b821e9cb2e7d0aeb81957d098778a2f`. L’audit porte sur les sources au commit applicatif `8785cc9` ; sa publication documentaire ne constitue pas une migration. Ses sources, consommateurs et tests ont été inspectés ; les tests n’ont **pas été exécutés pendant l’audit**. La présente ADR ne refait ni exploration générale ni qualification runtime.
 
 Trois usages sont constatés, pas trois besoins interchangeables :
 

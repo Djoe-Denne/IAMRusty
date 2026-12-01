@@ -41,7 +41,7 @@ sémantique commun, pas simplement renommer cette forme en référence universel
 
 Analyse statique demandée par l’utilisateur, **pas** décision d’architecture,
 ADR Accepted, autorisation de migration ou preuve d’exécution des services.
-Base : AIForAll `8785cc902507ff8079a746022c7575f00701553d`, SDK/gitlink
+Base : oodhive `8785cc902507ff8079a746022c7575f00701553d`, SDK/gitlink
 `93b890ff7b821e9cb2e7d0aeb81957d098778a2f`, 2026-10-31.
 
 ## 1. Ce qui existe dans le SDK

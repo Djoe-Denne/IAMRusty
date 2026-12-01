@@ -6,7 +6,7 @@ sources:
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/missions/20261108-oauth-documentation-wiki.md
 summary: >-
-  Append-only record of AIForAll wiki ingestions, their scope, and their evidence limits.
+  Append-only record of oodhive wiki ingestions, their scope, and their evidence limits.
 provenance:
   extracted: 1.0
   inferred: 0.0

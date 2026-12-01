@@ -1,7 +1,7 @@
-# 18 — Estimation utile des appels AIForAll, sans interruption
+# 18 — Estimation utile des appels oodhive, sans interruption
 
 ## Résultat au relevé 2026-10-23T17:52:05Z
-**Base prévisionnelle : environ15655 appels au proxy pour AIForAll.**
+**Base prévisionnelle : environ15655 appels au proxy pour oodhive.**
 **771 réponses observées attribuables à sa connexion courante : 723 HTTP200,
 48 erreurs**, soit environ **4,9 %** du volume prévisionnel d'appels.
 Ces nombres donnent une estimation exploitable, pas un compteur natif exact de
@@ -35,7 +35,7 @@ donc pas confondus pour cette estimation.
 - Comptage des réponses journalisées, pas de la requête encore en vol.
 - Historique sans identifiant de projet et sans timestamps par ligne ; anciennes
   connexions fermées et réutilisation éventuelle de ports non certifiées. Ne pas
-  annoncer771 comme totalité historique exacte garantie d'AIForAll.
+  annoncer771 comme totalité historique exacte garantie d'oodhive.
 - HTTP200 peut être un hit de cache ; ce n'est pas nécessairement un nouvel appel
   au fournisseur ni une feature valide. Les erreurs peuvent entraîner un repli.
 - ~5 % des appels ne signifie pas ~5 % de résumés validés, ni ~5 % du temps total.
@@ -44,4 +44,4 @@ donc pas confondus pour cette estimation.
 ## Périmètre de l'intervention
 Uniquement lectures job/progress/logs/connexions et sites d'appels du source local
 déjà vérifié. Aucun arrêt, restart, nouveau calcul, appel génératif ou changement
-de configuration. AIForAll et son moniteur continuent avec les mêmes identités.
+de configuration. oodhive et son moniteur continuent avec les mêmes identités.

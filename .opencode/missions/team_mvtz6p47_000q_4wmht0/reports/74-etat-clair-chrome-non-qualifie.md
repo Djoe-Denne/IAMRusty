@@ -35,7 +35,7 @@ proposé par l'utilisateur restera la prochaine voie à instruire, pas une boucl
 de modifications du diagnostic. k6Windows est une alternative évoquée, non lancée.
 
 AppArmor, sysctls, sandbox, pins et droits de stockage n'ont pas été modifiés.
-Dernier inventaire : AIForAll arrêtée, baux libérés/copies retirées, ressources
+Dernier inventaire : oodhive arrêtée, baux libérés/copies retirées, ressources
 étrangères inchangées. HTTP et Chromium non qualifiés, mission non clôturée.
 
 Références : [mesures réelles](71-userns-reussit-dependances-encore-inconnues.md),

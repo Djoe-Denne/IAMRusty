@@ -5,7 +5,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-12
-- Décideurs : Architecture AIForAll — Accept explicite utilisateur (« Je te fais confiance », 2026-09-12) ; checklist A–M figée par l’orchestrateur après avis expert-engineer
+- Décideurs : Architecture oodhive — Accept explicite utilisateur (« Je te fais confiance », 2026-09-12) ; checklist A–M figée par l’orchestrateur après avis expert-engineer
 - Jalon concerné : P2
 - SuperSède : aucune
 - SuperSédée par : —

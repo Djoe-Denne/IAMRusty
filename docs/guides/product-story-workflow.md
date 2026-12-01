@@ -1,7 +1,7 @@
 # Product story workflow
 
 Backlog.md manages the authoritative Markdown stories. Obsidian opens those
-same files in the AIForAll vault, and the existing QMD collection `aiforall-wiki`
+same files in the oodhive vault, and the existing QMD collection `aiforall-wiki`
 indexes them. Neither owns a copy. Use the Backlog CLI to create or change any
 managed story, including its status, links and acceptance criteria. Never patch
 the generated Markdown, rename it by hand, or edit it in Obsidian.

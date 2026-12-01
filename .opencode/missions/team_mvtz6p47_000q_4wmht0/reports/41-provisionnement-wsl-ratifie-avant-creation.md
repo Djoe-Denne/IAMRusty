@@ -2,7 +2,7 @@
 
 ## Décision et périmètre
 
-La demande d'une instance **AI for All sur I:** est traduite dans le contrat puis
+La demande d'une instance **oodhive sur I:** est traduite dans le contrat puis
 ratifiée avant création. Le lead utilise Ubuntu24.04.5 amd64 depuis son image
 officielle versionnée, avec SHA256 vérifié avant installation. L'emplacement prévu
 est `I:\WSL\AIForAll`, sans collision observée au préflight.

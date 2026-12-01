@@ -1,7 +1,7 @@
 # 3 — Estimation préalable, sans nouvelle génération
 
 ## Objectif et état
-Donner un ordre de grandeur de consommation pour reconstruire le RPG AIForAll.
+Donner un ordre de grandeur de consommation pour reconstruire le RPG oodhive.
 Nouveaux appels génératifs suspendus ; disponibilité MCP réelle encore non validée.
 
 ## Faits réutilisés / lecture seule
@@ -13,7 +13,7 @@ Nouveaux appels génératifs suspendus ; disponibilité MCP réelle encore non v
   raisonnement. Un seul exemple : ce n'est pas une moyenne représentative.
 
 ## Estimation, non mesure
-Pour AIForAll seul, sans déduire d'éventuels hits de cache : ordre de grandeur
+Pour oodhive seul, sans déduire d'éventuels hits de cache : ordre de grandeur
 de 15000–30000 appels, puis quelques centaines à quelques milliers de tokens
 par appel selon la taille du contexte et le raisonnement xhigh. Enveloppe de
 planification grossière : **10–50 millions de tokens entrée + sortie + raisonnement**.

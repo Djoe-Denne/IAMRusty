@@ -15,13 +15,13 @@ sur tous les appels HIR du workspace.
 Helper partagé pour canonicaliser fichier/racine et rejeter les chemins hors
 workspace, utilisé aussi par le loader Cargo. Références exactes inspectées dans
 usages, impls, extract et audits. Les sources externes ne sont pas couvertes par
-la connexion Serena AIForAll : édition fichier ciblée, sans réactivation partagée.
+la connexion Serena oodhive : édition fichier ciblée, sans réactivation partagée.
 Régression positive + contrôle négatif `..`/hors racine avant déploiement.
 Ni graphe persistant ni embeddings remplacés à ce stade. Trois jobs Cargo.
 
 ## Suite autonome
 Valider paths et fixture HIR, corriger identité/cache et exclusions sans abaisser
 la protection des secrets, déployer côte à côte, sauvegarder avant rebuild graphe.
-Puis terminer routage et profils Serena, retirer GrepAI uniquement d'AIForAll,
+Puis terminer routage et profils Serena, retirer GrepAI uniquement d'oodhive,
 vérifier QMD/Obsidian et la reprise/incrémentalité. Aucun Docker/Kind/WSL requis.
 Pas de nouvelle décision utilisateur requise dans le périmètre approuvé.

@@ -41,5 +41,5 @@ pas de nouvelle demande de GO humain pour ces correctifs de contrat.
 - Reviewer : cinq tests ciblés réussis et contre-exemple synthétique de rétention
   confirmé. L'hypothèse de DACL nulle a été testée et réfutée, pas retenue.
 - Tests antérieurs Windows189/skips8 et Linux189/skips11 restent valides à leur
-  portée ; ils ne couvraient pas ces défauts. AIForAll est arrêté, bail libéré,
+  portée ; ils ne couvraient pas ces défauts. oodhive est arrêté, bail libéré,
   sauvegardes conservées et aucun site réel créé. Mission toujours ouverte.

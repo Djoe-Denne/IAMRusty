@@ -4,7 +4,7 @@ title: Handle my messages and contributions on account deletion
 status: Accepted intent
 assignee: []
 created_date: '2026-11-22T12:29:38Z'
-updated_date: '2026-11-22T13:58:36Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels: []
 dependencies: []
 references:
@@ -21,7 +21,7 @@ ordinal: 16000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A person permanently deleting their AIForAll account can have their individual messages and unincorporated individual work erased without taking away other people's replies, co-authored work, or contributions already incorporated into a shared project.
+A person permanently deleting their oodhive account can have their individual messages and unincorporated individual work erased without taking away other people's replies, co-authored work, or contributions already incorporated into a shared project.
 
 ## Scope
 

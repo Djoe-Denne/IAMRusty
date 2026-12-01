@@ -2,7 +2,7 @@
 
 ## Résultat
 
-La vérification indépendante confirme le provisionnement de **AIForAll sur I:**,
+La vérification indépendante confirme le provisionnement de **oodhive sur I:**,
 sans défaut bloquant observé : identité et disque attendus, permissions privées,
 compte non-root, paquets réellement installés et sources Ubuntu conformes.
 L'image a été rehachée et recoupée avec la source officielle par le verifier.

@@ -19,7 +19,7 @@ le fichier. Aucun redémarrage exécuté dans ce checkpoint.
 
 ## Impact et options
 - Redémarrer uniquement LiteLLM : applique la suppression, vide son cache mémoire
-  et peut interrompre les requêtes LLM d'AIForAll et d'ARTIST en cours.
+  et peut interrompre les requêtes LLM d'oodhive et d'ARTIST en cours.
 - Attendre l'arrêt naturel : ne perturbe pas ces requêtes, mais conserve le
   plafond dans le processus jusqu'à son prochain démarrage.
 

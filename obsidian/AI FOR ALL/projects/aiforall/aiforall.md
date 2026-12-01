@@ -1,6 +1,6 @@
 ---
 title: >-
-  AIForAll
+  oodhive
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
@@ -37,9 +37,9 @@ created: 2026-04-14T16:54:59.5971424Z
 updated: 2026-11-29
 ---
 
-# AIForAll
+# oodhive
 
-AIForAll is a Rust-based microservices workspace centered on [[projects/iamrusty/iamrusty]], [[projects/telegraph/telegraph]], [[projects/hive/hive]], [[projects/manifesto/manifesto]], [[projects/lazaret/lazaret]], the [[projects/rustycog/rustycog]] SDK (git submodule), [[projects/sentinel-sync/sentinel-sync]], and event crates such as [[projects/hive-events/hive-events]].
+oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/iamrusty]], [[projects/telegraph/telegraph]], [[projects/hive/hive]], [[projects/manifesto/manifesto]], [[projects/lazaret/lazaret]], the [[projects/rustycog/rustycog]] SDK (git submodule), [[projects/sentinel-sync/sentinel-sync]], and event crates such as [[projects/hive-events/hive-events]].
 
 ## Key Ideas
 

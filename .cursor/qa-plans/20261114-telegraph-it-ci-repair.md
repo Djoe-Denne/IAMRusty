@@ -10,7 +10,7 @@
 2. Run unchanged `ops/tests/it-native.ps1 -Suite telegraph -TestBinary outbox_runtime_tests`; keep the fresh fixture IDs, logs and mandatory cleanup. A local PASS is not proof the CI issue is fixed.
 3. Choose a correction only after a causal hypothesis and discriminating observation. If shared SDK methods change, inspect consumers and add the smallest regression at the affected boundary. A public structural API change or new harness requires arbitration.
 4. Validate the changed scope with targeted unit/static checks and the real seven-case outbox runtime binary; add only risk-justified regressions. Use existing fixture tooling, no Kind.
-5. Verify fmt/Clippy as applicable, integrate and publish sibling SDK before any pin update, publish AIForAll master with normal hooks, then check exact-SHA CI. Report partial results and remaining environment limitations honestly.
+5. Verify fmt/Clippy as applicable, integrate and publish sibling SDK before any pin update, publish oodhive master with normal hooks, then check exact-SHA CI. Report partial results and remaining environment limitations honestly.
 
 ## Runtime evidence
 - Before inventory `.tmp/telegraph-ci-repair-runtime-before.jsonl`: one foreign stopped SMTP container and three foreign running full-profile Kind nodes. Do not adopt or stop them; no global Desktop/WSL shutdown.

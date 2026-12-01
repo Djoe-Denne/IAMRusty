@@ -5,7 +5,7 @@
 - Supervisor regressions: consumed successful/error handles not awaited twice; unselected finished handle drained; unselected pending task aborted and completion observed. Caller select flags reviewed separately; helpers alone do not prove wiring.
 - Native Windows, one Cargo, configured24jobs/targetE. SDK filtered tests, Manifesto setup supervisor tests, check/fmt and targeted Clippy as justified. SDK sources developed in sibling repo, published before bumping the gitlink.
 - Real IT: existing it-native lifecycle harness, suite manifesto / exact binary apparatus_p1_t6_http newly allowlisted with pure selection regression. All4T6cases must pass, no skip/assertion change. No new harness. Record fixture ledger IDs/cleanup, preserve foreign runtime; no Kind.
-- Publish SDK main, verify remote, update AIForAll pin then publish master; follow corrective CI and report actual Manifesto IT/global outcomes separately. Unrun/error-environment is not PASS or functional RED.
+- Publish SDK main, verify remote, update oodhive pin then publish master; follow corrective CI and report actual Manifesto IT/global outcomes separately. Unrun/error-environment is not PASS or functional RED.
 - No mandatory agent chain. Direct execution approved, no workers/team/worktrees created. No architectural public API/ADR change; internal test-harness and supervisor bugfix only.
 
 ## SDK CI followups discovered by control

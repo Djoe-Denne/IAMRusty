@@ -16,7 +16,7 @@ do not inherit the password lockout.
 permits at most 100 consecutive failures per account and authenticator and
 permits a lower limit. The
 [UK NCSC password guidance](https://www.ncsc.gov.uk/collection/passwords/updating-your-approach#tip2-password-collection)
-recommends allowing five to ten attempts when lockout is used. AIForAll uses
+recommends allowing five to ten attempts when lockout is used. oodhive uses
 ten definitive password mismatches. HTTP throttling remains independent.
 
 ## Decision

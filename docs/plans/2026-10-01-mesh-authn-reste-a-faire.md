@@ -11,11 +11,11 @@ Décisions déjà prises : confiance à la passerelle (`trust_envoy`) ; Compose 
 ## Déjà fait
 
 - rustycog `2290d45` (`feat(http): trust gateway principal in mesh mode`) poussé sur `Djoe-Denne/rustycog`. `auth.mesh.trusted_gateway_san` vide = JWT in-process. Tests Docker verts (`mesh_principal`, `mesh_gateway_auth`, mTLS, JWT RS256).
-- AIForAll : gitlink local sur `2290d45a746ce73f5ddb84fde30566f79da2634c`. IAM recopie `auth.mesh`. Manifesto en TLS 8443 (`manifesto-service`, port hôte 8448). Envoy Compose : `/iam/`, `/hive/`, `/telegraph/`, `/manifesto/` en mTLS. Overlay `ops/deploy/mesh/compose.yaml` : certificat client obligatoire et `TRUSTED_GATEWAY_SAN=envoy-mesh` sur les quatre services.
+- oodhive : gitlink local sur `2290d45a746ce73f5ddb84fde30566f79da2634c`. IAM recopie `auth.mesh`. Manifesto en TLS 8443 (`manifesto-service`, port hôte 8448). Envoy Compose : `/iam/`, `/hive/`, `/telegraph/`, `/manifesto/` en mTLS. Overlay `ops/deploy/mesh/compose.yaml` : certificat client obligatoire et `TRUSTED_GATEWAY_SAN=envoy-mesh` sur les quatre services.
 - `bash ops/scripts/mesh-authn-e2e.sh` : exit 0, 48 OK, 0 FAIL, pile démontée. Les 23 cas gateway d’avant sont dans ce total.
 - ADR 0302, 0304, 0308, 0400–0403 et le vault `obsidian/AI FOR ALL` décrivent §7. QMD `aiforall-wiki` réindexé (7 nouvelles, 12 mises à jour, vecteurs inclus).
 
-Rien de tout ça n’est commité dans AIForAll.
+Rien de tout ça n’est commité dans oodhive.
 
 ## 1. Fermer le contrat Compose (encore ouvert)
 
@@ -28,7 +28,7 @@ Le passage Envoy → service authentifié est prouvé. Ces trous empêchent de d
 5. **Routes publiques IAM absentes d’Envoy.** Signup, login et JWKS sont appelés en direct sur `iam-service:8443` par l’e2e. ext_authz refuse toute requête sans JWT, donc Envoy ne peut pas exposer ces routes tant qu’il n’existe pas un chemin sans Check (ou un Check qui laisse passer ces chemins).
 6. **Appels de service à service.** En mode mesh, une route `.authenticated()` appelée en direct (Hive → IAM `/internal/*` sur `:8080`) répond 401. La création d’organisation de l’e2e ne fait pas cet appel. Le profil mesh casse le flux signataire d’organisation tant qu’il ne passe pas par Envoy avec le certificat `envoy-mesh`.
 7. **Suites de tests des services non rejouées** après le bump rustycog. Seule la compilation Docker de `github-connect-service`, `gitlab-connect-service`, `manifesto-setup` et `iam-setup` a réussi. Hive, Telegraph, Manifesto et IAM (tests d’intégration) n’ont pas tourné.
-8. **Livrer le couple git.** Le code AIForAll dépend du gitlink `2290d45`. Sans lui, `auth.mesh` ne compile pas. rustycog est déjà sur GitHub ; AIForAll ne l’a pas enregistré. Commit seulement sur demande.
+8. **Livrer le couple git.** Le code oodhive dépend du gitlink `2290d45`. Sans lui, `auth.mesh` ne compile pas. rustycog est déjà sur GitHub ; oodhive ne l’a pas enregistré. Commit seulement sur demande.
 
 ## 2. Kind — overlay branché (2026-10-02), 0308 reste Partial
 

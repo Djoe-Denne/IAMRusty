@@ -4,7 +4,7 @@
 > Ancien chemin : `ops/scripts/layout-rewrite/`. Les fixtures suivies restent
 > des données de self-check, pas des fixtures IT de plateforme.
 
-Réécrit les **citations de chemins** du monorepo AIForAll vers le layout cible. Ne déplace aucun dossier.
+Réécrit les **citations de chemins** du monorepo oodhive vers le layout cible. Ne déplace aucun dossier.
 
 Table de vérité : `mapping.json`. Moteur unique : `Rewrite-Layout.ps1` (pas de `.sh` jumeau).
 

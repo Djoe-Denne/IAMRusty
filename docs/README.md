@@ -1,4 +1,4 @@
-# Handbook AIForAll
+# oodhive handbook
 
 Documentation d’implémentation et de parcours métier pour ce workspace. Le vault Obsidian (`obsidian/AI FOR ALL/`) reste la distillation historique ; les skills (`.agents/skills/`) restent les checklists agent. **Ici** : ce qu’il faut pour ajouter un service, brancher un JWT, et comprendre qui peut quoi.
 

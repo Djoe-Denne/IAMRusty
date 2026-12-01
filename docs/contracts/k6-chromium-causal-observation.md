@@ -520,7 +520,7 @@ requalifie pas le conducteur privé ni ses gardes de stockage.
    jusqu'au retrait sous60min, sans watchdog garanti après crash. Ensuite joindre
    ses enfants, attester le cleanup Linux et joindre l'unique processus WSL par
    son handle Windows : sa fin seule ne prouve pas le cleanup Linux. Puis libérer
-   le bail et arrêter uniquement AIForAll devenu inutile, sans autre consommateur.
+   le bail et arrêter uniquement oodhive devenu inutile, sans autre consommateur.
 
 Composition choisie, pas un fallback : contrôleur `local-private-parent.ps1`,
 compagnon `local-private-parent.py` et `tests/test_local_private_parent.py` proposés

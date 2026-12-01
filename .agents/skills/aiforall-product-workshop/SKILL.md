@@ -1,9 +1,9 @@
 ---
 name: aiforall-product-workshop
-description: Facilitate or resume an AIForAll product discovery and Example Mapping workshop. Record desired behavior before inspecting implementation, save private interview notes, and create an approved public story through the Backlog.md CLI only when authorized.
+description: Facilitate or resume an oodhive product discovery and Example Mapping workshop. Record desired behavior before inspecting implementation, save private interview notes, and create an approved public story through the Backlog.md CLI only when authorized.
 ---
 
-# AIForAll product workshop
+# oodhive product workshop
 
 Read `docs/guides/product-story-workflow.md` for storage, tooling and approval
 rules. Facilitate in the current conversation; do not start a worker or treat a

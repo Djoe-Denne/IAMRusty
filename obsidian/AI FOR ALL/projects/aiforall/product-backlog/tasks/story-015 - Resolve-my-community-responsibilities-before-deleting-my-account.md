@@ -4,7 +4,7 @@ title: Resolve my community responsibilities before deleting my account
 status: Accepted intent
 assignee: []
 created_date: '2026-11-22T12:29:25Z'
-updated_date: '2026-11-22T13:58:36Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels: []
 dependencies: []
 references:
@@ -21,7 +21,7 @@ ordinal: 15000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A person preparing to delete their AIForAll account can resolve indispensable responsibilities per organization or project so shared resources do not remain active without someone able to take responsibility.
+A person preparing to delete their oodhive account can resolve indispensable responsibilities per organization or project so shared resources do not remain active without someone able to take responsibility.
 
 ## Scope
 

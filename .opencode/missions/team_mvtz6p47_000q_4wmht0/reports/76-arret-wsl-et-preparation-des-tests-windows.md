@@ -10,7 +10,7 @@ machine GitHub Actions fera l'objet d'une autre mission.
   de geler son raccord temporaire à une frontière sûre, sans nouveau test ou run.
 - WSL est **INCONCLUSIVE** pour la qualification navigateur ; les tests unitaires
   et la réussite userns conservent leur portée propre, pas un PASS Chrome.
-- L'instance AIForAll, son VHDX surI:, ses données et ses outils installés seront
+- L'instance oodhive, son VHDX surI:, ses données et ses outils installés seront
   conservés. Aucun retrait forcé, purge, changement d'ACL ou arrêt étranger.
 - Les sources publiques utiles seront archivées avec leur provenance, sans les
   journaux privés, profils, entrées de campagne, baux, caches ou exécutables.

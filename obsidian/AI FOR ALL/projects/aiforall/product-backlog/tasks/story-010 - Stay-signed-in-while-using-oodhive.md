@@ -1,10 +1,10 @@
 ---
 id: STORY-010
-title: Stay signed in while using AIForAll
+title: Stay signed in while using oodhive
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T19:21:41Z'
-updated_date: '2026-11-21T19:32:15Z'
+updated_date: '2026-12-01T18:37:15Z'
 labels: []
 dependencies: []
 documentation:
@@ -17,7 +17,7 @@ ordinal: 10000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A person already signed in to AIForAll can continue using it or return in the same browser without signing in again while their session is still valid or can be renewed. Closing the browser is not signing out.
+A person already signed in to oodhive can continue using it or return in the same browser without signing in again while their session is still valid or can be renewed. Closing the browser is not signing out.
 
 ## Scope
 
@@ -28,8 +28,8 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - While the person is using AIForAll, if their short-lived access expires but their session can still be renewed, they continue without a new sign-in prompt or an unexpected change of page.
+- [ ] #1 E1 - While the person is using oodhive, if their short-lived access expires but their session can still be renewed, they continue without a new sign-in prompt or an unexpected change of page.
 - [ ] #2 E2 - If the session has ended and cannot be renewed, require normal sign-in before further protected activity. Renewal cannot reopen a session ended by sign-out or password recovery.
 - [ ] #3 E3 - After the person closes the browser without signing out and returns in the same browser, resume their session without a sign-in prompt if it is still valid or renewable. Otherwise require sign-in before protected activity.
-- [ ] #4 E4 - A copy of the cookies or tokens from an AIForAll session is not enough on its own to access the account or renew the session from another browser.
+- [ ] #4 E4 - A copy of the cookies or tokens from an oodhive session is not enough on its own to access the account or renew the session from another browser.
 <!-- AC:END -->

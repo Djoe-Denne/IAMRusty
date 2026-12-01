@@ -4,7 +4,7 @@ title: Plan my responsibilities across organizations and projects
 status: Accepted intent
 assignee: []
 created_date: '2026-11-22T12:55:14Z'
-updated_date: '2026-11-22T13:58:36Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels: []
 dependencies: []
 references:
@@ -21,7 +21,7 @@ ordinal: 17000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-As a person preparing to suspend or delete my AIForAll account, I can review my responsibilities across organizations and their projects and choose a consistent plan so no active entity loses a person able to exercise an indispensable responsibility.
+As a person preparing to suspend or delete my oodhive account, I can review my responsibilities across organizations and their projects and choose a consistent plan so no active entity loses a person able to exercise an indispensable responsibility.
 
 ## Scope
 

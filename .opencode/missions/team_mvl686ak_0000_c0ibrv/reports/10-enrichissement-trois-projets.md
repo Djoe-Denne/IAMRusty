@@ -1,4 +1,4 @@
-# 10 — Enrichissement AIForAll, ARTIST et re-ff8
+# 10 — Enrichissement oodhive, ARTIST et re-ff8
 
 ## Autorisation / objectif
 L'utilisateur demande explicitement l'enrichissement des trois projets, après
@@ -7,7 +7,7 @@ plafond local ajouté. Trois instances GrepAI distinctes, campagnes en parallèl
 
 ## Préflight réutilisable
 Statuts natifs vérifiés : aucun watcher actif dans les log-dirs des trois projets.
-- AIForAll : endpoint 3062, racine AIForAll.
+- oodhive : endpoint 3062, racine oodhive.
 - ARTIST : endpoint 3061, racine ARTIST.
 - re-ff8 : endpoint 3063, racine source commune **retro-eng**, inchangée. Le corpus
   inclut le dépôt de recherche re-ff8 et son dépôt frère de réécriture ; aucune
@@ -18,7 +18,7 @@ Le chemin natif disponible est la reconstruction/enrichissement au démarrage du
 watcher. Aucun index n'est supprimé, aucune nouvelle initialisation du corpus.
 
 ## Preuve de besoin / qualité
-Audit en lecture seule du snapshot AIForAll : 2055 fichiers couverts ; 2021 résumés
+Audit en lecture seule du snapshot oodhive : 2055 fichiers couverts ; 2021 résumés
 de fichier manquants, ainsi que 18 area, 107 category et 1149 subcategory sans
 résumé. Ce n'était donc pas seulement neuf résumés isolés manquants : les neuf
 erreurs avaient interrompu des séries entières. Les chunks non reliés sont hors
@@ -39,6 +39,6 @@ autres projets conservés. Aucun restart du proxy pendant l'enrichissement.
 ## Vérification / décision
 Tests de classification de couverture ajoutés ; exécution avant admission.
 Managers ARTIST/retro-eng passent à v5 pour disposer du même lifecycle testé
-qu'AIForAll, sans changer les racines ni les délais historiques de retro-eng.
+qu'oodhive, sans changer les racines ni les délais historiques de retro-eng.
 Aucune nouvelle question : lancement déjà autorisé. Le succès final n'est pas
 encore acquis et sera évalué séparément pour chaque projet.

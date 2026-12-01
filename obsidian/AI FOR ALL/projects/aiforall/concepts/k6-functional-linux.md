@@ -167,7 +167,7 @@ L'attente de reprise est de consommer le pipeline existant, vérifier son entré
 tests. Le fournisseur synthétique reste sur18081 ; mutation/restauration du
 certificat et corrélations restent chez le parent, pas dans un k6 privilégié.
 Source : `docs/missions/20261031-k6-auth-handover.md` ; projet
-[[projects/aiforall/aiforall]].
+[[projects/aiforall/aiforall|oodhive]].
 
 ## Frontières à préserver
 
@@ -209,4 +209,4 @@ et le bilan de clôture dans `410d8168`, sur master, référence distante vérif
 Les données WSL, outils, sous-module et modifications étrangères sont conservés.
 
 Références canoniques : contrats Windows/Linux, guide `ops/tests/k6/WINDOWS.md`,
-ordre mission1 et rapports99/107 cités en frontmatter. Projet : [[projects/aiforall/aiforall]].
+ordre mission1 et rapports99/107 cités en frontmatter. Projet : [[projects/aiforall/aiforall|oodhive]].

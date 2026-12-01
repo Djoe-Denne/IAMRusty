@@ -2,7 +2,7 @@
 
 ## Mandat et canon
 
-READONLY sur l'hôte AIForAll créé explicitement à la demande utilisateur sur I:.
+READONLY sur l'hôte oodhive créé explicitement à la demande utilisateur sur I:.
 Contrat `docs/contracts/k6-chromium-causal-observation.md` : **provisionnement
 Accepted**, relevé causal et QA de son canal **Proposed/non admis**. Lire aussi
 `docs/wsl-aiforall.md`, rapport43 et ledger canoniques. Aucun changement modèle ou

@@ -5,12 +5,12 @@
 Sur demande explicite « fais le » puis « +sdk », les deux branches de livraison
 ont été fusionnées par l'API GitHub, sans force-push et en conservant les historiques.
 
-- **AIForAll origin/master** : fusion `66c16f19c16f7c0b08cc297d4ac88f655681559a`,
+- **oodhive origin/master** : fusion `66c16f19c16f7c0b08cc297d4ac88f655681559a`,
   avec parents master8cacefd et livraison39024b2. Le commit de livraison est
   désormais ancêtre de master, pas seulement présent sur une branche séparée.
 - **RustyCog origin/main** : fusion `9e9ef271993cbcd119ae9eb964a43d019f92688b`,
   avec parents main41a86db et SDKd60a88b. Le SDK testé est désormais ancêtre de main.
-- Le gitlink AIForAll est bien mode160000 vers **d60a88b**, SHA exact testé,
+- Le gitlink oodhive est bien mode160000 vers **d60a88b**, SHA exact testé,
   maintenant inclus dans le main SDK. Pas besoin de changer le pin vers le commit
   de fusion : leurs arbres sont strictement identiques.
 

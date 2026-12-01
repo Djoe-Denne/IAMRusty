@@ -136,7 +136,7 @@ Le 23 sept., `hard-implementer` passe à `grok-4.7-xhigh`. Le harnais réserve c
 
 ## Related
 
-- [[projects/aiforall/aiforall]]
+- [[projects/aiforall/aiforall|oodhive]]
 - [[projects/manifesto/concepts/apparatus-p0-contracts]] — première livraison menée sous ce harnais
 - [[projects/manifesto/concepts/apparatus-p1-persistence]] — duel gather + tranches TDD sous ce harnais
 - [[projects/manifesto/concepts/apparatus-p2-reconciliation]] — TDD T1–T7 sous ce harnais

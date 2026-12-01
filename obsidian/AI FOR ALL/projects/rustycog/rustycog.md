@@ -20,7 +20,7 @@ updated: 2026-09-20T10:35:00Z
 
 # RustyCog
 
-RustyCog (`rustycog-framework`, imported as `rustycog`) is the feature-gated SDK every AIForAll service composes: command registry, config, HTTP, events, DB, permissions, logging, testing.
+RustyCog (`rustycog-framework`, imported as `rustycog`) is the feature-gated SDK every oodhive service composes: command registry, config, HTTP, events, DB, permissions, logging, testing.
 
 This vault’s detailed crate reference pages (`projects/rustycog/references/rustycog-*`) were linked from older indexes but are **missing from disk** after later syncs. Until they are restored, use the portable skills below as the crate map. ^[ambiguous]
 
@@ -49,6 +49,6 @@ Pin T11b (`0858eab`) : authentification client TLS **optionnelle** pour `/lazare
 - [[concepts/architecture-coherence-across-services]]
 - [[projects/aiforall/concepts/rustycog-git-submodule]] — pin on **main**; cherry-pick SDK APIs before bumping.
 - [[projects/rustycog/references/isolated-wiremock-fixture]] — private WireMock listener for parallel collaborator stubs.
-- [[projects/aiforall/aiforall]]
+- [[projects/aiforall/aiforall|oodhive]]
 - [[projects/lazaret/lazaret]]
 - [[journal/2026-09-20]]

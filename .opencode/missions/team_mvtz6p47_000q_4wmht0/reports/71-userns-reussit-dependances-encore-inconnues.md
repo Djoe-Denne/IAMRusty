@@ -30,7 +30,7 @@ contextes sont comparés, pas deux exécutions A/B des commandes.
 Les quatre invocations Windows possédées ont été jointes et vérifiées par le même
 handle, PID et création ; SID/image observés avant exit, aucune fraîcheur SID
 après exit inventée. Les cinq fichiers publics temporaires et leur arborescence
-sont retirés. AIForAll est observée arrêtée au contrôle final, sans stop explicite.
+sont retirés. oodhive est observée arrêtée au contrôle final, sans stop explicite.
 ARTIST reste arrêtée, docker-desktop reste actif et étranger. Données/outils et
 clone d'origine conservés ; RAM globale non mesurée.
 

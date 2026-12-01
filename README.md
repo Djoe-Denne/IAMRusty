@@ -1,4 +1,4 @@
-# AIForAll
+# oodhive
 
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=Djoe-Denne_IAMRusty&metric=alert_status)](https://sonarcloud.io/dashboard?id=Djoe-Denne_IAMRusty)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=Djoe-Denne_IAMRusty&metric=coverage)](https://sonarcloud.io/component_measures?id=Djoe-Denne_IAMRusty&metric=coverage)
@@ -9,7 +9,10 @@
 [![CI](https://github.com/Djoe-Denne/IAMRusty/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Djoe-Denne/IAMRusty/actions/workflows/ci.yml)
 [![E2E](https://img.shields.io/endpoint?url=https%3A%2F%2Fdjoe-denne.github.io%2FIAMRusty%2Fbadge.json)](https://djoe-denne.github.io/IAMRusty/)
 
-AIForAll is a platform for finding, sharing, and collaborating on projects.
+oodhive is a platform for finding, sharing, and collaborating on projects.
+
+The name combines OOD, inspired by the Ood from *Doctor Who*, with the
+English word “hive.”
 The goal is to let people start projects, discover work they can contribute
 to, and collaborate on behalf of organizations. Reading a project, proposing
 a contribution, and changing the project are distinct actions.
@@ -67,8 +70,8 @@ and deployment diagrams.
 ## Get started
 
 ```sh
-git clone --recurse-submodules https://github.com/Djoe-Denne/IAMRusty.git AIForAll
-cd AIForAll
+git clone --recurse-submodules https://github.com/Djoe-Denne/IAMRusty.git oodhive
+cd oodhive
 rustup show active-toolchain
 cargo check --locked -p oodhive-monolith
 ```

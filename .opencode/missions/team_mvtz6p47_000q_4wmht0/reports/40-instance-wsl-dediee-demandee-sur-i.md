@@ -2,7 +2,7 @@
 
 ## Changement demandé
 
-Vous préférez une instance WSL propre au projet, nommée **AI for All**, stockée sur
+Vous préférez une instance WSL propre au projet, nommée **oodhive**, stockée sur
 le disque **I:**, avec autorisation d'y installer les outils nécessaires. Le lead
 retient cette instruction : aucun paquet ne sera ajouté à ARTIST-Ubuntu et cette
 ancienne distribution reste inchangée et arrêtée.

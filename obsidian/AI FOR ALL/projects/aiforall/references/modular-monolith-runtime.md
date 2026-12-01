@@ -27,7 +27,7 @@ updated: 2026-09-12T10:20:00Z
 
 # Modular Monolith Runtime
 
-AIForAll now has two supported runtime shapes (ADR 0404 — [[projects/aiforall/decisions/0400-services-runtime]]):
+oodhive now has two supported runtime shapes (ADR 0404 — [[projects/aiforall/decisions/0400-services-runtime]]):
 
 - Standalone microservices remain available through packages such as `iam-service`, `telegraph-service`, `hive-service`, and `manifesto-service`, and each standalone route surface is mounted under its bounded-context prefix.
 - The modular monolith is a separate workspace package currently named `oodhive-monolith`, built from the `runtime/monolith/` crate.
@@ -70,7 +70,7 @@ This split is the key enabler for one process that keeps service-specific `AppSt
 
 ## Related
 
-- [[projects/aiforall/aiforall]]
+- [[projects/aiforall/aiforall|oodhive]]
 - [[projects/aiforall/skills/running-aiforall-runtime-modes]]
 - [[references/aiforall-platform]]
 - [[projects/rustycog/references/rustycog-http]]

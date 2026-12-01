@@ -5,7 +5,7 @@
 - Statut : Accepted
 - Réalité : Partial
 - Date : 2026-09-10
-- Décideurs : Architecture AIForAll — ratification orchestrée du 2026-09-10
+- Décideurs : Architecture oodhive — ratification orchestrée du 2026-09-10
 - Jalon concerné : P0 (contrat d’identité), P1 (persistance)
 - SuperSède : aucune — affine le modèle composant de `docs/project/Archi.md` sans le remplacer
 - SuperSédée par : —

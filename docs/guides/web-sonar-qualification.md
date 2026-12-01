@@ -95,7 +95,7 @@ criteria for comparing analyzer behavior, not unaudited overrides.
 | `S2999` | Keep `considerJSDoc=false` for typed application code. Qualify JavaScript build tooling separately. |
 | `S3776` | Keep cognitive complexity 15; compare realistic loader and component branches. |
 | `S4275` | Keep `allowImplicit=false`; a property accessor should clearly use the backing field it exposes. |
-| `S5693` | Keep catalog sizes 2,000,000 and 8,000,000 bytes for the rule. These are not AIForAll API limits; the Rust/Envoy contract owns runtime admission. |
+| `S5693` | Keep catalog sizes 2,000,000 and 8,000,000 bytes for the rule. These are not oodhive API limits; the Rust/Envoy contract owns runtime admission. |
 | `S5843` | Keep regex complexity 20; investigate readability separately from the ReDoS finding `S5852`. |
 | `S6418` | Keep sensitivity 5.0 and inherited secret terms. Independently validate true/false positives and keep GitHub-native prevention. |
 | `S6478` | Keep `allowAsProps=false` and the inherited render-prop name pattern. Verify approved render-prop usage and rejected nested component definitions separately. |

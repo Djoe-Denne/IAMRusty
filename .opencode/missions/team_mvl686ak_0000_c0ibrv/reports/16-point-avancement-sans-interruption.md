@@ -7,7 +7,7 @@ Relevé des seuls job.json/progress.json et journaux texte existants, à
 RPG sur l'index canonique, aucun stop/restart, aucune modification des campagnes.
 
 ## État observé
-- **AIForAll** : running, ~18m18 écoulées ; suivi actualisé il y a1s.
+- **oodhive** : running, ~18m18 écoulées ; suivi actualisé il y a1s.
   Scan terminé :4fichiers réindexés,2071inchangés,11chunks.
 - **ARTIST** : running, ~18m23 écoulées ; suivi actualisé il y a13s.
   Scan terminé :0réindexé,389inchangés.

@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-10
-- Décideurs : Architecture AIForAll — ratification orchestrée du 2026-09-10 ; Réalité Implemented A-DEC 2026-09-20
+- Décideurs : Architecture oodhive — ratification orchestrée du 2026-09-10 ; Réalité Implemented A-DEC 2026-09-20
 - Jalon concerné : P0 (contrat de capacités), P3 (implémentation gateway)
 - SuperSède : aucune
 - SuperSédée par : —

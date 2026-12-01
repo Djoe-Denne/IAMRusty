@@ -8,7 +8,7 @@ FATAL complet accompagné d'un concurrent tronqué ; auteur13 corrige ce point d
 runner/tests, sans modifier PrivateSiteSession. Aucun site réel n'est collecté.
 
 Le contrat local est Accepted pour code/tests, collecte conditionnelle. User a
-déjà choisi l'hôte AIForAll et lui-même comme lecteur, sans rendez-vous précis.
+déjà choisi l'hôte oodhive et lui-même comme lecteur, sans rendez-vous précis.
 Hôte livré/provisionnement indépendantPASS, GUID22ce910b-45a3-42a4-bbab-dc56a1766035,
 UID1000/HOME700/ext4 et ACL owner/SYSTEM/admins. Runtime Stopped ; disque/outils et
 preuves locales conservés. Aucun nouveau choix d'hôte ou GO général à demander.

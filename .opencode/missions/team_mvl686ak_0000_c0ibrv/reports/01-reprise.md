@@ -2,7 +2,7 @@
 
 ## Objectif et étape
 Achever le déploiement global LiteLLM natif et débloquer la disponibilité du grand
-index AIForAll pendant l'enrichissement RPG. Étape : diagnostic de reprise.
+index oodhive pendant l'enrichissement RPG. Étape : diagnostic de reprise.
 
 ## Résultats vérifiés / continuité
 - Déploiement de sept profils, authentification, fixture watcher, cache et

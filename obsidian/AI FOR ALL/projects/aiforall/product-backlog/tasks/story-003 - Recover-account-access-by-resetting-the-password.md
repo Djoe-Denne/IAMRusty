@@ -4,7 +4,7 @@ title: Recover account access by resetting the password
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T16:33:04Z'
-updated_date: '2026-11-30T11:19:41Z'
+updated_date: '2026-12-01T18:37:14Z'
 labels: []
 dependencies: []
 references:
@@ -41,7 +41,7 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 - [ ] #2 E2 - Given a valid reset link, successfully saving a new password confirms the reset without creating a session. The interface invites the person to sign in separately with the new password.
 - [ ] #3 E3 - From the reset commit, earlier sessions, including on other devices, cannot renew. Within five seconds of that commit, their platform access tokens no longer grant new protected access on any supported path, even during replication failure. If admission cannot verify a sufficiently fresh decision, it fails temporarily. This does not wait for token expiry or another sign-in.
 - [ ] #4 E4 - An expired or already used link cannot reset the password. The interface offers a new reset request on that page without requiring sign-in.
-- [ ] #5 E5 - A signed-in person who knows their current password can enter it with a valid new password and change it directly. AIForAll confirms the change without sending a reset email or opening a new session. An incorrect current password leaves the password unchanged.
+- [ ] #5 E5 - A signed-in person who knows their current password can enter it with a valid new password and change it directly. oodhive confirms the change without sending a reset email or opening a new session. An incorrect current password leaves the password unchanged.
 - [x] #6 E6 - If consecutive failures disabled password sign-in, verified recovery binds a new password and restores that method without signing the person in. Waiting alone does not restore password sign-in.
 <!-- AC:END -->
 

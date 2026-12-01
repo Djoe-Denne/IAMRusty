@@ -81,7 +81,7 @@ de code synchrone non coopératif ni d'effets réseau distants. Budget QA propos
 
 ### Livraison vérifiée au 2026-10-28
 
-- Application39024b2 intégrée à AIForAll master par66c16f1 ; SDK testé d60a88b
+- Application39024b2 intégrée à oodhive master par66c16f1 ; SDK testé d60a88b
   intégré à RustyCog main par9e9ef27, gitlink mode160000 d60a88b conservé.
   [Vérification des deux intégrations](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/150-mission-et-sdk-integres-aux-branches-principales.md).
 - [Composant après expiration](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/132-reprise-apres-expiration-prouvee.md) :1 PASS/0 échec, nouveau claim, vrai SQS, identités conservées et comptes1/0/1.

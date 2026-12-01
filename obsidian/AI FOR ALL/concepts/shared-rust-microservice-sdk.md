@@ -31,7 +31,7 @@ updated: 2026-04-15T22:10:00Z
 
 # Shared Rust Microservice SDK
 
-`[[projects/rustycog/rustycog]]` is the shared SDK layer for service runtime concerns in AIForAll. This page captures the architectural idea; crate-level details live in `[[projects/rustycog/references/index]]`.
+`[[projects/rustycog/rustycog]]` is the shared SDK layer for service runtime concerns in oodhive. This page captures the architectural idea; crate-level details live in `[[projects/rustycog/references/index]]`.
 
 ## Key Ideas
 

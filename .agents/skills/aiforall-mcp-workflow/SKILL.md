@@ -1,9 +1,9 @@
 ---
 name: aiforall-mcp-workflow
-description: Guide l'exploration, l'analyse d'impact et l'édition Rust dans AIForAll avec rust-code-mcp et Serena, les connaissances QMD/Obsidian et Context Mode. À charger avant la première recherche de comportement Rust, navigation symbolique, refactorisation ou revue transverse du lot ; traite aussi les résultats vides, worktrees non indexés et pannes avec replis bornés. Propre à AIForAll, sans modifier les skills globaux.
+description: Guide l'exploration, l'analyse d'impact et l'édition Rust dans oodhive avec rust-code-mcp et Serena, les connaissances QMD/Obsidian et Context Mode. À charger avant la première recherche de comportement Rust, navigation symbolique, refactorisation ou revue transverse du lot ; traite aussi les résultats vides, worktrees non indexés et pannes avec replis bornés. Propre à oodhive, sans modifier les skills globaux.
 ---
 
-# Méthode MCP — AIForAll
+# Méthode MCP — oodhive
 
 Le contrat normatif est le bloc **Contrat MCP local** de `AGENTS.md` à la racine.
 Ce skill en précise l'exécution, sans élargir permissions, rôles ou périmètre.

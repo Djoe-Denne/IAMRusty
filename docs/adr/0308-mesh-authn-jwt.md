@@ -37,7 +37,7 @@ Après RS256 + JWKS + issuer par trust domain ([0304](0304-jwt-acces-plateforme-
 9. **Clôture verrouillée** (2026-10-02, décisions seules) :
    - Poll : 60 s staging / prod, 2 s local / Kind / tests. Expiration de confiance à 60 s sans succès autoritatif, même pendant un outage ; état vide autoritatif accepté et cache vidé. Le défaut poll 60 s existe déjà, mais cela ne ferme pas le point 6.
    - `POST /iam/internal/{provider}/token` et `DELETE .../revoke` : certificat client SAN `envoy-mesh`, plus l’en-tête interne déjà exigé (`services/IAMRusty/http/src/rate_limit.rs`). Pas de JWT utilisateur sur ce hop. Un `mesh-client` en direct reste 401. Le code S2S est présent à la baseline ; sa preuve Kind au hash courant reste à rejouer après intégration.
-   - Baseline de reprise : gitlink rustycog `ba69c9e`, propre. Toute nouvelle correction SDK doit être publiée dans le dépôt rustycog avant un bump du gitlink AIForAll ; publication/commit relèvent d’une autorisation et d’une intégration parent explicites, pas d’un automatisme de ce plan.
+   - Baseline de reprise : gitlink rustycog `ba69c9e`, propre. Toute nouvelle correction SDK doit être publiée dans le dépôt rustycog avant un bump du gitlink oodhive ; publication/commit relèvent d’une autorisation et d’une intégration parent explicites, pas d’un automatisme de ce plan.
 
 ## État source et preuves historiques
 

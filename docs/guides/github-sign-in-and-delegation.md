@@ -2,7 +2,7 @@
 
 ## Périmètre actuel — décision utilisateur du 3 novembre 2026
 
-L'utilisateur se connecte à AIForAll via GitHub. Il ne donne pas, par ce login,
+L'utilisateur se connecte à oodhive via GitHub. Il ne donne pas, par ce login,
 mandat à nos services de modifier son profil, ses dépôts ou ses organisations.
 Cette note précise le moindre privilège du connector existant ; elle ne crée
 ni nouvelle architecture de délégation ni acceptation d'une ADR Proposed.
@@ -40,7 +40,7 @@ inventé, ni contournement des contrôles de vérification IAM.
 ### Terminologie à conserver
 
 - **Authentification** : établir qui est l'utilisateur pour ouvrir sa session
-  AIForAll. Le parcours courant est une **connexion fédérée via OAuth 2.0 et
+  oodhive. Le parcours courant est une **connexion fédérée via OAuth 2.0 et
   l'API de profil GitHub** ; ce n'est pas une intégration OIDC.
 - **OAuth 2.0** : cadre d'autorisation d'accès à des ressources. Ici il permet
   l'accès au profil nécessaire au login ; ce n'est pas, à lui seul, un protocole

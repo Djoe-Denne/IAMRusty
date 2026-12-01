@@ -7,7 +7,7 @@ description: >-
   config Envoy avant d'avoir identifié le hop qui échoue.
 ---
 
-# Envoy runtime debug (AIForAll)
+# Envoy runtime debug (oodhive)
 
 Skill **spécifique à ce repo**. Ne pas généraliser à un Envoy tiers.
 

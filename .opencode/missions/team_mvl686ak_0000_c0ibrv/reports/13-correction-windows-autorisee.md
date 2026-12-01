@@ -18,5 +18,5 @@ métadonnées https://go.dev/dl/?mode=json. Installation isolée sous
 Avant remplacement : relever les informations de build du binaire existant,
 préserver ses éventuels correctifs locaux ; ne pas remplacer aveuglément par le
 tag public. Vérifier les appels Git Windows masqués, les fonctions Git et une
-sonde de focus avant la relance. Aucun correctif applicatif AIForAll, aucun Git
+sonde de focus avant la relance. Aucun correctif applicatif oodhive, aucun Git
 global ni réglage Windows Terminal à modifier, aucun Docker/Kind/WSL/Cargo.

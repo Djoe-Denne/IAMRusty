@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-20
-- Décideurs : Architecture AIForAll — ratification chat « Je valide tout. Je ratifie tout. » 2026-09-20 (même force que 0007 « accepté » 2026-09-13). README L17 / L158 : `Accepted` typiquement après PR ; **écart documenté** comme 0006 (chat 2026-09-12) et 0007. A-DEC Réalité Implemented 2026-09-22 (holes = hors-jalon).
+- Décideurs : Architecture oodhive — ratification chat « Je valide tout. Je ratifie tout. » 2026-09-20 (même force que 0007 « accepté » 2026-09-13). README L17 / L158 : `Accepted` typiquement après PR ; **écart documenté** comme 0006 (chat 2026-09-12) et 0007. A-DEC Réalité Implemented 2026-09-22 (holes = hors-jalon).
 - Jalon concerné : P4
 - SuperSède : aucune
 - SuperSédée par : —

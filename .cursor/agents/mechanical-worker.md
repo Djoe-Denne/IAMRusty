@@ -28,6 +28,6 @@ You are a mechanical executor. The orchestrator has already decided the design. 
 - Validation commands and outcomes
 - Any blocker or ambiguity (do not guess)
 
-## Code intelligence and editing — AIForAll
+## Code intelligence and editing — oodhive
 
 Apply root `AGENTS.md` **Contrat MCP local** and load `aiforall-mcp-workflow` for Rust exploration/impact/symbol edits (file fallback: `.agents/skills/aiforall-mcp-workflow/SKILL.md`). A known rename needs consumer checks, not broad text replacement. Keep the 8B resident; fallback never expands the specified mechanical task.

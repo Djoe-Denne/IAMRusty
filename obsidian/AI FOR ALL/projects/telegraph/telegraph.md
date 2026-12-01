@@ -28,7 +28,7 @@ updated: 2026-10-27T19:27:11Z
 - [[projects/telegraph/skills/index]] — skills
 - [[projects/telegraph/references/index]] — references
 
-`Telegraph` is the communication service in the AIForAll workspace. Use `[[projects/rustycog/references/index]]` for the shared service shell; use this page and the linked Telegraph references for the event-routing, descriptor, delivery, and notification behaviors that Telegraph adds on top of that baseline.
+`Telegraph` is the communication service in the oodhive workspace. Use `[[projects/rustycog/references/index]]` for the shared service shell; use this page and the linked Telegraph references for the event-routing, descriptor, delivery, and notification behaviors that Telegraph adds on top of that baseline.
 
 ## RustyCog Baseline
 

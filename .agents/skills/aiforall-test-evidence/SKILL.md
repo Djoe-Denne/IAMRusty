@@ -1,9 +1,9 @@
 ---
 name: aiforall-test-evidence
-description: Prepare and archive AIForAll Apparatus, Rust integration, and k6 E2E evidence. Load before real execution, evidence capture, or final review. Use aiforall-k6 for direct scenarios, hosted PR comment runs, and their distinct evidence boundaries.
+description: Prepare and archive oodhive Apparatus, Rust integration, and k6 E2E evidence. Load before real execution, evidence capture, or final review. Use aiforall-k6 for direct scenarios, hosted PR comment runs, and their distinct evidence boundaries.
 ---
 
-# Campagnes de preuves AIForAll — pièges évitables
+# Campagnes de preuves oodhive — pièges évitables
 
 Canon : `AGENTS.md`, règles infra-safety/docker-resource-registry/agent-handoff,
 skill `local-runtime-lifecycle`. Ce skill ne donne aucune permission de runtime,

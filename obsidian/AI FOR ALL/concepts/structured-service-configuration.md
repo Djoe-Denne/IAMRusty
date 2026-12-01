@@ -23,7 +23,7 @@ sources:
   - services/Manifesto/docs/rustycog-implementation-and-usage-guide.md
   - services/Manifesto/src/main.rs
   - rustycog/rustycog-config/src/lib.rs
-summary: AIForAll services use typed config loaders, but IAMRusty, Telegraph, Hive, and Manifesto diverge in env prefixes, loader behavior, queue models, and service-specific sections.
+summary: oodhive services use typed config loaders, but IAMRusty, Telegraph, Hive, and Manifesto diverge in env prefixes, loader behavior, queue models, and service-specific sections.
 provenance:
   extracted: 0.65
   inferred: 0.10

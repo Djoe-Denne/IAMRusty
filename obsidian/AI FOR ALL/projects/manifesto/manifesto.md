@@ -39,7 +39,7 @@ updated: 2026-09-27T09:20:00Z
 - [[projects/manifesto/skills/index]] — skills
 - [[projects/manifesto/references/index]] — references
 
-Manifesto is the project-management service for AIForAll. Use `[[projects/rustycog/references/index]]` for the shared service shell and crate behavior; use this page and the linked Manifesto references for the project-domain rules, service-specific wiring, and current runtime truth.
+Manifesto is the project-management service for oodhive. Use `[[projects/rustycog/references/index]]` for the shared service shell and crate behavior; use this page and the linked Manifesto references for the project-domain rules, service-specific wiring, and current runtime truth.
 
 ## RustyCog Baseline
 

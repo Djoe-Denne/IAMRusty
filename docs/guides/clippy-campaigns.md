@@ -1,6 +1,6 @@
 # Campagnes de correction : Clippy prioritaire
 
-Workflow courant pour les services AIForAll. Il est appelé par le skill
+Workflow courant pour les services oodhive. Il est appelé par le skill
 [`aiforall-sonar-policy`](../../.agents/skills/aiforall-sonar-policy/SKILL.md)
 et remplace le dispatch fondé sur les lignes Sonar des campagnes historiques.
 Il ne lance pas une campagne automatiquement et ne crée pas de gate bloquant.

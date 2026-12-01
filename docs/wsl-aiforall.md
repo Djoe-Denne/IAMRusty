@@ -1,4 +1,4 @@
-# Instance WSL dédiée AIForAll
+# Dedicated WSL instance for oodhive
 
 ## État courant — approche suspendue, qualification inconclusive
 
@@ -20,7 +20,7 @@ missionLinux ultérieure sur une machineGitHubActions ; elle n'est pas lancéeic
 
 ## Identité vérifiée
 
-- Nom technique : `AIForAll` ; libellé du projet : AI for All.
+- WSL distribution name: `AIForAll`; project name: oodhive.
 - Stockage : `I:\WSL\AIForAll\ext4.vhdx`, WSL2, Ubuntu24.04.
 - Compte de travail et compte par défaut de cette instance : `aiforall`, UID1000,
   HOME `/home/aiforall`, permissions0700 sur le FS Linux natif ext4.
@@ -58,7 +58,7 @@ préexistant n'a pas été modifié.
 
 L'instance, ses outils et les données de projet sont conservés sur I: conformément
 à la demande. Son runtime reste à la demande : le parent termine/joint ses opérations
-et ses enfants, libère les baux puis arrête seulement AIForAll quand elle est
+et ses enfants, libère les baux puis arrête seulement oodhive quand elle est
 devenue inutile. Aucun arrêt WSL global, défaut changé, unregister/reset ou
 suppression n'est admis implicitement ; ne pas toucher aux autres distributions.
 Le backend WSL partagé peut rester actif pour Docker Desktop : ne pas revendiquer

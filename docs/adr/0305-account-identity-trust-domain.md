@@ -23,7 +23,7 @@ Aujourd’hui un `sub` UUID user sert à la fois d’identité AuthN et de clé 
 4. **1 HumanAccount → N Identities → N trust domains.** Linking contrôlé par IAM ; jamais unilatéral par l’org.
 5. **Platform-managed** : **une** PlatformIdentity peut être membre de **plusieurs** orgs. Pas une identity par org.
 6. **Organization-managed / BYOKMS** : OrganizationManagedIdentity **distincte** par trust domain. Switch d’identity = opération **explicite** quand le trust domain change — ≠ changer d’org OpenFGA.
-7. **Terminologie** : *platform-managed trust* vs *organization-managed trust*. UI : « Security managed by AIForAll » / « Security managed by your organization ». **Pas** « public / private organization ».
+7. **Terminologie** : *platform-managed trust* vs *organization-managed trust*. UI : « Security managed by oodhive » / « Security managed by your organization ». **Pas** « public / private organization ».
 8. **Hive** = SoT Organization, Membership, rôles, admins, invitations. IAM n’est **pas** un second membership. Membership **devra** désigner le principal `(iss, sub)` ; `user_id` global seul ne suffit plus.
 9. **IAM** = HumanAccount / Identity, sessions, refresh, émission JWT, SigningKeyRegistry, providers, credentials, JWKS, trust domains, linkage ([0304](0304-jwt-acces-plateforme-rs256-jwks.md), [0306](0306-hive-iam-configuration-signature.md)).
 10. **Révocation membership ≠ révocation de clé.** OpenFGA retire les droits ; refresh révocable ; access JWT reste valide jusqu’à `exp` sauf mécanisme stateful. `auth_version` / `session_version` = Non décidé / ADR future.

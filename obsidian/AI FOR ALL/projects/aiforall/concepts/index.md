@@ -1,6 +1,6 @@
 ---
 title: >-
-  AIForAll Concepts Index
+  oodhive Concepts Index
 category: navigation
 tags: [index, concepts, platform]
 summary: >-
@@ -16,7 +16,7 @@ sources:
   - .opencode/missions/team_mvtz6p47_000q_4wmht0/reports/99-cas-minimal-windows-verifie.md
 ---
 
-# AIForAll Concepts
+# oodhive Concepts
 
 - [[projects/aiforall/concepts/k6-functional-linux]] — santé HTTPS, OAuth navigateur et SAN qualifiés sur slice native54a19ba ; Linux/CI différés.
 - [[projects/aiforall/concepts/qa-proportionate-proof]] — méthode de tests bornée au lot, coût des fixtures/outils challengé sans abaisser les garanties requises.

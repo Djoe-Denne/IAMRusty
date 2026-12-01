@@ -20,7 +20,7 @@ Cette procédure ne peut pas être remplacée par un callback de test retournant
 Une collecte éventuelle attend encore cette procédure vérifiée et un créneau de
 lecture réellement convenu avec l'utilisateur. Aucun nouveau lancement Chromium,
 site inconnu ou publication du nouveau code n'est engagé par cette clôture de revue.
-AIForAll est arrêté, ses outils et son disque sont conservés ; la mission reste ouverte.
+oodhive est arrêté, ses outils et son disque sont conservés ; la mission reste ouverte.
 
 ## Preuves
 

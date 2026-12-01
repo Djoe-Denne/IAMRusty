@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Partial
 - Date : 2026-09-12
-- Décideurs : Architecture AIForAll — photographie rétroactive du dépôt
+- Décideurs : Architecture oodhive — photographie rétroactive du dépôt
 - Jalon concerné : P0 (crates) — pas le host P5
 - SuperSède : aucune — photographie du livré ; les invariants restent **0001–0005**
 - SuperSédée par : —

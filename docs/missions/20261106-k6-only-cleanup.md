@@ -165,7 +165,7 @@ récupérables dans le bundle vérifié hors du dépôt.
 
 ## État final du nettoyage
 
-- Un seul checkout AIForAll, sur une seule branche locale : `master`. Les 33
+- Un seul checkout oodhive, sur une seule branche locale : `master`. Les 33
   copies secondaires et 139 branches locales supplémentaires sont retirées.
 - Huit archives d'équipes supprimées au total, avec les deux confirmations
   natives exactes ; aucune équipe archivée restante pour ce projet.

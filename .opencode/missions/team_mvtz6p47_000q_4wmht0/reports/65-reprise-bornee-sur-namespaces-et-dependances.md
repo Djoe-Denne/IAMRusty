@@ -43,10 +43,10 @@ qualifié de test ROUGE du produit. La revue indépendante des deux corrections
 est reprise, sans conclusion anticipée. Aucun runtime n'est encore démarré pour
 cette reprise.
 
-Inventaire sans réveil : AIForAll arrêtée, ARTIST-Ubuntu arrêtée, docker-desktop
+Inventaire sans réveil : oodhive arrêtée, ARTIST-Ubuntu arrêtée, docker-desktop
 déjà actif et étranger à cette opération. WSL2.6.1.0, noyau annoncé par l'outil
 Windows6.6.87.2-1 ; le futur `uname` Linux restera à mesurer. Identité de la seule
-instance AIForAll recoupée par GUID, nom, emplacement, UID1000 et WSL2. Anciens
+instance oodhive recoupée par GUID, nom, emplacement, UID1000 et WSL2. Anciens
 baux sans consommateurs, non adoptés ; aucun bail runtime nouveau encore réservé.
 
 Linux natif est le repli envisagé par l'utilisateur si cette enquête ne débloque

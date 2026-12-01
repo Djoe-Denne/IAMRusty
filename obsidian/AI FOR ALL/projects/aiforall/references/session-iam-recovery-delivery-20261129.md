@@ -49,4 +49,4 @@ Requesting a reset is separate from committing a new password. ADR 0316 records 
 - The `104/100` finding was in `exercise_contract` in the IAM replica test. `3ce0bee1` extracted initial replication checks without changing their order or the negative path. [Master CI](https://github.com/Djoe-Denne/IAMRusty/actions/runs/46250253650) passed on the first attempt, and [Sonar closed the finding](https://sonarcloud.io/project/issues?id=Djoe-Denne_IAMRusty&issues=AaIeyPmdGi5UNgFKgI6S).
 - When a workflow enforces attempt provenance, a full rerun is the right recovery if partial reruns cannot reconstruct all artifact producers. Match lint findings by rule and symbol on the current revision; a shared rule and similar line count do not identify the same issue. ^[inferred]
 
-Related: [[projects/aiforall/concepts/functional-catalogue-and-test-evidence]], [[projects/aiforall/skills/fixing-sonar-clippy-in-services]], [[projects/aiforall/aiforall]].
+Related: [[projects/aiforall/concepts/functional-catalogue-and-test-evidence]], [[projects/aiforall/skills/fixing-sonar-clippy-in-services]], [[projects/aiforall/aiforall|oodhive]].

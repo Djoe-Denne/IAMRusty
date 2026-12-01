@@ -26,7 +26,7 @@ toute expérience supplémentaire. L'option Linux natif reste un repli, pas lanc
   exit0,32besoins/chargeurDirectTRUE/pins et4sources vérifiés,0commande externe,
  0fichier de sortie créé par le lecteur, schéma allowlisté validé.
 - Quatre handles Windows joints/identifiés, cinq copies publiques retirées,
-  AIForAll finalement observée arrêtée ; étrangers inchangés, aucun stop explicite.
+  oodhive finalement observée arrêtée ; étrangers inchangés, aucun stop explicite.
   Parent exit2 initial dû à l'observation runtime encore en marche, conservé.
 - Bail libéré après l'observation finale ; aucune nouvelle ressource Docker/Kind,
   données/outils/clone préservés. Métadonnées ne qualifient ni HTTP ni Chromium.

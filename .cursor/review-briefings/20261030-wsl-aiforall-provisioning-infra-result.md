@@ -1,4 +1,4 @@
-# Vérification indépendante — provisionnement AIForAll
+# Vérification indépendante — provisionnement oodhive
 
 - Profil : infra-verifier, contexte fresh READONLY.
 - Verdict : **PASS borné au provisionnement WSL**, aucun défaut bloquant observé.

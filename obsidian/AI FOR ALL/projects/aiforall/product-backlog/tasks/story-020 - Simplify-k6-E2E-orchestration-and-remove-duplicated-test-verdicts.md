@@ -4,7 +4,7 @@ title: Simplify k6 E2E orchestration and remove duplicated test verdicts
 status: Done
 assignee: []
 created_date: '2026-11-22T18:35:45Z'
-updated_date: '2026-11-23T16:00:22Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels:
   - technical
   - e2e
@@ -33,7 +33,7 @@ ordinal: 28000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-An AIForAll contributor can add and run a standard k6 E2E scenario in the post-merge CI campaign and on a prepared local target using the same JavaScript, without maintaining equivalent Python and PowerShell scenario logic.
+An oodhive contributor can add and run a standard k6 E2E scenario in the post-merge CI campaign and on a prepared local target using the same JavaScript, without maintaining equivalent Python and PowerShell scenario logic.
 
 Use standard k6 for scenario setup, fixture data and cleanup through existing test APIs, test behavior, and functional verdicts. Prefer a simple, deliberate discovery convention when practical; otherwise, one declarative registration is sufficient. Keep infrastructure definitions declarative and external orchestration thin. A new scenario requires changes to Python only when it needs a new setup capability that k6 and the existing tooling cannot safely provide. No particular adapter design is required.
 

@@ -7,7 +7,7 @@
 
 ## Pin observé
 
-AIForAll : ADR Accepted > contrat v1 > code (réalité). Workspace Cargo racine ; compilation/tests Windows natifs, un Cargo à la fois. E2E uniquement `kind-aiforall-local` ; aucune autorisation implicite du full profile ou d'un autre cluster. Agents métier : architecte (décision), qa-planner (plan), hard-implementer (production), test-engineer (tests séparés), test-reviewer indépendant (audit). Pin remplaçable si profil copié, pas stratégie portable imposée.
+oodhive : ADR Accepted > contrat v1 > code (réalité). Workspace Cargo racine ; compilation/tests Windows natifs, un Cargo à la fois. E2E uniquement `kind-aiforall-local` ; aucune autorisation implicite du full profile ou d'un autre cluster. Agents métier : architecte (décision), qa-planner (plan), hard-implementer (production), test-engineer (tests séparés), test-reviewer indépendant (audit). Pin remplaçable si profil copié, pas stratégie portable imposée.
 
 Stratégie écrite ADR 0200–0202 : IT avec vraie infrastructure testcontainers, SQL réel pour transactions ; wiremock uniquement collaborateur HTTP sortant, jamais contrôle interne remplacé pour une preuve de sécurité ; OpenFGA réel quand `has_openfga()==true` (OpenFgaMockService interdit). Queues restent opt-in, aucun topic runtime ajouté. Kind réel pour Serving/réseau/UID/sandbox. Un mock Kubernetes ne prouve jamais le confinement. Fixtures existantes operator `tests/fixtures/{mod,chain,canary,evidence,with_kind}.rs`, `fixtures/kind/{cluster.yaml,ensure.rs,mod.rs}` ; nouvelle fixture `knative.rs` réservée à T.
 

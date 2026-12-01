@@ -1,10 +1,10 @@
 ---
 name: aiforall-design-method
-description: Facilitates product design conversations, develops comparable visual directions, and critiques rendered AIForAll journeys. Load explicitly for a UX workshop, a new visual direction, or a focused design review.
+description: Facilitates product design conversations, develops comparable visual directions, and critiques rendered oodhive journeys. Load explicitly for a UX workshop, a new visual direction, or a focused design review.
 disable-model-invocation: true
 ---
 
-# AIForAll design method
+# oodhive design method
 
 Use [PRODUCT.md](../../../PRODUCT.md) and [DESIGN.md](../../../DESIGN.md) at the
 delivery revision. Start with the approved behavior and existing decisions.

@@ -4,7 +4,7 @@ title: Sign back in with email and password
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T15:12:49Z'
-updated_date: '2026-11-21T16:07:49Z'
+updated_date: '2026-12-01T18:37:14Z'
 labels: []
 dependencies: []
 documentation:
@@ -43,7 +43,7 @@ These decisions stay in force when backend behavior differs. The NIST guidance a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Given a completed account with a confirmed address, when the person selects Sign in from an AIForAll page such as a public project and enters the correct email and password, they sign in and return to that same page.
-- [ ] #2 E2 - Given a completed account with a confirmed address and no originating page, when the person opens sign-in directly and enters the correct email and password, they sign in and land on the AIForAll home page.
+- [ ] #1 E1 - Given a completed account with a confirmed address, when the person selects Sign in from an oodhive page such as a public project and enters the correct email and password, they sign in and return to that same page.
+- [ ] #2 E2 - Given a completed account with a confirmed address and no originating page, when the person opens sign-in directly and enters the correct email and password, they sign in and land on the oodhive home page.
 - [ ] #3 E3 - Given an unknown email or an incorrect password, when the person tries to sign in, no session is created. The interface reports that the email address or password is incorrect without disclosing which one.
 <!-- AC:END -->

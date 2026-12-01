@@ -1,9 +1,9 @@
 ---
 name: aiforall-parallel-delivery
-description: Coordinate a requested AIForAll delivery wave for several approved stories or resume a wave across Build sessions, Git worktrees, local Cargo, GitHub CI, Sonar, and post-merge cleanup. Use for parallel story delivery or reproducing the multi-story delivery workflow. Not for product discovery, a standalone lint campaign, or unrelated worktree cleanup.
+description: Coordinate a requested oodhive delivery wave for several approved stories or resume a wave across Build sessions, Git worktrees, local Cargo, GitHub CI, Sonar, and post-merge cleanup. Use for parallel story delivery or reproducing the multi-story delivery workflow. Not for product discovery, a standalone lint campaign, or unrelated worktree cleanup.
 ---
 
-# AIForAll parallel delivery
+# oodhive parallel delivery
 
 Run this skill in the primary session, not in a new orchestrator. Keep
 `AGENTS.md` and the [product delivery workflow](../../../docs/guides/product-delivery-workflow.md)

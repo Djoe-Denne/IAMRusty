@@ -6,7 +6,7 @@ Demande utilisateur : retirer tous les worktrees secondaires, **après sauvegard
 vérifiée**, y compris les états non publiés. Ce nettoyage ne constitue pas une
 demande de fusion automatique de toutes les branches historiques.
 
-Les checkouts principaux d'AIForAll, de son SDK imbriqué et du clone SDK distinct
+Les checkouts principaux d'oodhive, de son SDK imbriqué et du clone SDK distinct
 sont protégés. Les branches historiques et les modifications étrangères sont
 conservées. La règle de clôture des futures missions est publiée dans le commit
 `989614096110b9813ce67c47a23fad8457c2025a` ; voir le

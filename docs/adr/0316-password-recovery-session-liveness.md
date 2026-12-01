@@ -210,7 +210,7 @@ The product owner approved the selected account-wide epoch design for STORY-003.
 
 This approval did not select a production topology, authorize production access,
 or approve indefinite SMTP suppression. A later task-specific authorization
-permitted the RustyCog SDK implementation, publication and AIForAll gitlink bump;
+permitted the RustyCog SDK implementation, publication and oodhive gitlink bump;
 it did not expand the production or SMTP boundary.
 
 Before enforcement, the authoritative-store topology, bounded timeout/capacity
@@ -240,7 +240,7 @@ The later test-only Clippy correction left every runtime-relevant blob unchanged
 The admission implementation uses RustyCog PR #5, merged at
 `42084b803b6a926f482a4030a0ed127447b21072`. SDK qualification passed 171/171
 unit tests, direct HTTP 6/6, mesh 4/4, HTTP client 4/4, both Clippy lanes, and
-Linux Actions/Sonar with 99.7% new coverage. At the AIForAll integration layer,
+Linux Actions/Sonar with 99.7% new coverage. At the oodhive integration layer,
 the IAM liveness endpoint passed 6/6, `ext-authz` passed 14/14 lib tests plus
 11/11 Mesh standin and 2/2 publisher/outage tests, and `iam-domain` 89/89 and
 `iam-infra` 155/155 passed again. The filtered Mesh liveness oracle was rerun

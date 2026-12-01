@@ -4,6 +4,7 @@ title: Account suspension, deletion, and data lifecycle
 status: Accepted intent
 assignee: []
 created_date: '2026-11-22T13:58:29Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels:
   - epic
 dependencies: []
@@ -17,7 +18,7 @@ ordinal: 19000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Purpose
 
-Keep account suspension, reactivation, and deletion coherent across AIForAll services. Each affected service must account for the data, rights, and community entities it owns or projects. Suspension is reversible and distinct from definitive deletion.
+Keep account suspension, reactivation, and deletion coherent across oodhive services. Each affected service must account for the data, rights, and community entities it owns or projects. Suspension is reversible and distinct from definitive deletion.
 
 ## Linked stories
 

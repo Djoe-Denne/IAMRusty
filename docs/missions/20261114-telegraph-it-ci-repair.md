@@ -61,13 +61,13 @@ cargo fmt --manifest-path ../rustycog/Cargo.toml --all -- --check
 - SDK formatting and Clippy pass, with no diagnostic attached to changed SQS files.
 - Corrective pinned outbox binary: **7/7**, zero ignored/filtered, 92.26 seconds,
   using the same real infrastructure and unchanged assertions.
-- The full AIForAll CI still needs its exact-revision result; no global success
+- The full oodhive CI still needs its exact-revision result; no global success
   is claimed at this stage.
 
 ## SDK publication and CI
 
 SDK commit **41d6d7bd3f9939839e1c044f084fc6102d2bfc85** is published on
-`origin/main`, with the exact remote reference verified before pinning AIForAll.
+`origin/main`, with the exact remote reference verified before pinning oodhive.
 Its [CI 43574365173](https://github.com/Djoe-Denne/rustycog/actions/runs/43574365173)
 completed **successfully**: Format, Unit Tests And Coverage, Clippy and SonarCloud.
 

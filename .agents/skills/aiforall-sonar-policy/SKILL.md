@@ -1,7 +1,7 @@
 ---
 name: aiforall-sonar-policy
 description: >-
-  Clippy/Sonar policy and reusable correction decisions for AIForAll services
+  Clippy/Sonar policy and reusable correction decisions for oodhive services
   (IAMRusty, Hive, Telegraph, Manifesto, sentinel-sync). Consult precedents before
   fixing diagnostics or GitHub lint issues; record new decisions and obtain
   approval for deviations. Run Clippy-first campaigns from fresh local JSON
@@ -15,7 +15,7 @@ description: >-
   rust:S7493, rust:S2208, secrets:S6706, needless_pass_by_value).
 ---
 
-# AIForAll — politique Sonar / Clippy
+# oodhive — politique Sonar / Clippy
 
 Skill **services** (pas le SDK). Pour rustycog-framework, voir
 `rustycog/.cursor/skills/rustycog-sonar-parallel/SKILL.md`.

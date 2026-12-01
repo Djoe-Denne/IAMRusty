@@ -17,7 +17,7 @@ préférables à une nouvelle bibliothèque générale ou à des scripts non vé
 ## Composition à préciser
 
 - Voie préférée du contrat : parent Linux non-root dans une invocation explicite
-  du GUID AIForAll ; contrôles Windows renouvelés par interop PowerShell RO fixe.
+  du GUID oodhive ; contrôles Windows renouvelés par interop PowerShell RO fixe.
   Disponibilité encore à vérifier, sans modifier WSL globalement ou installer pour
   la contourner. Alternative de métadonnées sur pipes décrite, pas fallback silencieux.
 - Détailler qui lance le conducteur, quel terminal privé est réellement prêt et

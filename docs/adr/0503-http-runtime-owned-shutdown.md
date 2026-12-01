@@ -14,7 +14,7 @@ Proposed,0301 reste Partial. Fusion Git ne signifie pas validation globale.
 
 ## Contexte
 
-Sur la baseline historique AIForAll `aa400f38608e92a34c463f1f89b02168f8364440`, SDK `129dcc1575e7dd59b4c7935de0b3794dbb7e7d07`, les callers Telegraph et monolithe abandonnent le futur serveur lors du stop, puis joignent seulement son parent. Axum 0.8.9 crée des tâches de connexion ; leur shutdown gracieux peut conserver un handler async en cours.
+Sur la baseline historique oodhive `aa400f38608e92a34c463f1f89b02168f8364440`, SDK `129dcc1575e7dd59b4c7935de0b3794dbb7e7d07`, les callers Telegraph et monolithe abandonnent le futur serveur lors du stop, puis joignent seulement son parent. Axum 0.8.9 crée des tâches de connexion ; leur shutdown gracieux peut conserver un handler async en cours.
 
 Le finding indépendant T4 C-1 HIGH contredit le contrat Telegraph §5.1/§5.2 : absence de tâche orpheline locale et budget global six secondes, stop et HTTP inclus. Un handler async local n'est pas un effet réseau distant.
 
@@ -68,7 +68,7 @@ Le rapport 53 autorise une extension HTTP SDK additive et bornée, sur la pile e
 ### Livraison et preuves réconciliées au 2026-10-28
 
 - SDK exact d60a88b intégré dans RustyCog main par9e9ef27 ; application39024b2
-  intégrée à AIForAll master par66c16f1, gitlink d60a88b. Le
+  intégrée à oodhive master par66c16f1, gitlink d60a88b. Le
   [rapport150](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/150-mission-et-sdk-integres-aux-branches-principales.md) vérifie ascendances et identité du code livré, pas une nouvelle exécution complète.
 - [Rapport77](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/77-correctif-tests-verts-et-formatage-c1.md) : diagnostics persistants et destruction indépendante du driver,10 tests propriétaire PASS sur le SHA b7 alors testé. Preuves conservées à travers le formatage, sans inventer une nouvelle campagne sur d60.
 - [Rapport79](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/79-trois-callers-ai-verts-sur-sdk-final.md) : E1, helper standalone et vrai chemin monolithe, chacun1 PASS/0 ignoré sous le SDK9e alors testé ; destruction avant retour et absence de mutation tardive sur ces témoins, pas trois suites intégrales.

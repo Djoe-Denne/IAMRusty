@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Partial
 - Date : 2026-09-12
-- Décideurs : Architecture AIForAll — photographie rétroactive vague 2 (2026-09-12)
+- Décideurs : Architecture oodhive — photographie rétroactive vague 2 (2026-09-12)
 - Jalon concerné : Transversal (plage 0200, harness IT)
 - SuperSède : aucune
 - SuperSédée par : —

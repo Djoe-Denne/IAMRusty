@@ -54,7 +54,7 @@ créé, pas une simple déclaration d'intention. Puis chargement de `serena` et 
 `qmd` avant leur parcours respectif. Aucun routage GrepAI implicite observé.
 
 ### Recherche Rust utile, pas simple initialisation
-`msg_16e215247001MxVFKlteNCgviP` : recherche hybride descriptive, racine AIForAll,
+`msg_16e215247001MxVFKlteNCgviP` : recherche hybride descriptive, racine oodhive,
 profil explicite `local-qwen3-8b`. Les trois premiers résultats sont les getters
 `transport_status` Lazaret/Telegraph/Manifesto, puis apparaît `ComponentStatus`
 dans readiness. Ces points d'entrée sont ensuite lus et exploités.
@@ -66,7 +66,7 @@ n'a pas filtré la réponse aux seuls 3–5 candidats recommandés. Ce n'est ni 
 recherche non bornée ni un motif de répéter l'appel pour atteindre un quota.
 
 ### Serena et impact HIR substantiels
-Initialisation/configuration : `msg_16e217e2d001gYR2dTCa6jCTuw`, projet AIForAll,
+Initialisation/configuration : `msg_16e217e2d001gYR2dTCa6jCTuw`, projet oodhive,
 LSP prêt. Overviews, références et corps ciblé `build_readiness` ont ensuite
 fourni de vraies informations. Les références de `classify_publisher` retrouvent
 notamment les wrappers historiques IAM/Hive, au-delà des factories communes :

@@ -1,9 +1,9 @@
-# 18 — Proposition de guidage MCP AIForAll
+# 18 — Proposition de guidage MCP oodhive
 
 ## 1. Objectif et stade
 
 Conception uniquement, en direct, sans nouvelle mission ni agent. Faire utiliser
-les MCP à bon escient, avec priorité explicite aux conventions AIForAll et des
+les MCP à bon escient, avec priorité explicite aux conventions oodhive et des
 replis bornés. Aucune règle active, configuration, source applicative ou donnée
 du backend n'est modifiée par ce lot. Le keepalive utilisateur du 8B reste intact.
 
@@ -57,7 +57,7 @@ keepalive 8B et obligation de vérifier les sources/consommateurs.
 
 Formulation proposée de la priorité :
 
-> Pour les choix d'outils et procédures MCP dans AIForAll, ce contrat remplace
+> Pour les choix d'outils et procédures MCP dans oodhive, ce contrat remplace
 > les conventions globales contradictoires : Rust MCP remplace GrepAI pour le
 > Rust ; le 8B reste résident ; les replis autorisés sont ceux définis ici.
 > Les conventions globales non contradictoires restent applicables. Ce contrat

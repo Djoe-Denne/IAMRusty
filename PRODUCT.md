@@ -1,6 +1,6 @@
-# AIForAll product context
+# oodhive product context
 
-AIForAll currently has platform capabilities for accounts, organizations,
+oodhive currently has platform capabilities for accounts, organizations,
 project discovery and membership, and notifications. Use the
 [project overview](README.md) to distinguish shipped capabilities from plans.
 Use approved Backlog stories for product behavior and observable examples.

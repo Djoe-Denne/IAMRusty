@@ -3,12 +3,12 @@
 ## Objectif et stade
 Répondre à la question utilisateur : les ~20s signalent-ils un défaut d'index ou
 de cache ? Diagnostic lecture seule ; aucune réinitialisation, activation de
-projet, purge, compilation ou réparation. Racine Serena AIForAll vérifiée,
+projet, purge, compilation ou réparation. Racine Serena oodhive vérifiée,
 LSP déclaré ready. Aucun worker supplémentaire.
 
-## Faits déjà établis par le journal du backend AIForAll
+## Faits déjà établis par le journal du backend oodhive
 Source privée : `%USERPROFILE%/.serena/logs/2026-10-23/mcp_20261023-094830_30200.txt`.
-Ce backend est bien activé sur la racine AIForAll. Les autres journaux trouvés
+Ce backend est bien activé sur la racine oodhive. Les autres journaux trouvés
 concernent d'autres projets et ne servent pas de preuve pour ce diagnostic.
 
 - Task26, `classify_transport`, a tourné **27,494s** dans Serena, alors que sa

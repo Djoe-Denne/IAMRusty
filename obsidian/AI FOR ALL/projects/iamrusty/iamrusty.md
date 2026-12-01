@@ -40,7 +40,7 @@ Les sections héritées conservent leurs références historiques. Elles ne déc
 - [[projects/iamrusty/references/index]] — references
 - [[projects/iamrusty/decisions/index]] — décisions vivantes IAM-IdP (ADR **Accepted** / **Implemented** 0407–0411 ; crates Connect en HEAD ; canon `docs/adr/`)
 
-`IAMRusty` is the identity service in the AIForAll workspace. Use `[[projects/rustycog/references/index]]` for the shared service shell and crate behavior; use this page and the linked IAMRusty references for the auth, OAuth, JWT, and event-contract choices that specialize that baseline.
+`IAMRusty` is the identity service in the oodhive workspace. Use `[[projects/rustycog/references/index]]` for the shared service shell and crate behavior; use this page and the linked IAMRusty references for the auth, OAuth, JWT, and event-contract choices that specialize that baseline.
 
 ## RustyCog Baseline
 

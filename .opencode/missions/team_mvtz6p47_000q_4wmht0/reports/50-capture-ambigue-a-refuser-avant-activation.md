@@ -34,4 +34,4 @@ choix d'hôte ni d'un GO général à redemander.
 - Index de mission actualisé, pas d'ajout forcé à l'index local général.
 - Le reviewer a vérifié le diff, pas lancé unittest ou un runtime. Les162tests
   Linux parallèles sont une preuve séparée, pas une validation du cas manquant.
-- AIForAll Stopped, disque/outils conservés, aucun site réel collecté ; mission ouverte.
+- oodhive Stopped, disque/outils conservés, aucun site réel collecté ; mission ouverte.

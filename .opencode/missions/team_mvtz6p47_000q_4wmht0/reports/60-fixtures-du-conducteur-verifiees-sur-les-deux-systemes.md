@@ -38,7 +38,7 @@ n'a été engagée par ces tests.
 - Nouveau bail contemporain des seuls tests :
   `.tmp/k6-parent-fixtures-20261030-467fd91230b64a70a676039a434136cb.json`.
   Consumers libérés ; inventaire d'installation antérieur non adopté comme bail.
-- À la fin, AIForAll est déjà Stopped : **aucun stop explicite exécuté**.
+- À la fin, oodhive est déjà Stopped : **aucun stop explicite exécuté**.
   ARTIST-Ubuntu Stopped et Docker Desktop Running sont inchangés par rapport
   à l'inventaire initial. Disque/outils/sources conservés, registre WSL actualisé.
   Pas de ressource Docker créée, suppression, arrêt global ou RAM totale annoncée.

@@ -1,9 +1,9 @@
 ---
-description: Adaptateur du contrat MCP local AIForAll et du skill aiforall-mcp-workflow
+description: Adaptateur du contrat MCP local oodhive et du skill aiforall-mcp-workflow
 alwaysApply: true
 ---
 
-# Adaptateur MCP — AIForAll
+# Adaptateur MCP — oodhive
 
 Lire et appliquer le bloc **Contrat MCP local** de `AGENTS.md` à la racine.
 Avant exploration Rust, impact ou édition symbolique, charger

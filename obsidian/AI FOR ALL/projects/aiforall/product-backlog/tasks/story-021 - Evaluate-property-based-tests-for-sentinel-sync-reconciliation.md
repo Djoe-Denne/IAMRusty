@@ -4,7 +4,7 @@ title: Evaluate property-based tests for sentinel-sync reconciliation
 status: Done
 assignee: []
 created_date: '2026-11-24T09:51:53Z'
-updated_date: '2026-11-24T15:14:03Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels: []
 dependencies: []
 references:
@@ -19,7 +19,7 @@ ordinal: 29000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-As an AIForAll maintainer, I want to evaluate a bounded Proptest pilot for the pure `sentinel-sync` tuple diff so I can decide whether generated tests catch regressions worth a new dev dependency. The [Hive pagination pilot](https://github.com/Djoe-Denne/IAMRusty/tree/experiment/hive-pagination-proptest/experiments/hive-pagination-proptest) illustrates the method on a historical regression; it is not a change to adopt in Hive. Out of scope: production logic changes, live OpenFGA tests, and workspace-wide rollout.
+As an oodhive maintainer, I want to evaluate a bounded Proptest pilot for the pure `sentinel-sync` tuple diff so I can decide whether generated tests catch regressions worth a new dev dependency. The [Hive pagination pilot](https://github.com/Djoe-Denne/IAMRusty/tree/experiment/hive-pagination-proptest/experiments/hive-pagination-proptest) illustrates the method on a historical regression; it is not a change to adopt in Hive. Out of scope: production logic changes, live OpenFGA tests, and workspace-wide rollout.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

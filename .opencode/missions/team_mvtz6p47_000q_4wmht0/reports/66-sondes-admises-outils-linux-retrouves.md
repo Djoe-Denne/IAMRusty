@@ -25,7 +25,7 @@ contrôlés. Ces lectures ne lancent ni `unshare`, ni `ldd`, ni Chrome, ni le co
 
 ## Runtime et limites
 
-L'instance AIForAll, observée arrêtée avant la lecture, a été réveillée pour cette
+L'instance oodhive, observée arrêtée avant la lecture, a été réveillée pour cette
 seule opération. L'invocation est jointe ; l'instance était brièvement encore en
 marche au premier inventaire, puis observée arrêtée lors de la libération. Aucun
 arrêt explicite n'a été nécessaire. ARTIST-Ubuntu reste arrêtée ; docker-desktop

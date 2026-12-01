@@ -26,7 +26,7 @@ These sources define the overall shape of `[[projects/hive/hive]]`: the crate la
 
 ## Key Ideas
 
-- `services/Hive/Cargo.toml` describes Hive as the organization management service for AIForAll and wires together domain, application, infra, HTTP, configuration, setup, migration, `[[projects/hive-events/hive-events]]`, and shared `[[projects/rustycog/rustycog]]` crates.
+- `services/Hive/Cargo.toml` describes Hive as the organization management service for oodhive and wires together domain, application, infra, HTTP, configuration, setup, migration, `[[projects/hive-events/hive-events]]`, and shared `[[projects/rustycog/rustycog]]` crates.
 - `setup/src/app.rs` is the composition root: it creates the DB pool, event publisher, repositories, external provider client, domain services, permission fetchers, use cases, command registry, and final `AppState`.
 - The HTTP server is built through `[[projects/rustycog/references/rustycog-http]]`, while use cases publish outbound `HiveDomainEvent` values through a `MultiQueueEventPublisher` from `[[projects/rustycog/references/rustycog-events]]`, so Hive is both an HTTP service and an event-producing integration point.
 - Hive keeps contract and transport concerns separate: `[[projects/hive-events/hive-events]]` defines event names/payloads, while RustyCog queue publishers move those events across infrastructure boundaries.

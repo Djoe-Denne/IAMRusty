@@ -30,7 +30,7 @@ updated: 2026-04-26T13:36:00Z
 
 # Event-Driven Microservice Platform
 
-AIForAll favors asynchronous coordination between bounded services instead of pushing all workflows through synchronous request chains. The clearest examples connect `<!-- [[projects/iamrusty/iamrusty]] -->`, `<!-- [[projects/hive/hive]] -->`, `<!-- [[projects/telegraph/telegraph]] -->`, `<!-- [[projects/hive-events/hive-events]] -->`, and the project-service work captured in `<!-- [[projects/manifesto/manifesto]] -->`.
+oodhive favors asynchronous coordination between bounded services instead of pushing all workflows through synchronous request chains. The clearest examples connect `<!-- [[projects/iamrusty/iamrusty]] -->`, `<!-- [[projects/hive/hive]] -->`, `<!-- [[projects/telegraph/telegraph]] -->`, `<!-- [[projects/hive-events/hive-events]] -->`, and the project-service work captured in `<!-- [[projects/manifesto/manifesto]] -->`.
 
 ## Key Ideas
 
