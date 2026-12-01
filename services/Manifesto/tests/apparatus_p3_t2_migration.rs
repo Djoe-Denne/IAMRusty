@@ -29,7 +29,7 @@ async fn query_all(
     db: &Arc<sea_orm::DatabaseConnection>,
     sql: impl Into<String>,
 ) -> Vec<sea_orm::QueryResult> {
-    db.query_all(Statement::from_string(
+    db.query_all_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         sql.into(),
     ))
@@ -42,7 +42,7 @@ async fn column_row(
     table: &str,
     column: &str,
 ) -> Option<sea_orm::QueryResult> {
-    db.query_one(Statement::from_string(
+    db.query_one_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!(
             "SELECT column_name, data_type, is_nullable, column_default, character_maximum_length \
@@ -303,7 +303,7 @@ async fn t2_consents_unique_and_fk_cascade_to_project_components() {
         DbFixtures::create_project_with_component(&db, owner, "taskboard")
             .await
             .expect("composant");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_capability_consents (component_id, capability, status, grant_revision) \
          VALUES ($1, 'kv.read', 'consented', 0)",
@@ -312,7 +312,7 @@ async fn t2_consents_unique_and_fk_cascade_to_project_components() {
     .await
     .expect("INSERT consent");
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "DELETE FROM project_components WHERE id = $1",
         [component.id().into()],
@@ -386,7 +386,7 @@ async fn t2_grant_revision_distinct_from_desired_generation() {
         DbFixtures::create_project_with_component(&db, owner, "taskboard")
             .await
             .expect("composant");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source, desired_generation, grant_revision) \
          VALUES ($1, 'managed', 3, 7)",
@@ -396,7 +396,7 @@ async fn t2_grant_revision_distinct_from_desired_generation() {
     .expect("INSERT indépendant desired vs grant");
 
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT desired_generation, grant_revision FROM apparatus_bindings WHERE component_id = $1",
             [component.id().into()],
@@ -422,7 +422,7 @@ async fn t2_insert_binding_without_grant_revision_uses_default() {
             .await
             .expect("composant");
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source) VALUES ($1, 'managed')",
         [component.id().into()],
@@ -431,7 +431,7 @@ async fn t2_insert_binding_without_grant_revision_uses_default() {
     .expect("INSERT managed sans grant_revision");
 
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT grant_revision FROM apparatus_bindings WHERE component_id = $1",
             [component.id().into()],

@@ -542,14 +542,14 @@ async fn g1_g8_runtime_sql_lookup_failure_is_not_absence_and_cannot_issue_legacy
     let db = h.fixture.db();
     // Owned test database only. Restore the table BEFORE inspecting the HTTP
     // result, including when transport fails, to avoid poisoning later fixtures.
-    db.execute(Statement::from_string(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_string(DatabaseBackend::Postgres,
         "ALTER TABLE apparatus_runtime_enrollments RENAME TO apparatus_runtime_enrollments_g1_unavailable"
     )).await.expect("arrange real SQL read failure");
     let response = https_client(Some(&client))
         .post(format!("{}/lazaret/session", h.app.base))
         .send()
         .await;
-    db.execute(Statement::from_string(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_string(DatabaseBackend::Postgres,
         "ALTER TABLE apparatus_runtime_enrollments_g1_unavailable RENAME TO apparatus_runtime_enrollments"
     )).await.expect("restore owned runtime table");
     let response = response.expect("G-1 session response during SQL failure");

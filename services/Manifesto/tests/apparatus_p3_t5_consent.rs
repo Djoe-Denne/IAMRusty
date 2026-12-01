@@ -63,7 +63,7 @@ async fn seed_binding(
     desired_generation: i64,
     grant_revision: i64,
 ) {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source, digest, desired_generation, grant_revision, declared_capabilities) \
          VALUES ($1, 'managed', $2, $3, $4, '[\"project.read\"]'::jsonb)",

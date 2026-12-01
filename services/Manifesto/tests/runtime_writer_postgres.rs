@@ -61,7 +61,7 @@ fn assert_code<T>(result: Result<T, RuntimeControlErrorV1>, code: RuntimeErrorCo
 
 async fn now(db: &DatabaseConnection) -> RuntimeUnixMsV1 {
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms",
         ))
@@ -73,7 +73,7 @@ async fn now(db: &DatabaseConnection) -> RuntimeUnixMsV1 {
 }
 
 async fn seed_binding(db: &DatabaseConnection, project: Uuid, binding: Uuid, state: &str) {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_runtime_bindings
          (project_id,binding_id,generation,grant_revision,revocation_epoch,state,release,profile,updated_at_ms)
@@ -212,7 +212,7 @@ async fn lease_is_idempotent_bounded_and_fenced_after_expiry() {
         RuntimeErrorCodeV1::RuntimeLeaseLost,
     );
     // Move both persisted timestamps, keeping the production 10-second CHECK.
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "UPDATE apparatus_runtime_bindings SET lease_issued_at_ms=lease_issued_at_ms-20000,lease_expires_at_ms=lease_expires_at_ms-20000 WHERE project_id=$1 AND binding_id=$2",
         [project.into(),binding.into()])).await.expect("expire without sleep");
     request.renew = Some(acquired.proof.clone());
@@ -812,22 +812,22 @@ async fn business_fence_closes_instances_and_preserves_tombstone_on_replay() {
 }
 
 async fn seed_grants(db: &DatabaseConnection, binding: Uuid) {
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "UPDATE projects SET status='active' WHERE id=(SELECT project_id FROM project_components WHERE id=$1)",
         [binding.into()])).await.expect("activate fixture project");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE project_components SET status='active' WHERE id=$1",
         [binding.into()],
     ))
     .await
     .expect("activate fixture component");
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id,source,digest,desired_generation,grant_revision,declared_capabilities)
          VALUES ($1,'managed',$2,1,1,'[\"runtime.invoke\",\"storage.kv.read\"]'::jsonb)",
         [binding.into(), digest().as_str().into()])).await.expect("business binding");
     for capability in ["runtime.invoke", "storage.kv.read"] {
-        db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "INSERT INTO apparatus_capability_consents (component_id,capability,status,grant_revision) VALUES ($1,$2,'consented',1)",
             [binding.into(),capability.into()])).await.expect("real consent");
     }
@@ -1014,7 +1014,7 @@ async fn effect_reservation_requires_live_grants_and_never_replays_io() {
     );
     // Revoke the target capability in the writer DB: a new effect must re-read
     // it, not reuse the previous successful authorization/reservation.
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "UPDATE apparatus_capability_consents SET status='revoked' WHERE component_id=$1 AND capability='storage.kv.read'", [target.into()])).await.expect("revoke consent");
     changed = request.clone();
     changed.effect_id = Uuid::new_v4();
@@ -1023,7 +1023,7 @@ async fn effect_reservation_requires_live_grants_and_never_replays_io() {
         port.begin_effect(&lazaret, project, target, &changed).await,
         RuntimeErrorCodeV1::RuntimeCallerForbidden,
     );
-    db.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "UPDATE apparatus_capability_consents SET status='consented' WHERE component_id=$1 AND capability='storage.kv.read'", [target.into()])).await.expect("restore consent before identity gate");
     let target_snapshot = port
         .get_binding(
@@ -1062,7 +1062,7 @@ async fn effect_reservation_requires_live_grants_and_never_replays_io() {
         port.begin_effect(&lazaret, project, target, &changed).await,
         RuntimeErrorCodeV1::RuntimeBindingClosed,
     );
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT count(*)::bigint AS total FROM apparatus_runtime_effects WHERE project_id=$1 AND binding_id=$2", [project.into(),target.into()])).await.expect("effect journal").expect("count row");
     assert_eq!(row.try_get::<i64>("", "total").expect("count"), 1);
 }
@@ -1071,7 +1071,7 @@ async fn blocked_transaction_start(db: &DatabaseConnection, holder_pid: i32) -> 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let row = db
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
                     "SELECT floor(extract(epoch FROM xact_start)*1000)::bigint AS started_ms
                  FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
@@ -1138,11 +1138,11 @@ async fn concurrent_leases_are_exclusive_and_clock_is_read_after_row_lock() {
     let blocked_binding = Uuid::new_v4();
     seed_binding(&db, project, blocked_binding, "active").await;
     let hold = db.begin().await.expect("row-lock owner");
-    hold.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    hold.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT binding_id FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2 FOR UPDATE",
         [project.into(), blocked_binding.into()])).await.expect("hold exact binding").expect("binding exists");
     let pid = hold
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT pg_backend_pid() AS pid",
         ))

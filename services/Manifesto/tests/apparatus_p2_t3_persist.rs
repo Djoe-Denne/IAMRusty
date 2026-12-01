@@ -71,7 +71,7 @@ async fn count_i64(
     values: impl IntoIterator<Item = sea_orm::Value>,
 ) -> i64 {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             sql,
             values,
@@ -131,7 +131,7 @@ async fn t3_create_managed_sets_desired_generation_one_same_txn_as_outbox() {
     let component_id = Uuid::parse_str(cid).expect("uuid composant");
 
     let extra_event_tables = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = 'public' \
@@ -147,7 +147,7 @@ async fn t3_create_managed_sets_desired_generation_one_same_txn_as_outbox() {
     );
 
     let binding = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT source, desired_generation, \
                     (next_retry_at IS NOT NULL) AS retry_set \
@@ -269,7 +269,7 @@ async fn t3_delete_managed_inserts_cleanup_job_then_cascades() {
     assert_eq!(delete_resp.status(), 204);
 
     let job = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT component_id, project_id, \
                     (completed_at IS NULL) AS open_job \
@@ -354,7 +354,7 @@ async fn binding_generation_and_retry(
     component_id: Uuid,
 ) -> (i64, bool) {
     let binding = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT desired_generation, \
                     (next_retry_at IS NOT NULL) AS retry_set \
@@ -430,7 +430,7 @@ async fn t3_update_managed_bumps_desired_generation() {
     );
     assert!(retry_set, "T3 : next_retry_at reste posé après bump");
     let retry_count: i32 = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT retry_count FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],
@@ -475,7 +475,7 @@ async fn t3_legacy_update_does_not_bump_desired_generation() {
         DbFixtures::create_project_with_component(&db, owner_id, "wiki")
             .await
             .expect("composant legacy");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings \
          (component_id, source, desired_generation) VALUES ($1, 'legacy', 0)",

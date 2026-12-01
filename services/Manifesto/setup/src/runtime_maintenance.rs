@@ -73,25 +73,7 @@ pub(crate) async fn compose(
     overrides: RuntimeMaintenanceOverrides,
 ) -> anyhow::Result<Arc<SqlRuntimeMaintenance>> {
     let runtime = &config.apparatus.runtime_control;
-    let exists = db
-        .query_one(Statement::from_string(
-            DbBackend::Postgres,
-            "SELECT to_regclass('apparatus_runtime_bindings') IS NOT NULL AS present".to_owned(),
-        ))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("runtime schema status unavailable"))?
-        .try_get::<bool>("", "present")?;
-    let fenced = if exists {
-        db.query_one(Statement::from_string(
-            DbBackend::Postgres,
-            "SELECT EXISTS(SELECT 1 FROM apparatus_runtime_bindings) AS fenced".to_owned(),
-        ))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("runtime fence status unavailable"))?
-        .try_get::<bool>("", "fenced")?
-    } else {
-        false
-    };
+    let (exists, fenced) = runtime_schema_state(&db).await?;
     if !runtime.enabled && fenced {
         return Err(anyhow::anyhow!(
             "runtime disabled with persistent fences; legacy fallback forbidden"
@@ -167,6 +149,29 @@ pub(crate) async fn compose(
             .with_verified_channel(profile, channel, verifier)
             .map_err(|_| anyhow::anyhow!("maintenance profile invalid"))?,
     ))
+}
+
+async fn runtime_schema_state(db: &DatabaseConnection) -> anyhow::Result<(bool, bool)> {
+    let exists = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT to_regclass('apparatus_runtime_bindings') IS NOT NULL AS present".to_owned(),
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("runtime schema status unavailable"))?
+        .try_get::<bool>("", "present")?;
+    let fenced = if exists {
+        db.query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT EXISTS(SELECT 1 FROM apparatus_runtime_bindings) AS fenced".to_owned(),
+        ))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("runtime fence status unavailable"))?
+        .try_get::<bool>("", "fenced")?
+    } else {
+        false
+    };
+    Ok((exists, fenced))
 }
 
 async fn read_pinned_public_key(path: String) -> anyhow::Result<String> {

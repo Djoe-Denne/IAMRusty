@@ -56,7 +56,7 @@ impl ApparatusBindingSourceLookup for SqlApparatusBindingSourceLookup {
     ) -> Result<Option<ApparatusBindingSource>, ServiceError> {
         let row = self
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT source FROM apparatus_bindings WHERE component_id = $1",
                 [component_id.into()],

@@ -33,7 +33,7 @@ impl IamOutboxUnitOfWorkImpl {
         event: PasswordResetRequestedEvent,
     ) -> Result<PasswordResetRequestOutcome, DomainError> {
         let claim = txn
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "INSERT INTO password_reset_email_cooldowns (normalized_email, last_issued_at) \
                  VALUES ($1, clock_timestamp()) \
@@ -64,7 +64,7 @@ impl IamOutboxUnitOfWorkImpl {
         // Sample again with the lock held, after token and outbox writes, so
         // neither that wait nor outbox work ages the committed anchor.
         let anchored = txn
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "UPDATE password_reset_email_cooldowns SET last_issued_at = clock_timestamp() \
                  WHERE normalized_email = $1",
@@ -77,7 +77,7 @@ impl IamOutboxUnitOfWorkImpl {
         }
         // The generation comes from the same locked writer row, never from the
         // event payload's application clock. Rollback removes all three writes.
-        txn.execute(Statement::from_sql_and_values(
+        txn.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "INSERT INTO password_reset_delivery_events (event_id, normalized_email, issued_at) \
              SELECT $1, normalized_email, last_issued_at \

@@ -179,7 +179,7 @@ async fn fixture_platform_access_token_impl(fixture: &TestFixture) -> anyhow::Re
     );
     let signup: serde_json::Value = signup.json().await?;
     let verified = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE user_emails SET is_verified=true WHERE email=$1",
             [email.into()],
@@ -205,7 +205,7 @@ async fn fixture_platform_access_token_impl(fixture: &TestFixture) -> anyhow::Re
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("platform fixture has no session"))?;
     let hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM refresh_tokens WHERE token=$1 AND is_valid AND expires_at>NOW()", [hash.into()]))
         .await?.ok_or_else(|| anyhow::anyhow!("platform session count missing"))?;
     anyhow::ensure!(

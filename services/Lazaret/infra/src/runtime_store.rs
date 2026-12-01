@@ -43,7 +43,7 @@ async fn lock(
     project: Uuid,
     binding: Uuid,
 ) -> Result<(), RuntimeErrorCodeV1> {
-    tx.query_one(statement(
+    tx.query_one_raw(statement(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         vec![format!("runtime-{kind}:{project}:{binding}").into()],
     ))
@@ -137,7 +137,7 @@ async fn cutover_lock(
     tx: &DatabaseTransaction,
     binding_id: Uuid,
 ) -> Result<(), RuntimeErrorCodeV1> {
-    tx.query_one(statement(
+    tx.query_one_raw(statement(
         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
         vec![format!("runtime-cutover:{binding_id}").into()],
     ))
@@ -155,7 +155,7 @@ async fn quota(
 ) -> Result<(), RuntimeErrorCodeV1> {
     // Only private call sites supply these two SQL identifiers.
     let row = tx
-        .query_one(statement(
+        .query_one_raw(statement(
             &format!(
                 "SELECT count(*)::bigint AS n FROM {table}
         WHERE project_id=$1 AND binding_id=$2 AND closed_at IS NULL
@@ -180,7 +180,7 @@ impl RuntimeStore for PostgresRuntimeStore {
     async fn has_cutover_fences(&self) -> Result<bool, RuntimeErrorCodeV1> {
         let row = self
             .db
-            .query_one(statement(
+            .query_one_raw(statement(
                 "SELECT EXISTS
             (SELECT 1 FROM apparatus_runtime_cutover_fences) AS installed",
                 vec![],
@@ -203,7 +203,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         }
         let rows = self
             .db
-            .query_all(statement(
+            .query_all_raw(statement(
                 &format!(
                     "{FENCE_SELECT}
             WHERE project_id=$1 AND ($2::uuid IS NULL OR binding_id>$2)
@@ -221,7 +221,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         binding_id: Uuid,
     ) -> Result<Option<RuntimeCutoverFenceV1>, RuntimeErrorCodeV1> {
         self.db
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!("{FENCE_SELECT} WHERE binding_id=$1"),
                 vec![binding_id.into()],
             ))
@@ -235,7 +235,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         let tx = self.db.begin().await.map_err(unavailable)?;
         cutover_lock(&tx, binding_id).await?;
         let denied = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 "SELECT binding_id FROM apparatus_runtime_cutover_fences
             WHERE binding_id=$1",
                 vec![binding_id.into()],
@@ -259,7 +259,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         let tx = self.db.begin().await.map_err(unavailable)?;
         cutover_lock(&tx, command.binding_id).await?;
         if let Some(row) = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!("{FENCE_SELECT} WHERE binding_id=$1"),
                 vec![command.binding_id.into()],
             ))
@@ -281,7 +281,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         lock(&tx, "enrollment", command.project_id, command.binding_id).await?;
         lock(&tx, "execution", command.project_id, command.binding_id).await?;
         let mismatch = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 "SELECT 1 FROM apparatus_runtime_enrollments
             WHERE binding_id=$1 AND project_id<>$2 LIMIT 1",
                 vec![command.binding_id.into(), command.project_id.into()],
@@ -291,7 +291,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         if mismatch.is_some() {
             return Err(RuntimeErrorCodeV1::RuntimeIdReused);
         }
-        tx.execute(statement(
+        tx.execute_raw(statement(
             "INSERT INTO apparatus_runtime_cutover_fences
             (binding_id,migration_id,project_id,inventory_sha256) VALUES($1,$2,$3,$4)",
             vec![
@@ -303,14 +303,14 @@ impl RuntimeStore for PostgresRuntimeStore {
         ))
         .await
         .map_err(unavailable)?;
-        tx.execute(statement(
+        tx.execute_raw(statement(
             "UPDATE apparatus_runtime_enrollments SET closed_at=clock_timestamp()
             WHERE project_id=$1 AND binding_id=$2 AND closed_at IS NULL",
             vec![command.project_id.into(), command.binding_id.into()],
         ))
         .await
         .map_err(unavailable)?;
-        tx.execute(statement(
+        tx.execute_raw(statement(
             "UPDATE apparatus_runtime_executions SET closed_at=clock_timestamp()
             WHERE project_id=$1 AND binding_id=$2 AND closed_at IS NULL",
             vec![command.project_id.into(), command.binding_id.into()],
@@ -318,7 +318,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         .await
         .map_err(unavailable)?;
         let row = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!("{FENCE_SELECT} WHERE binding_id=$1"),
                 vec![command.binding_id.into()],
             ))
@@ -335,7 +335,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         instance: Uuid,
     ) -> Result<Option<RuntimeEnrollment>, RuntimeErrorCodeV1> {
         self.db
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!("{ENROLLMENT_SELECT} WHERE instance_id=$1"),
                 vec![instance.into()],
             ))
@@ -350,7 +350,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         fingerprint: &str,
     ) -> Result<Option<RuntimeEnrollment>, RuntimeErrorCodeV1> {
         self.db
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!("{ENROLLMENT_SELECT} WHERE certificate_fingerprint=$1"),
                 vec![fingerprint.into()],
             ))
@@ -382,7 +382,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         )
         .await?;
         if let Some(row) = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!("{ENROLLMENT_SELECT} WHERE instance_id=$1 FOR UPDATE"),
                 vec![record.identity.instance.into()],
             ))
@@ -409,7 +409,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         .await?;
         let epoch = i64::try_from(record.revocation_epoch)
             .map_err(|_| RuntimeErrorCodeV1::RuntimeCounterExhausted)?;
-        let inserted = tx.query_one(statement("INSERT INTO apparatus_runtime_enrollments
+        let inserted = tx.query_one_raw(statement("INSERT INTO apparatus_runtime_enrollments
             (instance_id,project_id,binding_id,pod_uid,revision_uid,namespace,service_account,
              service_account_uid,release,generation,grant_revision,revocation_epoch,
              csr_sha256,certificate_fingerprint,certificate_pem,issued_at,expires_at)
@@ -452,7 +452,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         .await?;
         // Only the bounded journal is pruned after the retention window. Identity
         // tombstones and Manifesto epochs/fences are never compacted here.
-        tx.execute(statement(
+        tx.execute_raw(statement(
             "DELETE FROM apparatus_runtime_executions
             WHERE project_id=$1 AND binding_id=$2 AND retain_until<=clock_timestamp()",
             vec![ticket.project_id.into(), ticket.target.binding_id.into()],
@@ -468,7 +468,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         )
         .await?;
         let inserted = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 "INSERT INTO apparatus_runtime_executions
             (authorization_id,project_id,binding_id,source_instance_id,source_binding_id,
              generation,grant_revision,revocation_epoch,operation_id,operation_sha256,
@@ -522,7 +522,7 @@ impl RuntimeStore for PostgresRuntimeStore {
     ) -> Result<Option<RuntimeInvocationTicketV1>, RuntimeErrorCodeV1> {
         let row = self
             .db
-            .query_one(statement(
+            .query_one_raw(statement(
                 "SELECT ticket_claims FROM apparatus_runtime_executions
             WHERE authorization_id=$1 AND closed_at IS NULL AND deadline>clock_timestamp()",
                 vec![authorization_id.into()],
@@ -546,7 +546,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         let tx = self.db.begin().await.map_err(unavailable)?;
         // Lock order agrees with close_binding: identity first, execution second.
         let identity_row = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 &format!(
                     "{ENROLLMENT_SELECT}
             WHERE instance_id=$1 FOR UPDATE"
@@ -561,7 +561,7 @@ impl RuntimeStore for PostgresRuntimeStore {
             return Err(RuntimeErrorCodeV1::RuntimeIdentityRevoked);
         }
         let row = tx
-            .query_one(statement(
+            .query_one_raw(statement(
                 "SELECT ticket_claims, execution_id FROM apparatus_runtime_executions
             WHERE authorization_id=$1 AND closed_at IS NULL AND deadline>clock_timestamp()
             FOR UPDATE",
@@ -606,7 +606,7 @@ impl RuntimeStore for PostgresRuntimeStore {
         let context_json =
             serde_json::to_value(&context).map_err(|_| RuntimeErrorCodeV1::RuntimeInternal)?;
         let consumed = tx
-            .execute(statement(
+            .execute_raw(statement(
                 "UPDATE apparatus_runtime_executions
             SET execution_id=$2,instance_id=$3,accepted_at=clock_timestamp(),execution_context=$4
             WHERE authorization_id=$1 AND execution_id IS NULL AND closed_at IS NULL
@@ -635,7 +635,7 @@ impl RuntimeStore for PostgresRuntimeStore {
     ) -> Result<RuntimeExecutionContextV1, RuntimeErrorCodeV1> {
         let row = self
             .db
-            .query_one(statement(
+            .query_one_raw(statement(
                 "SELECT e.execution_context
             FROM apparatus_runtime_executions e JOIN apparatus_runtime_enrollments i
               ON i.instance_id=e.instance_id
@@ -660,14 +660,14 @@ impl RuntimeStore for PostgresRuntimeStore {
         let tx = self.db.begin().await.map_err(unavailable)?;
         lock(&tx, "enrollment", project_id, binding_id).await?;
         lock(&tx, "execution", project_id, binding_id).await?;
-        tx.execute(statement(
+        tx.execute_raw(statement(
             "UPDATE apparatus_runtime_enrollments SET closed_at=clock_timestamp()
             WHERE project_id=$1 AND binding_id=$2 AND closed_at IS NULL",
             vec![project_id.into(), binding_id.into()],
         ))
         .await
         .map_err(unavailable)?;
-        tx.execute(statement(
+        tx.execute_raw(statement(
             "UPDATE apparatus_runtime_executions SET closed_at=clock_timestamp()
             WHERE project_id=$1 AND binding_id=$2 AND closed_at IS NULL",
             vec![project_id.into(), binding_id.into()],

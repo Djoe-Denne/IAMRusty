@@ -129,7 +129,7 @@ async fn published_organization_signer_with_victim_sub_cannot_me_link_or_relink(
         }
         let row = fixture
             .db()
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT COUNT(*) AS count FROM oauth_transactions WHERE target_user_id = $1",
                 [victim.id().into()],

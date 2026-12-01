@@ -633,7 +633,7 @@ where
     C: ConnectionTrait,
 {
     let locked = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT id FROM projects WHERE id = $1 AND revision = $2 FOR UPDATE",
             [project_id.into(), expected_revision.into()],
@@ -646,7 +646,7 @@ where
         return Ok(());
     }
     let existing = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
             [project_id.into()],
@@ -671,7 +671,7 @@ where
     C: ConnectionTrait,
 {
     let locked = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
             [project_id.into()],
@@ -814,7 +814,7 @@ where
     C: ConnectionTrait,
 {
     let locked = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
             [project_id.into()],
@@ -998,7 +998,7 @@ where
     C: ConnectionTrait,
 {
     let rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             r"
             SELECT id

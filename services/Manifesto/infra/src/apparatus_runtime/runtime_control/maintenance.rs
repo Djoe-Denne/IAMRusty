@@ -162,12 +162,12 @@ impl SqlRuntimeMaintenance {
         let txn = self.db.begin().await.map_err(db_error)?;
         // Pure inspection takes no admission guard and no business mutation
         // locks; a shared runtime lock makes phase+journal+consumption coherent.
-        let row=txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        let row=txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2 FOR SHARE",
             [plan.project_id.into(),plan.binding_id.into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeBindingNotFound))?;
         require_plan(&row, plan)?;
         check_ack_time(&facts, db_clock(&txn).await?)?;
-        let consumed=txn.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+        let consumed=txn.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT challenge_id FROM apparatus_runtime_admission_challenges WHERE project_id=$1 AND binding_id=$2 AND consumed_at_unix_ms IS NOT NULL ORDER BY challenge_id",
             [plan.project_id.into(),plan.binding_id.into()])).await.map_err(db_error)?;
         let mut ids = Vec::with_capacity(consumed.len());
@@ -274,13 +274,13 @@ impl SqlRuntimeMaintenance {
         let txn = self.db.begin().await.map_err(db_error)?;
         // The release guard is always first, even though Fence needs no positive
         // admission proof. Initial guard creation is explicit trusted setup work.
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO apparatus_runtime_admission_guards(authority_id,release,blocked,reconciliation_required) VALUES($1,$2,false,false) ON CONFLICT DO NOTHING",
             [profile.authority_id.into(),plan.release.as_str().into()])).await.map_err(db_error)?;
         lock_guard(&txn, profile.authority_id, &plan.release).await?;
         let domain = lock_business(&txn, plan).await?;
         require_disabled(&domain)?;
-        let existing = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        let existing = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2 FOR UPDATE",
             [plan.project_id.into(),plan.binding_id.into()])).await.map_err(db_error)?;
         let now = db_clock(&txn).await?;
@@ -306,7 +306,7 @@ impl SqlRuntimeMaintenance {
             return Err(error(RuntimeErrorCodeV1::RuntimeStaleState));
         }
         let entry = json!({"act":"fence","migration_id":plan.migration_id,"operator_id":facts.operator_id,"at_unix_ms":now});
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO apparatus_runtime_bindings(project_id,binding_id,generation,grant_revision,revocation_epoch,projection_version,state,release,profile,cutover_migration_id,cutover_phase,cutover_plan,cutover_journal,profile_lock_sha256,inventory_sha256,updated_at_ms) \
              VALUES($1,$2,$3,$4,1,1,'closed',$5,$6,$7,'fenced',$8,$9,$10,$11,$12)",
             [plan.project_id.into(),plan.binding_id.into(),sql_counter(plan.expected_generation)?.into(),sql_counter(plan.expected_grant_revision)?.into(),
@@ -392,10 +392,10 @@ impl SqlRuntimeMaintenance {
             )?,
         };
         let action = action_string(action);
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_admission_challenges SET invalidated=true WHERE migration_id=$1 AND action=$2 AND consumed_at_unix_ms IS NULL",
             [plan.migration_id.into(),action.into()])).await.map_err(db_error)?;
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO apparatus_runtime_admission_challenges(challenge_id,authority_id,installation_id,migration_id,project_id,binding_id,action,release,intention,issued_at_unix_ms,expires_at_unix_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             [challenge.challenge_id.into(),profile.authority_id.into(),profile.installation_id.into(),plan.migration_id.into(),plan.project_id.into(),plan.binding_id.into(),action.into(),plan.release.as_str().into(),
                 serde_json::to_value(&challenge).map_err(|_| error(RuntimeErrorCodeV1::RuntimeInternal))?.into(),now.into(),challenge.expires_at_unix_ms.get().into()])).await.map_err(db_error)?;
@@ -496,7 +496,7 @@ impl SqlRuntimeMaintenance {
         let mut cas = row_cas(&row)?;
         cas.projection_version = cas.projection_version.checked_next().map_err(error)?;
         let entry = json!({"act":"prepare","operator_id":facts.operator_id,"challenge_id":challenge_id,"at_unix_ms":now,"cas":cas});
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_bindings SET cutover_phase='prepared',drain_evidence_sha256=$3,projection_version=$4,cutover_journal=cutover_journal || $5::jsonb,updated_at_ms=$6 WHERE project_id=$1 AND binding_id=$2",
             [plan.project_id.into(),plan.binding_id.into(),command.drain_evidence_sha256.as_str().into(),sql_counter(cas.projection_version)?.into(),json!([entry]).into(),now.into()])).await.map_err(db_error)?;
         txn.commit().await.map_err(db_error)?;
@@ -565,36 +565,7 @@ impl SqlRuntimeMaintenance {
         {
             return Err(error(RuntimeErrorCodeV1::RuntimeInvalidProof));
         }
-        let prepared=txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
-            "SELECT j.* FROM apparatus_runtime_admission_journal j JOIN apparatus_runtime_admission_challenges c USING(challenge_id) WHERE c.migration_id=$1 AND c.action='prepare' ORDER BY j.committed_at_unix_ms DESC,c.challenge_id DESC LIMIT 1",
-            [plan.migration_id.into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeInvalidProof))?;
-        if prepared
-            .try_get::<Uuid>("", "record_id")
-            .map_err(db_error)?
-            != claims.record_id
-            || prepared
-                .try_get::<i64>("", "admission_revision")
-                .map_err(db_error)?
-                != sql_counter(claims.admission_revision)?
-            || prepared
-                .try_get::<String>("", "policy_id")
-                .map_err(db_error)?
-                != claims.policy_id
-            || prepared
-                .try_get::<String>("", "report_sha256")
-                .map_err(db_error)?
-                != claims.report_sha256.as_str()
-            || prepared
-                .try_get::<String>("", "envelope_reference")
-                .map_err(db_error)?
-                != claims.envelope_reference
-            || prepared
-                .try_get::<String>("", "cri_image")
-                .map_err(db_error)?
-                != claims.cri_image
-        {
-            return Err(error(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted));
-        }
+        require_prepared_record(&txn, plan.migration_id, &verified).await?;
         check_guard(&txn, &guard, &verified, false).await?;
         let now = db_clock(&txn).await?;
         self.verifier
@@ -615,11 +586,11 @@ impl SqlRuntimeMaintenance {
         cas.projection_version = cas.projection_version.checked_next().map_err(error)?;
         // Explicit runtime-exclusive business activation: no legacy activation
         // command/event is emitted. The irreversible runtime marker stays put.
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE project_components SET status='active',activated_at=COALESCE(activated_at,clock_timestamp()) WHERE id=$1 AND project_id=$2 AND status='disabled'",
             [plan.binding_id.into(),plan.project_id.into()])).await.map_err(db_error)?;
         let entry = json!({"act":"open","operator_id":facts.operator_id,"challenge_id":challenge_id,"service_uid":command.service_uid,"revision_uid":command.revision_uid,"at_unix_ms":now,"cas":cas});
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_bindings SET state='active',cutover_phase='opened',projection_version=$3,cutover_journal=cutover_journal || $4::jsonb,updated_at_ms=$5 WHERE project_id=$1 AND binding_id=$2",
             [plan.project_id.into(),plan.binding_id.into(),sql_counter(cas.projection_version)?.into(),json!([entry]).into(),now.into()])).await.map_err(db_error)?;
         txn.commit().await.map_err(db_error)?;
@@ -652,7 +623,7 @@ impl SqlRuntimeMaintenance {
             .as_ref()
             .ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeKeyUnavailable))?;
         let txn = self.db.begin().await.map_err(db_error)?;
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO apparatus_runtime_admission_guards(authority_id,release) VALUES($1,$2) ON CONFLICT DO NOTHING",
             [profile.authority_id.into(),plan.release.as_str().into()])).await.map_err(db_error)?;
         let guard = lock_guard(&txn, profile.authority_id, &plan.release).await?;
@@ -665,10 +636,10 @@ impl SqlRuntimeMaintenance {
         }
         let maximum =
             counter(guard.try_get("", "maximum_revision").map_err(db_error)?)?.max(revision);
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_admission_guards SET record_id=$3,maximum_revision=$4,blocked=true WHERE authority_id=$1 AND release=$2",
             [profile.authority_id.into(),plan.release.as_str().into(),record_id.into(),sql_counter(maximum)?.into()])).await.map_err(db_error)?;
-        let consumers=txn.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+        let consumers=txn.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT project_id,binding_id FROM apparatus_runtime_bindings WHERE release=$1 ORDER BY project_id,binding_id",[plan.release.as_str().into()])).await.map_err(db_error)?;
         let mut closed = Vec::new();
         let mut projects = std::collections::BTreeSet::new();
@@ -687,7 +658,7 @@ impl SqlRuntimeMaintenance {
         // of one project. Interleaving domain/runtime per binding deadlocks with
         // begin-effect's sorted multi-binding lock order.
         for &(project, binding) in &closed {
-            txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "SELECT ab.component_id FROM apparatus_bindings ab JOIN project_components pc ON pc.id=ab.component_id WHERE pc.project_id=$1 AND pc.id=$2 FOR UPDATE OF ab,pc",
                 [project.into(),binding.into()])).await.map_err(db_error)?;
         }
@@ -703,11 +674,11 @@ impl SqlRuntimeMaintenance {
                 false,
             )
             .await?;
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "UPDATE project_components SET status='disabled',disabled_at=COALESCE(disabled_at,clock_timestamp()) WHERE id=$1 AND project_id=$2 AND status='active'",
                 [binding.into(),project.into()])).await.map_err(db_error)?;
         }
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_admission_challenges SET invalidated=true WHERE authority_id=$1 AND release=$2 AND consumed_at_unix_ms IS NULL",
             [profile.authority_id.into(),plan.release.as_str().into()])).await.map_err(db_error)?;
         let now = db_clock(&txn).await?;
@@ -731,7 +702,7 @@ impl SqlRuntimeMaintenance {
         challenge_id: Uuid,
         proof: &str,
     ) -> Result<VerifiedRuntimeAdmissionV1, RuntimeControlErrorV1> {
-        let stored=txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        let stored=txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_admission_challenges WHERE challenge_id=$1 FOR UPDATE",[challenge_id.into()])).await.map_err(db_error)?
             .ok_or_else(||error(RuntimeErrorCodeV1::RuntimeInvalidProof))?;
         if stored
@@ -875,12 +846,51 @@ fn require_intent(
     }
     Ok(())
 }
+async fn require_prepared_record(
+    txn: &DatabaseTransaction,
+    migration_id: Uuid,
+    verified: &VerifiedRuntimeAdmissionV1,
+) -> Result<(), RuntimeControlErrorV1> {
+    let claims = verified.claims();
+    let prepared = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
+        "SELECT j.* FROM apparatus_runtime_admission_journal j JOIN apparatus_runtime_admission_challenges c USING(challenge_id) WHERE c.migration_id=$1 AND c.action='prepare' ORDER BY j.committed_at_unix_ms DESC,c.challenge_id DESC LIMIT 1",
+        [migration_id.into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeInvalidProof))?;
+    if prepared
+        .try_get::<Uuid>("", "record_id")
+        .map_err(db_error)?
+        != claims.record_id
+        || prepared
+            .try_get::<i64>("", "admission_revision")
+            .map_err(db_error)?
+            != sql_counter(claims.admission_revision)?
+        || prepared
+            .try_get::<String>("", "policy_id")
+            .map_err(db_error)?
+            != claims.policy_id
+        || prepared
+            .try_get::<String>("", "report_sha256")
+            .map_err(db_error)?
+            != claims.report_sha256.as_str()
+        || prepared
+            .try_get::<String>("", "envelope_reference")
+            .map_err(db_error)?
+            != claims.envelope_reference
+        || prepared
+            .try_get::<String>("", "cri_image")
+            .map_err(db_error)?
+            != claims.cri_image
+    {
+        return Err(error(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted));
+    }
+    Ok(())
+}
+
 async fn lock_guard(
     txn: &DatabaseTransaction,
     authority: Uuid,
     release: &RuntimeDigestV1,
 ) -> Result<QueryResult, RuntimeControlErrorV1> {
-    txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT * FROM apparatus_runtime_admission_guards WHERE authority_id=$1 AND release=$2 FOR UPDATE",[authority.into(),release.as_str().into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted))
+    txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,"SELECT * FROM apparatus_runtime_admission_guards WHERE authority_id=$1 AND release=$2 FOR UPDATE",[authority.into(),release.as_str().into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted))
 }
 async fn lock_business(
     txn: &DatabaseTransaction,
@@ -889,7 +899,7 @@ async fn lock_business(
     crate::transaction::lock_project_row(txn, p.project_id)
         .await
         .map_err(|_| error(RuntimeErrorCodeV1::RuntimeAuthorityUnavailable))?;
-    let row=txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let row=txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT ab.*,pc.status AS component_status,p.status AS project_status FROM apparatus_bindings ab JOIN project_components pc ON pc.id=ab.component_id JOIN projects p ON p.id=pc.project_id WHERE pc.project_id=$1 AND pc.id=$2 FOR UPDATE OF ab,pc",
         [p.project_id.into(),p.binding_id.into()])).await.map_err(db_error)?.ok_or_else(||error(RuntimeErrorCodeV1::RuntimeBindingNotFound))?;
     if row
@@ -963,7 +973,7 @@ async fn check_guard(
     {
         return Err(error(RuntimeErrorCodeV1::RuntimeReleaseNotAdmitted));
     }
-    let previous=txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let previous=txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT j.* FROM apparatus_runtime_admission_journal j JOIN apparatus_runtime_admission_challenges c USING(challenge_id) WHERE c.authority_id=$1 AND c.release=$2 AND j.admission_revision=$3 ORDER BY j.challenge_id LIMIT 1",
         [claims.challenge.authority_id.into(),claims.challenge.release.as_str().into(),sql_counter(claims.admission_revision)?.into()])).await.map_err(db_error)?;
     if let Some(previous) = previous {
@@ -1001,16 +1011,16 @@ async fn consume(
     resume: bool,
 ) -> Result<(), RuntimeControlErrorV1> {
     let c = proof.claims();
-    let changed=txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    let changed=txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "UPDATE apparatus_runtime_admission_challenges SET consumed_at_unix_ms=$2 WHERE challenge_id=$1 AND consumed_at_unix_ms IS NULL AND NOT invalidated AND expires_at_unix_ms>$2",
         [c.jti.into(),now.into()])).await.map_err(db_error)?;
     if changed.rows_affected() != 1 {
         return Err(error(RuntimeErrorCodeV1::RuntimeReplay));
     }
-    txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "UPDATE apparatus_runtime_admission_guards SET record_id=$3,maximum_revision=GREATEST(maximum_revision,$4),blocked=CASE WHEN $5 THEN false ELSE blocked END,reconciliation_required=CASE WHEN $5 THEN false ELSE reconciliation_required END WHERE authority_id=$1 AND release=$2",
         [authority.into(),c.challenge.release.as_str().into(),c.record_id.into(),sql_counter(c.admission_revision)?.into(),resume.into()])).await.map_err(db_error)?;
-    txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "INSERT INTO apparatus_runtime_admission_journal(challenge_id,jws_sha256,record_id,admission_revision,policy_id,report_sha256,envelope_reference,cri_image,kid,observed_at_unix_ms,valid_until_unix_ms,committed_at_unix_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
         [c.jti.into(),proof.fingerprint().to_vec().into(),c.record_id.into(),sql_counter(c.admission_revision)?.into(),c.policy_id.clone().into(),c.report_sha256.as_str().into(),c.envelope_reference.clone().into(),c.cri_image.clone().into(),proof.kid().into(),c.observed_at_unix_ms.get().into(),c.valid_until_unix_ms.get().into(),now.into()])).await.map_err(db_error)?;
     Ok(())
@@ -1026,7 +1036,7 @@ async fn require_observation(
     validate_runtime_uid(service).map_err(error)?;
     validate_runtime_uid(revision).map_err(error)?;
     let observation = txn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_observations WHERE project_id=$1 AND binding_id=$2",
             [p.project_id.into(), p.binding_id.into()],

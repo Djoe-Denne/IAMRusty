@@ -94,7 +94,7 @@ async fn assert_empty(response: Response, status: StatusCode) {
 
 async fn assert_pending_digest(db: &DatabaseConnection, address_id: Uuid, token: &str) {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT token_digest = $2 AS digest_matches,
                     expires_at - issued_at = interval '24 hours' AS bounded,
@@ -221,7 +221,7 @@ fn capability(payload: &Value, row: &user_emails::Model) -> String {
 }
 
 async fn auth_state(db: &DatabaseConnection, user_id: Uuid) -> Value {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT jsonb_build_object(
             'sessions', (SELECT jsonb_agg(r ORDER BY r.id) FROM refresh_tokens r WHERE r.user_id=$1),
@@ -377,7 +377,7 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
 
 async fn change_one(db: &DatabaseConnection, sql: &str, values: Vec<sea_orm::Value>) {
     let result = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             sql,
             values,
@@ -392,7 +392,7 @@ async fn change_one(db: &DatabaseConnection, sql: &str, values: Vec<sea_orm::Val
 }
 
 async fn issued_at(db: &DatabaseConnection, address_id: Uuid) -> chrono::DateTime<chrono::Utc> {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT issued_at FROM profile_email_verifications WHERE address_id = $1",
         [address_id.into()],
@@ -554,7 +554,7 @@ async fn absent_landing_fails_closed_without_proof_or_outbox_event() {
         )
         .await;
         let row = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT EXISTS (
                     SELECT 1 FROM profile_email_verifications
@@ -585,7 +585,7 @@ async fn absent_landing_fails_closed_without_proof_or_outbox_event() {
 }
 
 async fn outbox_count(db: &DatabaseConnection) -> i64 {
-    db.query_one(Statement::from_string(
+    db.query_one_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM rustycog_outbox_events".to_owned(),
     ))

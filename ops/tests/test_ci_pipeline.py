@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 import yaml
 
@@ -616,6 +617,32 @@ class ReportTests(unittest.TestCase):
                 cache.install_archive(altered, destination, policy)
             execute.assert_not_called()
             self.assertFalse(destination.exists())
+
+    def test_expired_sccache_redirect_is_retried_from_the_release_url(self):
+        release = "https://github.com/mozilla/sccache/releases/download/v1/archive.tar.gz"
+        signed = "https://release-assets.githubusercontent.com/archive.tar.gz"
+        payload = self.archive()
+        with patch.object(cache.urllib.request, "urlopen", side_effect=[
+                HTTPError(signed, 618, "jwt:expired", {}, io.BytesIO()),
+                io.BytesIO(payload),
+        ]) as open_url:
+            self.assertEqual(cache.download_archive(release), payload)
+            self.assertEqual(open_url.call_count, 2)
+            self.assertEqual(open_url.call_args_list[0].args, (release,))
+            self.assertRegex(open_url.call_args.args[0], rf"^{re.escape(release)}\?retry=[a-f0-9]{{32}}$")
+
+    def test_sccache_download_does_not_retry_other_errors_or_retry_twice(self):
+        release = "https://github.com/mozilla/sccache/releases/download/v1/archive.tar.gz"
+        signed = "https://release-assets.githubusercontent.com/archive.tar.gz"
+        for statuses in [(403,), (618, 618)]:
+            errors = [HTTPError(signed, status, "download failed", {}, io.BytesIO())
+                      for status in statuses]
+            with self.subTest(statuses=statuses), patch.object(
+                    cache.urllib.request, "urlopen", side_effect=errors) as open_url:
+                with self.assertRaises(HTTPError) as failure:
+                    cache.download_archive(release)
+                self.assertEqual(failure.exception.code, statuses[-1])
+                self.assertEqual(open_url.call_count, len(statuses))
 
     def test_approved_archive_exposes_only_the_verified_executable(self):
         raw = self.archive()

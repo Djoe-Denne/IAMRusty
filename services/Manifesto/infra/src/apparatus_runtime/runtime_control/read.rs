@@ -39,7 +39,7 @@ impl SqlRuntimeControl {
                 .decode(cursor, caller.role, project_id, page_size, initial_now)
                 .map_err(error)?
         } else {
-            let upper = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+            let upper = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "SELECT binding_id FROM apparatus_runtime_bindings WHERE project_id=$1 ORDER BY binding_id DESC LIMIT 1", [project_id.into()]))
                 .await.map_err(db_error)?.map(|row| row.try_get::<Uuid>("", "binding_id")).transpose().map_err(db_error)?.unwrap_or(Uuid::nil());
             RuntimeListCursorPayloadV1 {
@@ -58,7 +58,7 @@ impl SqlRuntimeControl {
                 )?,
             }
         };
-        let rows = txn.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+        let rows = txn.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id>$2 AND binding_id<=$3 ORDER BY binding_id LIMIT $4 FOR SHARE",
             [project_id.into(),scan.after_binding_id.into(),scan.upper_binding_id.into(),(i64::from(scan.page_size)+1).into()])).await.map_err(db_error)?;
         let now = db_clock(&txn).await?;
@@ -68,29 +68,7 @@ impl SqlRuntimeControl {
         let mut items = Vec::new();
         let mut bytes = 0;
         for binding in rows.iter().take(usize::from(scan.page_size)) {
-            let binding_id: Uuid = binding.try_get("", "binding_id").map_err(db_error)?;
-            let cas = row_cas(binding)?;
-            let lease = current_lease(binding, project_id, binding_id, cas.clone())?;
-            let snapshot = RuntimeBindingSnapshotV1 {
-                schema_version: 1,
-                project_id,
-                binding_id,
-                observation: read_observation(
-                    &txn,
-                    project_id,
-                    binding_id,
-                    &cas,
-                    lease.as_ref(),
-                    now,
-                )
-                .await?,
-                cas,
-                state: binding_state(binding)?,
-                release: RuntimeDigestV1::new(binding.try_get("", "release").map_err(db_error)?)
-                    .map_err(error)?,
-                profile: binding.try_get("", "profile").map_err(db_error)?,
-                instances: None,
-            };
+            let snapshot = read_binding_page_item(&txn, project_id, binding, now).await?;
             let size = serde_json::to_vec(&snapshot)
                 .map_err(|_| error(RuntimeErrorCodeV1::RuntimeInternal))?
                 .len();
@@ -147,12 +125,12 @@ impl SqlRuntimeControl {
         let rows = match selector {
             RuntimeInstanceSelectorV1::ByPodUid { pod_uid } => {
                 apparatus_contracts::runtime::validate_runtime_uid(pod_uid).map_err(error)?;
-                txn.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+                txn.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                     "SELECT * FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 AND pod_uid=$3 LIMIT 2",
                     [project_id.into(),binding_id.into(),pod_uid.clone().into()])).await.map_err(db_error)?
             }
             RuntimeInstanceSelectorV1::ByInstanceId { instance_id } => {
-                txn.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+                txn.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                     "SELECT * FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 AND instance_id=$3 LIMIT 2",
                     [project_id.into(),binding_id.into(),(*instance_id).into()])).await.map_err(db_error)?
             }
@@ -162,7 +140,7 @@ impl SqlRuntimeControl {
                     self.cursor_key.as_ref().ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeKeyUnavailable))?
                         .decode_instance(cursor, caller.role, project_id, binding_id, *page_size, now).map_err(error)?
                 } else {
-                    let upper = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+                    let upper = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                         "SELECT instance_id FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 ORDER BY instance_id DESC LIMIT 1",
                         [project_id.into(),binding_id.into()])).await.map_err(db_error)?
                         .map(|row| row.try_get::<Uuid>("", "instance_id")).transpose().map_err(db_error)?.unwrap_or(Uuid::nil());
@@ -171,7 +149,7 @@ impl SqlRuntimeControl {
                         page_size: page_size.unwrap_or(100), issued_at_unix_ms: milliseconds(now)?,
                         expires_at_unix_ms: milliseconds(now.checked_add(60_000).ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeCounterExhausted))?)? }
                 };
-                let rows = txn.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+                let rows = txn.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                     "SELECT * FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 AND instance_id>$3 AND instance_id<=$4 ORDER BY instance_id LIMIT $5",
                     [project_id.into(),binding_id.into(),scan.after_instance_id.into(),scan.upper_instance_id.into(),(i64::from(scan.page_size)+1).into()]))
                     .await.map_err(db_error)?;
@@ -226,6 +204,30 @@ impl SqlRuntimeControl {
         txn.commit().await.map_err(db_error)?;
         Ok(snapshot)
     }
+}
+
+async fn read_binding_page_item(
+    txn: &DatabaseTransaction,
+    project_id: Uuid,
+    binding: &QueryResult,
+    now: i64,
+) -> Result<RuntimeBindingSnapshotV1, RuntimeControlErrorV1> {
+    let binding_id = binding.try_get("", "binding_id").map_err(db_error)?;
+    let cas = row_cas(binding)?;
+    let lease = current_lease(binding, project_id, binding_id, cas.clone())?;
+    Ok(RuntimeBindingSnapshotV1 {
+        schema_version: 1,
+        project_id,
+        binding_id,
+        observation: read_observation(txn, project_id, binding_id, &cas, lease.as_ref(), now)
+            .await?,
+        cas,
+        state: binding_state(binding)?,
+        release: RuntimeDigestV1::new(binding.try_get("", "release").map_err(db_error)?)
+            .map_err(error)?,
+        profile: binding.try_get("", "profile").map_err(db_error)?,
+        instances: None,
+    })
 }
 
 fn require_bounded_snapshot(
@@ -373,7 +375,7 @@ async fn read_observation(
     now: i64,
 ) -> Result<Option<RuntimeObservationSnapshotV1>, RuntimeControlErrorV1> {
     let row = txn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_observations WHERE project_id=$1 AND binding_id=$2",
             [project_id.into(), binding_id.into()],

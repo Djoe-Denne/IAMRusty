@@ -43,7 +43,7 @@ async fn select_due_jobs(
     now: DateTime<Utc>,
 ) -> Result<Vec<DueJob>, DbErr> {
     let rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT id, project_id, component_id FROM apparatus_cleanup_jobs j \
              WHERE completed_at IS NULL \
@@ -74,7 +74,7 @@ async fn complete_job(
     // Recheck after selection: a committed migration/tombstone permanently
     // fences this historical cleanup path. Never delete a Serving child.
     let migrated = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT 1 FROM apparatus_runtime_bindings WHERE project_id=$1 AND binding_id=$2",
             [job.project_id.into(), job.component_id.into()],
@@ -102,7 +102,7 @@ async fn complete_job(
         return Ok(());
     }
     let _ = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE apparatus_cleanup_jobs \
              SET completed_at = $1 \
@@ -124,7 +124,7 @@ async fn write_cleanup_failure(
     now: DateTime<Utc>,
 ) -> Result<u64, DbErr> {
     let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT retry_count FROM apparatus_cleanup_jobs \
              WHERE id = $1 AND completed_at IS NULL",
@@ -137,7 +137,7 @@ async fn write_cleanup_failure(
     let current: i32 = row.try_get("", "retry_count")?;
     let (new_count, next_retry_at) = next_backoff(current, now);
     let result = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE apparatus_cleanup_jobs \
              SET retry_count = $1, \

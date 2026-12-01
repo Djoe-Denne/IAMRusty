@@ -102,13 +102,13 @@ impl DbFixtures {
         use sea_orm::*;
 
         // Truncate in reverse order due to foreign key constraints
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             DbBackend::Postgres,
             "TRUNCATE TABLE notification_deliveries CASCADE".to_owned(),
         ))
         .await?;
 
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             DbBackend::Postgres,
             "TRUNCATE TABLE notifications CASCADE".to_owned(),
         ))

@@ -132,7 +132,7 @@ fn persisted_profile_link_is_private_at_the_normal_publisher() {
         // The current event supplies empty metadata. Seed a private marker in
         // the persisted row to exercise forwarding and logging of nonempty metadata.
         let changed = db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "UPDATE rustycog_outbox_events SET metadata_json = $1 WHERE event_id = $2",
                 [metadata.clone().into(), event_id.into()],

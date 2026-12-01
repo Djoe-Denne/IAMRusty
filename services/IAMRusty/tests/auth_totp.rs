@@ -225,7 +225,7 @@ async fn assert_session_matches_winner(
         .as_str()
         .context("login refresh absent")?;
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS n FROM refresh_tokens WHERE user_id = $1 AND token = $2 AND is_valid AND expires_at > NOW()",
             [owner_id.into(), RefreshToken::hash_token(refresh).into()],
@@ -403,7 +403,7 @@ async fn password_session(client: &Client, base: &str, owner: Uuid) -> anyhow::R
 
 async fn session_count(db: &DatabaseConnection, owner: Uuid) -> anyhow::Result<i64> {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS n FROM refresh_tokens WHERE user_id = $1",
             [owner.into()],

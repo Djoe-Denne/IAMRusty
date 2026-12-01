@@ -47,7 +47,7 @@ async fn query_all(
     db: &Arc<sea_orm::DatabaseConnection>,
     sql: impl Into<String>,
 ) -> Vec<sea_orm::QueryResult> {
-    db.query_all(Statement::from_string(
+    db.query_all_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         sql.into(),
     ))
@@ -60,7 +60,7 @@ async fn column_row(
     table: &str,
     column: &str,
 ) -> Option<sea_orm::QueryResult> {
-    db.query_one(Statement::from_string(
+    db.query_one_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!(
             "SELECT column_name, data_type, is_nullable, character_maximum_length \
@@ -360,7 +360,7 @@ async fn t2_insert_managed_without_p2_columns_uses_defaults() {
             .await
             .expect("composant");
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source) VALUES ($1, 'managed')",
         [component.id().into()],
@@ -369,7 +369,7 @@ async fn t2_insert_managed_without_p2_columns_uses_defaults() {
     .expect("INSERT managed sans colonnes P2");
 
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT desired_generation, observed_generation, lease_owner, \
                     (lease_expires_at IS NULL) AS lease_expires_is_null \

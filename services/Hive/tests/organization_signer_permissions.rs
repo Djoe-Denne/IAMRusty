@@ -76,7 +76,7 @@ async fn signer_writer_snapshot(
     organization: Uuid,
 ) -> serde_json::Value {
     use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-    fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT jsonb_build_object('organization', (SELECT to_jsonb(o) FROM organizations o WHERE o.id=$1), 'members', (SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY m.id), '[]'::jsonb) FROM organization_members m WHERE m.organization_id=$1), 'outbox_count', (SELECT COUNT(*) FROM rustycog_outbox_events)) AS state",
         [organization.into()])).await.unwrap().unwrap().try_get("", "state").unwrap()
 }
@@ -210,7 +210,7 @@ async fn admin_transit_missing_or_zero_version_maps_iam400_without_hive_mutation
         let token=create_jwt_token_with_secret(owner,auth.jwt.hs256_secret.as_deref().unwrap());
         let endpoint=format!("{base}/api/organizations/{}/signer/configure",org.id);
         let state_sql=||Statement::from_sql_and_values(DatabaseBackend::Postgres,"SELECT to_jsonb(o) AS state FROM organizations o WHERE id=$1",[org.id.into()]);
-        let before:serde_json::Value=fixture.db().query_one(state_sql()).await.unwrap().unwrap().try_get("","state").unwrap();
+        let before:serde_json::Value=fixture.db().query_one_raw(state_sql()).await.unwrap().unwrap().try_get("","state").unwrap();
         for version in [None,Some(0u32)] {
             let mut body=serde_json::json!({"provider_type":"openbao_transit","provider_key_ref":format!("org-{}-key",org.id),"credential_ref":format!("org-{}-credential",org.id),"public_key":rustycog::testing::http::jwt::test_rs256_public_pem(),"org_slug":"spoofed"});
             if let Some(version)=version {body["provider_key_version"]=version.into();}
@@ -227,7 +227,7 @@ async fn admin_transit_missing_or_zero_version_maps_iam400_without_hive_mutation
                 if upstream==400 {assert!(!response.text().await.unwrap().contains("private-provider-diagnostic"));}
                 let requests=iam.received_requests().await;assert_eq!(requests.len(),1);
                 let sent:serde_json::Value=serde_json::from_slice(&requests[0].body).unwrap();assert_eq!(sent.get("provider_key_version").and_then(serde_json::Value::as_u64),version.map(u64::from));assert_eq!(sent["org_slug"],org.slug);
-                let after:serde_json::Value=fixture.db().query_one(state_sql()).await.unwrap().unwrap().try_get("","state").unwrap();assert_eq!(after,before,"no Hive metadata persistence after IAM input/provider errors");
+                let after:serde_json::Value=fixture.db().query_one_raw(state_sql()).await.unwrap().unwrap().try_get("","state").unwrap();assert_eq!(after,before,"no Hive metadata persistence after IAM input/provider errors");
             }
         }
     }).await;

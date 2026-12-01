@@ -100,7 +100,7 @@ fn assert_one_acknowledgement(replies: &[Reply], reference: &str) {
 }
 
 async fn count(db: &DatabaseConnection, sql: &str, id: Uuid) -> i64 {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         sql,
         [id.into()],
@@ -166,7 +166,7 @@ async fn backdate(
     key: &str,
     seconds: u32,
 ) -> chrono::DateTime<chrono::Utc> {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         format!(
             "UPDATE password_reset_email_cooldowns \
@@ -183,7 +183,7 @@ async fn backdate(
 }
 
 async fn anchor(db: &DatabaseConnection, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT last_issued_at FROM password_reset_email_cooldowns \
          WHERE normalized_email = $1",
@@ -419,7 +419,7 @@ async fn recovery_pause_preserves_issuance_anchor_then_allows_fresh_request_afte
         assert_eq!(reset_tokens(&db, user.id()).await, 1);
 
         let state = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "UPDATE password_reset_email_cooldowns \
                  SET last_issued_at = clock_timestamp() - interval '180 seconds', \
@@ -439,7 +439,7 @@ async fn recovery_pause_preserves_issuance_anchor_then_allows_fresh_request_afte
         let interim = request(&client, &base, &address).await;
         assert_one_acknowledgement(&[interim], &first.1);
         let after = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT delivery_available_at = $2 AS unchanged, \
                  clock_timestamp() < $2 AS before_deadline \
@@ -466,7 +466,7 @@ async fn recovery_pause_preserves_issuance_anchor_then_allows_fresh_request_afte
             .try_get::<bool>("", "unchanged")
             .expect("deadline guard"));
 
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE password_reset_email_cooldowns \
              SET delivery_available_at = clock_timestamp() - interval '1 second' \
@@ -526,13 +526,13 @@ async fn failed_issuance_rolls_back_and_allows_immediate_retry() {
     let (unknown_status, reference) = request(&client, &base, &unknown).await;
     assert_eq!(unknown_status, StatusCode::OK);
     let name = format!("test_reset_outbox_{}", Uuid::new_v4().simple());
-    db.execute(Statement::from_string(DatabaseBackend::Postgres, format!(
+    db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, format!(
         "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.aggregate_id = '{}' THEN RAISE EXCEPTION 'test reset outbox failure'; END IF; RETURN NEW; END $$", user.id())))
         .await.expect("fixture-owned SQL failure seam");
-    let trigger = db.execute(Statement::from_string(DatabaseBackend::Postgres, format!(
+    let trigger = db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, format!(
         "CREATE TRIGGER {name} BEFORE INSERT ON rustycog_outbox_events FOR EACH ROW EXECUTE FUNCTION {name}()"))).await;
     if trigger.is_err() {
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             format!("DROP FUNCTION {name}()"),
         ))
@@ -546,13 +546,13 @@ async fn failed_issuance_rolls_back_and_allows_immediate_retry() {
         reset_tokens(db.as_ref(), user.id()).await,
     );
     // Remove test-owned objects before assertions, including the unexpected-success case.
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!("DROP TRIGGER {name} ON rustycog_outbox_events"),
     ))
     .await
     .expect("cleanup trigger");
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         format!("DROP FUNCTION {name}()"),
     ))
@@ -593,7 +593,7 @@ async fn failed_publication_is_retried_on_the_same_event_without_a_second_issuan
         assert_eq!(issued_events(db.as_ref(), user.id()).await, 1);
         wait_for_outbox_publication(db.as_ref(), user.id()).await;
         let intent = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT event_id, payload_json FROM rustycog_outbox_events \
              WHERE event_type = 'password_reset_requested' AND aggregate_id = $1",
@@ -607,7 +607,7 @@ async fn failed_publication_is_retried_on_the_same_event_without_a_second_issuan
             .try_get::<Value>("", "payload_json")
             .expect("event payload");
         // Represent a publish failure as the dispatcher records it, far from its next attempt.
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE rustycog_outbox_events SET status = 'failed', attempts = 1, \
          next_attempt_at = clock_timestamp() + interval '1 hour', locked_by = NULL, \
@@ -625,7 +625,7 @@ async fn failed_publication_is_retried_on_the_same_event_without_a_second_issuan
         );
         // Once due, the dispatcher retries the same durable event.
         publisher.clear_events();
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE rustycog_outbox_events \
          SET next_attempt_at = clock_timestamp() - interval '1 second' WHERE event_id = $1",

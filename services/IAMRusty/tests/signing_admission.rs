@@ -145,7 +145,7 @@ where
         expected,
         "HTTP must neither truncate nor silently omit or invent a key"
     );
-    let metadata=db.query_one(Statement::from_string(DatabaseBackend::Postgres,"SELECT revision,dirty,access_token_ttl,retire_skew,next_expiration,payload FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
+    let metadata=db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,"SELECT revision,dirty,access_token_ttl,retire_skew,next_expiration,payload FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
     assert!(!metadata.try_get::<bool>("", "dirty").unwrap());
     assert_eq!(
         u64::try_from(metadata.try_get::<i64>("", "revision").unwrap())
@@ -276,7 +276,7 @@ async fn configure_full_binding_noop_preserves_epoch_but_credential_and_material
         assert_ne!(third.kid, second.kid);
         let count = fixture
             .db()
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT count(*) AS n FROM signing_keys WHERE organization_id=$1",
                 [org.into()],
@@ -368,7 +368,7 @@ async fn pending_promotion_is_not_double_charged_and_rejected_churn_keeps_previo
         let restarted=independent_registry(fixture.db().as_ref(),ttl).await;
         denied(&restarted.replace_active_organization_key(&rejected,None).await,Reason::ChurnRate);
         assert_eq!(signing_prefill::database_state(fixture.db().as_ref()).await.unwrap(),after_revoke,"revoke/reconstructed registry/repeated denial retain history, epochs and complete snapshot");
-        let history=fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,"SELECT count(*)::bigint AS n,count(*) FILTER(WHERE lifecycle_admitted_at>statement_timestamp()-INTERVAL '3600 seconds')::bigint AS recent FROM signing_keys WHERE organization_id=$1",[org.into()])).await.unwrap().unwrap();
+        let history=fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,"SELECT count(*)::bigint AS n,count(*) FILTER(WHERE lifecycle_admitted_at>statement_timestamp()-INTERVAL '3600 seconds')::bigint AS recent FROM signing_keys WHERE organization_id=$1",[org.into()])).await.unwrap().unwrap();
         assert_eq!(history.try_get::<i64>("","n").unwrap(),4);assert_eq!(history.try_get::<i64>("","recent").unwrap(),4);
         let other = candidate(Some(Uuid::new_v4()), Status::Active);
         writer
@@ -475,7 +475,7 @@ async fn cross_org_last_budget_slot_is_atomic_platform_reserve_and_publisher_sur
         let head=writer.jwks_publication_snapshot().await.unwrap();
         assert_eq!(175-head.publication.counts().global_organization,1,"exactly one disjoint org slot remains");
         for key in [&left,&right] {
-            let row=fixture.db().query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,"SELECT count(*)::bigint AS n FROM signing_keys WHERE organization_id=$1",[key.organization_id.into()])).await.unwrap().unwrap();
+            let row=fixture.db().query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,"SELECT count(*)::bigint AS n FROM signing_keys WHERE organization_id=$1",[key.organization_id.into()])).await.unwrap().unwrap();
             assert_eq!(row.try_get::<i64>("","n").unwrap(),0,"race candidates have quota<8 and history<4; global capacity is the ONLY frontier");
         }
         let other=independent_registry(fixture.db().as_ref(),ttl).await;

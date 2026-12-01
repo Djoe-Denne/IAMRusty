@@ -98,7 +98,7 @@ impl SeaOrmSigningKeyRegistry {
         // Capture AFTER every lock wait; subsequent reads share this clock and the
         // global writer exclusion, not transaction_timestamp() or another app clock.
         let clock = tx
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DbBackend::Postgres,
                 "SELECT statement_timestamp() AS as_of",
             ))
@@ -117,7 +117,7 @@ impl SeaOrmSigningKeyRegistry {
         let facts = if matches!(operation, LifecycleOperation::Revoke) {
             None
         } else {
-            Some(tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+            Some(tx.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT EXISTS(SELECT 1 FROM signing_keys WHERE status='retiring' AND updated_at > $1::timestamp) AS invalid_retirement, EXISTS(SELECT 1 FROM signing_keys WHERE issuer=$2::text AND (trust_scope IS DISTINCT FROM $3::text OR organization_id IS DISTINCT FROM $4::uuid)) AS issuer_conflict, CASE WHEN $5::boolean THEN EXISTS(SELECT 1 FROM signing_keys WHERE trust_scope='platform' AND organization_id IS NULL) OR EXISTS(SELECT 1 FROM signing_scope_epochs WHERE scope_id='platform' AND revision>0) ELSE false END AS platform_epoch_exists",
         vec![as_of.naive_utc().into(), issuer.map(str::to_string).into(), scope_name(scope).into(), organization_id.into(), matches!(operation, LifecycleOperation::Bootstrap(_)).into()]))
         .await.map_err(registry_error)?.ok_or(DomainError::InvalidToken)?)
@@ -193,7 +193,7 @@ impl SeaOrmSigningKeyRegistry {
                 // and threshold. This LIMIT applies to quota evidence, NEVER JWKS.
                 let limit = i64::try_from(self.policy.organization_churn_evidence_limit())
                     .map_err(|_| DomainError::InvalidSigningKeyMaterial)?;
-                let rows = tx.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+                let rows = tx.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "SELECT organization_id,lifecycle_admitted_at FROM signing_keys WHERE organization_id=$1::uuid AND lifecycle_admitted_at > $2::timestamptz - INTERVAL '3600 seconds' ORDER BY lifecycle_admitted_at DESC LIMIT $3",
                 vec![org.into(), as_of.into(), limit.into()])).await.map_err(registry_error)?;
                 for row in rows {
@@ -546,11 +546,11 @@ async fn scope_revision(
     scope: &SigningScope,
 ) -> Result<u64, DomainError> {
     let sid = scope_id(scope)?;
-    tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "INSERT INTO signing_scope_epochs(scope_id,revision) VALUES($1,0) ON CONFLICT(scope_id) DO NOTHING", [sid.clone().into()]))
         .await.map_err(registry_error)?;
     let row = tx
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT revision FROM signing_scope_epochs WHERE scope_id=$1 FOR UPDATE",
             [sid.into()],
@@ -568,7 +568,7 @@ async fn advance_empty_or_revoked_scope(
 ) -> Result<(), DomainError> {
     // Explicit fence also when disable affects ZERO rows. Row triggers alone
     // cannot invalidate an enrollment whose scope never had an Active key.
-    tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+    tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "INSERT INTO signing_scope_epochs(scope_id,revision) VALUES($1,1) ON CONFLICT(scope_id) DO UPDATE SET revision=signing_scope_epochs.revision+1", [scope_id(scope)?.into()]))
         .await.map_err(registry_error)?;
     Ok(())
@@ -576,7 +576,7 @@ async fn advance_empty_or_revoked_scope(
 
 async fn fresh_writer_clock(tx: &DatabaseTransaction) -> Result<DateTime<Utc>, DomainError> {
     let row = tx
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT statement_timestamp() AS as_of",
         ))
@@ -592,7 +592,7 @@ async fn durable_pending(
     scope: &SigningScope,
     revision: u64,
 ) -> Result<Option<PreparedSigningTransition>, DomainError> {
-    let rows = tx.query_all(Statement::from_sql_and_values(DbBackend::Postgres,
+    let rows = tx.query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "SELECT k.*,p.revision AS prepared_revision,p.previous_active_kid FROM signing_key_prepublications p JOIN signing_keys k ON k.id=p.key_id WHERE p.scope_id=$1 AND k.status='pending' ORDER BY k.id", [scope_id(scope)?.into()]))
         .await.map_err(registry_error)?;
     if rows.len() > 1 {
@@ -635,7 +635,7 @@ async fn insert_admitted(
     as_of: DateTime<Utc>,
 ) -> Result<SigningKey, DomainError> {
     // Explicit same DB as_of for admission, creation and lifecycle timestamps.
-    let row = tx.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+    let row = tx.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
         "INSERT INTO signing_keys (id,kid,algorithm,trust_scope,issuer,provider_type,provider_key_ref,credential_ref,public_key,status,organization_id,created_at,updated_at,lifecycle_admitted_at,provider_key_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,($12::timestamptz AT TIME ZONE 'UTC'),($12::timestamptz AT TIME ZONE 'UTC'),$12::timestamptz,$13) RETURNING *",
         vec![key.id.into(), key.kid.clone().into(), key.algorithm.clone().into(), scope_name(&key.trust_scope).into(), key.issuer.clone().into(), String::from(&key.provider_type).into(), key.provider_key_ref.clone().into(), key.credential_ref.clone().into(), key.public_key.clone().into(), String::from(&key.status).into(), key.organization_id.into(), as_of.into(), key.provider_key_version.map(i64::from).into()]))
         .await.map_err(registry_error)?.ok_or_else(conflict)?;
@@ -666,7 +666,7 @@ fn registry_error(_: sea_orm::DbErr) -> DomainError {
 // The registry has no organization row (Hive owns it). A PostgreSQL transaction
 // advisory lock supplies the shared writer critical section, even for zero rows.
 async fn lock_registry_scope(tx: &DatabaseTransaction, scope: &str) -> Result<(), DomainError> {
-    tx.execute(Statement::from_sql_and_values(
+    tx.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         vec![scope.into()],
@@ -2131,7 +2131,7 @@ impl SigningKeyRegistry for SeaOrmSigningKeyRegistry {
             let published_revision = scope_revision(&tx, &before.scope).await?;
             if published_revision != revision.checked_add(1).ok_or_else(conflict)? { return Err(conflict()); }
             let previous_active_kid = current.map(|key| key.kid.clone());
-            tx.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "INSERT INTO signing_key_prepublications(key_id,scope_id,revision,previous_active_kid) VALUES($1,$2,$3,$4)",
                 vec![key.id.into(), scope_id(&before.scope)?.into(), i64::try_from(published_revision).map_err(|_| conflict())?.into(), previous_active_kid.clone().into()]))
                 .await.map_err(registry_error)?;
@@ -2213,7 +2213,7 @@ impl SigningKeyRegistry for SeaOrmSigningKeyRegistry {
             changes.push(committed.clone());
             let publication_plan = self.check_plan(&state, &proposed, None, None)?; // no second admission/churn charge
             persist_changes(&tx, &mut changes).await?;
-            tx.execute(Statement::from_sql_and_values(
+            tx.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "DELETE FROM signing_key_prepublications WHERE key_id=$1 AND revision=$2",
                 vec![
@@ -2275,7 +2275,7 @@ impl SigningKeyRegistry for SeaOrmSigningKeyRegistry {
             persist_changes(&tx, &mut changed).await?;
             // Historical admissions are never deleted. Only obsolete private
             // preparation evidence is removed; scope epoch survives an empty set.
-            tx.execute(Statement::from_sql_and_values(
+            tx.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "DELETE FROM signing_key_prepublications WHERE scope_id=$1",
                 [scope_id(scope)?.into()],
@@ -2316,7 +2316,7 @@ impl SigningKeyRegistry for SeaOrmSigningKeyRegistry {
     ) -> Result<SigningKeyPublicationSnapshot, Self::Error> {
         // Primary payload and DB clock in one SELECT. No registry-key/PEM read
         // on the fresh path; EMPTY is authoritative, missing/corrupt is an error.
-        let row=self.db.query_one(Statement::from_string(DbBackend::Postgres,
+        let row=self.db.query_one_raw(Statement::from_string(DbBackend::Postgres,
             "SELECT revision,dirty,payload,as_of,next_expiration,access_token_ttl,retire_skew,statement_timestamp() AS db_as_of FROM signing_jwks_publication WHERE singleton=1"))
             .await.map_err(registry_error)?.ok_or_else(conflict)?;
         let stored = publication::StoredPublication::decode(&row)?;

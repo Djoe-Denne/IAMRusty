@@ -71,7 +71,7 @@ async fn create_and_delete_managed(
         .expect("DELETE");
     assert_eq!(delete.status(), 204);
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE apparatus_cleanup_jobs \
          SET next_retry_at = NOW() + INTERVAL '1 hour' \
@@ -88,7 +88,7 @@ async fn job_completed_at(
     component_id: Uuid,
 ) -> Option<chrono::DateTime<Utc>> {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT completed_at FROM apparatus_cleanup_jobs WHERE component_id = $1",
             [component_id.into()],
@@ -109,7 +109,7 @@ async fn job_retry_state(
     Option<chrono::DateTime<Utc>>,
 ) {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT retry_count, last_error_code, next_retry_at, completed_at \
              FROM apparatus_cleanup_jobs WHERE component_id = $1",

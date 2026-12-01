@@ -88,21 +88,21 @@ impl Cutover {
             fixtures::DbFixtures::create_project_with_component(db, Uuid::new_v4(), "taskboard")
                 .await
                 .expect("business project and component");
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE projects SET status = 'active' WHERE id = $1",
             [project.id().into()],
         ))
         .await
         .expect("arrange active project");
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE project_components SET status = $2 WHERE id = $1",
             [component.id().into(), component_state.into()],
         ))
         .await
         .expect("arrange business component state");
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "INSERT INTO apparatus_bindings
              (component_id, source, digest, desired_generation, grant_revision, declared_capabilities)
@@ -209,7 +209,7 @@ impl Cutover {
     }
 
     async fn state(&self, db: &DatabaseConnection) -> Value {
-        db.query_one(Statement::from_sql_and_values(
+        db.query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT jsonb_build_object(
                  'business', (SELECT status FROM project_components WHERE id = $2),

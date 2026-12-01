@@ -113,14 +113,14 @@ async fn register_reset(
     age_secs: i64,
 ) -> anyhow::Result<()> {
     let address = address.to_lowercase();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO password_reset_email_cooldowns (normalized_email, last_issued_at)
          VALUES ($1, clock_timestamp() - interval '1 hour') ON CONFLICT DO NOTHING",
         [address.as_str().into()],
     ))
     .await?;
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO password_reset_delivery_events (event_id, normalized_email, issued_at)
          VALUES ($1, $2, clock_timestamp() - $3::bigint * interval '1 second')",
@@ -162,7 +162,7 @@ async fn a_lost_grant_fences_replays_and_stale_completions() {
         .await
         .expect("in-flight collision"));
     let window = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp()))
             BETWEEN 145 AND 150 AS bounded
@@ -176,7 +176,7 @@ async fn a_lost_grant_fences_replays_and_stale_completions() {
         .try_get::<bool>("", "bounded")
         .expect("bounded lease"));
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE password_reset_email_cooldowns
          SET delivery_available_at = clock_timestamp() - interval '1 millisecond'
@@ -200,7 +200,7 @@ async fn a_lost_grant_fences_replays_and_stale_completions() {
         .await
         .expect("orphan replay"));
     let fence = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT active_attempt FROM password_reset_email_cooldowns WHERE normalized_email = $1",
             [address.into()],
@@ -396,7 +396,7 @@ async fn observe_replayed_reset(
     }
     wait_for_queue_drain(scenario).await?;
     let accepted = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT active_attempt IS NULL AND
             EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp())) BETWEEN 50 AND 60
@@ -451,7 +451,7 @@ async fn observe_fresh_reset_after_replay_window(
     let sqs = scenario.fixture.sqs();
     let smtp = scenario.fixture.smtp();
     let opened = db
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE password_reset_email_cooldowns
          SET delivery_available_at = clock_timestamp() - interval '1 second',
@@ -584,7 +584,7 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
     send?;
     let window = || async {
         let row = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT delivery_available_at::text AS anchor, active_attempt IS NULL AS finalized,
                     EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp())) BETWEEN 115 AND 120 AS paused
@@ -613,7 +613,7 @@ async fn observe_ambiguous_reset(db: Arc<DatabaseConnection>) -> anyhow::Result<
         "interim requests extended the pause"
     );
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE password_reset_email_cooldowns
          SET delivery_available_at = clock_timestamp() - interval '1 second',
@@ -860,13 +860,13 @@ async fn create_reset_account(
     user: Uuid,
     recipient: &str,
 ) -> anyhow::Result<()> {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO users (id, username, password_hash) VALUES ($1, $2, 'fixture-password-hash')",
         [user.into(), format!("reset-{}", user.simple()).into()],
     ))
     .await?;
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO user_emails (id, user_id, email, is_primary, is_verified)
          VALUES ($1, $2, $3, true, true)",
@@ -933,7 +933,7 @@ async fn assert_composed_recovery(
     let ack = first?;
     received?;
     wait_for_queue_drain(scenario).await?;
-    let row = db.query_one(Statement::from_sql_and_values(
+    let row = db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT active_attempt IS NULL AND
             EXTRACT(EPOCH FROM (delivery_available_at - clock_timestamp())) BETWEEN 115 AND 120 AS paused
@@ -946,7 +946,7 @@ async fn assert_composed_recovery(
     );
 
     assert_interim_reset_preserves_window(db, user, &recipient, &client, base_url, &ack).await?;
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE password_reset_email_cooldowns
          SET delivery_available_at = clock_timestamp() - interval '1 second',
@@ -1016,7 +1016,7 @@ async fn assert_interim_reset_preserves_window(
 ) -> anyhow::Result<()> {
     // Move the writer's test state near the boundary without waiting two minutes.
     let old = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE password_reset_email_cooldowns
          SET last_issued_at = clock_timestamp() - interval '119 seconds',
@@ -1032,7 +1032,7 @@ async fn assert_interim_reset_preserves_window(
         "interim acknowledgement differs"
     );
     let after = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT clock_timestamp() < delivery_available_at AS before_boundary,
                 last_issued_at::text = $2 AND delivery_available_at::text = $3 AS unchanged,
@@ -1084,7 +1084,7 @@ async fn assert_distinct_reset_completed(
     user: Uuid,
 ) -> anyhow::Result<()> {
     let accepted = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT COUNT(*) AS completed FROM rustycog_outbox_events o
          JOIN password_reset_delivery_events e USING (event_id)
@@ -1127,7 +1127,7 @@ async fn verify_smtp_receipt(
     receipt: &SmtpReceipt,
 ) -> anyhow::Result<Uuid> {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT o.event_id, o.payload_json #>> '{data,reset_token}' AS reset_token
          FROM rustycog_outbox_events o

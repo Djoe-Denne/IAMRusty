@@ -469,7 +469,7 @@ async fn runtime_http_reserves_and_completes_an_effect_once() {
         RuntimeErrorCodeV1::RuntimeIdReused,
     )
     .await;
-    let rows = db.query_all(Statement::from_sql_and_values(
+    let rows = db.query_all_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT effect_id, completion_state FROM apparatus_runtime_effects WHERE project_id=$1 AND binding_id=$2",
         [binding.project.into(), binding.id.into()],

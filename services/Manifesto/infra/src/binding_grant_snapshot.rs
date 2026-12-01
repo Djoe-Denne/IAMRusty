@@ -99,7 +99,7 @@ impl BindingConsentWriter for SqlBindingConsentWriter {
         // mutations and begin-effect. Consent cannot acknowledge before fencing.
         crate::transaction::lock_project_row(&txn, project_id).await?;
         let bumped = txn
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 BUMP_REVISION,
                 [component_id.into(), project_id.into()],
@@ -114,14 +114,14 @@ impl BindingConsentWriter for SqlBindingConsentWriter {
         let grant_revision: i64 = bumped
             .try_get("", "grant_revision")
             .map_err(|error| map_db_write(&error))?;
-        txn.execute(Statement::from_sql_and_values(
+        txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             STAMP_CONSENTS,
             [component_id.into(), grant_revision.into()],
         ))
         .await
         .map_err(|error| map_db_write(&error))?;
-        txn.execute(Statement::from_sql_and_values(
+        txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             UPSERT_CONSENT,
             [
@@ -169,7 +169,7 @@ async fn load_snapshot<C: ConnectionTrait>(
     principal: Option<Uuid>,
 ) -> Result<BindingGrantSnapshotResponse, ApplicationError> {
     let row = conn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             SELECT_BINDING,
             [project_id.into(), component_id.into()],
@@ -236,7 +236,7 @@ async fn load_consents<C: ConnectionTrait>(
     component_id: Uuid,
 ) -> Result<Vec<CapabilityConsentSnapshot>, ApplicationError> {
     let rows = conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             SELECT_CONSENTS,
             [component_id.into()],
@@ -264,7 +264,7 @@ async fn load_principal_active<C: ConnectionTrait>(
     user_id: Uuid,
 ) -> Result<bool, ApplicationError> {
     let row = conn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             SELECT_ACTIVE_MEMBER,
             [project_id.into(), user_id.into()],

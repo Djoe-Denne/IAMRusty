@@ -32,17 +32,17 @@ pub async fn prefill_organization_frontier(
     );
     let tx = db.begin().await?;
     let result=async {
-        tx.execute(Statement::from_string(DatabaseBackend::Postgres,
+        tx.execute_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT pg_advisory_xact_lock(hashtextextended('iam-signing-jwks-admission-v1',0))")).await?;
-        let baseline=tx.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let baseline=tx.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT count(*)::bigint AS total,count(*) FILTER(WHERE id=$1 AND kid=$2 AND trust_scope='platform' AND organization_id IS NULL AND status='active')::bigint AS root FROM signing_keys",
             [root.id.into(),root.kid.clone().into()])).await?.context("missing baseline")?;
         ensure!(baseline.try_get::<i64>("","total")?==1 && baseline.try_get::<i64>("","root")?==1,"prefill requires a pristine one-platform-key fixture, no preserved state");
-        let singleton=tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let singleton=tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT revision,dirty FROM signing_jwks_publication WHERE singleton=1 FOR UPDATE")).await?.context("missing publication")?;
         ensure!(!singleton.try_get::<bool>("","dirty")?,"baseline must already be materialized");
         let revision=singleton.try_get::<i64>("","revision")?;
-        let clock=tx.query_one(Statement::from_string(DatabaseBackend::Postgres,"SELECT statement_timestamp() AS as_of")).await?.context("missing DB clock")?;
+        let clock=tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,"SELECT statement_timestamp() AS as_of")).await?.context("missing DB clock")?;
         let now:DateTime<chrono::FixedOffset>=clock.try_get("","as_of")?;let now=now.with_timezone(&Utc);
         let mut ids=BTreeSet::from([root.id]);let mut kids=BTreeSet::from([root.kid.clone()]);
         let mut owners=BTreeSet::new();let mut issuers=BTreeSet::from([root.issuer.clone()]);
@@ -71,7 +71,7 @@ pub async fn prefill_organization_frontier(
             values.extend([key.id.into(),key.kid.clone().into(),key.issuer.clone().into(),key.provider_key_ref.clone().into(),key.public_key.clone().into(),key.organization_id.into(),now.naive_utc().into(),now.into()]);
             tuples.push(format!("(${},${},'RS256','organization',${},'pem_file',${},NULL,NULL,${},'active',${},${},${},${})",start+1,start+2,start+3,start+4,start+5,start+6,start+7,start+7,start+8));
         }
-        let inserted=tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let inserted=tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             format!("INSERT INTO signing_keys(id,kid,algorithm,trust_scope,issuer,provider_type,provider_key_ref,provider_key_version,credential_ref,public_key,status,organization_id,created_at,updated_at,lifecycle_admitted_at) VALUES {}",tuples.join(",")),values)).await?;
         ensure!(inserted.rows_affected()==174,"all validated filler rows must be inserted atomically");
         let mut values:Vec<Value>=Vec::new();let mut tuples=Vec::new();
@@ -79,11 +79,11 @@ pub async fn prefill_organization_frontier(
             let start=values.len();values.extend([key.id.into(),public.n().to_string().into(),public.e().to_string().into(),public.binding_fingerprint().to_vec().into(),i32::try_from(public.longest_entry_bytes())?.into()]);
             tuples.push(format!("(${},${},${},${},${})",start+1,start+2,start+3,start+4,start+5));
         }
-        let inserted=tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let inserted=tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             format!("INSERT INTO signing_public_entries(signing_key_id,public_n,public_e,binding_fingerprint,longest_entry_bytes) VALUES {}",tuples.join(",")),values)).await?;
         ensure!(inserted.rows_affected()==174,"all prepared records must commit with their keys");
         // Read each stored attestation back (no PEM parse), not merely a count.
-        let rows=tx.query_all(Statement::from_string(DatabaseBackend::Postgres,
+        let rows=tx.query_all_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT k.*,p.public_n,p.public_e,p.binding_fingerprint,p.longest_entry_bytes,e.revision FROM signing_keys k JOIN signing_public_entries p ON p.signing_key_id=k.id JOIN signing_scope_epochs e ON e.scope_id='organization:'||k.organization_id::text WHERE k.organization_id IS NOT NULL ORDER BY k.id")).await?;
         ensure!(rows.len()==174,"DB must contain exactly the arranged owners");
         for row in rows {
@@ -100,7 +100,7 @@ pub async fn prefill_organization_frontier(
             ensure!(row.try_get::<chrono::NaiveDateTime>("","created_at")?==now.naive_utc() && row.try_get::<chrono::NaiveDateTime>("","updated_at")?==now.naive_utc(),"canonical row timestamps must use the final DB clock");
             ensure!(row.try_get::<DateTime<chrono::FixedOffset>>("","lifecycle_admitted_at")?.with_timezone(&Utc)==now && row.try_get::<i64>("","revision")?==1,"one immutable admission and one real trigger-generated scope epoch per owner");
         }
-        let facts=tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let facts=tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT revision,dirty,(SELECT count(*)::bigint FROM signing_key_prepublications) AS receipts FROM signing_jwks_publication WHERE singleton=1")).await?.context("missing final publication")?;
         ensure!(facts.try_get::<i64>("","revision")?==revision && facts.try_get::<bool>("","dirty")? && facts.try_get::<i64>("","receipts")?==0,"enabled triggers dirty the existing snapshot; no receipt invented for arranged Active bindings");
         Ok::<(),anyhow::Error>(())
@@ -125,7 +125,7 @@ pub async fn assert_sql_slots(
     org: i64,
     platform: i64,
 ) -> anyhow::Result<()> {
-    let row=db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row=db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT count(*)::bigint AS global,count(*) FILTER(WHERE trust_scope='organization' AND organization_id IS NOT NULL)::bigint AS org,count(*) FILTER(WHERE trust_scope='platform' AND organization_id IS NULL)::bigint AS platform,count(DISTINCT kid)::bigint AS kids FROM signing_keys WHERE status IN ('pending','active') OR (status='retiring' AND updated_at<=statement_timestamp() AT TIME ZONE 'UTC' AND updated_at + make_interval(secs=>$1::double precision) > statement_timestamp() AT TIME ZONE 'UTC')",
         [i64::try_from(ttl)?.checked_add(60).context("TTL overflow")?.into()])).await?.context("missing slot counts")?;
     ensure!(
@@ -141,7 +141,7 @@ pub async fn assert_sql_slots(
 /// Byte-stable complete state oracle for rejection: includes immutable history,
 /// prepared records, scope epochs, receipts and snapshot metadata/revision/dirty.
 pub async fn database_state(db: &DatabaseConnection) -> anyhow::Result<serde_json::Value> {
-    let row=db.query_one(Statement::from_string(DatabaseBackend::Postgres,
+    let row=db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT jsonb_build_object('keys',(SELECT coalesce(jsonb_agg(to_jsonb(k) ORDER BY id),'[]'::jsonb) FROM signing_keys k),'publics',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY signing_key_id),'[]'::jsonb) FROM signing_public_entries p),'epochs',(SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY scope_id),'[]'::jsonb) FROM signing_scope_epochs e),'receipts',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY key_id),'[]'::jsonb) FROM signing_key_prepublications r),'snapshot',(SELECT to_jsonb(s) FROM signing_jwks_publication s WHERE singleton=1)) AS state")).await?.context("missing DB state")?;
     Ok(row.try_get("", "state")?)
 }

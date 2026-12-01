@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::{SubsecRound, Utc};
 use rustycog::{core::error::ServiceError, outbox::OutboxRecorder};
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, ExprTrait};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 use std::sync::Arc;
 use uuid::Uuid;

@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 async fn assert_persisted(db: &DatabaseConnection, token: &str) {
     let hash = iam_domain::entity::token::RefreshToken::hash_token(token);
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS count FROM refresh_tokens WHERE token = $1 AND is_valid AND expires_at > NOW()", [hash.into()]))
         .await.expect("read persisted session").expect("count row");
     assert_eq!(
@@ -46,7 +46,7 @@ async fn registration_and_password_login_refresh_are_real_persisted_sessions() {
         let signup: Value = signup.json().await.expect("signup JSON");
         let db = fixture.db();
         let verified = db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "UPDATE user_emails SET is_verified=true WHERE email=$1",
                 [email.clone().into()],
@@ -83,7 +83,7 @@ async fn registration_and_password_login_refresh_are_real_persisted_sessions() {
         .await;
         // Email verification is arrangement, not a fabricated authentication session.
         let result = db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "UPDATE user_emails SET is_verified = true WHERE email = $1",
                 [email.clone().into()],
@@ -203,7 +203,7 @@ async fn public_password_reset_and_refresh_rotation_linearize_without_a_survivin
         matches!(rotated.status().as_u16(), 200 | 401),
         "rotation is ordered before or after reset, never 500"
     );
-    let row = db.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT (SELECT COUNT(*) FROM refresh_tokens WHERE user_id=$1) AS refreshes, (SELECT COUNT(*) FROM password_reset_tokens WHERE user_id=$1) AS resets", [user.id().into()]))
         .await.expect("post-race writer state").expect("counts");
     assert_eq!(

@@ -31,14 +31,14 @@ async fn t1_sql_lookup_reads_managed_legacy_or_none() {
             .await
             .expect("composant legacy");
 
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source) VALUES ($1, 'managed')",
         [managed_component.id().into()],
     ))
     .await
     .expect("insert managed binding");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source) VALUES ($1, 'legacy')",
         [legacy_component.id().into()],

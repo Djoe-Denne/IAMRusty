@@ -187,7 +187,7 @@ async fn confirm_and_check_writer(
         "recovery must succeed without issuing a session"
     );
     let account = writer
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT auth_epoch FROM public.users WHERE id=$1",
             [subject.into()],

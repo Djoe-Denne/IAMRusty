@@ -146,7 +146,7 @@ async fn consent(db: &DatabaseConnection, cutover: &Cutover) {
         "../fixtures/runtime_maintenance_capabilities.json"
     ))
     .expect("maintenance capability fixture");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE apparatus_bindings SET declared_capabilities=$2 WHERE component_id=$1",
         [cutover.plan.binding_id.into(), json!(capabilities).into()],
@@ -156,7 +156,7 @@ async fn consent(db: &DatabaseConnection, cutover: &Cutover) {
     let revision =
         i64::try_from(cutover.plan.expected_grant_revision.get()).expect("fixture grant revision");
     for capability in capabilities {
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "INSERT INTO apparatus_capability_consents (component_id,capability,status,grant_revision)
              VALUES ($1,$2,'consented',$3)",
@@ -246,7 +246,7 @@ async fn permit(
 }
 
 async fn admission_journal(db: &DatabaseConnection, cutover: &Cutover) -> Value {
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT COALESCE(jsonb_agg(jsonb_build_object('challenge', j.challenge_id,
              'fingerprint', encode(j.jws_sha256,'hex'), 'record', j.record_id,

@@ -40,7 +40,7 @@ impl SqlRuntimeControl {
             return Err(error(RuntimeErrorCodeV1::RuntimeStaleState));
         }
         let fence = counter(binding.try_get("", "writer_fence").map_err(db_error)?)?;
-        let previous = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        let previous = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT state FROM apparatus_runtime_instances WHERE project_id=$1 AND binding_id=$2 AND instance_id=$3 FOR UPDATE",
             [project_id.into(),binding_id.into(),instance_id.into()])).await.map_err(db_error)?;
         let already_closed = previous
@@ -65,13 +65,13 @@ impl SqlRuntimeControl {
         let now = db_clock(&txn).await?;
         cas.projection_version = cas.projection_version.checked_next().map_err(error)?;
         if previous.is_some() {
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "UPDATE apparatus_runtime_instances SET state='tombstone',closed_at_ms=$4,projection_version=$5 \
                  WHERE project_id=$1 AND binding_id=$2 AND instance_id=$3",
                 [project_id.into(),binding_id.into(),instance_id.into(),now.into(),sql_counter(cas.projection_version)?.into()]))
                 .await.map_err(db_error)?;
         } else {
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "INSERT INTO apparatus_runtime_instances \
                  (project_id,binding_id,instance_id,kind,state,generation,grant_revision,revocation_epoch,projection_version,release,closed_at_ms) \
                  VALUES ($1,$2,$3,'legacy_fence','tombstone',$4,$5,$6,$7,$8,$9)",
@@ -79,7 +79,7 @@ impl SqlRuntimeControl {
                  sql_counter(cas.grant_revision)?.into(),sql_counter(cas.revocation_epoch)?.into(),sql_counter(cas.projection_version)?.into(),
                  binding.try_get::<String>("", "release").map_err(db_error)?.into(),now.into()])).await.map_err(db_error)?;
         }
-        txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+        txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "UPDATE apparatus_runtime_bindings SET projection_version=$3,updated_at_ms=$4 WHERE project_id=$1 AND binding_id=$2",
             [project_id.into(),binding_id.into(),sql_counter(cas.projection_version)?.into(),now.into()])).await.map_err(db_error)?;
         txn.commit().await.map_err(db_error)?;
@@ -120,7 +120,7 @@ impl SqlRuntimeControl {
         let binding = lock_binding(&txn, project_id, binding_id).await?;
         let cas = row_cas(&binding)?;
         let fence = counter(binding.try_get("", "writer_fence").map_err(db_error)?)?;
-        let effect = txn.query_one(Statement::from_sql_and_values(DbBackend::Postgres,
+        let effect = txn.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
             "SELECT * FROM apparatus_runtime_effects WHERE project_id=$1 AND binding_id=$2 AND effect_id=$3 FOR UPDATE",
             [project_id.into(),binding_id.into(),effect_id.into()])).await.map_err(db_error)?
             .ok_or_else(|| error(RuntimeErrorCodeV1::RuntimeInvalidRequest))?;
@@ -153,7 +153,7 @@ impl SqlRuntimeControl {
             if now < effect.try_get::<i64>("", "begun_at_ms").map_err(db_error)? {
                 return Err(error(RuntimeErrorCodeV1::RuntimeInternal));
             }
-            txn.execute(Statement::from_sql_and_values(DbBackend::Postgres,
+            txn.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
                 "UPDATE apparatus_runtime_effects SET completion_state=$4,completed_at_ms=$5 \
                  WHERE project_id=$1 AND binding_id=$2 AND effect_id=$3 AND completed_at_ms IS NULL",
                 [project_id.into(),binding_id.into(),effect_id.into(),completion.into(),now.into()])).await.map_err(db_error)?;

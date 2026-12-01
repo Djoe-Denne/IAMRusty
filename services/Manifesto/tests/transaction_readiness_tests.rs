@@ -538,7 +538,7 @@ async fn disposable_fixture_reset_does_not_silently_retain_previous_test_tables(
         .unwrap();
     first
         .db()
-        .execute(Statement::from_string(
+        .execute_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "CREATE TABLE fixture_isolation_probe (id integer PRIMARY KEY)",
         ))
@@ -550,7 +550,7 @@ async fn disposable_fixture_reset_does_not_silently_retain_previous_test_tables(
         .unwrap();
     let row = second
         .db()
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
             "SELECT to_regclass('public.fixture_isolation_probe') IS NULL AS absent",
         ))

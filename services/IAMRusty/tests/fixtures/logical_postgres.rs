@@ -354,7 +354,7 @@ fn checkpoint_snapshot_sql(
 pub async fn execute(db: &DatabaseConnection, sql: &str) -> anyhow::Result<()> {
     tokio::time::timeout(
         SQL_LIMIT,
-        db.execute(Statement::from_string(DatabaseBackend::Postgres, sql)),
+        db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)),
     )
     .await
     .map_err(|_| anyhow::anyhow!("fixture SQL execution deadline"))?
@@ -373,7 +373,7 @@ async fn execute_script(db: &DatabaseConnection, sql: &str) -> anyhow::Result<()
 async fn query(db: &DatabaseConnection, sql: &str) -> anyhow::Result<sea_orm::QueryResult> {
     tokio::time::timeout(
         SQL_LIMIT,
-        db.query_one(Statement::from_string(DatabaseBackend::Postgres, sql)),
+        db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql)),
     )
     .await
     .map_err(|_| anyhow::anyhow!("fixture SQL query deadline"))?

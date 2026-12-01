@@ -42,22 +42,25 @@ fn storage(_: DbErr) -> Error {
 }
 
 fn write_error(error: DbErr) -> Error {
-    match error {
-        DbErr::Exec(RuntimeErr::SqlxError(sea_orm::sqlx::Error::Database(error)))
-        | DbErr::Query(RuntimeErr::SqlxError(sea_orm::sqlx::Error::Database(error)))
-            if error.code().as_deref() == Some("23505")
-                && matches!(
-                    error.constraint(),
-                    Some(
-                        "users_username_unique"
-                            | "idx_user_emails_email_unique"
-                            | "idx_provider_tokens_provider_user_unique"
-                    )
-                ) =>
-        {
-            Error::Conflict
-        }
-        _ => Error::Storage,
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return Error::Storage;
+    };
+    if error.as_database_error().is_some_and(|error| {
+        error.code().as_deref() == Some("23505")
+            && matches!(
+                error.constraint(),
+                Some(
+                    "users_username_unique"
+                        | "idx_user_emails_email_unique"
+                        | "idx_provider_tokens_provider_user_unique"
+                )
+            )
+    }) {
+        Error::Conflict
+    } else {
+        Error::Storage
     }
 }
 
@@ -71,7 +74,7 @@ pub(super) async fn prepare(
     }
     let ProviderAuthentication { profile, tokens } = authentication;
     let provider = consumed.provider().as_str();
-    let row = db.query_one(statement(
+    let row = db.query_one_raw(statement(
         "SELECT EXISTS (SELECT 1 FROM provider_tokens WHERE provider=$1 AND provider_user_id=$2) AS linked,
                 EXISTS (SELECT 1 FROM user_emails WHERE email=$3) AS occupied",
         [provider.into(), profile.id.as_str().into(), profile.email.clone().into()],
@@ -105,7 +108,7 @@ pub(super) async fn prepare(
     sealed.extend_from_slice(&payload);
     let digest = hash_oauth_bytes(key.as_ref()).to_vec();
     let updated = db
-        .execute(statement(
+        .execute_raw(statement(
             "UPDATE oauth_transactions SET preparation_digest=$2,preparation_payload=$3
          WHERE id=$1 AND operation='signup' AND consumed_at IS NOT NULL
            AND preparation_digest IS NULL AND expires_at>clock_timestamp()",
@@ -140,7 +143,7 @@ pub(super) async fn check(
     browser_hash: [u8; 32],
 ) -> Result<(), Error> {
     let key = preparation_key(handle)?;
-    db.query_one(statement(
+    db.query_one_raw(statement(
         "SELECT 1 FROM oauth_transactions WHERE preparation_digest=$1 AND browser_nonce_hash=$2
          AND operation='signup' AND consumed_at IS NOT NULL AND expires_at>clock_timestamp()",
         [
@@ -165,7 +168,7 @@ pub(super) async fn confirm(
     let key = preparation_key(handle)?;
     let tx = db.begin().await.map_err(storage)?;
     let row = tx
-        .query_one(statement(
+        .query_one_raw(statement(
             "SELECT id,provider,preparation_payload FROM oauth_transactions
          WHERE preparation_digest=$1 AND browser_nonce_hash=$2 AND operation='signup'
            AND consumed_at IS NOT NULL AND expires_at>clock_timestamp() FOR UPDATE",
@@ -196,7 +199,7 @@ pub(super) async fn confirm(
         return Err(Error::Storage);
     }
     let updated = tx
-        .execute(statement(
+        .execute_raw(statement(
             "UPDATE oauth_transactions SET preparation_digest=NULL,preparation_payload=NULL
          WHERE id=$1 AND expires_at>clock_timestamp()",
             [id.into()],
@@ -209,7 +212,7 @@ pub(super) async fn confirm(
 
     let timestamp = now.naive_utc();
     insert_signup_account(&tx, user_id, &username, issuer, &pending, timestamp).await?;
-    tx.execute(statement(
+    tx.execute_raw(statement(
         "INSERT INTO provider_tokens (user_id,provider,provider_user_id,access_token,refresh_token,expires_in,created_at,updated_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
         [user_id.into(), provider.into(), pending.subject.into(), pending.tokens.access_token.into(),
@@ -217,7 +220,7 @@ pub(super) async fn confirm(
          pending.tokens.expires_in.map(|seconds| i32::try_from(seconds).unwrap_or(i32::MAX)).into(),
          timestamp.into()],
     )).await.map_err(write_error)?;
-    tx.execute(statement(
+    tx.execute_raw(statement(
         "INSERT INTO refresh_tokens (id,user_id,token,is_valid,created_at,expires_at,auth_epoch)
          VALUES ($1,$2,$3,true,$4,$5,'0')",
         [
@@ -253,7 +256,7 @@ async fn insert_signup_account(
     pending: &PendingSignup,
     timestamp: chrono::NaiveDateTime,
 ) -> Result<(), Error> {
-    tx.execute(statement(
+    tx.execute_raw(statement(
         "INSERT INTO users (id,username,avatar_url,created_at,updated_at) VALUES ($1,$2,$3,$4,$4)",
         [
             user_id.into(),
@@ -264,7 +267,7 @@ async fn insert_signup_account(
     ))
     .await
     .map_err(write_error)?;
-    tx.execute(statement(
+    tx.execute_raw(statement(
         "INSERT INTO identities (id,user_id,issuer,subject,kind,created_at,updated_at)
          VALUES ($1,$2,$3,$4,'platform',$5,$5)",
         [
@@ -277,7 +280,7 @@ async fn insert_signup_account(
     ))
     .await
     .map_err(write_error)?;
-    tx.execute(statement(
+    tx.execute_raw(statement(
         "INSERT INTO user_emails (id,user_id,email,is_primary,is_verified,created_at,updated_at)
          VALUES ($1,$2,$3,true,$4,$5,$5)",
         [

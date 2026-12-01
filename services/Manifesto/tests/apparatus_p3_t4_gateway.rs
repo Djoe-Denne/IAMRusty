@@ -76,7 +76,7 @@ async fn seed_binding_consent_revisions(
     db: &sea_orm::DatabaseConnection,
     seed: BindingConsentRevisionSeed<'_>,
 ) {
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_bindings (component_id, source, digest, desired_generation, grant_revision, declared_capabilities) \
          VALUES ($1, 'managed', $2, $3, $4, jsonb_build_array($5))",
@@ -90,7 +90,7 @@ async fn seed_binding_consent_revisions(
     ))
     .await
     .expect("INSERT apparatus_bindings");
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO apparatus_capability_consents (component_id, capability, status, grant_revision) \
          VALUES ($1, $2, $3, $4)",

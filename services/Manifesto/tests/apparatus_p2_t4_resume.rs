@@ -65,7 +65,7 @@ async fn create_managed_with_digest(
     let created: serde_json::Value = resp.json().await.expect("JSON");
     let component_id = Uuid::parse_str(created["id"].as_str().expect("id")).expect("uuid");
     let digest = sample_digest();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE apparatus_bindings \
          SET digest = $1, next_retry_at = NOW() + INTERVAL '1 hour' \
@@ -79,7 +79,7 @@ async fn create_managed_with_digest(
 
 async fn observed_generation(db: &DatabaseConnection, component_id: Uuid) -> i64 {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT observed_generation FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],
@@ -95,7 +95,7 @@ async fn retry_state(
     component_id: Uuid,
 ) -> (i32, Option<String>, Option<chrono::DateTime<Utc>>) {
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT retry_count, last_error_code, next_retry_at \
              FROM apparatus_bindings WHERE component_id = $1",
@@ -127,7 +127,7 @@ async fn t4_apply_due_once_sets_observed_to_desired() {
 
     let observed = observed_generation(db.as_ref(), component_id).await;
     let desired: i64 = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT desired_generation FROM apparatus_bindings WHERE component_id = $1",
             [component_id.into()],

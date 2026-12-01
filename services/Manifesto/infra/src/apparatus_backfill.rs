@@ -32,6 +32,6 @@ where
          ON CONFLICT (component_id) DO NOTHING"
             .to_owned(),
     );
-    let res = db.execute(stmt).await?;
+    let res = db.execute_raw(stmt).await?;
     Ok(res.rows_affected())
 }

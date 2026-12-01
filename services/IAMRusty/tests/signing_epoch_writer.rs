@@ -50,12 +50,12 @@ async fn publisher_rematerializes_on_deadline_before_responding() {
             // The stored DTO remains the previously validated Retiring payload,
             // consistent with its explicitly earlier materialization clock. The
             // first case clears dirty intentionally: DEADLINE alone must refresh.
-            tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "UPDATE signing_keys SET updated_at=(statement_timestamp()-make_interval(secs=>$2::double precision)-INTERVAL '5 seconds') AT TIME ZONE 'UTC' WHERE id=$1",[key.id.into(),retention.into()])).await.unwrap();
-            tx.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            tx.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
                 "UPDATE signing_jwks_publication SET as_of=(SELECT (updated_at AT TIME ZONE 'UTC')+make_interval(secs=>$2::double precision)-INTERVAL '5 seconds' FROM signing_keys WHERE id=$1),next_expiration=(SELECT (updated_at AT TIME ZONE 'UTC')+make_interval(secs=>$2::double precision) FROM signing_keys WHERE id=$1),dirty=$3 WHERE singleton=1",[key.id.into(),retention.into(),dirty.into()])).await.unwrap();
             tx.commit().await.unwrap();
-            let before=fixture.db().query_one(Statement::from_string(DatabaseBackend::Postgres,"SELECT revision,dirty,payload,as_of,next_expiration,statement_timestamp() AS now FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
+            let before=fixture.db().query_one_raw(Statement::from_string(DatabaseBackend::Postgres,"SELECT revision,dirty,payload,as_of,next_expiration,statement_timestamp() AS now FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
             assert_eq!(u64::try_from(before.try_get::<i64>("","revision").unwrap()).unwrap(),cached.revision);
             assert_eq!(before.try_get::<bool>("","dirty").unwrap(),dirty);
             let as_of:chrono::DateTime<chrono::FixedOffset>=before.try_get("","as_of").unwrap();
@@ -68,7 +68,7 @@ async fn publisher_rematerializes_on_deadline_before_responding() {
             let actual:serde_json::Value=response.json().await.unwrap();
             let expected=iam_domain::entity::token::JwkSet::from_registry_keys_checked(std::slice::from_ref(&root)).unwrap();
             assert_eq!(actual,serde_json::to_value(expected).unwrap(),"expired Retiring must disappear in the handler's FIRST response, not only a later DB getter");
-            let after=fixture.db().query_one(Statement::from_string(DatabaseBackend::Postgres,"SELECT revision,dirty,payload,next_expiration,access_token_ttl,retire_skew FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
+            let after=fixture.db().query_one_raw(Statement::from_string(DatabaseBackend::Postgres,"SELECT revision,dirty,payload,next_expiration,access_token_ttl,retire_skew FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
             assert_eq!(u64::try_from(after.try_get::<i64>("","revision").unwrap()).unwrap(),cached.revision+1);assert!(!after.try_get::<bool>("","dirty").unwrap());
             assert!(after.try_get::<Option<chrono::DateTime<chrono::FixedOffset>>>("","next_expiration").unwrap().is_none());
             assert_eq!(u64::try_from(after.try_get::<i64>("","access_token_ttl").unwrap()).unwrap(),ttl);assert_eq!(after.try_get::<i64>("","retire_skew").unwrap(),60);
@@ -103,12 +103,12 @@ async fn initial_migration_up_down_up_removes_scope_objects_in_a_disposable_sche
         let tables_sql = || Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT array_agg(c.relname ORDER BY c.relname)::text AS tables FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind='r'", [schema.clone().into()]);
         migration.up(&manager).await.unwrap();
-        let before = tx.query_one(absence_sql()).await.unwrap().unwrap();
+        let before = tx.query_one_raw(absence_sql()).await.unwrap().unwrap();
         for field in ["scope_absent", "prepublication_absent", "function_absent", "public_entries_absent", "materialized_snapshot_absent","prepared_invalidation_function_absent"] { assert!(!before.try_get::<bool>("", field).unwrap()); }
-        let tables: String = tx.query_one(tables_sql()).await.unwrap().unwrap().try_get("", "tables").unwrap();
+        let tables: String = tx.query_one_raw(tables_sql()).await.unwrap().unwrap().try_get("", "tables").unwrap();
         assert!(tables.contains("signing_keys")); assert!(tables.contains("signing_scope_epochs")); assert!(tables.contains("signing_key_prepublications"));
         assert!(tables.contains("signing_public_entries")); assert!(tables.contains("signing_jwks_publication"));
-        let initial_snapshot=tx.query_one(Statement::from_string(DatabaseBackend::Postgres,
+        let initial_snapshot=tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
             "SELECT revision,dirty,payload,access_token_ttl,retire_skew,next_expiration FROM signing_jwks_publication WHERE singleton=1")).await.unwrap().unwrap();
         assert_eq!(initial_snapshot.try_get::<i64>("","revision").unwrap(),0);
         assert!(initial_snapshot.try_get::<bool>("","dirty").unwrap());
@@ -117,19 +117,19 @@ async fn initial_migration_up_down_up_removes_scope_objects_in_a_disposable_sche
         assert_eq!(initial_snapshot.try_get::<i64>("","retire_skew").unwrap(),60);
         assert!(initial_snapshot.try_get::<Option<chrono::DateTime<chrono::FixedOffset>>>("","next_expiration").unwrap().is_none());
         migration.down(&manager).await.unwrap();
-        let after = tx.query_one(absence_sql()).await.unwrap().unwrap();
+        let after = tx.query_one_raw(absence_sql()).await.unwrap().unwrap();
         for field in ["scope_absent", "prepublication_absent", "function_absent", "public_entries_absent", "materialized_snapshot_absent","prepared_invalidation_function_absent"] { assert!(after.try_get::<bool>("", field).unwrap(), "down must remove {field}"); }
         migration.up(&manager).await.unwrap();
-        let rebuilt = tx.query_one(absence_sql()).await.unwrap().unwrap();
+        let rebuilt = tx.query_one_raw(absence_sql()).await.unwrap().unwrap();
         for field in ["scope_absent", "prepublication_absent", "function_absent", "public_entries_absent", "materialized_snapshot_absent","prepared_invalidation_function_absent"] { assert!(!rebuilt.try_get::<bool>("", field).unwrap()); }
-        assert_eq!(tx.query_one(tables_sql()).await.unwrap().unwrap().try_get::<String>("", "tables").unwrap(), tables);
-        let trigger = tx.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        assert_eq!(tx.query_one_raw(tables_sql()).await.unwrap().unwrap().try_get::<String>("", "tables").unwrap(), tables);
+        let trigger = tx.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT count(*)::bigint AS count FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND t.tgname='signing_keys_scope_epoch'", [schema.clone().into()])).await.unwrap().unwrap();
         assert_eq!(trigger.try_get::<i64>("", "count").unwrap(), 1);
-        let prepared_trigger=tx.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let prepared_trigger=tx.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT count(*)::bigint AS count FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND t.tgname='signing_public_entries_publication_dirty'",[schema.clone().into()])).await.unwrap().unwrap();
         assert_eq!(prepared_trigger.try_get::<i64>("","count").unwrap(),1);
-        let indexes=tx.query_one(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        let indexes=tx.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT count(*)::bigint AS count FROM pg_indexes WHERE schemaname=$1 AND indexname IN ('signing_keys_slot_publication','signing_keys_slot_owner')",[schema.into()])).await.unwrap().unwrap();
         assert_eq!(indexes.try_get::<i64>("","count").unwrap(),2);
         tx.rollback().await.unwrap(); // cleanup includes the never-persisted schema
@@ -173,7 +173,7 @@ async fn authentication_epoch_constraint_and_downgrade_guard_in_disposable_schem
                 )
             };
             let default: String = tx
-                .query_one(read())
+                .query_one_raw(read())
                 .await
                 .expect("read backfilled value")
                 .expect("existing row")
@@ -190,7 +190,7 @@ async fn authentication_epoch_constraint_and_downgrade_guard_in_disposable_schem
             for malformed in ["", "01", "-1", " 1", "1e0", "18446744073709551616"] {
                 let savepoint = tx.begin().await.expect("isolate CHECK rejection");
                 let error = savepoint
-                    .execute(update(malformed))
+                    .execute_raw(update(malformed))
                     .await
                     .expect_err("malformed epoch must violate the CHECK");
                 assert!(error.to_string().contains("check constraint"));
@@ -201,7 +201,7 @@ async fn authentication_epoch_constraint_and_downgrade_guard_in_disposable_schem
             }
             for canonical in ["1", "18446744073709551615"] {
                 assert_eq!(
-                    tx.execute(update(canonical))
+                    tx.execute_raw(update(canonical))
                         .await
                         .expect("accept canonical unsigned epoch")
                         .rows_affected(),
@@ -221,14 +221,14 @@ async fn authentication_epoch_constraint_and_downgrade_guard_in_disposable_schem
                 .await
                 .expect("clear expected downgrade failure");
             let retained: String = tx
-                .query_one(read())
+                .query_one_raw(read())
                 .await
                 .expect("epoch column must remain")
                 .expect("advanced row must remain")
                 .try_get("", "auth_epoch")
                 .expect("retained epoch");
             assert_eq!(retained, "18446744073709551615");
-            tx.execute(update("0"))
+            tx.execute_raw(update("0"))
                 .await
                 .expect("restore disposable zero");
         }
@@ -313,7 +313,7 @@ async fn pending_publication_is_durable_resume_is_idempotent_and_promotion_prese
         assert_eq!(primary.find_by_kid(&active.kid).await.unwrap().unwrap().status, SigningKeyStatus::Active);
         let history_sql = || Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "SELECT count(*)::bigint AS count, min(lifecycle_admitted_at) AS first, max(lifecycle_admitted_at) AS last FROM signing_keys WHERE organization_id=$1", [org.into()]);
-        let old_history = fixture.db().query_one(history_sql()).await.unwrap().unwrap();
+        let old_history = fixture.db().query_one_raw(history_sql()).await.unwrap().unwrap();
         let old_count: i64 = old_history.try_get("", "count").unwrap();
         let old_last: chrono::DateTime<chrono::FixedOffset> = old_history.try_get("", "last").unwrap();
         assert_eq!(old_count, 2);
@@ -344,15 +344,15 @@ async fn pending_publication_is_durable_resume_is_idempotent_and_promotion_prese
             cryptographic_probe().prove(same, after.clone()).await.unwrap()).await.unwrap() else { panic!("identical binding must remain unchanged"); };
         assert_eq!(noop, committed);
         assert_eq!(restarted.signing_scope_snapshot(&scope).await.unwrap().revision, after.revision);
-        let history = fixture.db().query_one(history_sql()).await.unwrap().unwrap();
+        let history = fixture.db().query_one_raw(history_sql()).await.unwrap().unwrap();
         assert_eq!(history.try_get::<i64>("", "count").unwrap(), old_count);
         assert_eq!(history.try_get::<chrono::DateTime<chrono::FixedOffset>>("", "last").unwrap(), old_last);
 
         // Non-default TTL173+skew60: exact primary publication filter; never900.
-        fixture.db().execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        fixture.db().execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "UPDATE signing_keys SET updated_at=statement_timestamp()-INTERVAL '200 seconds' WHERE id=$1", [active.id.into()])).await.unwrap();
         assert!(restarted.jwks_publication_snapshot().await.unwrap().publication.jwks().keys.iter().any(|key| key.kid == active.kid));
-        fixture.db().execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        fixture.db().execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             "UPDATE signing_keys SET updated_at=statement_timestamp()-INTERVAL '250 seconds' WHERE id=$1", [active.id.into()])).await.unwrap();
         assert!(!restarted.jwks_publication_snapshot().await.unwrap().publication.jwks().keys.iter().any(|key| key.kid == active.kid));
     }).await;
@@ -654,7 +654,7 @@ async fn emission_fence_reads_fresh_committed_primary_state_not_the_initial_acti
             .await
             .expect("independent transition transaction");
         let result = transition
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "UPDATE signing_keys SET status=$2 WHERE id=$1",
                 [initial.id.into(), status.into()],
@@ -678,7 +678,7 @@ async fn emission_fence_reads_fresh_committed_primary_state_not_the_initial_acti
             "committed primary transition must override the initial Active object"
         );
     }
-    separate.execute(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+    separate.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "UPDATE signing_keys SET status='active',credential_ref='changed-test-binding' WHERE id=$1", [initial.id.into()]))
         .await.expect("binding transition");
     assert!(!primary
@@ -686,7 +686,7 @@ async fn emission_fence_reads_fresh_committed_primary_state_not_the_initial_acti
         .await
         .expect("binding fence"));
     separate
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE signing_keys SET credential_ref=NULL WHERE id=$1",
             [initial.id.into()],
@@ -700,14 +700,14 @@ async fn emission_fence_reads_fresh_committed_primary_state_not_the_initial_acti
     // Arrange the missing-row fault atomically while respecting the prepared
     // public entry's FK. Keep triggers enabled and preserve the absent-row fence.
     let removal = separate.begin().await.expect("independent removal transaction");
-    let prepared = removal.execute(Statement::from_sql_and_values(
+    let prepared = removal.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "DELETE FROM signing_public_entries WHERE signing_key_id=$1",
         [initial.id.into()],
     )).await.expect("remove prepared public entry");
     assert_eq!(prepared.rows_affected(), 1);
     let removed = removal
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "DELETE FROM signing_keys WHERE id=$1",
             [initial.id.into()],
