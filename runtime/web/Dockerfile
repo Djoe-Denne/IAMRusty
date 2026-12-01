@@ -4,6 +4,7 @@ WORKDIR /build
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 COPY web/index.html web/vite.config.ts web/tsconfig.json ./
+COPY web/tooling/import-boundaries.ts ./tooling/
 COPY web/src/ ./src/
 RUN npm run build
 

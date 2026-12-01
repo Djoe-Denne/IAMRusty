@@ -12,3 +12,5 @@
   responses. Treat Rust as the authority for authentication, authorization and
   sensitive operations. Consult the repository security guide before crossing
   a trust boundary.
+- Follow the [Web import boundaries](README.md#import-boundaries). Vite
+  rejects violations during module refresh and production builds.
