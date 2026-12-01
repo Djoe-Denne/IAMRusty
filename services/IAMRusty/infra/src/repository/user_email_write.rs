@@ -111,10 +111,7 @@ impl UserEmailWriteRepository for UserEmailWriteRepositoryImpl {
         // Then set the specified email as primary
         let result = UserEmails::update_many()
             .col_expr(user_emails::Column::IsPrimary, Expr::value(true))
-            .col_expr(
-                user_emails::Column::UpdatedAt,
-                Expr::current_timestamp().into(),
-            )
+            .col_expr(user_emails::Column::UpdatedAt, Expr::current_timestamp())
             .filter(user_emails::Column::Id.eq(email_id))
             .filter(user_emails::Column::UserId.eq(user_id)) // Ensure the email belongs to the user
             .exec(self.db.as_ref())
