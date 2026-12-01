@@ -335,8 +335,13 @@ pub async fn build_app_state(
             )
         };
 
-    build_app_state_with_event_publisher(config, event_publisher, queue_status, queue_transport)
-        .await
+    Box::pin(build_app_state_with_event_publisher(
+        config,
+        event_publisher,
+        queue_status,
+        queue_transport,
+    ))
+    .await
 }
 
 /// Build app state with a custom event publisher (useful for testing).

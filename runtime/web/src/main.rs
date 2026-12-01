@@ -51,7 +51,7 @@ fn routes(dist: &Path) -> Router {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dist = env::var("AIFORALL_WEB_DIST").unwrap_or_else(|_| "web/dist".into());
     let dist = Path::new(&dist);
-    std::fs::File::open(dist.join("index.html"))?;
+    tokio::fs::File::open(dist.join("index.html")).await?;
     let address = env::var("AIFORALL_WEB_BIND").unwrap_or_else(|_| "127.0.0.1:8085".into());
     let listener = tokio::net::TcpListener::bind(address).await?;
     axum::serve(listener, routes(dist)).await?;
