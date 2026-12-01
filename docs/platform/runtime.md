@@ -3,8 +3,8 @@
 ## Microservices (défaut)
 
 ```bash
-git clone --recurse-submodules <url>
-cd AIForAll
+git clone --recurse-submodules https://github.com/Djoe-Denne/IAMRusty.git oodhive
+cd oodhive
 docker compose up -d
 ```
 

@@ -10,12 +10,12 @@
 [![E2E](https://img.shields.io/endpoint?url=https%3A%2F%2Fdjoe-denne.github.io%2FIAMRusty%2Fbadge.json)](https://djoe-denne.github.io/IAMRusty/)
 
 oodhive is a platform for finding, sharing, and collaborating on projects.
-
-The name combines OOD, inspired by the Ood from *Doctor Who*, with the
-English word “hive.”
 The goal is to let people start projects, discover work they can contribute
 to, and collaborate on behalf of organizations. Reading a project, proposing
 a contribution, and changing the project are distinct actions.
+
+The name combines OOD, inspired by the Ood from *Doctor Who*, with the
+English word “hive.”
 
 This repository provides the Rust backend, deployment tooling, and a
 [web foundation](web/README.md). The APIs already support accounts, organizations,
