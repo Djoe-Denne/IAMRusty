@@ -45,7 +45,7 @@ Journal : [[journal/2026-10-03]]. Canon : [[projects/aiforall/decisions/0308-mes
 ## Leçons et pièges (nouveaux)
 
 - La revue sécurité initiale a attrapé **les certificats passerelle montés dans les pods applicatifs** (S-1 HIGH) — corrigé par projections items-listes strictes (CA + `<svc>.crt/.key`); le garde-fou a résisté, il est testé par mutation (`--static-only`, mutants après lignes blanches, aplombes, emprunts).
-- Le seul point encore **bloquant** pour l'ADR reste le paquet git : trois fichiers rustycog à publier sur Djoe-Denne/rustycog (main), bump gitlink dans AIForAll, puis docs canoniques (ADR 0308 → Réalité Implemented) et wiki/pages dejà préparées ne nécessitent pas de redéploiement.
+- Le seul point encore **bloquant** pour l'ADR reste le paquet git : trois fichiers rustycog à publier sur Djoe-Denne/rustycog (main), bump gitlink dans oodhive, puis docs canoniques (ADR 0308 → Réalité Implemented) et wiki/pages dejà préparées ne nécessitent pas de redéploiement.
 - Slug de récupération IT : les deux préfixes doivent être alignés explicitement (`DATABASE_DATABASE__HOST` avec `IAM_DATABASE__HOST`; `HIVE_DATABASE__HOST`, `OPENFGA_OPENFGA__HOST` en `--network host`).
 
 ## Related

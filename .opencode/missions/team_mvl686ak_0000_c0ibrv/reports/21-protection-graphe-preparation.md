@@ -1,4 +1,4 @@
-# 21 — Protection du graphe : préparation sans interrompre AIForAll
+# 21 — Protection du graphe : préparation sans interrompre oodhive
 
 ## Objectif / étape
 Préserver les index persistés et le futur résultat de l'enrichissement actif.
@@ -36,6 +36,6 @@ suppression volontaire ou panne du disque. Aucun ancien snapshot supprimé.
 La réutilisation incrémentale native reste un chantier distinct : ne pas prétendre
 que les copies seules empêchent les recalculs complets futurs.
 
-Serena est bien attaché à AIForAll ; les scripts visés vivent dans LocalAppData,
+Serena est bien attaché à oodhive ; les scripts visés vivent dans LocalAppData,
 hors de sa couverture. Inspection ciblée des scripts et de leurs usages exacts,
 sans reconfiguration du serveur partagé. Aucun Docker/Kind/WSL/Cargo requis.

@@ -31,7 +31,7 @@ Compose local : Postgres, OpenFGA (+ migrate), LocalStack SQS, les quatre `*-ser
 
 - `cargo fmt --all -- --check` : job CI + hook pre-commit.
 - Clippy dans le job **sonar** en `-W`, **pas** `-D warnings` autonome.
-- Projet Sonar = `Djoe-Denne_IAMRusty` (monorepo AIForAll).
+- Projet Sonar = `Djoe-Denne_IAMRusty` (monorepo oodhive).
 - Gate `new_coverage` 80 % **ratifié mais non tenu** : ~73,3 % au 12 sept. (64,1 % au 9 sept.). Hotspots sécurité : 0.
 
 Ne pas présenter le dépôt comme « gate vert ». Skill : [[projects/aiforall/skills/fixing-sonar-clippy-in-services]].

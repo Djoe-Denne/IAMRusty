@@ -1,6 +1,6 @@
 # Manifesto Service
 
-Manifesto manages projects, attached components, and project membership for AIForAll.
+Manifesto manages projects, attached components, and project membership for oodhive.
 
 ## Current Status
 

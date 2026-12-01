@@ -1,4 +1,4 @@
-# Ajouter un service RustyCog sur AIForAll
+# Ajouter un service RustyCog sur oodhive
 
 Deux couches. Ne pas s’arrêter à la première.
 

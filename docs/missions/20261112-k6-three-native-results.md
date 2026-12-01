@@ -61,7 +61,7 @@ sans `kubectl wait` sur les Secrets.
 - Artefact public expurgé :
   `docs/missions/20261112-k6-three-native-evidence.json`.
 - Originaux et reçus privés : dossier explicite `k6-native-20261112-i` sous le
-  répertoire privé opérateur AIForAll, hors Git. Ne jamais l'archiver récursivement.
+  répertoire privé opérateur oodhive, hors Git. Ne jamais l'archiver récursivement.
   Les empreintes de l'artefact public concernent uniquement ses projections
   allowlistées, pas les configurations/credentials/headers/dumps Admin bruts.
 

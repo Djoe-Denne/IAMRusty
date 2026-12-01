@@ -14,7 +14,7 @@ Pas de garantie universelle sur tous les programmes Windows : le cas de focus
 reproduit a été corrigé et contrôlé pendant l'activité concernée.
 
 ## Campagnes actives, identités et baux
-- AIForAll : watcher51668, born17:22:12.5511750Z, parentmanager5380 ;
+- oodhive : watcher51668, born17:22:12.5511750Z, parentmanager5380 ;
   moniteur30312, born17:22:28.8081890Z.
 - ARTIST : watcher52008, born17:22:08.1735730Z, parentmanager3320 ;
   moniteur4224, born17:22:34.2636950Z.
@@ -27,7 +27,7 @@ Les enrichissements ne sont pas encore annoncés terminés. Aucun index/cache
 effacé, aucun restart LiteLLM depuis celui explicitement autorisé auparavant.
 
 Shells à notification automatique, ne pas poller :
-- AIForAll : `sh_169c916840013YMhcLJVrwHGyf`.
+- oodhive : `sh_169c916840013YMhcLJVrwHGyf`.
 - ARTIST : `sh_169c92bd0001L61ZAJIJSPH404`.
 - retro-eng : `sh_169c942a9001CEAVZop2BbJeqm`.
 
@@ -35,7 +35,7 @@ Shells à notification automatique, ne pas poller :
 Go : nouveau helper interne de création de commandes, quatre sites Git masqués.
 Windows uniquement ; arguments, annulation, I/O et comportement hors Windows
 préservés. Ni Git global, ni WindowsTerminal global, ni fichiers applicatifs
-AIForAll touchés. Sources hors racine Serena, couverture symbolique non applicable,
+oodhive touchés. Sources hors racine Serena, couverture symbolique non applicable,
 usages exacts vérifiés dans l'archive source et tests fonctionnels natifs exécutés.
 
 Les moniteurs continuent les baux demandés. Ils auditeront les résumés persistés

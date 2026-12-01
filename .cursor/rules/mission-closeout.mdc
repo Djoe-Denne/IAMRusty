@@ -1,9 +1,9 @@
 ---
-description: Fin de mission AIForAll — fusion de toutes les branches du lot, commit/push vérifiés, puis nettoyage et archivage
+description: Fin de mission oodhive — fusion de toutes les branches du lot, commit/push vérifiés, puis nettoyage et archivage
 alwaysApply: true
 ---
 
-# Fin de mission obligatoire — AIForAll
+# Fin de mission obligatoire — oodhive
 
 Canon unique : `AGENTS.md`, section « Fin de mission — intégration, publication et
 nettoyage (2026-10-29) ». Cette règle s'applique uniquement à ce projet.

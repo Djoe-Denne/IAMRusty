@@ -47,8 +47,8 @@ Le pin indexé est `2290d45`. Le working tree de `rustycog` contient le 401 des 
 Ce prompt autorise les commits de clôture, et seulement ceux-là :
 
 1. Commit sur `Djoe-Denne/rustycog` du delta mesh (pas d’autres fichiers).
-2. Bump du gitlink AIForAll sur ce SHA.
-3. Commit AIForAll du gitlink et des fichiers de cette clôture. Pas de secrets. Pas de `--no-verify`. Pas de force-push.
+2. Bump du gitlink oodhive sur ce SHA.
+3. Commit oodhive du gitlink et des fichiers de cette clôture. Pas de secrets. Pas de `--no-verify`. Pas de force-push.
 
 Compile dans Docker. Un seul build Rust à la fois. Ne monte pas le `target\` hôte. Kind ne compile pas : `kind load` d’images déjà construites. Contexte kubectl : `kind-aiforall-local` uniquement. Jamais `kind-apparatus-p4-it` ni `rancher-desktop`. Pas de `kind delete`, pas de `docker rm -f`, pas de prune, pas de `kubectl delete namespace`.
 
@@ -74,6 +74,6 @@ Ne passe pas 0304, 0306 ni 0604 à Implemented. Ne déploie pas Redis. Ne migre 
 ## Fait quand
 
 1. `bash ops/scripts/mesh-authn-kind-e2e.sh` sort 0, y compris le cas token/revoke (envoy-mesh autorisé, mesh-client 401).
-2. Le gitlink AIForAll pointe le commit rustycog qui contient le 401 hors SAN, et ce commit est poussé sur `Djoe-Denne/rustycog`.
+2. Le gitlink oodhive pointe le commit rustycog qui contient le 401 hors SAN, et ce commit est poussé sur `Djoe-Denne/rustycog`.
 3. Le défaut du binaire est 60 s, l’ext_authz Kind est à 2 s, et 0308 dit `Réalité : Implemented` avec les durées du point 6 inchangées.
 4. Aucun autre ADR n’a changé de Réalité.

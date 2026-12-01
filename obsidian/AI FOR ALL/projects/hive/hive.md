@@ -29,7 +29,7 @@ updated: 2026-09-27T09:20:00Z
 - [[projects/hive/skills/index]] — skills
 - [[projects/hive/references/index]] — references
 
-`Hive` is the organization-management service in the AIForAll workspace. It owns organizations, members, invitations, role-based permissions, external provider links, and sync jobs, and it publishes `[[projects/hive-events/hive-events]]` events for downstream consumers such as `<!-- [[projects/telegraph/telegraph]] -->`.
+`Hive` is the organization-management service in the oodhive workspace. It owns organizations, members, invitations, role-based permissions, external provider links, and sync jobs, and it publishes `[[projects/hive-events/hive-events]]` events for downstream consumers such as `<!-- [[projects/telegraph/telegraph]] -->`.
 
 ## Key Ideas
 

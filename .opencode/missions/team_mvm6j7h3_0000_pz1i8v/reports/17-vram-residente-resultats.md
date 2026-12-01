@@ -6,7 +6,7 @@ explicitement demandé ce keepalive ; ce n'est pas une fuite laissée sans bail.
 Pas de passage4B, changement de dimensions, reconstruction ou réindexation.
 
 Commande disponible dans **CMD et PowerShell**, depuis n'importe quel dossier :
-- `aiforall-mcp-vram free` — libérer les caches volatils du backend Rust AIForAll.
+- `aiforall-mcp-vram free` — libérer les caches volatils du backend Rust oodhive.
 - `aiforall-mcp-vram warm` — précharger le8B et conserver son cache serveur.
 - `aiforall-mcp-vram status` — état du cache et relevé GPU global.
 - `--json` disponible ; `--help` explique les effets. Action inconnue refusée.
@@ -17,7 +17,7 @@ Wrapper utilisateur `.local/bin/aiforall-mcp-vram.cmd`, déjà au PATH, vers
 profil shell, configuration globale de MCP ou installation de package.
 
 Client HTTP ponctuel sur1MCP3062/tagRust ; vérification du workspace, PID et
-emplacement du binaire AIForAll avant action. Il ne peut pas cibler une URL
+emplacement du binaire oodhive avant action. Il ne peut pas cibler une URL
 arbitraire. free = clear_runtime mémoire du seul backend Rust vérifié, pas
 clear_cache ; QMD/Serena/Obsidian et les données sur disque ne sont pas concernés.
 warm exige l'index local8B/4096 existant et fait une recherche dense sans chemin

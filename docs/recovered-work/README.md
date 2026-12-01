@@ -31,4 +31,4 @@ de déploiement. Il ne modifie pas la base de données ni les protections de pur
 La régression locale `legacy-branch-purge.test.cjs`, dans le paquet installé,
 vérifie les fonctions extraites du bundle réellement utilisé : ROUGE avant fix,
 puis 11 tests PASS. La purge native a ensuite fonctionné avec ses confirmations
-habituelles. Ce patch concerne l'outillage, pas le code applicatif AIForAll.
+habituelles. Ce patch concerne l'outillage, pas le code applicatif oodhive.

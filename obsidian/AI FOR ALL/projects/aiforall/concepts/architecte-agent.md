@@ -21,7 +21,7 @@ updated: 2026-09-17T10:55:00Z
 
 # Agent Architecte
 
-Installé le 13 sept. 2026 (`666ead4`, session `804c422a`). Dérivé du dépôt (canon `docs/adr/`, plages, agents `adr-*`, harnais cheap-first), pas d’un template générique. Harnais : [[projects/aiforall/concepts/orchestrator-agent-harness]]. Hub : [[projects/aiforall/aiforall]].
+Installé le 13 sept. 2026 (`666ead4`, session `804c422a`). Dérivé du dépôt (canon `docs/adr/`, plages, agents `adr-*`, harnais cheap-first), pas d’un template générique. Harnais : [[projects/aiforall/concepts/orchestrator-agent-harness]]. Hub : [[projects/aiforall/aiforall|oodhive]].
 
 ## Quand
 

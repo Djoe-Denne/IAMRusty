@@ -2,7 +2,7 @@
 title: >-
   Cursor history September 2026
 category: references
-tags: [reference, cursor, aiforall, manifesto]
+tags: [reference, cursor, oodhive, manifesto]
 sources:
   - C:/Users/djden/.cursor/projects/c-Users-djden-source-repos-AIForAll/agent-transcripts/54cbe718-8042-4a4e-8a15-767a7c0e15ba/54cbe718-8042-4a4e-8a15-767a7c0e15ba.jsonl
   - C:/Users/djden/.cursor/projects/c-Users-djden-source-repos-AIForAll/agent-transcripts/23280216-f48f-426e-8a11-6b42b8184a6e/23280216-f48f-426e-8a11-6b42b8184a6e.jsonl

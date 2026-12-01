@@ -3,7 +3,7 @@ title: Skills Index
 category: navigation
 tags: [index, skills, navigation]
 summary: >-
-  Top-level entry point for portable RustyCog skills plus project-owned workflow indexes, including AIForAll runtime-mode operations.
+  Top-level entry point for portable RustyCog skills plus project-owned workflow indexes, including oodhive runtime-mode operations.
 provenance:
   extracted: 0.9
   inferred: 0.08
@@ -39,7 +39,7 @@ Server and meta packaging guidance now live directly in:
 
 ## Project Skills
 
-- AIForAll: [[projects/aiforall/skills/index]] (runtime modes, mesh e2e 0308, Sonar policy, [[projects/aiforall/skills/running-parallel-sonar-lanes]])
+- oodhive: [[projects/aiforall/skills/index]] (runtime modes, mesh e2e 0308, Sonar policy, [[projects/aiforall/skills/running-parallel-sonar-lanes]])
 - IAMRusty: <!-- [[projects/iamrusty/skills/index]] -->
 - Hive: [[projects/hive/skills/index]]
 - Telegraph: <!-- [[projects/telegraph/skills/index]] -->

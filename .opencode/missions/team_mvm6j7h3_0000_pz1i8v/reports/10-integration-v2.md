@@ -15,13 +15,13 @@
   vue sera remplacée, pas conservée en doublon. Les vecteurs non affectés restent.
 
 ## Preuves complémentaires
-- QMD MCP : status et recherche lexicale AIForAll réussis, document RustyCog
+- QMD MCP : status et recherche lexicale oodhive réussis, document RustyCog
   réellement récupéré. 275 documents dans la collection projet, aucun embedding
   manquant déclaré. Aucun update/rebuild du wiki lancé.
 - Obsidian CLI présent mais application fermée : `vaults`/`help` ne peuvent pas
   joindre Obsidian. Ce n'est pas une validation du runtime de l'application ;
   aucun démarrage forcé ni modification du vault pour contourner ce constat.
-- GrepAI lifecycle : AIForAll service/backend/watch arrêtés ; les services ARTIST,
+- GrepAI lifecycle : oodhive service/backend/watch arrêtés ; les services ARTIST,
   retro-eng et autres projets restent disponibles. Catalogue OpenCode sans GrepAI.
 - JSON projet/1MCP valides ; 13 fichiers TOML Codex parsés. Profils écrivains
   des trois clients mis à jour, permissions/modèles non changés.

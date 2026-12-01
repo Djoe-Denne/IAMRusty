@@ -20,7 +20,7 @@ précédents ne sont pas présentés comme une preuve de ce correctif.
 
 L'architecte précise séparément l'opération du vrai parent ; ni cette proposition
 ni le correctif ne créent un relevé. La lecture locale doit encore être organisée.
-AIForAll reste arrêté jusqu'au besoin réel de tests et aucun lancement Chromium
+oodhive reste arrêté jusqu'au besoin réel de tests et aucun lancement Chromium
 n'est prévu pour ces vérifications.
 
 ## Preuves

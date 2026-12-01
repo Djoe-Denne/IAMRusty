@@ -46,7 +46,7 @@ dans un répertoire privé neuf hors Git, conservera le clone initial inchangé 
 vérifiera chaque hash avant utilisation. La valeur source_dir ne sera pas reprise
 telle quelle de l'ancien fichier de chemins. L'export ne sera ni un bail ni une
 preuve d'identité fraîche. Le commentaire relatif à « Linux22 existant » est
-inexact pour l'instance AIForAll Ubuntu24.04 ciblée : le reformuler comme
+inexact pour l'instance oodhive Ubuntu24.04 ciblée : le reformuler comme
 diagnostic non qualifiant, sans supposer une plateforme mesurée ou modifier la
 garde de qualification du runner.
 
@@ -59,6 +59,6 @@ Preuve lead sur la copie reçue par livraison native, SHA inchangés : suite aut
 natif lancé. C'est une preuve ROUGE du script, pas un échec d'environnement.
 
 Pas de sonde unshare/ldd, Chrome/k6 ou collecte exécutée. Runtime au dernier
-inventaire : AIForAll arrêtée, étrangers inchangés. La fermeture S1/S2 est acquise
+inventaire : oodhive arrêtée, étrangers inchangés. La fermeture S1/S2 est acquise
 sur ses blobs propres, pas réouverte ici. Après correctif et livraison native,
 intégration ciblée, hash, tests lead, export/identités et bail neuf avant le run.

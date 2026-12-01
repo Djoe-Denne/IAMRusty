@@ -35,7 +35,7 @@ Le document **« Architecture du système d’Apparatus »**, fourni le 9 septem
 
 - Source originale : [document fourni](C:/Users/djden/.codex/attachments/486d0052-5759-4277-bcc1-9f209ce353d4/pasted-text.txt), 40 912 octets ; SHA-256 dans le frontmatter.
 - Photographie locale : commit `bbf236eee7b5be08477de3ed30d34c6ff280e81b`, submodule RustyCog `cb0cff1d0130a848d781b18ad3def58055e7fabd`. L’arbre était propre avant les ajouts documentaires.
-- Vérification : Serena sur AIForAll, recherches GrepAI, QMD collection `aiforall-wiki`, lectures ciblées des symboles, migrations, configuration et documentation. QMD est une aide de découverte ; le fichier présent sur disque et le code priment sur son index.
+- Vérification : Serena sur oodhive, recherches GrepAI, QMD collection `aiforall-wiki`, lectures ciblées des symboles, migrations, configuration et documentation. QMD est une aide de découverte ; le fichier présent sur disque et le code priment sur son index.
 - Destination : `C:/Users/djden/source/repos/AIForAll/obsidian/AI FOR ALL`. La configuration Obsidian globale pointait vers un autre projet et n’a pas été modifiée.
 - Deux audits Terra ont couvert backend/AuthZ et frontend/infrastructure ; une lecture Luna a contrôlé l’intégration documentaire. La synthèse et les recommandations ont été relues ensemble.
 - Aucun build, test d’intégration ou déploiement n’a été exécuté pour cet audit de documentation. « Présent » signifie trouvé dans le code inspecté, pas validé en production. « Absent » se limite au dépôt audité.

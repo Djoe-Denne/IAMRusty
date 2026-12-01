@@ -1,9 +1,9 @@
 ---
 name: aiforall-context-functions
-description: "Réutilise les fonctions locales validées Context Mode AIForAll : lectures comparatives, classification de commandes, lectures indépendantes, comparaison d'inventaires et décodage strict UTF-8/UTF-16. À charger pour ces analyses ou pour évaluer une candidate ; ne remplace pas les outils de recherche."
+description: "Réutilise les fonctions locales validées Context Mode oodhive : lectures comparatives, classification de commandes, lectures indépendantes, comparaison d'inventaires et décodage strict UTF-8/UTF-16. À charger pour ces analyses ou pour évaluer une candidate ; ne remplace pas les outils de recherche."
 ---
 
-# Fonctions d'analyse — AIForAll
+# Fonctions d'analyse — oodhive
 
 Bibliothèque **locale au projet**, sans dépendance npm, serveur supplémentaire ou
 cache de résultats. Runtime : Node >= 18 ; chargement CommonJS également vérifié

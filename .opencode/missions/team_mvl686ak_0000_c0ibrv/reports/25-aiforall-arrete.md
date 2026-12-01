@@ -1,4 +1,4 @@
-# 25 — AIForAll arrêté sur demande
+# 25 — oodhive arrêté sur demande
 
 ## Résultat vérifié — 20:12:28Z
 - Moniteur 14780 arrêté après contrôle d'identité et de lock ; lock archivé.

@@ -2,7 +2,7 @@
 
 ## Périmètre et état initial
 
-Projet SonarCloud `Djoe-Denne_IAMRusty` (AIForAll), analyse du 12 novembre
+Projet SonarCloud `Djoe-Denne_IAMRusty` (oodhive), analyse du 12 novembre
 2026 à 20:10:40 UTC, révision `0d63b1920085dc931fe8a11d0adeea0f071fdf66`.
 L'API retourne 77,9 % de couverture, 40 825 lignes à couvrir, 9 011 non
 couvertes, 1 302 code smells, 6 bugs, 0 vulnérabilité et 1 308 issues classiques

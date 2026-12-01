@@ -94,7 +94,7 @@ input → comportement fautif qui survivrait aux tests actuels → test qui le d
 
 Une demande de test sans scénario de régression concret = LOW priority, ou pas de finding. « Ajouter davantage de tests » seul = interdit.
 
-## Pin projet — catégories de bugs historiques AIForAll
+## Pin projet — catégories de bugs historiques oodhive
 
 Ignore cette liste si ces commits ne sont pas dans le dépôt courant.
 
@@ -107,11 +107,11 @@ Vérifie si le changement risque de réactiver une catégorie déjà rencontrée
 
 Si un correctif historique important du périmètre examiné n'a aucun test de non-régression : finding, avec le scénario. Ne transforme pas chaque review en audit de tout l'historique.
 
-## Pin projet — niveau de test AIForAll
+## Pin projet — niveau de test oodhive
 
 Convention du dépôt (ADR 0200/0201/0202) : IT = serveur HTTP réel + DB réelle + migrations + JWT de test + `#[serial]`, bootstrap `setup_test_server()` dans `tests/common.rs`, URLs préfixées. Mocks seulement pour HTTP sortant (WireMock). Files désactivées par défaut (`config/test.toml`, `queue.enabled=false`). Fixtures testcontainers réelles pour OpenFGA/Postgres/Redis/Vault. Un test de use-case pur n'est pas un substitut d'IT quand le risque est transactionnel/ACL — et réciproquement.
 
-## k6 evidence — AIForAll
+## k6 evidence — oodhive
 
 Load `aiforall-k6` and `aiforall-test-evidence` for k6 changes. Check that
 one catalogue declaration works without changing the launcher, missing named

@@ -1,6 +1,6 @@
 ---
 title: >-
-  AIForAll Platform README
+  oodhive Platform README
 category: references
 tags: [reference, platform, operations, visibility/internal]
 sources:
@@ -8,7 +8,7 @@ sources:
   - runtime/monolith/Cargo.toml
   - runtime/monolith/src/routes.rs
 summary: >-
-  Source summary for the top-level AIForAll README covering repo layout, shared Docker workflow, service communication, and modular monolith commands.
+  Source summary for the top-level oodhive README covering repo layout, shared Docker workflow, service communication, and modular monolith commands.
 provenance:
   extracted: 0.92
   inferred: 0.08
@@ -17,7 +17,7 @@ created: 2026-04-14T16:54:59.5971424Z
 updated: 2026-04-25T10:04:00Z
 ---
 
-# AIForAll Platform README
+# oodhive Platform README
 
 This source is the repo's operational overview for `<!-- [[projects/aiforall/aiforall]] -->`.
 

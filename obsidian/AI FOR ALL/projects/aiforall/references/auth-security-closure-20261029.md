@@ -82,4 +82,4 @@ dans ces arbres ne remplacent pas les documents ratifiés de master.
 
 Sources canoniques : contrat qualifié et ledger de clôture cités en frontmatter. Ils référencent les revues et preuves détaillées. Aucun JWT, cookie, code OAuth, clé, profil navigateur, journal brut privé ni raisonnement interne d'agent n'est ingéré. Les futures missions sont documentées dans le dossier `docs/missions/20261029-k6-*`, pas admises par cette ingestion.
 
-Retour au projet : [[projects/aiforall/aiforall]].
+Retour au projet : [[projects/aiforall/aiforall|oodhive]].

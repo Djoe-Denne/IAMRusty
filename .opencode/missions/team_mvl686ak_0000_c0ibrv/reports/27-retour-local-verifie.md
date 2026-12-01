@@ -29,9 +29,9 @@ Preuves : `C:/Users/djden/AppData/Local/LiteLLM/local-mode-before-20261023.json`
 Aucun enrichissement réel lancé pour vérifier le retour local : cela aurait
 reconstruit les graphes. Le prochain appel utile réactivera normalement le watcher
 et BuildFull, **en extraction locale**, pas via Luna. Le problème de reconstruction
-au démarrage n'est pas corrigé ; les quatre sauvegardes AIForAll sont conservées.
+au démarrage n'est pas corrigé ; les quatre sauvegardes oodhive sont conservées.
 Le binaire Windows anti-popups reste installé, sans reconstruction ni remplacement.
 
 Localisation : configs privées/publics, helper d'autostart et tests, vérificateur,
-sept marqueurs MCP ; aucun code applicatif AIForAll modifié pour cette opération.
+sept marqueurs MCP ; aucun code applicatif oodhive modifié pour cette opération.
 Pas de Docker/Kind/WSL/Cargo ni ressource Docker créée, aucun commit/push/reset.

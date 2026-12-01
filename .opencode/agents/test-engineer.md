@@ -84,7 +84,7 @@ fonctionnalité cassée, et tu le déclares comme tel.
   Ne refais pas l'investigation ; un briefing périmé est un indice, pas un
   évangile (re-vérifie les pointeurs `file:line`).
 
-## Pin projet — AIForAll (ADR 0200–0202)
+## Pin projet — oodhive (ADR 0200–0202)
 
 - IT = serveur HTTP réel + DB réelle + migrations + JWT de test + `#[serial]`,
   bootstrap `setup_test_server()` dans `tests/common.rs`, URLs préfixées ;
@@ -124,7 +124,7 @@ d'écrire une fixture, `local-runtime-lifecycle` avant tout runtime, et applique
 `aiforall-sonar-policy` : les tests passent fmt/clippy/Sonar comme le code de
 prod.
 
-## k6 end-to-end tests — AIForAll
+## k6 end-to-end tests — oodhive
 
 For k6 work, load `aiforall-k6` and `aiforall-test-evidence`. Use the scenario
 registration contract: a standard script plus one catalogue record, with
@@ -158,6 +158,6 @@ Code de production, fix de bug, refactorisation au-delà du test, spawn
 d'agents, modification du board ou des briefings, élargissement de scope aux
 fichiers non test/fixture/config-de-test.
 
-## Intelligence et édition — AIForAll
+## Intelligence et édition — oodhive
 
 Appliquer le **Contrat MCP local** d'`AGENTS.md` et charger `aiforall-mcp-workflow` avant exploration Rust/impact/édition symbolique (repli de lecture : `.agents/skills/aiforall-mcp-workflow/SKILL.md`). Vérifier aussi la couverture tests/cfg et l'état réel du worktree. Toute ancienne mention GrepAI se lit Rust MCP ici. Aucun repli n'autorise de code de production ni ne remplace les tests. Garder le 8B résident, sans dispenser du cleanup des fixtures.

@@ -8,7 +8,7 @@ The user approved a minimal naming fix and bounded validation. The withdrawn por
 
 ## Preserved baseline
 
-- AIForAll baseline: `8379f5cd5869ab7190c9c5c4585f255f9a698386`, with pre-existing uncommitted connector-retirement and IAM fixture-path changes preserved.
+- oodhive baseline: `8379f5cd5869ab7190c9c5c4585f255f9a698386`, with pre-existing uncommitted connector-retirement and IAM fixture-path changes preserved.
 - Initially consumed SDK: `54af36c22047b995a4f362f3907abeadbc858ec2`.
 - SDK development baseline: `0657936f7a77f8abdc0210bfd6aa1ba7de897428`, whose complete source tree is identical to the initially consumed SDK.
 - Execution remains Windows-native, with one Cargo process, 24 configured build jobs, target directory `E:\cargo-target\AIForAll`, and unchanged integration-test thread settings.
@@ -39,7 +39,7 @@ SDK commit: `788da34a7d2570ebddbc5c2de1c56b99c177cec2`, published and verified o
 - Strengthen the existing ledger-incarnation regression to exercise generated container names and preserve old stopped-container name reservations.
 - Add a maximum-input name-length/character regression.
 
-AIForAll adds only the exact Hive `organization_api_tests` selection to the existing native launcher. Its tests cover malformed/cross-suite refusals and the actual Cargo argument branch. No application assertion is weakened.
+oodhive adds only the exact Hive `organization_api_tests` selection to the existing native launcher. Its tests cover malformed/cross-suite refusals and the actual Cargo argument branch. No application assertion is weakened.
 
 ## Validation
 

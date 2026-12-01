@@ -30,8 +30,8 @@ les essais rouges et leurs limites ; ils ne décrivent pas l'état final.
 - **Serena** : édition de corps, rename inter-fichiers et insertion réellement
   éprouvés ; probes retirées. Priorités directement dans les profils écrivains
   OpenCode/Cursor/Codex, pas seulement dans AGENTS/règle générale.
-- **GrepAI** : retiré du backend 1MCP AIForAll, désactivé dans les trois clients
-  locaux ; catalogue OpenCode sans GrepAI. Lifecycle AIForAll arrêté, autres
+- **GrepAI** : retiré du backend 1MCP oodhive, désactivé dans les trois clients
+  locaux ; catalogue OpenCode sans GrepAI. Lifecycle oodhive arrêté, autres
   projets disponibles ; index `.grepai/`, installation globale et QMD conservés.
 - **QMD** : status, recherche et lecture réels réussis, sans réindex du wiki.
 

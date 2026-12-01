@@ -29,8 +29,8 @@ Pas de dépendance crate vers `IAMRusty`. OpenFGA partagé : `ops/openfga/model.
 
 | Outil | Statut |
 |---|---|
-| **Serena** | OK — `initial_instructions` + `activate_project` AIForAll ; overview / `find_symbol` / références / patterns |
-| **GrepAI** (`user-grepai`) | Index MCP **hors sujet** (racine Alcoholic). RPG off. **CLI locale** `grepai search` / `trace` depuis AIForAll : utile (factory, `create_router`, processors) |
+| **Serena** | OK — `initial_instructions` + `activate_project` oodhive ; overview / `find_symbol` / références / patterns |
+| **GrepAI** (`user-grepai`) | Index MCP **hors sujet** (racine Alcoholic). RPG off. **CLI locale** `grepai search` / `trace` depuis oodhive : utile (factory, `create_router`, processors) |
 | **Context Mode** | **Indisponible** — aucun namespace MCP `context-mode` / `ctx_*` dans le catalogue de session (pourtant déclaré dans `.cursor/mcp.json`) |
 | **QMD** (CLI) | OK — collection `aiforall-wiki` (`projects/telegraph/*`, skills rustycog) ; wiki ~118 j., encore pertinent |
 | **RustyCog** | Référentiel normatif (skill + `building-rustycog-services.md` + `using-rustycog-*.md`) |

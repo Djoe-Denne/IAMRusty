@@ -90,7 +90,7 @@ Elles **ne font pas** partie de cette vague 2 et **ne se fusionnent pas** dans [
 
 ## Related
 
-- [[projects/aiforall/aiforall]]
+- [[projects/aiforall/aiforall|oodhive]]
 - [[projects/aiforall/decisions/0600-cloud-portable]]
 - [[projects/aiforall/decisions/0601-cluster-topology]]
 - [[projects/aiforall/decisions/0602-observabilite-portable]]

@@ -3,7 +3,7 @@
 ## Résultat borné
 
 rust-code-mcp est installé nativement sous Windows et activé pour OpenCode dans
-AIForAll. Le modèle 8B a calculé de vrais embeddings CUDA ; appels MCP réels
+oodhive. Le modèle 8B a calculé de vrais embeddings CUDA ; appels MCP réels
 depuis cette session. Ce n'est PAS la clôture de toute la mission de migration.
 
 ## Configuration finale de cette étape
@@ -42,7 +42,7 @@ depuis cette session. Ce n'est PAS la clôture de toute la mission de migration.
 ## Client réel et persistance : acquis / limites
 
 - Appels depuis OpenCode : runtime_status, index_codebase, search,
-  get_dependencies et clear_runtime. Analyse d'un vrai fichier AIForAll : les
+  get_dependencies et clear_runtime. Analyse d'un vrai fichier oodhive : les
   douze imports de `crates/readiness/src/probe.rs` correspondent à sa source.
 - Vecteurs réutilisables après arrêt propre puis nouveau backend ; recherche
   réussie après reload. Les index vivent sous

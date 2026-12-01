@@ -5,7 +5,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-12
-- Décideurs : Architecture AIForAll — photographie rétroactive du dépôt
+- Décideurs : Architecture oodhive — photographie rétroactive du dépôt
 - Jalon concerné : architecture actuelle (hors P-Apparatus pour le cœur ; P1 Apparatus = 0001)
 - SuperSède : aucune — n’absorbe pas ADR-0001
 - SuperSédée par : —

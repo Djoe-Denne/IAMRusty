@@ -2,7 +2,7 @@
 
 ## Résultat observé
 Admissions 1MCP réussies, trois daemons distincts en phase `warming` :
-- AIForAll : PID **47328**, génération `2026-10-23T16:54:45.2282180Z`, manager21224.
+- oodhive : PID **47328**, génération `2026-10-23T16:54:45.2282180Z`, manager21224.
 - ARTIST : PID **45868**, génération `2026-10-23T16:54:40.8573510Z`, manager46308.
 - re-ff8 via retro-eng : PID **46452**, génération `2026-10-23T16:54:46.6448250Z`,
   manager8044. Racine commune inchangée.
@@ -33,7 +33,7 @@ pas un échec des reconstructions. Aucun restart LiteLLM supplémentaire.
 
 ## Suivi actif / continuité
 Shells actuels, notification automatique à la fin, ne pas poller :
-- AIForAll : `sh_169b31bfc0014r3C01SOCiDaWq`.
+- oodhive : `sh_169b31bfc0014r3C01SOCiDaWq`.
 - ARTIST : `sh_169b32c5b001p6KW4DgUgR6iIb`.
 - retro-eng : `sh_169b33e26001ce5T4wucZ3PqF1`.
 

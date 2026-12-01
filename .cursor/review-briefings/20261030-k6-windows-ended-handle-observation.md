@@ -12,7 +12,7 @@ phase probes, unshare, ldd, Chrome ou k6 n'a été exécutée.**
 
 Le parent retournait0 au niveau de l'invocation PowerShell malgré son résumé
 INCONCLUSIVE ; ce code n'est pas pris pour un PASS. Bail marqué nettoyage en
-attente, pas clôturé vert. Lecture WSL sans réveil : AIForAll arrêtée, ARTIST
+attente, pas clôturé vert. Lecture WSL sans réveil : oodhive arrêtée, ARTIST
 arrêtée, docker-desktop actif inchangé. L'absence des copies reste à recontrôler.
 
 ## Expérience discriminante, sans WSL

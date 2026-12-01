@@ -3,7 +3,7 @@
 ## Objectif et étape atteinte
 
 La mission doit qualifier un vrai Chromium Linux sans affaiblir sa sandbox.
-L'instance dédiée AIForAll dispose maintenant d'une copie propre des sources sur
+L'instance dédiée oodhive dispose maintenant d'une copie propre des sources sur
 son disque Linux natif. Les **140 tests Python y réussissent sans aucun skip**.
 Il s'agit de résultats locaux nouveaux, pas d'une reprise des preuves GitHub.
 

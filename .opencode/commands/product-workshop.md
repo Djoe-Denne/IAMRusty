@@ -1,5 +1,5 @@
 ---
-description: Start or resume an AIForAll product workshop in the current conversation
+description: Start or resume an oodhive product workshop in the current conversation
 subagent: false
 ---
 

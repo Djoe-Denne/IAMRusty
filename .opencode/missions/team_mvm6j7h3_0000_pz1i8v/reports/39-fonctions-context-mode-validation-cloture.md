@@ -17,7 +17,7 @@ spontané ou un gain de coût. Rapports précédents :
 - Référence ajoutée à C:/Users/djden/.config/opencode/AGENTS.md et
   C:/Users/djden/.codex/AGENTS.md ; nouvelle règle
   C:/Users/djden/.cursor/rules/context-mode-script-policy.mdc.
-- Aucun détail AIForAll ajouté au canon générique ; les adapters pointent vers le
+- Aucun détail oodhive ajouté au canon générique ; les adapters pointent vers le
   même document. Pas de bibliothèque globale de fonctions ou de nouveau plugin.
   Autres anciennes règles globales non réécrites dans ce lot.
 

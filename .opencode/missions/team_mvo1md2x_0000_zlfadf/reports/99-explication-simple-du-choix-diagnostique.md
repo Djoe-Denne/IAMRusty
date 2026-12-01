@@ -2,7 +2,7 @@
 
 ## Ce que cette mission doit garantir
 
-Lorsqu'AIForAll crée une notification, elle doit conserver durablement l'intention de la transmettre. Si la messagerie tombe en panne, cette intention ne doit pas être perdue : l'application doit pouvoir réessayer puis reprendre correctement. La notification doit aussi devenir accessible à la bonne personne, sans ouvrir l'accès aux autres utilisateurs.
+Lorsqu'oodhive crée une notification, elle doit conserver durablement l'intention de la transmettre. Si la messagerie tombe en panne, cette intention ne doit pas être perdue : l'application doit pouvoir réessayer puis reprendre correctement. La notification doit aussi devenir accessible à la bonne personne, sans ouvrir l'accès aux autres utilisateurs.
 
 Une autre partie du travail concerne l'arrêt propre du serveur : une requête encore en cours ne doit pas continuer à modifier l'état après que l'application a annoncé son arrêt. Les défauts trouvés sur ce chemin et sur la compatibilité HTTP ont été corrigés et revus par un autre agent.
 

@@ -5,7 +5,7 @@
 Même mission1, ADR0504/V1 Accepted/Partial. Le nouveau contrat causal reste
 Proposed pour observations, Accepted seulement pour provisionnement. L'utilisateur
 a désigné **WSL local, lecture par moi**, demandé une instance dédiée sur I:,
-autorisé les installations dans celle-ci puis choisi **AIForAll**. Ces décisions
+autorisé les installations dans celle-ci puis choisi **oodhive**. Ces décisions
 ne sont pas à redemander. Lead peut ratifier dans la délégation approuvée ; la
 préparation n'autorise ni collecte anticipée ni transfert du couple inconnu.
 
@@ -35,7 +35,7 @@ SIGABRTavantcleanup, privacyPASS/enfantscleanupPASS, zéroartifactpublié. Site/
 inconnus, pas de nouveau reconnaisseur ou répétition identique. AppArmorDISABLED,
 seccompparentZERO/usernslimitePOSITIVE ; paspreuvepermission/causalitéGitHub.
 
-Inventaire final8journaux/30identitésuniques,0encoreactives. AIForAll arrêtétargeté
+Inventaire final8journaux/30identitésuniques,0encoreactives. oodhive arrêtétargeté
 exit0/Stopped vérifié ; disque/outils conservés, ARTISTStopped/dockerRunning
 étrangers inchangés. Aucun runtime actif pour la réflexion documentaire.
 

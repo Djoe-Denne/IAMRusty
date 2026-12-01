@@ -3,13 +3,13 @@ title: Zanzibar Relation Tuples
 category: concept
 tags: [concept, authorization, zanzibar, openfga]
 summary: >-
-  Zanzibar models authorization as (object, relation, user) tuples forming a relation graph. AIForAll stores these tuples in OpenFGA and derives every access decision by traversing the graph, rather than writing matchers per resource type.
+  Zanzibar models authorization as (object, relation, user) tuples forming a relation graph. oodhive stores these tuples in OpenFGA and derives every access decision by traversing the graph, rather than writing matchers per resource type.
 updated: 2026-04-20
 ---
 
 # Zanzibar Relation Tuples
 
-Google's Zanzibar paper introduced the idea of expressing authorization as a graph of relation tuples instead of as per-resource matchers. AIForAll follows that model through OpenFGA.
+Google's Zanzibar paper introduced the idea of expressing authorization as a graph of relation tuples instead of as per-resource matchers. oodhive follows that model through OpenFGA.
 
 ## Tuple shape
 

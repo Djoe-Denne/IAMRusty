@@ -27,7 +27,7 @@ updated: 2026-09-20T15:55:00Z
 
 # Lazaret
 
-Slice hexagonale RustyCog introduite dans `e978cd0` (2026-09-16). Nom Accepted : dossier `Lazaret`, package `lazaret-service` — analogie de quarantaine, pas un template générique. Canon : [[projects/manifesto/decisions/0007-apparatus-p3-lazaret]]. Hub plateforme : [[projects/aiforall/aiforall]]. Alias historique de la plateforme : [[entities/paravretius]] (zéro hit code). Mesh inter-services : [[projects/aiforall/concepts/https-platform-mesh]].
+Slice hexagonale RustyCog introduite dans `e978cd0` (2026-09-16). Nom Accepted : dossier `Lazaret`, package `lazaret-service` — analogie de quarantaine, pas un template générique. Canon : [[projects/manifesto/decisions/0007-apparatus-p3-lazaret]]. Hub plateforme : [[projects/aiforall/aiforall|oodhive]]. Alias historique de la plateforme : [[entities/paravretius]] (zéro hit code). Mesh inter-services : [[projects/aiforall/concepts/https-platform-mesh]].
 
 ## Indexes
 

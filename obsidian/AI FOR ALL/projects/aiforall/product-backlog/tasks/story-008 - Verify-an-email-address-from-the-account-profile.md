@@ -4,6 +4,7 @@ title: Verify an email address from the account profile
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T18:37:57Z'
+updated_date: '2026-12-01T18:37:15Z'
 labels: []
 dependencies: []
 documentation:
@@ -17,7 +18,7 @@ ordinal: 8000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A signed-in account holder can confirm an unverified email already saved in their AIForAll profile, whether it is primary or secondary. This is separate from signup and linking an external provider.
+A signed-in account holder can confirm an unverified email already saved in their oodhive profile, whether it is primary or secondary. This is separate from signup and linking an external provider.
 
 ## Confirmation rules
 
@@ -28,9 +29,9 @@ The profile interface is part of the intended journey. No delivery is scheduled.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - A signed-in person selects a saved unverified primary or secondary address in their profile and requests verification. AIForAll sends a confirmation link to that address without marking it verified.
+- [ ] #1 E1 - A signed-in person selects a saved unverified primary or secondary address in their profile and requests verification. oodhive sends a confirmation link to that address without marking it verified.
 - [ ] #2 E2 - Opening a valid link does not change the address. Explicit confirmation while signed in to the correct account marks only the selected address as verified. It does not open a session, link a provider, add a sign-in method, or change the primary address.
 - [ ] #3 E3 - An expired or already used link, or one for an address no longer on the account, does not verify anything. If the address is still eligible, direct the account holder back to their profile.
-- [ ] #4 E4 - Opening the link while signed out or signed in to another account does not verify the address or reveal the intended account. The person can sign in to the right AIForAll account and resume if the link is still valid.
+- [ ] #4 E4 - Opening the link while signed out or signed in to another account does not verify the address or reveal the intended account. The person can sign in to the right oodhive account and resume if the link is still valid.
 - [ ] #5 E5 - From the profile, the signed-in account holder can explicitly request a new link for a saved unverified address. No email is sent automatically just because a link is opened, rejected, or expires.
 <!-- AC:END -->

@@ -1,8 +1,8 @@
-# Intelligence du code Rust — AIForAll
+# Intelligence du code Rust — oodhive
 
 Décision du 2026-10-24 : rust-code-mcp pour la recherche Rust et les relations
 HIR, Serena pour la navigation et l'édition symboliques ; QMD/Obsidian restent
-la voie des connaissances. GrepAI est retiré **uniquement d'AIForAll**, ses
+la voie des connaissances. GrepAI est retiré **uniquement d'oodhive**, ses
 index historiques conservés. Canon : bloc **Contrat MCP local** d'`AGENTS.md` ;
 méthode : `.agents/skills/aiforall-mcp-workflow/SKILL.md`.
 
@@ -39,7 +39,7 @@ intacts. En cas de panne réelle de Context Mode, accord avant poursuite sans lu
 ### Maintien en VRAM et commande manuelle (décision utilisateur 2026-10-24)
 
 Le8B reste désormais en cache après les tâches et les périodes d'inactivité :
-keepalive explicitement demandé, propre à AIForAll. Les déchargements de fin de
+keepalive explicitement demandé, propre à oodhive. Les déchargements de fin de
 campagne précédents étaient volontaires ; le cache n'a pas de TTL automatique.
 Cette exception est définie dans AGENTS et rappelée par le skill, l'adaptateur et
 les profils écrivains. Les configurations/skills globaux QMD/Obsidian/Serena ne
@@ -48,7 +48,7 @@ changent pas.
 Commande disponible dans **CMD et PowerShell**, quel que soit le répertoire courant :
 - `aiforall-mcp-vram status` : état du cache8B du backend et mémoire GPU globale.
 - `aiforall-mcp-vram free` : libérer manuellement les caches mémoire de ce backend
-  Rust AIForAll seulement ; **aucun index/graphe/modèle sur disque n'est supprimé**.
+  Rust oodhive seulement ; **aucun index/graphe/modèle sur disque n'est supprimé**.
 - `aiforall-mcp-vram warm` : précharger une fois le8B depuis l'index existant et
   le conserver dans le cache serveur. `--json` est disponible pour les scripts.
 

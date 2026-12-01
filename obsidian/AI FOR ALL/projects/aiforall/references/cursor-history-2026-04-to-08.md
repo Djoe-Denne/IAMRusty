@@ -2,7 +2,7 @@
 title: >-
   Cursor history April–August 2026
 category: references
-tags: [reference, cursor, aiforall]
+tags: [reference, cursor, oodhive]
 sources:
   - C:/Users/djden/.cursor/projects/c-Users-djden-source-repos-AIForAll/agent-transcripts
 summary: >-

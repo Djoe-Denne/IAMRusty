@@ -1,4 +1,4 @@
-# 24 — Arrêt AIForAll demandé par l'utilisateur
+# 24 — Arrêt oodhive demandé par l'utilisateur
 
 Utilisateur : nouvelles découvertes susceptibles de changer l'approche ; demande
 explicite d'arrêter le calcul. Aucun nouveau chantier ni reprise admis.

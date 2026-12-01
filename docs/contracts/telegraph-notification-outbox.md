@@ -7,7 +7,7 @@
 - Décision complémentaire : [ADR-0313 Proposed / Implemented](../adr/0313-telegraph-notification-outbox-atomique.md), matérialisée avec son digest. 0301 reste Accepted / Partial pour l'écart IAM ; ses mentions Telegraph sans outbox sont historiques.
 
 État de livraison : application39024b2 et SDKd60a88b intégrés respectivement à
-AIForAll master et RustyCog main ; voir le [rapport150](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/150-mission-et-sdk-integres-aux-branches-principales.md).
+oodhive master et RustyCog main ; voir le [rapport150](../../.opencode/missions/team_mvo1md2x_0000_zlfadf/reports/150-mission-et-sdk-integres-aux-branches-principales.md).
 Les sections de préparation et gates ci-dessous décrivent le déroulé historique
 et les exigences conservées, pas des permissions restant à obtenir pour une
 implémentation déjà livrée. Les preuves finales et limites restent celles du
@@ -125,7 +125,7 @@ Portée exacte : tâches async Tokio annulables et runtime qui continue à les e
 
 Tests framework ciblés obligatoires : arrêt normal ; stop pendant long-poll ; handler async bloqué ; annulation/drop du parent ; erreur terminale et panique enfant avec un frère actif. Dans chaque cas, témoin RAII de destruction/fin de **chaque** enfant et absence d'activité après arrêt ; erreurs observées et aucun message acquitté avant succès. Réutiliser l'infra/tests existants ; helpers/futures de test locaux autorisés pour forcer les entrelacements, pas un nouveau harness. Le long-poll réel est recoupé en T3 sur la fixture SQS existante. Archiver les noms/commandes réels et rouge/correction/vert, puis T3 réutilise cette preuve avec AC7 standalone/monolithe.
 
-Intégration selon le skill `rustycog-submodule` : inventaire Git/propriété avant toute mutation du dépôt framework ; travail isolé dans le dépôt source rustycog autorisé par le lead, sans checkout/stash/reset/commit des changements utilisateur préexistants. Commit du seul correctif possédé, publication du SHA sur le remote avant intégration du gitlink AIForAll (mode `160000`). Épingler exactement ce SHA revu, pas `--remote` vers un HEAD mouvant ; préserver `[patch.crates-io]` vers `rustycog`, sans copie vendor ni patch vers un sibling. Le lead coordonne accès, intégration et pin ; aucune publication/pin n'est exécutée par T1. Le lot atomicité et T3 consomment le SHA réellement intégré. Un accès externe refusé reste un blocage, pas une autorisation d'écrire ailleurs.
+Intégration selon le skill `rustycog-submodule` : inventaire Git/propriété avant toute mutation du dépôt framework ; travail isolé dans le dépôt source rustycog autorisé par le lead, sans checkout/stash/reset/commit des changements utilisateur préexistants. Commit du seul correctif possédé, publication du SHA sur le remote avant intégration du gitlink oodhive (mode `160000`). Épingler exactement ce SHA revu, pas `--remote` vers un HEAD mouvant ; préserver `[patch.crates-io]` vers `rustycog`, sans copie vendor ni patch vers un sibling. Le lead coordonne accès, intégration et pin ; aucune publication/pin n'est exécutée par T1. Le lot atomicité et T3 consomment le SHA réellement intégré. Un accès externe refusé reste un blocage, pas une autorisation d'écrire ailleurs.
 
 ### 5.3 Extension HTTP SDK autorisée — C-1
 

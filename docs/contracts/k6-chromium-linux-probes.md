@@ -119,7 +119,7 @@ vérifier absence de fuite et retrait des captures/script ponctuel privés aprè
 analyse. Échec précoce, timeout et interruption gardent cette obligation. Aucun
 arrêt par nom, kill forcé ou arrêt étranger ; une identité non observable ou un
 retrait non prouvé reste INCONCLUSIVE/échec, jamais cleanup PASS par défaut.
-Puis libérer le bail et arrêter seulement AIForAll devenue inutile ; préserver
+Puis libérer le bail et arrêter seulement oodhive devenue inutile ; préserver
 instance/outils/données, pas de shutdown WSL global ni suppression de distro.
 
 Résultats séparés : contexte, userns, ldd, confidentialité, cleanup. Même complets,

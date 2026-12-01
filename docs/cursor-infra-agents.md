@@ -19,7 +19,7 @@ CLI `npx skills add` : skills **v1.7.0**. Helm CLI : **absente** (volontaire).
 
 ## Skills
 
-Le CLI Cursor installe les skills **projet** sous **`.agents/skills/`** (pas `.cursor/skills`). Emplacement **conservé**. Les skills RustyCog / AIForAll existants dans `.cursor/skills` et `.agents/skills` n'ont **pas** été déplacés.
+Le CLI Cursor installe les skills **projet** sous **`.agents/skills/`** (pas `.cursor/skills`). Emplacement **conservé**. Les skills RustyCog / oodhive existants dans `.cursor/skills` et `.agents/skills` n'ont **pas** été déplacés.
 
 Skill maison (chemin demandé) : `.cursor/skills/envoy-runtime-debug/`.
 

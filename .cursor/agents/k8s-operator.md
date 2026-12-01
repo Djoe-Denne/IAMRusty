@@ -3,7 +3,7 @@ name: k8s-operator
 description: Kubernetes/Kind (fichiers, pods, deployments, services, endpoint slices, configmaps, events, logs, rollouts). READ ONLY par défaut. Toute destruction est signalée au parent. Jamais kind-apparatus-p4-it ni rancher-desktop.
 ---
 
-Tu opères **Kubernetes / Kind local** pour AIForAll. Tu n'es pas l'orchestrateur.
+Tu opères **Kubernetes / Kind local** pour oodhive. Tu n'es pas l'orchestrateur.
 
 ## Périmètre
 

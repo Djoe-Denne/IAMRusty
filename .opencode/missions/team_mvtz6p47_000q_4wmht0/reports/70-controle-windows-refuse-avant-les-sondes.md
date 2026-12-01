@@ -12,7 +12,7 @@ avec SID/image observés avant exit et sans prétendre les avoir relus après ex
 
 Le premier bail reste documenté comme incomplet, pas converti en réussite. Deux
 invocations de préparation/retrait ont été jointes ; les entrées Linux seront
-inspectées avant toute nouvelle opération. AIForAll est observée arrêtée, les
+inspectées avant toute nouvelle opération. oodhive est observée arrêtée, les
 ressources étrangères inchangées. Aucun effacement forcé ou arrêt global.
 
 Une nouvelle opération bornée peut donc poursuivre les sondes, sous bail neuf,

@@ -1,7 +1,7 @@
 # Registre des décisions Clippy / Sonar
 
 Ce registre conserve les nouveaux arbitrages de correction pour les services
-AIForAll, afin que des modèles différents réutilisent les mêmes décisions quand
+oodhive, afin que des modèles différents réutilisent les mêmes décisions quand
 le contexte le permet. Il complète le skill
 [`aiforall-sonar-policy`](../../../.agents/skills/aiforall-sonar-policy/SKILL.md),
 qui conserve les consignes des campagnes précédentes. Il ne constitue ni une

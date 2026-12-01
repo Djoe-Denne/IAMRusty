@@ -29,5 +29,5 @@ nouveau navigateur ou test HTTP lancé.
   commit local `f279e713079159766188fcbe5078d37217ca530d`, avec hook normal
   `cargo fmt` et `git diff --check` global exit0. Tâche de revue acceptée par le
   lead, reviewer arrêté après persistance. Aucun push ou dispatch CI.
-- Le bail metadata précédent est libéré, AIForAll observée arrêtée ; ressources
+- Le bail metadata précédent est libéré, oodhive observée arrêtée ; ressources
   étrangères inchangées. Aucun runtime créé ou relancé par cette revue.

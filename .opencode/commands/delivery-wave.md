@@ -1,5 +1,5 @@
 ---
-description: Plan, launch, or resume approved AIForAll lots in independent Build sessions
+description: Plan, launch, or resume approved oodhive lots in independent Build sessions
 subagent: false
 ---
 

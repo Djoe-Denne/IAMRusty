@@ -12,7 +12,7 @@ l'admission du reviewer fresh READONLY.
 
 Mission1 seulement : un diagnostic Chromium local ne doit exposer aucun contenu
 natif inconnu dans les sorties de l'agent, le chat ou le dépôt GitHub public.
-Le lecteur désigné est l'utilisateur, localement dans son instance AIForAll.
+Le lecteur désigné est l'utilisateur, localement dans son instance oodhive.
 
 Lire `docs/contracts/k6-chromium-causal-observation.md`, addendum du consommateur
 local Accepted avant code dans ca0c994 ; l'ancre/projection publique reste Proposed.

@@ -23,7 +23,7 @@ Confusion nominale à corriger : « Factory » / host UI = **P5/P6**, **pas livr
 
 1. **Séquence locale-first.** Première tranche Vague 4 livrable = couches **A** (Compose existant, non re-décidé) + **B** (kind + manifests) de 0600. **Pas** d’apply GKE. **Pas** de stack `cloud/opentofu/live/.../gcp/` applicable. **Pas** 0602 / `deploy/obs/` / ns `aiforall-obs`.
 2. **Emplacement IaC** (canon 0600) : manifests `ops/deploy/` ; bootstrap OpenTofu `ops/cloud/opentofu/`. **Interdit** `infra/` racine. **Interdit** charts Helm first-party dans les crates Rust. OpenTofu (pas Terraform BSL). Kind = CLI + config + `just` (pas adapter OpenTofu `kind`).
-3. **Helm** : rester **Kustomize first-party** pour la topologie AIForAll (ns, Deployments, NetworkPolicy, Services). Helm = **uniquement** tiers via HelmRelease / values documentés (ex. cert-manager ou Envoy Gateway). Pas « un chart Helm par service » : un chart first-party masquerait la carte de confiance 0601 et ferait du moteur Helm le propriétaire des frontières — rejeté pour V1.
+3. **Helm** : rester **Kustomize first-party** pour la topologie oodhive (ns, Deployments, NetworkPolicy, Services). Helm = **uniquement** tiers via HelmRelease / values documentés (ex. cert-manager ou Envoy Gateway). Pas « un chart Helm par service » : un chart first-party masquerait la carte de confiance 0601 et ferait du moteur Helm le propriétaire des frontières — rejeté pour V1.
 4. **Clarification Lazaret ≠ Factory.** Manifests et README parlent de **Lazaret** (gateway) et **apparatus-operator** (P4). Jamais de stub « Factory ».
 5. **Trois milestones valuables** (critères démontrables) :
 

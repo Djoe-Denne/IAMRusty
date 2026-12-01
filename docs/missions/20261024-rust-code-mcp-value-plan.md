@@ -2,7 +2,7 @@
 
 ## Contrat
 Demande utilisateur : juger l'utilité annoncée des outils, pas leur seule capacité
-à répondre. Exécution directe, sans agents supplémentaires. Corpus réel AIForAll,
+à répondre. Exécution directe, sans agents supplémentaires. Corpus réel oodhive,
 profil **local-qwen3-8b** explicite pour tout outil sémantique. Aucun correctif,
 refactor ou décision d'architecture appliqué pendant cette campagne.
 

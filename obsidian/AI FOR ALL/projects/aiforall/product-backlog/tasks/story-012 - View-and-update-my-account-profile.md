@@ -4,6 +4,7 @@ title: View and update my account profile
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T19:37:58Z'
+updated_date: '2026-12-01T18:37:15Z'
 labels: []
 dependencies: []
 documentation:
@@ -16,7 +17,7 @@ ordinal: 12000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A signed-in person can see their own AIForAll profile and update the username chosen at signup and their avatar. They can see their email address without changing it in this flow.
+A signed-in person can see their own oodhive profile and update the username chosen at signup and their avatar. They can see their email address without changing it in this flow.
 
 ## Scope
 

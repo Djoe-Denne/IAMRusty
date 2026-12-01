@@ -17,7 +17,7 @@ accepté.
   droits du stockage. Le candidat documentaire reste dans l'arbre de l'auteur.
 - Collecte réelle, préflight du conducteur et nouveaux essais Chrome interdits
   pendant cette pause. HTTP et Chromium restent non qualifiés.
-- Branches, arbres de travail, instance WSL AIForAll, données et outils conservés.
+- Branches, arbres de travail, instance WSL oodhive, données et outils conservés.
   Aucun commit, push, déplacement, retrait d'arbre ou nettoyage destructif.
 
 ## Arrêt observé et limite native
@@ -34,7 +34,7 @@ ce ledger, sans modification manuelle des fichiers internes Ensemble. Un réveil
 automatique éventuel ne vaut pas autorisation de reprendre.
 
 Aucun runtime n'a été démarré et aucune ressource créée pendant cet échange.
-Dernier état WSL connu : AIForAll arrêtée ; les ressources étrangères ne sont pas
+Dernier état WSL connu : oodhive arrêtée ; les ressources étrangères ne sont pas
 touchées. Aucun test ou diagnostic technique supplémentaire n'est lancé après
 la demande d'arrêt.
 

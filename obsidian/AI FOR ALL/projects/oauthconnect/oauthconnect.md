@@ -23,7 +23,7 @@ updated: 2026-11-08
 
 # OAuthConnect
 
-OAuthConnect est le service HTTP d'authentification fédérée configuré par instances de la plateforme AIForAll. Son travail est de fournir à [[projects/iamrusty/iamrusty|IAM]] un résultat normalisé **tokens+identité**, sans devenir le propriétaire d'un compte humain, d'un lien IAM ou d'une session plateforme.
+OAuthConnect est le service HTTP d'authentification fédérée configuré par instances de la plateforme oodhive. Son travail est de fournir à [[projects/iamrusty/iamrusty|IAM]] un résultat normalisé **tokens+identité**, sans devenir le propriétaire d'un compte humain, d'un lien IAM ou d'une session plateforme.
 
 ## Le modèle mental
 

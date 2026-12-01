@@ -39,7 +39,7 @@ E2E : allow (IAM id=sub, Hive owner=sub, Manifesto 201 owner=sub, Telegraph 200)
 
 ## Gaps volontairement ouverts
 
-Mesh non défaut ; Kind sans §7 ; Flux commenté ; routes publiques IAM non exposées ; S2S `.authenticated()` direct 401 ; staleness 0304 §17 Non décidé ; healthchecks Telegraph/Manifesto unhealthy. Rien commité dans AIForAll.
+Mesh non défaut ; Kind sans §7 ; Flux commenté ; routes publiques IAM non exposées ; S2S `.authenticated()` direct 401 ; staleness 0304 §17 Non décidé ; healthchecks Telegraph/Manifesto unhealthy. Rien commité dans oodhive.
 
 ## Related
 

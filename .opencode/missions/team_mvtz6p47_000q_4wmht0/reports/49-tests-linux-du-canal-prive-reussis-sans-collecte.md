@@ -30,7 +30,7 @@ fonctionnelle n'en découle. La mission reste ouverte, HTTP et Chromium non qual
   **162/0.879s/exit0/0skip**, diagnostic nul, cleanup réussi ;5identités tracées,
   aucune encore active. Résultat fermé local native-unit-result.json dans la
   campagne `k6-20261030-eb3d355`.
-- Réveil du seul GUID AIForAll après vérification de son identité et réservation
+- Réveil du seul GUID oodhive après vérification de son identité et réservation
   du bail. À la libération, l'instance est déjà Stopped ; aucune commande stop
   n'a donc été exécutée. ARTIST-Ubuntu Stopped et Docker Desktop Running inchangés.
 - Disque, outils et sources conservés ; pas de ressource Docker créée, suppression,

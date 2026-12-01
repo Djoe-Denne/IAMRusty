@@ -3,7 +3,7 @@
 ## Mandat et méthode
 
 Après constat que la livraison restait sur ses branches dédiées, l'utilisateur
-a demandé « fais le », puis « +sdk ». Intégration autorisée dans AIForAll master
+a demandé « fais le », puis « +sdk ». Intégration autorisée dans oodhive master
 et RustyCog main, sans refonte fonctionnelle, nouveau runtime ou force-push.
 Les changements locaux exclus restent préservés.
 
@@ -20,7 +20,7 @@ SDK main41a86db est ancêtre direct de la série livrée d60a88b (12 commits).
 Aucun changement divergent SDK ; la cible de pin reste exactement d60a88b,
 le SHA testé. Il doit être ancêtre du main SDK après publication.
 
-AIForAll master8cacefd et la branche mission39024b2 divergent de2/13 commits.
+oodhive master8cacefd et la branche mission39024b2 divergent de2/13 commits.
 Deux chemins communs seulement : jobs Cargo24 identiques dans les deux branches,
 et Cargo.lock avec ajouts non chevauchants (autres services d'un côté,
 Telegraph/SDK de l'autre). Les autres fichiers mission devront rester identiques

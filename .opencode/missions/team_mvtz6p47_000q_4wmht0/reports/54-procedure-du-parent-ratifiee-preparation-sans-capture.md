@@ -44,4 +44,4 @@ Les tests et la revue de cette procédure précéderont le rendez-vous de lectur
 - Sauvegarde : `.tmp/k6-real-parent-operation-proposed-a2ea6803c1464e7f9c1b6c18b7845649.md`.
 - Consommateur cbab06e : 165 tests Linux sans skip et finding S-1 fermé ; ces
   preuves ne valident pas encore le programme parent à préparer.
-- AIForAll arrêté, aucun nouveau processus ou relevé créé, aucune capture admise.
+- oodhive arrêté, aucun nouveau processus ou relevé créé, aucune capture admise.

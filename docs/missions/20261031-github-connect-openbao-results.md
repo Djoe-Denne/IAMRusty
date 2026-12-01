@@ -8,7 +8,7 @@ références KV v2, via une capacité SDK générique optionnelle. Aucun changem
 IAM/Lazaret, déploiement/Compose/ops/ESO/E2E, seed, Transit, rotation à chaud ou
 flux GitHub App installation/API.
 
-Base constatée : AIForAll `master@4d1a137` (GitHubConnect identique à `8698d5a`),
+Base constatée : oodhive `master@4d1a137` (GitHubConnect identique à `8698d5a`),
 gitlink `02e5db2`. L’utilisateur a ensuite autorisé la publication de tout travail
 durable préexistant et le travail direct sur les principales : AIForAll/master,
 RustyCog/main (noms confirmés, pas de renommage).
@@ -108,7 +108,7 @@ Les tests HTTP sont in-process WireMock, sans infra protocolaire/testcontainers.
 Aucun runtime Docker/Kind/WSL ni conteneur créé, démarré ou adopté : pas de ligne
 de registre Docker à produire, pas de ressource possédée à arrêter.
 
-Préexistant AIForAll conservé en `b19b4ad`. Le delta de composition service a
+Préexistant oodhive conservé en `b19b4ad`. Le delta de composition service a
 également reçu un PASS sécurité **statique borné**, sans finding concret, sans
 exécution indépendante de tests par le reviewer.
 

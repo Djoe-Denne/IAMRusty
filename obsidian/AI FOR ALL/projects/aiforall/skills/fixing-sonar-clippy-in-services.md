@@ -1,7 +1,7 @@
 ---
-title: Fixing Sonar / Clippy in AIForAll services
+title: Fixing Sonar / Clippy in oodhive services
 category: skills
-tags: [skills, sonar, clippy, aiforall, visibility/internal]
+tags: [skills, sonar, clippy, oodhive, visibility/internal]
 aliases:
   - aiforall-sonar-policy
 summary: >-
@@ -16,7 +16,7 @@ created: 2026-08-31T09:45:00Z
 updated: 2026-10-08T16:50:00Z
 ---
 
-# Fixing Sonar / Clippy in AIForAll services
+# Fixing Sonar / Clippy in oodhive services
 
 Portable agent copy: `.agents/skills/aiforall-sonar-policy/SKILL.md`.
 SDK campaign: `rustycog/.cursor/skills/rustycog-sonar-parallel/SKILL.md` (created 2026-08-30 15:56, audit through `6b7f5fd`).

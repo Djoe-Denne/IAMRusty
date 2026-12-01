@@ -1,5 +1,5 @@
 ---
-description: Facilitates AIForAll UX and visual direction workshops, maintains approved design decisions, and independently reviews rendered user journeys.
+description: Facilitates oodhive UX and visual direction workshops, maintains approved design decisions, and independently reviews rendered user journeys.
 mode: all
 permissions:
   - action: shell

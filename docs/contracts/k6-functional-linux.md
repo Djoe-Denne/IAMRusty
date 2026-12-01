@@ -27,7 +27,7 @@ Seul le provisionnement est Accepted ; l'autorisation d'installer dans cette
 instance ne qualifie ni le navigateur ni le futur relevé privé. ARTIST-Ubuntu et
 les autres ressources restent inchangés ; les compilations Rust de dev restent Windows.
 
-Photographie locale ultérieure, distincte du runner GitHub : AIForAll est créée et
+Photographie locale ultérieure, distincte du runner GitHub : oodhive est créée et
 son provisionnement vérifié indépendamment. Source propre05bd/outillage1c0036f
 copiée sur ext4,140tests Python0skip réussis, archives/ELF/versions et deux
 inspections vérifiés. Le browser local échoue avant le cas ; le direct unique

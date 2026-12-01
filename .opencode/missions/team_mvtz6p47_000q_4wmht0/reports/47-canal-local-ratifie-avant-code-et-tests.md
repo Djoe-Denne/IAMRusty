@@ -48,4 +48,4 @@ essai répétitif, modification de sandbox ou diagnostic privé anticipé n'est 
 - Canon : `docs/contracts/k6-chromium-causal-observation.md`, addendum local Accepted,
   consommateur Unimplemented, collecte conditionnelle, ancre publique Proposed.
 - Preuves locales et publication précédentes conservées au rapport46 ; runtime
-  AIForAll arrêté et aucun relevé privé existant. Mission non clôturée.
+  oodhive arrêté et aucun relevé privé existant. Mission non clôturée.

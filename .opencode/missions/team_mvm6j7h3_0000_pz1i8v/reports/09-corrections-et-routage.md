@@ -30,7 +30,7 @@ Preuves privées : `logs/native-*.result.json`, `workspace-source-audit-v2.json`
 ## Configuration et profils
 Priorités Serena directement ajoutées aux profils écrivains OpenCode/Cursor,
 renvois de découverte/review migrés vers rust-code-mcp. Règle locale et AGENTS
-explicitent l'exception AIForAll ; aucun global modifié.
+explicitent l'exception oodhive ; aucun global modifié.
 
 GrepAI : OpenCode et Cursor désactivés localement, Codex `enabled=false`, backend
 retiré uniquement de `1mcp/projects/aiforall/mcp.json`. Le catalogue OpenCode a

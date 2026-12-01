@@ -6,7 +6,7 @@ Fix two SDK defects exposed while comparing the unchanged Hive baseline with
 local Terra validation. No Terra correction is restored by this change.
 
 The SDK fix is published on RustyCog `main` as
-`54af36c22047b995a4f362f3907abeadbc858ec2`. AIForAll consumes that exact commit
+`54af36c22047b995a4f362f3907abeadbc858ec2`. oodhive consumes that exact commit
 through its existing git submodule; the dependency source and CI checkout
 strategy are unchanged.
 
@@ -448,7 +448,7 @@ integration campaign. The user requested its complete withdrawal and a fresh
 investigation rather than further patches. Both experimental SDK commits were
 reversed by published commit `0657936f7a77f8abdc0210bfd6aa1ba7de897428`.
 Its complete source tree is identical to the retained pre-experiment SDK
-`54af36c22047b995a4f362f3907abeadbc858ec2`; AIForAll consumes that original pin
+`54af36c22047b995a4f362f3907abeadbc858ec2`; oodhive consumes that original pin
 again. No new fixture backend, mapped-port publication API or experimental
 regression remains. The experimental implementation contract and temporary
 publication/test launchers were removed; historical logs remain evidence only.

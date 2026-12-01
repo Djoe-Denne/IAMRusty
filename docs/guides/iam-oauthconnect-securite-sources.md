@@ -11,7 +11,7 @@ exécution de tests ni observation d'un environnement live.
   HEAD du checkout canonique et du worktree documentaire confirmé identique au
   début de l'enquête. Les numéros ci-dessous sont **1-based à cette base**, pas
   des numéros supposés stables après édition. Les liens relatifs restent portables.
-- Les corps Rust ont été lus via Serena, racine canonique AIForAll confirmée ;
+- Les corps Rust ont été lus via Serena, racine canonique oodhive confirmée ;
   le worktree de documentation n'est pas l'index partagé. Aucun changement de
   projet, reconstruction d'index ou mutation du SDK. Les nouveaux fichiers docs
   sont ajoutés par patch uniquement dans le worktree autorisé.

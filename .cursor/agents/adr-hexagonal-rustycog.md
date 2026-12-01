@@ -44,7 +44,7 @@ Documenter l’architecture hexagonale **déjà en place** pour IAMRusty, Hive, 
 - Statut : `Accepted` si code+doc d’accord ; sinon `Proposed` et **le dire**.
 - Réalité : `Implemented` | `Partial` | `Unimplemented` — citer des chemins de preuve.
 - Date : `2026-09-12`
-- Décideurs : Architecture AIForAll — photographie rétroactive du dépôt
+- Décideurs : Architecture oodhive — photographie rétroactive du dépôt
 - Jalon : architecture actuelle (hors P-Apparatus)
 - Sections : Contexte, Décision, Conséquences, Alternatives rejetées, Non décidé ici, Références
 - Une décision par fichier. Français.

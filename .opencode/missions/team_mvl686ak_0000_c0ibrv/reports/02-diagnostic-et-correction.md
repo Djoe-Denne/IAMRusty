@@ -34,7 +34,7 @@ Le cache LiteLLM peut réutiliser des requêtes identiques, sans garantir leur
 équivalence ni supprimer le coût de reconstruction. Pas de patch du binaire
 GrepAI, pas de suppression d'index, pas de downgrade xhigh.
 
-Serena est attaché à la bonne racine AIForAll ; les scripts globaux sous
+Serena est attaché à la bonne racine oodhive ; les scripts globaux sous
 `C:/Users/djden/.config/1mcp/lifecycle` sont hors couverture. Références exactes
 vérifiées dans ces scripts et tests par recherche ciblée.
 

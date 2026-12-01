@@ -25,7 +25,7 @@ updated: 2026-11-08
 
 # Mesh HTTPS plateforme (T14b)
 
-Hole mTLS Hive–IAM–Telegraph **fermé** comme HTTPS compose + CA client **optionnelle**. Ce n’est **pas** un rustls `required` de production. Land : `a27ea5b`. Hub : [[projects/aiforall/aiforall]]. Canon P3 : [[projects/manifesto/decisions/0007-apparatus-p3-lazaret]].
+Hole mTLS Hive–IAM–Telegraph **fermé** comme HTTPS compose + CA client **optionnelle**. Ce n’est **pas** un rustls `required` de production. Land : `a27ea5b`. Hub : [[projects/aiforall/aiforall|oodhive]]. Canon P3 : [[projects/manifesto/decisions/0007-apparatus-p3-lazaret]].
 
 ## Dual-bind rustycog
 

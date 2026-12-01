@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // AIForAll uses native OpenCode agents. The plugin policy is scoped to
+  // oodhive uses native OpenCode agents. The plugin policy is scoped to
   // this repository and does not change tool permissions or global settings.
   "default_agent": "build",
   "skills": [

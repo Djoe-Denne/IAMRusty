@@ -1,6 +1,6 @@
 # Disposition des ancêtres Windows observés — investigation documentaire parallèle
 
-Même architecte12, pas de code/runtime. Mandat : instance dédiée AIForAll sur I:
+Même architecte12, pas de code/runtime. Mandat : instance dédiée oodhive sur I:
 demandée par l'utilisateur, installations nécessaires autorisées, disque/outils/
 données à préserver ; pas de mutation étrangère, arrêt global, unregister/reset,
 nouveau déployeur ou changement de sandbox. Hôte/lecteur déjà choisis.

@@ -1,4 +1,4 @@
-project_name: "AIForAll product stories"
+project_name: "oodhive product stories"
 default_status: "Accepted intent"
 statuses: ["Accepted intent", "Ready", "In Progress", "Done"]
 labels: []

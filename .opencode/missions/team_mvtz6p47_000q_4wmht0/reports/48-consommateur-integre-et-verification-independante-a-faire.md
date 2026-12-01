@@ -36,5 +36,5 @@ cause du refus restent ouverts ; un succès des tests ne les rendra pas verts.
   `.tmp/k6-private-site-source-968592f-b1fae048ceeb4baf9050775c6328909b`.
 - Briefing indépendant préparé :
   `.cursor/review-briefings/20261030-k6-private-site-security.md`.
-- Aucun site réel collecté, runtime AIForAll arrêté à cette photographie,
+- Aucun site réel collecté, runtime oodhive arrêté à cette photographie,
   outils/disque conservés. Aucun nouveau déploiement, compte, secret ou sandbox modifié.

@@ -1,6 +1,6 @@
 # Vue d’ensemble de la plateforme
 
-AIForAll est un workspace Rust de bounded contexts hexagonaux, tous câblés via le SDK [rustycog](https://github.com/Djoe-Denne/rustycog) (git submodule `rustycog/`). Deux modes d’exécution : microservices autonomes, ou monolithe modulaire `oodhive-monolith`.
+oodhive est un workspace Rust de bounded contexts hexagonaux, tous câblés via le SDK [rustycog](https://github.com/Djoe-Denne/rustycog) (git submodule `rustycog/`). Deux modes d’exécution : microservices autonomes, ou monolithe modulaire `oodhive-monolith`.
 
 ## Catalogue
 

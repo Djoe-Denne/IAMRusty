@@ -31,5 +31,5 @@ diagnostic natif privé n'est passé par ce canal.
 - Après correction : vérification du delta et des nouveaux hashes, test vert de
   la régression, préparation des entrées, puis bail neuf pour les sondes. Pas
   d'assimilation du contexte WSL non interactif à un terminal utilisateur.
-- Dernier runtime connu : AIForAll arrêtée ; étrangers inchangés. Chromium et
+- Dernier runtime connu : oodhive arrêtée ; étrangers inchangés. Chromium et
   HTTP non qualifiés, collecte privée toujours conditionnelle et non autorisée.

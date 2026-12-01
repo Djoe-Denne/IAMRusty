@@ -6,9 +6,9 @@ de consommation ; aucune nouvelle génération ni bascule de modèle exécutée.
 
 ## Éléments vérifiés
 Luna xhigh a réussi la fixture réelle GrepAI : features et quatre résumés. Cela
-prouve le fonctionnement, pas la qualité sur tout AIForAll. Aucun essai comparatif
+prouve le fonctionnement, pas la qualité sur tout oodhive. Aucun essai comparatif
 Sol/Luna sur ce corpus n'existe dans cette mission. Estimation de consommation :
-[rapport 3](03-ordre-de-grandeur-tokens.md), AIForAll seul, ordre de grandeur grossier
+[rapport 3](03-ordre-de-grandeur-tokens.md), oodhive seul, ordre de grandeur grossier
 10–50 millions de tokens, non garanti.
 
 ## Options et arbitrage recommandé

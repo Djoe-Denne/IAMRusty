@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-12
-- Décideurs : Architecture AIForAll — photographie rétroactive vague 2 (2026-09-12)
+- Décideurs : Architecture oodhive — photographie rétroactive vague 2 (2026-09-12)
 - Jalon concerné : Transversal (plage 0200, harness IT)
 - SuperSède : aucune — retire de facto le fake WireMock `OpenFgaMockService` pour les IT de service
 - SuperSédée par : —

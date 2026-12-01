@@ -3,7 +3,7 @@ title: Centralized Authorization Service
 category: concept
 tags: [concept, authorization, architecture, sentinel-sync]
 summary: >-
-  AIForAll centralizes authorization in OpenFGA with a small sentinel-sync worker feeding it tuples. Client services stop owning permission models and fetchers; they only call Check before entering domain logic.
+  oodhive centralizes authorization in OpenFGA with a small sentinel-sync worker feeding it tuples. Client services stop owning permission models and fetchers; they only call Check before entering domain logic.
 updated: 2026-04-20
 ---
 

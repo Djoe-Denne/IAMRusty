@@ -16,7 +16,7 @@ behavior.
 
 | Actor/input | Authority | Not authority |
 |---|---|---|
-| OAuthConnect v2 `ProviderAuthentication` | External authentication plus normalized `{id, username, email?, email_verified}` for the configured provider instance | AIForAll account selection, linking permission, session |
+| OAuthConnect v2 `ProviderAuthentication` | External authentication plus normalized `{id, username, email?, email_verified}` for the configured provider instance | oodhive account selection, linking permission, session |
 | Persisted provider transaction | Admitted intent, provider, redirect, expiry, browser binding, optional authenticated target, PKCE/nonce context | A new intent supplied at callback |
 | Browser nonce cookie | Proof that the callback presenter is the browser that received START | Account authentication or link permission |
 | Platform Bearer at Link/Relink START | Authenticated account bound into the transaction | Callback authorization by itself |
@@ -192,7 +192,7 @@ profile.email == supplied_email AND profile.email_verified == true
 ```
 
 Only affirmative proof for that exact address sets `true`. False, omitted or
-non-exact proof sets `false`. There is no separate AIForAll email-verification
+non-exact proof sets `false`. There is no separate oodhive email-verification
 step before the first session for this supplied-email provider flow.
 
 ### 6.3 Observable success
@@ -338,7 +338,7 @@ for a later oracle.
 | O5 | STORY-006 E4 | Signup START with an already linked identity, including changed/absent email | Existing-provider sign-in guidance; no duplicate account/link/session/address import |
 | O6 | STORY-006 E3 | Signup with an available provider identity and an already registered address, both verified and unverified variants | Non-identifying existing-account guidance; zero account/draft/link changes; no resumption email; no session |
 | O7 | STORY-006 E1 | Signup with available supplied email; confirm username; verify first credentials immediately | 202 preparation contains no account bearer; before confirmation zero users/emails/links/refresh; after one completion request, 200 with one complete account, one primary address, one link and one persisted first refresh; no second provider authorization |
-| O8 | STORY-006 E7 | Signup with exact `email_verified=true`, `false`, and omitted proof | Stored primary verification is respectively true, false, false; all eligible flows receive first session at completion; no AIForAll email verification required |
+| O8 | STORY-006 E7 | Signup with exact `email_verified=true`, `false`, and omitted proof | Stored primary verification is respectively true, false, false; all eligible flows receive first session at completion; no oodhive email verification required |
 | O9 | STORY-006 E1/E3 concurrency | Race two Signup confirmations for same provider identity, same address, or same username | At most one account/link/first session; losers receive safe conflict with no partial rows or credentials |
 | O10 | STORY-006 E5 | Obtain preparation then abandon, expire it, submit invalid username, fail a write, and replay it | No account can sign in/use product features; no partial users/emails/links/refresh; no credential returned on failed commit; at most one successful account |
 | O11 | STORY-005 E1/E3 | Authenticated Link with different importable email; existing password/second provider present | Same UUID; existing methods unchanged; imported address secondary; primary unchanged; exact verification flag respected |

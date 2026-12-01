@@ -21,10 +21,10 @@ updated: 2026-11-12
 # QA proportionnée : prouver le besoin, challenger les moyens
 
 Le 12 novembre, l'utilisateur décrit un biais récurrent du QA planner vers les
-détours et les setups trop importants. Le profil AIForAll est recentré dans
+détours et les setups trop importants. Le profil oodhive est recentré dans
 **24d2a52** : proposer les tests et leur méthode pour la fonctionnalité demandée,
 pas optimiser un dispositif QA complet. Cette méthode est portable ; le pin
-ADR/fixtures AIForAll et la modification locale ne migrent pas automatiquement
+ADR/fixtures oodhive et la modification locale ne migrent pas automatiquement
 vers les autres projets.
 
 ## Ancrer la preuve dans le lot

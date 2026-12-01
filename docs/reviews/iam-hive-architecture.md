@@ -29,8 +29,8 @@ Dépendances locales liées IAM / plateforme : `hive-events` (publié, consommé
 
 | Outil | Statut |
 |---|---|
-| **Serena** | OK — `initial_instructions` + `activate_project` AIForAll ; overview / `find_symbol` / références / patterns. L’instance MCP a parfois basculé vers Alcoholic ; réactivation requise. |
-| **GrepAI** (`user-grepai`) | Index MCP **hors sujet** (corpus Alcoholic Java, ~0,53 similarité). RPG off. **CLI locale** `grepai search` / `trace graph create_router` depuis AIForAll : utile (setup, router, sentinel-sync). |
+| **Serena** | OK — `initial_instructions` + `activate_project` oodhive ; overview / `find_symbol` / références / patterns. L’instance MCP a parfois basculé vers Alcoholic ; réactivation requise. |
+| **GrepAI** (`user-grepai`) | Index MCP **hors sujet** (corpus Alcoholic Java, ~0,53 similarité). RPG off. **CLI locale** `grepai search` / `trace graph create_router` depuis oodhive : utile (setup, router, sentinel-sync). |
 | **Context Mode** | **Indisponible** — aucun namespace MCP `context-mode` / `ctx_*` dans le catalogue de session (pourtant déclaré dans `.cursor/mcp.json`) |
 | **QMD** (CLI) | OK — collection `aiforall-wiki` (`projects/hive/*`, rustycog) ; wiki ~118 j., encore pertinent (drift routes/registry déjà noté) |
 | **RustyCog** | Référentiel normatif (skill + `building-rustycog-services.md` + `using-rustycog-*.md`) |

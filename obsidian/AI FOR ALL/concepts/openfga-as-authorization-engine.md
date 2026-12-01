@@ -3,7 +3,7 @@ title: OpenFGA as Authorization Engine
 category: concept
 tags: [concept, authorization, openfga, zanzibar]
 summary: >-
-  OpenFGA is the single authorization engine for AIForAll. It runs as its own process with its own Postgres store, holds a Zanzibar-shaped relation graph for every protected resource, and answers Check/Expand calls over HTTP and gRPC. Client services are thin callers.
+  OpenFGA is the single authorization engine for oodhive. It runs as its own process with its own Postgres store, holds a Zanzibar-shaped relation graph for every protected resource, and answers Check/Expand calls over HTTP and gRPC. Client services are thin callers.
 updated: 2026-04-20
 ---
 

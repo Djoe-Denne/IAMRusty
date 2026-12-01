@@ -4,7 +4,7 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Find AIForAll architecture, runtime and testing notes, including the IAM recovery delivery, its agent reviews, and the remaining rollout limits.
+  Find oodhive architecture, runtime and testing notes, including the IAM recovery delivery, its agent reviews, and the remaining rollout limits.
 provenance:
   extracted: 0.92
   inferred: 0.07
@@ -71,7 +71,7 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 
 ## Project homes
 
-- [[projects/aiforall/aiforall]] — platform overview and roadmap
+- [[projects/aiforall/aiforall|oodhive]] — platform overview and roadmap
 - [[projects/iamrusty/iamrusty]] — IAM and OAuth
 - [[projects/hive/hive]] — organizations and permissions
 - [[projects/hive-events/hive-events]] — Hive domain events
@@ -131,7 +131,7 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 - [[projects/aiforall/skills/preserving-role-permission-org-scope]] — migration role_permissions Hive.
 - [[journal/2026-10-02]] — e2e Kind OK ; IT hors Kind ; 0308 toujours Partial.
 - [[projects/aiforall/references/mesh-authn-close-2026-10-02]] — amendement canaux et prompt de clôture.
-- [[journal/2026-09-30]] — `trust_envoy` + e2e Compose 48 OK ; rien commité AIForAll.
+- [[journal/2026-09-30]] — `trust_envoy` + e2e Compose 48 OK ; rien commité oodhive.
 - [[projects/aiforall/decisions/0308-mesh-authn-jwt]] — 0308 Accepted / Partial ; e2e = Kind (amendement 2026-10-02).
 - [[projects/aiforall/concepts/mesh-gateway-principal-trust]] — rustycog `trusted_gateway_san`, pin `2290d45`, 401 hors SAN.
 - [[projects/aiforall/skills/running-mesh-authn-e2e]] — preuve = `mesh-authn-kind-e2e.sh`.
@@ -186,5 +186,5 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 - [[projects/aiforall/roadmap]] — near-term focus on Sentinel Sync tests, DB transaction-load verification, and the RustyCog Events outbox pattern.
 - [[projects/rustycog/references/rustycog-events]] — SQS fanout now uses per-event destination queues and multi-queue consumer polling in RustyCog.
 - [[projects/aiforall/skills/running-aiforall-runtime-modes]] — operational workflow for microservice and `oodhive-monolith` runtime modes.
-- [[projects/aiforall/references/modular-monolith-runtime]] — dual runtime mode for AIForAll: standalone microservices plus the `oodhive-monolith` modular monolith.
+- [[projects/aiforall/references/modular-monolith-runtime]] — dual runtime mode for oodhive: standalone microservices plus the `oodhive-monolith` modular monolith.
 - [[projects/rustycog/references/openfga-real-testcontainer-fixture]] — real OpenFGA testcontainer fixture, random-port config contract, and migration notes from the old wiremock fake.

@@ -30,7 +30,7 @@ effectivement organisée ; aucun contenu inconnu ne sera recopié dans le chat.
 
 Les huit journaux d'identités représentent 30 processus possédés distincts ;
 aucun n'est encore actif après vérification de PID, UID et début de vie.
-AIForAll a ensuite été arrêté de façon ciblée, exit0, état Stopped vérifié.
+oodhive a ensuite été arrêté de façon ciblée, exit0, état Stopped vérifié.
 Son disque et ses outils sont conservés ; ARTIST-Ubuntu reste Stopped et Docker
 Desktop Running. Aucun arrêt global, suppression ou ressource Docker créée.
 

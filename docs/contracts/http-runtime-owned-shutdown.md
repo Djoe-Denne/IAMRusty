@@ -25,7 +25,7 @@ SDK source isolée descendante de 129dcc1 :
 - **Cargo.toml racine du SDK unifié**, pas de Cargo.toml HTTP séparé ni nouvelle crate. Dépendances directes optionnelles seulement si indispensables au contrôle de l'exécuteur Hyper existant, sous feature HTTP ; pas d'upgrade gratuit, backend ou feature globale. Locks affectés justifiés et revus.
 - Tests colocalisés du propriétaire et cibles HTTP existantes, notamment `mtls_client_auth`.
 
-AIForAll :
+oodhive :
 
 - `services/Telegraph/setup/src/{app,runtime}.rs` ; `runtime/monolith/src/runtime.rs`.
 - `services/Telegraph/tests/fixtures/outbox_runtime.rs`, `tests/outbox_runtime_tests.rs` et modules de tests runtime existants, pour raccordement/preuves HTTP seulement.
@@ -126,7 +126,7 @@ Futures validations : Windows natif, un seul Cargo, 24 jobs configurés sans ove
 
 Source SDK isolée autorisée, base 129dcc1 et propriété inventoriées ; préserver changements utilisateur, pas commit/stash/reset automatique ni édition perdue du submodule.
 
-Après tests ciblés et revue, publier le SHA exact revu sur le remote SDK **avant** gitlink AIForAll. Conserver SHA/parent, logs du SHA testé et disponibilité remote ; pas HEAD mouvant, path sibling ou copie vendor. Accès refusé = blocage.
+Après tests ciblés et revue, publier le SHA exact revu sur le remote SDK **avant** gitlink oodhive. Conserver SHA/parent, logs du SHA testé et disponibilité remote ; pas HEAD mouvant, path sibling ou copie vendor. Accès refusé = blocage.
 
 Le lead intègre gitlink mode160000 et consommateurs autorisés, recoupe locks/sources/preuves puis demande la relecture ciblée. Aucun bump incident. Aucune publication ou opération runtime effectuée par l'architecte.
 

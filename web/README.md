@@ -1,4 +1,4 @@
-# AIForAll web foundation
+# oodhive web foundation
 
 The client uses React, TypeScript, Material UI, React Router and Vite. Features
 own their screens and API clients. `src/app` wires navigation and the shared

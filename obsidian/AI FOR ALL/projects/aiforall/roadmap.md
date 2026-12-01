@@ -1,8 +1,8 @@
 ---
-title: AIForAll Roadmap
+title: oodhive Roadmap
 category: roadmap
 tags: [platform, testing, database, events, visibility/internal]
-summary: "Roadmap AIForAll : fiabilité des services actuels et future plateforme Apparatus, avec migration, runtime isolé, Factory et UI."
+summary: "Roadmap oodhive : fiabilité des services actuels et future plateforme Apparatus, avec migration, runtime isolé, Factory et UI."
 status: in-progress
 created: 2026-04-25T11:42:00Z
 updated: 2026-09-11T05:45:00Z
@@ -14,7 +14,7 @@ provenance:
   ambiguous: 0.0
 ---
 
-# AIForAll Roadmap
+# oodhive Roadmap
 
 This roadmap captures the next platform functionality focus. The immediate direction is to turn the current service and event plumbing into verified behavior: authorization sync must be tested, database transaction behavior must be measured, event publication must survive domain-write failure modes, and IAM provider integrations should be extensible without changing IAM itself.
 
@@ -106,7 +106,7 @@ The workstreams reinforce each other:
 - The RustyCog Events outbox pattern connects those two guarantees by making event publication durable.
 - IAM external-provider adapters keep identity ownership centralized while letting provider integrations evolve independently.
 
-Together, these features move AIForAll toward a more reliable event-driven platform: services own their data, events carry the integration contract, and authorization state remains synchronized through tested, repeatable infrastructure.
+Together, these features move oodhive toward a more reliable event-driven platform: services own their data, events carry the integration contract, and authorization state remains synchronized through tested, repeatable infrastructure.
 
 ## 2026-08 wave (in progress)
 
@@ -130,7 +130,7 @@ Critère de sortie : soumettre un commit, construire une release, installer un b
 
 ## Related Notes
 
-- [[projects/aiforall/aiforall]]
+- [[projects/aiforall/aiforall|oodhive]]
 - [[concepts/event-driven-microservice-platform]]
 - [[concepts/integration-testing-with-real-infrastructure]]
 - [[projects/sentinel-sync/sentinel-sync]]

@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-10
-- Décideurs : Architecture AIForAll — ratification orchestrée du 2026-09-10 ; A-DEC Réalité Implemented 2026-09-22 (holes = hors-jalon)
+- Décideurs : Architecture oodhive — ratification orchestrée du 2026-09-10 ; A-DEC Réalité Implemented 2026-09-22 (holes = hors-jalon)
 - Jalon concerné : P0
 - SuperSède : aucune
 - SuperSédée par : —

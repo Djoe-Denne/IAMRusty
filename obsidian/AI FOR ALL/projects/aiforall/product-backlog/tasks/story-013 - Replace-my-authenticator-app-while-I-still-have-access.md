@@ -4,6 +4,7 @@ title: Replace my authenticator app while I still have access
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T19:48:22Z'
+updated_date: '2026-12-01T18:37:16Z'
 labels: []
 dependencies: []
 documentation:
@@ -17,7 +18,7 @@ ordinal: 13000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A person with AIForAll two-factor authentication (2FA) enabled who can still use their existing authenticator app can replace it with a new app or phone without turning off 2FA.
+A person with oodhive two-factor authentication (2FA) enabled who can still use their existing authenticator app can replace it with a new app or phone without turning off 2FA.
 
 ## Scope
 
@@ -32,5 +33,5 @@ This is approved product intent v1 for planned replacement. Initial activation b
 - [ ] #2 E2 - After the person sets up the new app and confirms a first valid code from it, the new setup replaces the old one without turning off 2FA. Codes from the old setup are no longer accepted.
 - [ ] #3 E3 - If a code is invalid, or setup is cancelled or left unfinished, the old setup stays active and the new one is not enabled. A person without the old authenticator cannot use this flow instead of recovery.
 - [ ] #4 E4 - After successful replacement, send a security email to an already verified address, or send none if no verified address is available. An unsuccessful or cancelled change does not produce a success email.
-- [ ] #5 E5 - After successful replacement, the person can continue in the session where they just reauthenticated. Other AIForAll sessions lose protected access and cannot renew. An unsuccessful or cancelled replacement does not end sessions.
+- [ ] #5 E5 - After successful replacement, the person can continue in the session where they just reauthenticated. Other oodhive sessions lose protected access and cannot renew. An unsuccessful or cancelled replacement does not end sessions.
 <!-- AC:END -->

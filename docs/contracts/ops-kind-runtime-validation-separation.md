@@ -63,8 +63,8 @@ Procédure cible, **non exécutée**. GO runtime spécifique après Q, intégrat
 Préflight : PowerShell Windows, Python+PyYAML, Bash/OpenSSL, Docker/BuildKit, Kind, kubectl/Kustomize. Outil absent ⇒ échec. Ne pas démarrer le runtime pour une analyse statique. Après GO et bail, construire Linux avec les Dockerfiles existants, sans compose up :
 
     $env:DOCKER_DEFAULT_PLATFORM = 'linux/amd64'
-    docker compose -p aiforall build build-artifacts
-    docker compose -p aiforall --profile mesh build iam-service hive-service telegraph-service manifesto-service lazaret-service ext-authz
+    docker compose -p oodhive build build-artifacts
+    docker compose -p oodhive --profile mesh build iam-service hive-service telegraph-service manifesto-service lazaret-service ext-authz
     docker tag aiforall-lazaret-service:latest aiforall-lazaret-service:local-full
     docker build --platform linux/amd64 -t aiforall-sentinel-sync:local-full -f ops/deploy/build/Dockerfile.worker .
     docker build --platform linux/amd64 --provenance=false --sbom=false -t aiforall-apparatus-controller:j2 -f workers/apparatus-operator/Dockerfile.controller .

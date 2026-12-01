@@ -28,7 +28,7 @@ L'utilisateur a explicitement autorisé « Réconcilier directement » après ex
 de la substitution. Le lead a appliqué les instructions architecte localement
 pour cette mise à jour factuelle bornée, sans nouveau modèle/override de politique,
 nouvelle décision structurelle ou ratification Accepted. Trois digests Serena
-ont été écrits via MCP dans le même tour, racine AIForAll vérifiée.
+ont été écrits via MCP dans le même tour, racine oodhive vérifiée.
 
 ## Vérifications réellement effectuées
 

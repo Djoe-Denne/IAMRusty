@@ -7,7 +7,7 @@ puis publier les livrables demandés. L'ingestion est écrite ; aucun commit ni 
 n'a été fait pour cette nouvelle demande.
 
 Deux pages créées : qualification locale de l'authentification et proposition k6.
-Deux pages de contenu mises à jour : décision OAuth et accueil AIForAll ; index,
+Deux pages de contenu mises à jour : décision OAuth et accueil oodhive ; index,
 journal et manifeste actualisés. Les conclusions des spécialistes proviennent du
 contrat qualifié qui référence leurs restitutions, pas d'un export exhaustif des
 conversations. Aucun raisonnement privé ni journal runtime brut n'est ingéré.
@@ -24,7 +24,7 @@ conversations. Aucun raisonnement privé ni journal runtime brut n'est ingéré.
 - 0412 reflète la qualification locale ratifiée, sans promouvoir production/HA.
   0504 reste Proposed/Unimplemented ; 0309 reste Accepted/Partial, dette HSM admise.
 - La configuration globale du wiki vise un autre projet ; le vault local indiqué
-  par le `.env` AIForAll a été retenu sans changer de configuration. Taxonomie
+  par le `.env` oodhive a été retenu sans changer de configuration. Taxonomie
   absente, comme lors de l'ingestion précédente : réutilisation des tags existants.
 
 ## Publication proposée

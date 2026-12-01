@@ -3,7 +3,7 @@
 - Statut : Accepted
 - Réalité : Implemented
 - Date : 2026-09-12
-- Décideurs : Architecture AIForAll — photographie rétroactive du dépôt
+- Décideurs : Architecture oodhive — photographie rétroactive du dépôt
 - Jalon concerné : architecture actuelle (hors P-Apparatus)
 - SuperSède : le volet impersonation de `docs/project/Archi.md` (cible historique Project Service)
 - SuperSédée par : —

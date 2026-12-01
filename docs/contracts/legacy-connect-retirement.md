@@ -4,7 +4,7 @@ Date: 2026-11-15. Milestone: IAM-IdP / OAuthConnect.
 Authority: the explicit user removal instruction recorded in the
 [mission report](../missions/20261114-local-it-fixture-recovery.md).
 Local continuity ledger: `.cursor/handoffs/20261115-retire-legacy-connect.md`.
-Implementation baseline: AIForAll `8379f5cd5869ab7190c9c5c4585f255f9a698386`,
+Implementation baseline: oodhive `8379f5cd5869ab7190c9c5c4585f255f9a698386`,
 SDK `54af36c22047b995a4f362f3907abeadbc858ec2`.
 
 ## Decision and reconciliation

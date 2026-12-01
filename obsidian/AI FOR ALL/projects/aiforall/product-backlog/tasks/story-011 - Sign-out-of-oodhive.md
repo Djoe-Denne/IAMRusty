@@ -1,9 +1,10 @@
 ---
 id: STORY-011
-title: Sign out of AIForAll
+title: Sign out of oodhive
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T19:34:07Z'
+updated_date: '2026-12-01T18:37:15Z'
 labels: []
 dependencies: []
 documentation:
@@ -16,7 +17,7 @@ ordinal: 11000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## Goal
 
-A person signed in to AIForAll can deliberately end their current session so it cannot grant protected access or be renewed afterward. Signing out affects only that session, not separate sessions in other browsers or on other devices.
+A person signed in to oodhive can deliberately end their current session so it cannot grant protected access or be renewed afterward. Signing out affects only that session, not separate sessions in other browsers or on other devices.
 
 ## Scope
 
@@ -30,5 +31,5 @@ The interface is part of the intended journey. The exact feedback when sign-out 
 - [ ] #1 E1 - When sign-out succeeds, the ended session no longer grants protected access and cannot be renewed. Returning to a protected page requires a new sign-in.
 - [ ] #2 E2 - If multiple tabs share the current session, signing out in one ends protected access and renewal for all of them. Separate sessions in other browsers or on other devices remain active.
 - [ ] #3 E3 - If the person signs out from a public page, that page remains open in its signed-out state.
-- [ ] #4 E4 - If the person signs out from a protected page, AIForAll takes them to its public home page instead of continuing to show the protected page.
+- [ ] #4 E4 - If the person signs out from a protected page, oodhive takes them to its public home page instead of continuing to show the protected page.
 <!-- AC:END -->

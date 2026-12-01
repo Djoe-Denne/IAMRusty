@@ -45,6 +45,6 @@ The 2026-08-29 comparison asked whether [[projects/manifesto/manifesto]], [[proj
 
 - [[concepts/shared-rust-microservice-sdk]]
 - [[concepts/event-driven-microservice-platform]]
-- [[projects/aiforall/aiforall]]
+- [[projects/aiforall/aiforall|oodhive]]
 - [[projects/aiforall/decisions/index]]
 - [[skills/building-rustycog-services]]

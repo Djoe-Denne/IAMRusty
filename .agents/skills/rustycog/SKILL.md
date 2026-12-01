@@ -38,7 +38,7 @@ Pick the smallest set of references that match the task. Load each only when nee
 | Authoring a wiremock-backed fixture for an HTTP collaborator (not OpenFGA Check) | `.cursor/skills/creating-wiremock-fixtures/SKILL.md` |
 | Authoring a Docker testcontainer fixture (SQS / Kafka / OpenFGA / MailHog / …) | `.cursor/skills/creating-testcontainer-fixtures/SKILL.md` |
 | Pinning or bumping the rustycog git submodule | `.cursor/skills/rustycog-submodule/SKILL.md` |
-| Clippy/Sonar policy on AIForAll **services** | `.cursor/skills/aiforall-sonar-policy/SKILL.md` |
+| Clippy/Sonar policy on oodhive **services** | `.cursor/skills/aiforall-sonar-policy/SKILL.md` |
 | `setup_logging`, `HasLoggingConfig`, Loki feature wiring | [references/using-rustycog-logger.md](references/using-rustycog-logger.md) |
 
 ## Cross-cutting rules
@@ -74,4 +74,4 @@ If the task is "build a new RustyCog service from scratch", follow this order re
 
 ## Provenance note
 
-These references are distilled from the AIForAll Obsidian vault under `obsidian/AI FOR ALL/skills/`. Source files in the original RustyCog and Manifesto repositories are listed at the top of each reference. Items marked `^[ambiguous]` are points where the source guidance and current code disagree — flag them to the user rather than picking silently.
+These references are distilled from the oodhive Obsidian vault under `obsidian/AI FOR ALL/skills/`. Source files in the original RustyCog and Manifesto repositories are listed at the top of each reference. Items marked `^[ambiguous]` are points where the source guidance and current code disagree — flag them to the user rather than picking silently.

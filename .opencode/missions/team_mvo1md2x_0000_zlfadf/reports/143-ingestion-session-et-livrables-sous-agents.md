@@ -2,7 +2,7 @@
 
 ## Résultat
 
-Ingestion append dans le vault AIForAll confirmé par la configuration projet et
+Ingestion append dans le vault oodhive confirmé par la configuration projet et
 la collection `aiforall-wiki`. La configuration globale pointait un autre projet ;
 elle n'a pas été modifiée. Cinq pages créées, huit pages métier réconciliées,
 index de navigation, log et manifest actualisés.

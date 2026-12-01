@@ -20,7 +20,7 @@ sandbox, de la CI ou des sources k6 existantes. La régression du lead est verte
 
 ## Opération admise, pas encore résultat
 
-Un bail neuf sera créé avant le réveil d'AIForAll, avec inventaire et identité
+Un bail neuf sera créé avant le réveil d'oodhive, avec inventaire et identité
 GUID/nom/emplacement/UID/SID observés. Les quatre modules publics et le script
 seront copiés et hashés dans un répertoire privé neuf hors Git. Le clone initial
 et les outils ne seront ni modifiés ni déplacés.
@@ -37,7 +37,7 @@ Le script ne teste pas les commandes dans un vrai terminal utilisateur et ne
 qualifie ni HTTP, ni Chromium. Aucun Chrome/k6, réseau applicatif, paquet, privilège,
 sysctl, AppArmor, TLS ou permission de stockage modifié.
 
-En fin d'opération, AIForAll sera arrêtée seulement si les invocations possédées
+En fin d'opération, oodhive sera arrêtée seulement si les invocations possédées
 sont jointes, les copies retirées, le nettoyage Linux prouvé et aucun autre
 processus utilisateur observé. Sinon le bail/état restant sera signalé sans arrêt
 étranger ou forcé. Docker et les autres instances restent hors de cette opération.

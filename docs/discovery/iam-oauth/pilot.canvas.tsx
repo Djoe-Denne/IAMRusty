@@ -30,7 +30,7 @@ export default function IamOAuthDiscoveryPilot() {
   const selected = criteria.filter(c => filter === "all" || c.feature === filter || (filter === "questions" && ["IAM-OAUTH-C07", "IAM-OAUTH-C09"].includes(c.id)));
   return <Stack gap={22} style={{ padding: 28, maxWidth: 1500, margin: "0 auto", color: theme.text.primary }}>
     <Stack gap={6}>
-      <Text size="small" tone="secondary">AIForAll · Identité plateforme · Proposition du 12 novembre 2026</Text>
+      <Text size="small" tone="secondary">oodhive · Identité plateforme · Proposition du 12 novembre 2026</Text>
       <H1>IAM/OAuth : des comportements reliés à leurs preuves</H1>
       <Text tone="secondary">Pilote code-first comparé aux ADR 0412/0413. Ni score global de couverture, ni rapport Allure exécuté.</Text>
     </Stack>

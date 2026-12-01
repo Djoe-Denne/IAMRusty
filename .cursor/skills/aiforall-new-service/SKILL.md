@@ -1,7 +1,7 @@
 ---
 name: aiforall-new-service
 description: >-
-  Platform checklist for adding a new AIForAll RustyCog service (not just the
+  Platform checklist for adding a new oodhive RustyCog service (not just the
   Manifesto crate slice): events crate, OpenFGA model, sentinel-sync translator,
   docker-compose, oodhive-monolith nest, SERVICE_PREFIX, [auth.jwt],
   `*OutboundOverrides`. Use when scaffolding a new bounded context,
@@ -10,7 +10,7 @@ description: >-
   cross-hexagon outbound port (HTTP vs InProcess, ADR 0104).
 ---
 
-# New AIForAll service (platform)
+# New oodhive service (platform)
 
 Crate shape lives in `.agents/skills/rustycog/references/building-rustycog-services.md`.
 This skill is the **workspace wiring**. Human how-to: `docs/guides/nouveau-service.md`.

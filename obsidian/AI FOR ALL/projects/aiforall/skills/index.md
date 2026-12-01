@@ -1,9 +1,9 @@
 ---
-title: AIForAll Skills Index
+title: oodhive Skills Index
 category: navigation
 tags: [index, skills, platform]
 summary: >-
-  Procédures AIForAll : k6 IaC/fixtures d'abord, validation explicite et préparation OAuthConnect HTTPS/OpenBao ; legacy et preuves live restent séparés.
+  Procédures oodhive : k6 IaC/fixtures d'abord, validation explicite et préparation OAuthConnect HTTPS/OpenBao ; legacy et preuves live restent séparés.
 sources:
   - .agents/skills/aiforall-k6/SKILL.md
   - docs/history/iac-k6-qa-20261112/README.md
@@ -16,7 +16,7 @@ provenance:
 updated: 2026-11-12
 ---
 
-# AIForAll Skills
+# oodhive Skills
 
 - [[projects/aiforall/skills/testing-k6-fixture-first]] — campagne native à trois scénarios, inputs privés et vrais parcours API ; oracles et cleanup liés au run.
 - [[projects/aiforall/concepts/qa-proportionate-proof]] — choisir une preuve suffisante et challenger les nouveaux moyens substantiels avant de les construire.

@@ -13,7 +13,7 @@ mécanisme de pooling/daemon n'est nécessaire.
 
 Commande `aiforall-mcp-vram free|warm|status`, wrapper dans `.local/bin` déjà au
 PATH (user et processus), script privé vram-control.mjs. URL fixe3062tagRust,
-garde PID/workspace/binaire du backend AIForAll. free nettoie les caches volatils
+garde PID/workspace/binaire du backend oodhive. free nettoie les caches volatils
 de ce seul backend, pas QMD/Serena/Obsidian ni les données persistantes. warm
 exige le vecteur8B/4096 existant et fait une requête dense, sans reindex automatique.
 
