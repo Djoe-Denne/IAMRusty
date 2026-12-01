@@ -9,7 +9,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 import urllib.request
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,13 +69,26 @@ def install_archive(raw, directory, policy=POLICY, inspect=attest_executable):
     return value, executable
 
 
-def install(directory):
-    asset = f"sccache-v{POLICY['version']}-{POLICY['platform']}.tar.gz"
-    url = f"https://github.com/mozilla/sccache/releases/download/v{POLICY['version']}/{asset}"
-    with urllib.request.urlopen(url, timeout=120) as response:
+def download_archive(url):
+    try:
+        response = urllib.request.urlopen(url, timeout=120)
+    except HTTPError as error:
+        if error.code != 618 or urlsplit(error.url).hostname != "release-assets.githubusercontent.com":
+            raise
+        error.close()
+        # Restart at the release URL so GitHub issues a fresh signed redirect.
+        response = urllib.request.urlopen(f"{url}?retry={uuid4().hex}", timeout=120)
+    with response:
         raw = response.read(64 * 1024 * 1024 + 1)
     if len(raw) > 64 * 1024 * 1024:
         raise ValueError("Oversized sccache release archive")
+    return raw
+
+
+def install(directory):
+    asset = f"sccache-v{POLICY['version']}-{POLICY['platform']}.tar.gz"
+    url = f"https://github.com/mozilla/sccache/releases/download/v{POLICY['version']}/{asset}"
+    raw = download_archive(url)
     value, executable = install_archive(raw, directory)
     with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as stream:
         stream.write(str(executable.parent) + "\n")
