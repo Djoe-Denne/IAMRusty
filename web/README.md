@@ -27,6 +27,21 @@ ESLint uses the TypeScript 6 compiler API through the `typescript` alias.
 The deployment image compiles the browser assets and the independent Rust
 static server in separate Docker stages. It runs only the server and `dist/`.
 
+## Import boundaries
+
+- `src/app/` wires up routes and the global theme. It can import features
+  and shared code.
+- `src/features/<name>/` owns the screens, data access, and validation for
+  one feature. It can import code in the same feature or in `src/shared/`.
+  Compose features in `app/` rather than importing one feature from another.
+- `src/shared/` contains generic code and only imports other shared code
+  within `src/`. Keep endpoint-specific contracts in their feature.
+
+Vite rejects forbidden imports, including type imports, re-exports, and
+literal dynamic imports. The dev server checks modules as it serves or
+refreshes them. `npm run build` checks all source files, including those
+that are not mounted on a route yet. The CI image build runs the same check.
+
 ## Compose and Kind delivery
 
 The Compose `mesh` profile serves `web` through the existing HTTPS Envoy
