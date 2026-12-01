@@ -333,9 +333,14 @@ jobs:
           set -euo pipefail
           tool_dir="$RUNNER_TEMP/aiforall-just-1.40.0"
           mkdir -p "$tool_dir"
-          curl --fail --silent --show-error --location \
-            https://github.com/casey/just/releases/download/1.40.0/just-1.40.0-x86_64-unknown-linux-musl.tar.gz \
-            --output "$tool_dir/just.tar.gz"
+          url=https://github.com/casey/just/releases/download/1.40.0/just-1.40.0-x86_64-unknown-linux-musl.tar.gz
+          if ! status=$(curl --fail --silent --show-error --location --write-out '%{http_code}' \
+            "$url" --output "$tool_dir/just.tar.gz"); then
+            [[ "$status" == 618 ]] || exit 1
+            # Ask GitHub for a fresh signed redirect instead of reusing the expired one.
+            curl --fail --silent --show-error --location \
+              "$url?retry=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --output "$tool_dir/just.tar.gz"
+          fi
           printf '%s  %s\n' \
             181b91d0ceebe8a57723fb648ed2ce1a44d849438ce2e658339df4f8db5f1263 \
             "$tool_dir/just.tar.gz" | sha256sum --check --status
