@@ -987,7 +987,7 @@ dependencies = [
  "aws-smithy-types",
  "h2 0.4.14",
  "http 1.4.1",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-rustls",
  "hyper-util",
  "pin-project-lite",
@@ -1156,7 +1156,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "itoa",
  "matchit 0.7.3",
@@ -1191,7 +1191,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "itoa",
  "matchit 0.8.4",
@@ -1273,7 +1273,7 @@ dependencies = [
  "fs-err",
  "http 1.4.1",
  "http-body 1.0.1",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "pin-project-lite",
  "rustls",
@@ -1297,7 +1297,7 @@ dependencies = [
  "cookie",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "mime",
  "pretty_assertions",
@@ -1327,7 +1327,7 @@ dependencies = [
  "cookie",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "mime",
  "pretty_assertions",
@@ -1522,7 +1522,7 @@ dependencies = [
  "home",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-named-pipe",
  "hyper-rustls",
  "hyper-util",
@@ -2636,7 +2636,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3385,7 +3385,7 @@ dependencies = [
  "hive-infra",
  "hive-migration",
  "hive-setup",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "jsonwebtoken",
  "libc",
  "rand 0.8.6",
@@ -3602,9 +3602,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.12.0"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -3629,7 +3629,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73b7d8abf35697b81a825e386fc151e0d503e8cb5fcb93cc8669c376dfd6f278"
 dependencies = [
  "hex",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "pin-project-lite",
  "tokio",
@@ -3644,7 +3644,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f"
 dependencies = [
  "http 1.4.1",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "log",
  "rustls",
@@ -3661,7 +3661,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0"
 dependencies = [
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "pin-project-lite",
  "tokio",
@@ -3689,7 +3689,7 @@ checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
 dependencies = [
  "bytes",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "native-tls",
  "tokio",
@@ -3709,12 +3709,12 @@ dependencies = [
  "futures-util",
  "http 1.4.1",
  "http-body 1.0.1",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "ipnet",
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "system-configuration 0.7.0",
  "tokio",
  "tower-service",
@@ -3730,7 +3730,7 @@ checksum = "986c5ce3b994526b3cd75578e62554abd09f0899d6206de48b3e96ab34ccc8c7"
 dependencies = [
  "hex",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "pin-project-lite",
  "tokio",
@@ -3838,7 +3838,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hmac 0.12.1",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "iam-application",
  "iam-configuration",
  "iam-domain",
@@ -3938,7 +3938,7 @@ dependencies = [
  "ctrlc",
  "dotenvy",
  "futures",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "iam-application",
  "iam-configuration",
  "iam-domain",
@@ -4544,7 +4544,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-rustls",
  "hyper-timeout",
  "hyper-util",
@@ -4746,7 +4746,7 @@ dependencies = [
  "config 0.15.27",
  "dotenvy",
  "futures",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "jsonwebtoken",
  "lazaret-application",
  "lazaret-configuration",
@@ -5126,7 +5126,7 @@ dependencies = [
  "ctrlc",
  "dotenvy",
  "futures",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "iam-events",
  "jsonwebtoken",
  "libc",
@@ -5171,7 +5171,7 @@ dependencies = [
  "apparatus-contracts",
  "axum 0.8.9",
  "base64 0.22.1",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "manifesto-application",
  "manifesto-configuration",
  "manifesto-domain",
@@ -6410,7 +6410,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -6448,7 +6448,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.4",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.59.0",
 ]
@@ -6774,7 +6774,7 @@ dependencies = [
  "http 1.4.1",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-rustls",
  "hyper-tls 0.6.0",
  "hyper-util",
@@ -7047,7 +7047,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7137,7 +7137,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7183,7 +7183,7 @@ dependencies = [
  "ctrlc",
  "dotenvy",
  "futures",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "inventory",
  "jsonwebtoken",
@@ -8544,7 +8544,7 @@ dependencies = [
  "ctrlc",
  "dotenvy",
  "futures",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "iam-configuration",
  "iam-domain",
  "iam-events",
@@ -8619,7 +8619,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9895,7 +9895,7 @@ dependencies = [
  "futures",
  "http 1.4.1",
  "http-body-util",
- "hyper 1.12.0",
+ "hyper 1.13.0",
  "hyper-util",
  "log",
  "once_cell",
