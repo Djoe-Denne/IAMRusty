@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { atlas, catalogue, lineage, type Place } from "./catalogue";
+import { atlas, lineage, type Place } from "./catalogue";
 import { isPlate, type Plate } from "./instruments";
 
 export interface Route { plate: Plate; steps: Place[] }
@@ -8,8 +8,8 @@ export function parseRoute(fragment: string): Route {
   const steps = [atlas];
   let node = atlas;
   for (const id of ids) {
-    const child = catalogue.get(id);
-    if (!child || child.parent !== node) break;
+    const child = node.children.find(candidate => candidate.id === id);
+    if (!child) break;
     steps.push(child);
     node = child;
   }

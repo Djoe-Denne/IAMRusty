@@ -27,9 +27,9 @@ async function settled(page: Page) {
   }, { intervals: [30, 60, 120] }).toBeGreaterThanOrEqual(3);
 }
 
-async function open(page: Page, plate: Plate, suffix = "") {
+async function open(page: Page, plate: Plate, suffix = "", edition = "") {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(`/?continu#${plate}${suffix}`);
+  await page.goto(`/?continu${edition}#${plate}${suffix}`);
   await expect(page.locator("main")).toHaveAttribute("data-world", "continuous");
   await expect(page.locator("main")).toHaveAttribute("data-mode", "scene");
   await settled(page);
@@ -198,6 +198,16 @@ async function moveWithoutEntering(page: Page, expected: Entries) {
     expect(page.url()).toBe(url);
     await expect(page.locator(`.marks [data-mark="${id}"]`)).toHaveAttribute("aria-pressed", "true");
   }
+}
+
+for (const plate of ["sillage", "strates"] as const) {
+  test(`${plate}: free zoom at 1× to 8× and pan preserve the ten large domains`, async ({ page }) => {
+    await open(page, plate, "", "&fonds=grand");
+    const allDomains: Entries = [...domains, ["energies", "Énergies locales"], ["territoires", "Territoires habités"],
+      ["memoires", "Mémoires collectives"], ["mobilites", "Mobilités douces"], ["climats", "Climats sensibles"], ["lumieres", "Lumières et images"]];
+    await scope(page, allDomains, true);
+    await moveWithoutEntering(page, allDomains);
+  });
 }
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {

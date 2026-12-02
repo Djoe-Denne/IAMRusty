@@ -1,5 +1,6 @@
 import { clamp, cutHeight, type V3 } from "../space";
 import { spread, type Pair, type Site, type World } from "./world";
+import { reliefCell, reliefGrid } from "./relief-grid";
 
 // Octaves and bands are fixed in the rock, including when a camera zooms past them.
 export const ripples = [
@@ -12,7 +13,11 @@ export function elevation(world: World, x: number, z: number) {
   const warp = 1.55 * Math.sin(v * 2.1 + .68);
   let stone = 0;
   const c = world.relief;
-  for (let i = 0; i < c.length; i += 4) {
+  const grid = world.dense ? reliefGrid(world) : null;
+  const indices = grid?.cells[reliefCell(grid, u, v)];
+  const count = indices ? indices.length : c.length / 4;
+  for (let j = 0; j < count; j++) {
+    const i = indices?.[j] ?? j * 4;
     const dx = (u - (c[i] ?? 0)) * (c[i + 2] ?? 0);
     const dz = (v - (c[i + 1] ?? 0)) * (c[i + 2] ?? 0) * 1.19;
     const w = Math.max(0, 1 - .68 * (dx * dx + dz * dz));

@@ -66,9 +66,9 @@ async function settled(page: Page): Promise<Pose> {
   return pose(page);
 }
 
-async function open(page: Page, plate: Plate, suffix = "") {
+async function open(page: Page, plate: Plate, suffix = "", edition = "") {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(`/?continu#${plate}${suffix}`);
+  await page.goto(`/?continu${edition}#${plate}${suffix}`);
   await expect(page.locator("main")).toHaveAttribute("data-world", "continuous");
   await expect(page.locator("main")).toHaveAttribute("data-mode", "scene");
   await settled(page);
@@ -342,10 +342,10 @@ function registration(reference: number[], current: number[]) {
   }
   return { ...offset, correlation: best };
 }
-for (const plate of ["strates", "sillage"] as const) {
-  test(`${plate}: a fixed rendered landmark drifts at most one CSS pixel across sampling resolutions`, async ({ page }, info) => {
+for (const plate of ["strates", "sillage"] as const) for (const edition of ["", "&fonds=grand"]) {
+  test(`${plate}${edition}: a fixed rendered landmark drifts at most one CSS pixel across sampling resolutions`, async ({ page }, info) => {
     await installFrameProbe(page);
-    await open(page, plate, plate === "strates" ? "/terre/eaux" : "/terre/eaux/delta");
+    await open(page, plate, plate === "strates" ? "/terre/eaux" : "/terre/eaux/delta", edition);
     if (plate === "strates") await page.getByRole("slider", { name: "Profondeur de coupe" }).fill("87");
     else for (let i = 0; i < 10; i++) await page.getByRole("button", { name: "Éloigner le point de vue" }).click();
     const fixed = await settled(page);

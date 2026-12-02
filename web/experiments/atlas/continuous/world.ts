@@ -14,6 +14,7 @@ export interface Site {
   diskPhase: number;
 }
 export interface World {
+  dense: boolean;
   sites: readonly Site[];
   byId: ReadonlyMap<string, Site>;
   // x, z, inverse footprint radius, height. Also uploaded verbatim to WebGL.
@@ -70,13 +71,38 @@ function locate(node: Place, parent?: Site): Site {
   return { node, land, sky, landRadius: study ? .62 : .17, skyRadius: study ? .38 : .024, diskPhase };
 }
 
+// A permanent survey plan for the ten domains. Within each territory, the
+// golden-angle seats fill a disk instead of stacking 50 or 100 items on a ring.
+const surveyHomes: Pair[] = [
+  [-3.40, .15], [0, -1.92], [3.40, .10], [-.37, 1.95], [-3.65, -1.93],
+  [3.30, -1.92], [-1.18, .06], [1.12, -.15], [-3.12, 2.10], [2.86, 2.00],
+];
+function surveySite(node: Place, parent: Site): Site {
+  const slot = node.slot ?? 0, diskPhase = unit(node.id, "inclination") * tau;
+  if (node.kind === "domain") {
+    const [x, z] = surveyHomes[slot] ?? [3.6 * Math.cos(diskPhase), 2 * Math.sin(diskPhase)];
+    return { node, land: [x, z], landRadius: .92, sky: [x * 3.05, -z * 2.15, z * 2.4], skyRadius: 1.92, diskPhase };
+  }
+  const family = node.kind === "study", capacity = family ? 50 : 100;
+  const r = .89 * Math.sqrt((slot + .5) / capacity), angle = slot * 2.39996323 + parent.diskPhase;
+  const x = r * Math.cos(angle), z = r * Math.sin(angle);
+  const land: Pair = [parent.land[0] + parent.landRadius * x, parent.land[1] + parent.landRadius * z];
+  const sky: V3 = family ? [parent.sky[0] + parent.skyRadius * x,
+    parent.sky[1] + parent.skyRadius * (.62 * z + .08 * Math.cos(diskPhase)),
+    parent.sky[2] - parent.skyRadius * .78 * z] : inDisk(parent, r, angle, .018 * Math.sin(diskPhase));
+  return { node, land, sky, diskPhase, landRadius: family ? .09 : .0065, skyRadius: family ? .15 : .0065 };
+}
+
 export function createWorld(root: Place): World {
+  const dense = root.large === true;
   const sites: Site[] = [], byId = new Map<string, Site>(), coefficients: number[] = [];
   function visit(node: Place, parent?: Site) {
-    const site = locate(node, parent);
+    const site = dense && parent ? surveySite(node, parent) : locate(node, parent);
     sites.push(site); byId.set(node.id, site);
-    if (parent) {
-      const base = node.kind === "domain" ? 1.24 : node.kind === "study" ? .26 : .059;
+    // In the large survey the 510 domain and family summits make the rock.
+    // Projects are stations on that surface, not 50,000 overlapping mountains.
+    if (parent && !(dense && node.kind === "project")) {
+      const base = node.kind === "domain" ? (dense ? .59 : 1.24) : node.kind === "study" ? (dense ? .055 : .26) : .059;
       coefficients.push(...site.land, 1 / site.landRadius, base * (.94 + .12 * unit(node.id, "summit")));
     }
     // Canonical summation order also makes the numerical field independent of fetch order.
@@ -84,7 +110,7 @@ export function createWorld(root: Place): World {
     for (const child of children) visit(child, site);
   }
   visit(root);
-  return { sites, byId, relief: new Float32Array(coefficients) };
+  return { dense, sites, byId, relief: new Float32Array(coefficients) };
 }
 
 let fixture: World | undefined;

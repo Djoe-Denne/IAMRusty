@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { atlas, destinations, lineage, shared, type Place } from "./catalogue";
+import { atlas, destinations, largeEdition, lineage, shared, type Place } from "./catalogue";
 import { WorldViewer } from "./continuous/viewer";
 import type { Bookmarks } from "./continuous/navigation";
 import { plates, plateIds } from "./instruments";
@@ -11,16 +11,17 @@ import "./studio.css";
 
 const kindNames = { atlas: "Collection", domain: "Domaine", study: "Famille", project: "Projet" };
 const fmt = (n: number) => String(n).padStart(2, "0");
-const countProjects = (n: number) => `${String(n)} projet${n === 1 ? "" : "s"}`;
+const numberFormat = new Intl.NumberFormat("fr-FR");
+const countProjects = (n: number) => `${numberFormat.format(n)} projet${n === 1 ? "" : "s"}`;
 function contentsOf(node: Place) {
   if (node.kind === "study") return `${countProjects(node.projects)} dans « ${node.name} »`;
   const count = node.children.length, kind = node.kind === "atlas" ? "domaine" : "famille";
   return `${String(count)} ${kind}${count === 1 ? "" : "s"} à explorer · ${countProjects(node.projects)} au total`;
 }
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
-const continuousEdition = new URLSearchParams(location.search).has("continu");
+const continuousEdition = largeEdition || new URLSearchParams(location.search).has("continu");
 const worldReading = {
-  strates: "Quatre domaines se partagent cette roche. Ouvrez un domaine pour découvrir ses familles, ou suivez d’abord une veine à la molette.",
+  strates: `${largeEdition ? "Dix" : "Quatre"} domaines se partagent cette roche. Ouvrez un domaine pour découvrir ses familles, ou suivez d’abord une veine à la molette.`,
   sillage: "Un point de lumière par domaine. Ouvrez-en un pour découvrir ses galaxies, puis une galaxie pour voir ses projets.",
 };
 const leafKeys = {
@@ -184,6 +185,15 @@ function Studio() {
 
   const mapPath = lineage(here);
   const note = leaf ? here.note : (selected?.note ?? (here === atlas ? (worldPlate ? worldReading[worldPlate] : instrument.sentence) : here.note));
+  const otherEdition = `${largeEdition ? "?continu" : "?continu&fonds=grand"}#${[plate, ...mapPath.slice(1).map(node => node.id)].join("/")}`;
+  useEffect(() => {
+    // On a reloaded deep link focus starts on the document, outside the stage.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && route.steps.length > 1 && !event.defaultPrevented) { event.preventDefault(); back(); }
+    };
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("keydown", escape); };
+  }, [back, route.steps.length]);
   function focusChoices() {
     const selector = asIndex ? ".index-entries button" : "button[data-mark]";
     const buttons = stage.current?.querySelectorAll<HTMLButtonElement>(selector);
@@ -196,11 +206,8 @@ function Studio() {
         <span className="folio">{fmt(i + 1)}</span><span>{node.name}<small>{leaf ? `En commun : ${shared(here, node).join(", ")}` : `${kindNames[node.kind]} · ${countProjects(node.projects)}`}</small></span><i aria-hidden>↗</i>
       </button></li>)}</ol>;
   }
-  return <main className="studio" data-plate={plate} data-world={worldPlate ? "continuous" : undefined}
-    data-level={worldPlate ? here.kind : undefined} data-mode={asIndex ? "index" : "scene"}
-    onKeyDown={event => {
-      if (event.key === "Escape" && route.steps.length > 1) { event.preventDefault(); back(); }
-    }}>
+  return <main className="studio" data-plate={plate} data-catalogue={largeEdition ? "grand" : undefined} data-world={worldPlate ? "continuous" : undefined}
+    data-level={worldPlate ? here.kind : undefined} data-mode={asIndex ? "index" : "scene"}>
     <header className="mast">
       <div className="imprint"><svg viewBox="0 0 42 27" aria-hidden="true"><path d="M2 17C2 4 17 2 22 11S34 25 39 13C43 0 27 1 21 13S4 29 2 17Z" /></svg>
         <span>oodhive<span className="imprint-sep"> / </span><span className="lab-name">laboratoire</span></span></div>
@@ -246,7 +253,7 @@ function Studio() {
             {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span></span></button>)}
       </div>
       <div className="survey-head">
-        <div className="collection"><span className="edition">Atlas des passages</span>
+        <div className="collection"><span className="edition">Atlas des passages{largeEdition && " · Grand fonds"}</span>
           <nav className="crumbs" aria-label="Position dans le catalogue">{mapPath.map((node, i) =>
             <span key={node.id}>{i > 0 && <span aria-hidden> / </span>}{node.name}</span>)}</nav>
         </div>
@@ -286,6 +293,9 @@ function Studio() {
         <div className="kicker">{leaf ? here.parent?.name : selected ? `Repère · ${kindNames[selected.kind]}` : instrument.medium}</div>
         {selected && !leaf && <strong>{selected.name}</strong>}
         <p>{note}</p>
+        {largeEdition && !leaf && <p className="density-note">{here === atlas
+          ? "10 domaines · 50 familles par domaine · 100 projets par famille."
+          : "Survolez ou parcourez les points pour lire leur nom. L’Index donne la liste complète."}</p>}
         {leaf && <div className="methods">{Array.from(here.methods).join(" · ")}</div>}
         <details className="key"><summary>Lire la matière</summary><p>{worldPlate === "strates"
           ? "Les veines et les courbes appartiennent à la roche. Ouvrir un domaine révèle les noms de ses familles. Dans un projet ouvert, une marque gravée correspond à une observation."
@@ -296,7 +306,7 @@ function Studio() {
         {leaf ? <><div className="kicker passage-label">Continuer par méthode</div>
           {choices.map(n => <button key={n.id} className={`crossing${marked === n.id ? " chosen" : ""}`} onClick={() => { enter(n); }}>
             <span>{n.name} ↗</span><small>{shared(here, n).join(", ")}</small></button>)}</>
-          : <><span className="kicker">{selected ? countProjects(selected.projects) : worldPlate ? contentsOf(here)
+          : <><span className="kicker">{selected ? countProjects(selected.projects) : worldPlate || largeEdition ? contentsOf(here)
             : `${countProjects(here.projects)} à cette échelle`}</span>
             <button className="enter" onClick={() => { if (selected) enter(selected); else focusChoices(); }}>
                {selected ? worldPlate ? `Ouvrir ${selected.name}` : instrument.enter : "Parcourir les repères"} <span aria-hidden>↗</span></button>
@@ -308,7 +318,8 @@ function Studio() {
     </section>
     <footer className="colophon">
       <button disabled={route.steps.length < 2} onClick={back}>← Retour <kbd>Échap</kbd></button>
-      <span>{!leaf && `${countProjects(here.projects)} · `}{here.observations} observations / 30 j <b>·</b> Fonds fictif</span>
+      <span>{!leaf && `${countProjects(here.projects)} · `}{numberFormat.format(here.observations)} observations / 30 j <b>·</b> Fonds fictif
+        {" · "}<a className="edition-link" href={otherEdition}>{largeEdition ? "Voir le fonds de 19 projets" : "Explorer 50 000 projets"}</a></span>
       <button aria-pressed={!motion} onClick={() => { setMotion(!motion); }}>{motion ? "Ⅱ Suspendre" : "▷ Reprendre"} le mouvement</button>
     </footer>
   </main>;

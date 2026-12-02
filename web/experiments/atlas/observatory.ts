@@ -1,5 +1,5 @@
-import { lineage } from "./catalogue";
-import { attachLabel, placeLabel, type LabelBox } from "./label-layout";
+import { largeEdition, lineage } from "./catalogue";
+import { attachLabel, attachPoint, placeLabel, type LabelBox } from "./label-layout";
 import { contrepoint } from "./contrepoint";
 import { fragmentHeader, noise, rayHeader, Resources, screenVertex, type Draw, type Ink } from "./gpu";
 import { sillage } from "./sillage";
@@ -161,11 +161,15 @@ export class Observatory {
     return id;
   }
   private measureMarkers() {
+    const laid = this.width <= 480 || largeEdition;
     for (const mark of this.markers) {
-      mark.toggleAttribute("data-laid", this.width <= 480);
-      if (this.width <= 480) mark.removeAttribute("data-flip");
+      mark.toggleAttribute("data-laid", laid);
+      if (laid) mark.removeAttribute("data-flip");
     }
-    this.markerSizes = this.width <= 480 ? this.markers.map(m => ({ width: m.offsetWidth, height: m.offsetHeight })) : [];
+    this.markerSizes = laid ? this.markers.map(m => {
+      const el = (m.hasAttribute("data-dot") && m.querySelector<HTMLElement>(".flag")) || m;
+      return { width: Math.max(24, el.offsetWidth), height: Math.max(24, el.offsetHeight) };
+    }) : [];
   }
   private positionMarkers(field: Field, cam: Camera, alpha: number) {
     const occupied: LabelBox[] = [];
@@ -178,8 +182,11 @@ export class Observatory {
       element.style.opacity = String(alpha);
       const size = this.markerSizes[index];
       if (size) {
-        const box = placeLabel(x * this.width, y * this.height, size.width, size.height, this.width, this.height, occupied);
+        const named = !largeEdition || index === this.selection || index % Math.ceil(this.markers.length / 10) === 0;
+        const box = named ? placeLabel(x * this.width, y * this.height, size.width, size.height, this.width, this.height, occupied) : undefined;
+        element.toggleAttribute("data-dot", largeEdition && !box);
         if (box) { occupied.push(box); attachLabel(element, box, x * this.width, y * this.height); }
+        else if (largeEdition) attachPoint(element, x * this.width, y * this.height, this.width);
         else element.style.visibility = "hidden";
         return;
       }

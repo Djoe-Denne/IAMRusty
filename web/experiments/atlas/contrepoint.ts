@@ -1,5 +1,6 @@
 import { fragmentHeader, Resources, vertexHeader, type Draw } from "./gpu";
 import type { Field } from "./space";
+import { largeEdition } from "./catalogue";
 
 // Draw a family of continuous threads, not a row of individual point sprites.
 // Each strand meets its siblings at the right selvage (the selectable landmark).
@@ -59,7 +60,8 @@ export function contrepoint(res: Resources, field: Field): Draw {
     gl.uniform1f(ink.at("uBands"), field.anchors.length);
     field.anchors.forEach((anchor, index) => {
       const leaf = field.node.kind === "project";
-      const count = leaf ? 5 * anchor.node.observations : 48 + 11 * anchor.node.projects;
+      const count = leaf ? 5 * anchor.node.observations : largeEdition
+        ? 6 + Math.round(4 * Math.log2(1 + anchor.node.projects)) : 48 + 11 * anchor.node.projects;
       gl.uniform1f(ink.at("uModes"), leaf ? anchor.node.methods.size : 0);
       gl.uniform3fv(ink.at("uEnd"), anchor.pos);
       gl.uniform1f(ink.at("uThreads"), count);

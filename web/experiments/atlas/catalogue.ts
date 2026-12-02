@@ -1,24 +1,6 @@
-export type Kind = "atlas" | "domain" | "study" | "project";
-
-export interface Place {
-  id: string;
-  name: string;
-  kind: Kind;
-  note: string;
-  parent: Place | null;
-  children: Place[];
-  methods: Set<string>;
-  projects: number;
-  observations: number;
-}
-
-function place(id: string, name: string, kind: Kind, note: string, parent: Place | null): Place {
-  const entry: Place = {
-    id, name, kind, note, parent, children: [], methods: new Set(), projects: 0, observations: 0,
-  };
-  parent?.children.push(entry);
-  return entry;
-}
+import { expandCatalogue, largePassages } from "./large-catalogue";
+import { place, project, type Place } from "./places";
+export type { Kind, Place } from "./places";
 
 export const atlas = place("atlas", "Atlas", "atlas", "Quatre domaines, un fonds commun de méthodes.", null);
 const earth = place("terre", "Terre vivante", "domain", "Prendre le pouls de milieux qui changent plus vite que nos cartes.", atlas);
@@ -35,16 +17,6 @@ const scores = place("partitions", "Partitions situées", "study", "Écrire une 
 const archives = place("archives", "Archives sonores", "study", "Conserver les indices acoustiques d’un paysage.", arts);
 const fibers = place("fibres", "Fibres et plis", "study", "Faire travailler la structure avant d’ajouter un mécanisme.", matter);
 const ceramics = place("terres", "Terres cuites", "study", "Suivre les transformations lentes des argiles.", matter);
-
-// Each count is a fictional number of published observations in the same 30-day window.
-function project(parent: Place, id: string, name: string, note: string, observations: number, ...methods: string[]) {
-  const sample = place(id, name, "project", note, parent);
-  for (let ancestor: Place | null = sample; ancestor; ancestor = ancestor.parent) {
-    ancestor.projects++;
-    ancestor.observations += observations;
-    for (const method of methods) ancestor.methods.add(method);
-  }
-}
 
 project(coast, "delta", "Hydrophone Delta", "Une bouée ouverte écoute les passages de bateaux et les silences entre deux marées. Ses relevés sont annotés collectivement.", 19, "acoustique passive", "capteurs ouverts");
 project(coast, "varech", "Herbier de varech", "Des transects photographiques suivent le retour du varech sur l’estran.", 6, "photogrammétrie", "séries temporelles");
@@ -66,25 +38,24 @@ project(fibers, "soufflet", "Soufflet sec", "Des feuilles découpées se déploi
 project(ceramics, "engobe", "Engobe témoin", "Des plaques de terre gardent la trace des températures de cuisson.", 6, "colorimétrie", "microscopie");
 project(ceramics, "alveole", "Alvéoles", "Une céramique poreuse filtre l’eau par sa seule géométrie.", 8, "porosité", "fabrication additive");
 
-function flatten(node: Place): Place[] {
-  return [node, ...node.children.flatMap(flatten)];
-}
-const all = flatten(atlas);
-export const catalogue = new Map(all.map(node => [node.id, node]));
-const leaves = all.filter(node => node.kind === "project");
+const authoredProjects = atlas.children.flatMap(domain => domain.children.flatMap(family => family.children));
+export const largeEdition = typeof location !== "undefined" && new URLSearchParams(location.search).get("fonds") === "grand";
+if (largeEdition) expandCatalogue(atlas);
 export function lineage(node: Place): Place[] {
   return node.parent ? [...lineage(node.parent), node] : [node];
 }
 export function shared(a: Place, b: Place) {
   return Array.from(a.methods).filter(method => b.methods.has(method));
 }
-export function neighbours(node: Place) {
+function authoredNeighbours(node: Place) {
   const domain = node.parent?.parent;
-  return leaves.filter(other => other !== node && other.parent?.parent !== domain)
+  return authoredProjects.filter(other => other !== node && other.parent?.parent !== domain)
     .map(other => ({ node: other, methods: shared(node, other) }))
     .filter(match => match.methods.length > 0)
     .sort((a, b) => b.methods.length - a.methods.length || a.node.name.localeCompare(b.node.name, "fr"));
 }
 export function destinations(node: Place): Place[] {
-  return node.kind === "project" ? neighbours(node).slice(0, 3).map(match => match.node) : node.children;
+  if (node.kind !== "project") return node.children;
+  if (largeEdition && !authoredProjects.includes(node)) return largePassages(node, atlas);
+  return authoredNeighbours(node).slice(0, 3).map(match => match.node);
 }

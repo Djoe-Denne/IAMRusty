@@ -106,8 +106,12 @@ export class Resources {
     this.cleanup.push(() => { this.gl.deleteBuffer(value); });
     this.gl.bindBuffer(target, value);
     this.gl.bufferData(target, data, this.gl.STATIC_DRAW);
+    return value;
   }
   floatRow(data: Float32Array<ArrayBuffer>) {
+    return this.floatTexture(data, Math.max(1, data.length / 4), 1);
+  }
+  floatTexture(data: Float32Array<ArrayBuffer>, width: number, height: number) {
     const gl = this.gl, texture = gl.createTexture();
     this.cleanup.push(() => { gl.deleteTexture(texture); });
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -115,7 +119,7 @@ export class Resources {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, Math.max(1, data.length / 4), 1, 0,
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0,
       gl.RGBA, gl.FLOAT, data.length ? data : new Float32Array(4));
     return texture;
   }

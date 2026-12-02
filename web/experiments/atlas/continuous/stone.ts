@@ -1,19 +1,22 @@
-import { fragmentHeader, noise, Resources } from "../gpu";
+import { fragmentHeader, noise, Resources, type Ink } from "../gpu";
 import { type Camera } from "../space";
 import { chartAt, elevation, ripples } from "./geology";
 import { worldVertex } from "./projection";
 import { spread, type World } from "./world";
 import type { Place } from "../catalogue";
+import { reliefBinsShader, reliefGrid } from "./relief-grid";
 
-const surface = `
+function surface(dense: boolean) { return `
 uniform highp sampler2D uSites;
 uniform int uCount;
+${dense ? reliefBinsShader : ""}
 vec3 reliefSample(vec2 p) {
   float u=p.x+.13*sin(p.y*2.1+.68)+.048*cos(p.y*4.4-p.x);
   float v=p.y+.10*sin(p.x*1.85-.68), warp=1.55*sin(v*2.1+.68), stone=0.;
   vec2 slope=vec2(0.);
-  for(int i=0;i<uCount;i++) {
-    vec4 c=texelFetch(uSites,ivec2(i,0),0);
+  ${dense ? "int bin=reliefBin(vec2(u,v)); int count=int(texelFetch(uBins,ivec2(0,bin),0).x);" : "int count=uCount;"}
+  for(int i=0;i<count;i++) {
+    vec4 c=${dense ? "texelFetch(uBins,ivec2(i+1,bin),0)" : "texelFetch(uSites,ivec2(i,0),0)"};
     vec2 d=(vec2(u,v)-c.xy)*c.z*vec2(1.,1.19);
     float w=max(0.,1.-.68*dot(d,d)); stone+=c.w*w*w*w;
     slope-=4.08*c.w*w*w*c.z*d*vec2(1.,1.19);
@@ -28,8 +31,8 @@ vec3 reliefSample(vec2 p) {
   float t=sin(p.y*4.4-p.x);
   vec2 dx=vec2(1.+.048*t,.185*cos(p.x*1.85-.68)), dz=vec2(.273*cos(p.y*2.1+.68)-.2112*t,1.);
   return vec3(.11+stone*gain+folds,dot(slope,dx),dot(slope,dz));
-}`;
-const vertex = worldVertex + surface + `
+}`; }
+const vertex = (dense: boolean) => worldVertex + surface(dense) + `
 layout(location=0) in vec4 aGrid;
 uniform vec2 uFocus;
 uniform float uSpan;
@@ -123,21 +126,46 @@ function grid(res: Resources) {
   return { vao, count: indices.length };
 }
 
-function engravings(res: Resources, world: World) {
-  const gl = res.gl, vao = res.vao(), data: number[] = [];
-  const ranges = new Map<Place, { first: number; count: number }>();
-  for (const site of world.sites) {
-    if (site.node.kind !== "project") continue;
-    ranges.set(site.node, { first: data.length / 3, count: 2 * site.node.observations });
-    for (let i = 0; i < site.node.observations; i++) {
-      const angle = site.diskPhase + i * 2.39996323;
-      for (const r of [.127, .138]) {
-        const x = site.land[0] + r * Math.cos(angle), z = site.land[1] + r * Math.sin(angle);
-        data.push(x, elevation(world, x, z), z);
-      }
+function engravings(res: Resources, world: World, bindRelief: (ink: Ink) => void) {
+  if (!world.dense) return specimenEngravings(res, world);
+  const gl = res.gl, vao = res.vao();
+  // Procedural marks retain every observation without a corpus-sized vertex
+  // buffer or a per-visit allocation. Their height samples the identical rock.
+  const ink = res.ink(worldVertex + surface(true) + `
+uniform vec2 uLand;
+uniform float uHeight, uPhase, uScale;
+out float vRead;
+void main(){
+  float i=floor(float(gl_VertexID)/2.), angle=uPhase+i*2.39996323;
+  float r=mix(.127,.138,float(gl_VertexID%2))*uScale;
+  vec2 xz=uLand+r*vec2(cos(angle),sin(angle));
+  vec3 p=vec3(xz.x,min(reliefSample(xz).x,1.94-2.02*uTool)+.00045,xz.y);
+  gl_Position=projectWorld(p); vRead=smoothstep(2.,7.,.012*uScale*uFocal*uHeight/(2.*max(.001,gl_Position.w))); }`,
+  fragmentHeader + `uniform float uAlpha; in float vRead; void main(){ink=vec4(.30,.16,.065,.75*uAlpha*vRead);}`);
+  return (cam: Camera, tool: number, height: number, opened: ReadonlyMap<Place, number>) => {
+    ink.use(cam, 0, 1, tool, 1); gl.uniform1f(ink.at("uHeight"), height);
+    bindRelief(ink);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false); gl.bindVertexArray(vao);
+    for (const [node, opacity] of opened) {
+      if (node.kind !== "project" || opacity <= 0) continue;
+      const site = world.byId.get(node.id);
+      if (!site) continue;
+      gl.uniform2f(ink.at("uLand"), ...site.land);
+      gl.uniform1f(ink.at("uPhase"), site.diskPhase);
+      gl.uniform1f(ink.at("uScale"), site.landRadius / .17);
+      gl.uniform1f(ink.at("uAlpha"), opacity);
+      gl.drawArrays(gl.LINES, 0, 2 * Math.max(0, Math.floor(node.observations)));
     }
-  }
-  res.buffer(gl.ARRAY_BUFFER, new Float32Array(data));
+    gl.depthMask(true);
+  };
+}
+
+// Preserve the authored specimen's CPU-rounded mark vertices and shader. Keep
+// just the last opened project's marks in one reusable GL buffer, not the corpus.
+function specimenEngravings(res: Resources, world: World) {
+  const gl = res.gl, vao = res.vao(), buffer = res.buffer(gl.ARRAY_BUFFER, new Float32Array(0));
+  let cached: Place | undefined, observations = -1;
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
   const ink = res.ink(worldVertex + `
 layout(location=0) in vec3 aMark;
@@ -151,24 +179,48 @@ void main(){ vec3 p=aMark; p.y=min(p.y,1.94-2.02*uTool)+.00045;
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false); gl.bindVertexArray(vao);
     for (const [node, opacity] of opened) {
-      const range = ranges.get(node);
-      if (!range) continue;
-      gl.uniform1f(ink.at("uAlpha"), opacity); gl.drawArrays(gl.LINES, range.first, range.count);
+      if (node.kind !== "project" || opacity <= 0) continue;
+      const site = world.byId.get(node.id);
+      if (!site) continue;
+      if (cached !== node || observations !== node.observations) {
+        const data = new Float32Array(6 * node.observations);
+        for (let i = 0; i < node.observations; i++) {
+          const angle = site.diskPhase + i * 2.39996323;
+          let offset = i * 6;
+          for (const r of [.127, .138]) {
+            const x = site.land[0] + r * Math.cos(angle), z = site.land[1] + r * Math.sin(angle);
+            data.set([x, elevation(world, x, z), z], offset); offset += 3;
+          }
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+        cached = node; observations = node.observations;
+      }
+      gl.uniform1f(ink.at("uAlpha"), opacity); gl.drawArrays(gl.LINES, 0, 2 * node.observations);
     }
     gl.depthMask(true);
   };
 }
 
 export function stoneField(res: Resources, world: World) {
-  const gl = res.gl, ink = res.ink(vertex, rock), mesh = grid(res);
-  const marks = engravings(res, world), texture = res.floatRow(world.relief);
+  const dense = world.dense, bins = dense ? reliefGrid(world) : null;
+  const gl = res.gl, ink = res.ink(vertex(dense), rock), mesh = grid(res);
+  const texture = bins ? res.floatTexture(bins.data, bins.width, bins.cells.length) : res.floatRow(world.relief);
+  const bindRelief = (program: Ink) => {
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture);
+    if (bins) {
+      gl.uniform1i(program.at("uBins"), 0);
+      gl.uniform4f(program.at("uBinBounds"), ...bins.bounds);
+    } else {
+      gl.uniform1i(program.at("uSites"), 0); gl.uniform1i(program.at("uCount"), world.relief.length / 4);
+    }
+  };
+  const marks = engravings(res, world, bindRelief);
   return (cam: Camera, height: number, tool: number, opened: ReadonlyMap<Place, number>) => {
     const focus = chartAt(cam.target[0], cam.target[2]);
     ink.use(cam, 0, 1, tool, 1);
     gl.uniform2f(ink.at("uFocus"), ...focus);
     gl.uniform1f(ink.at("uSpan"), Math.max(.001, cam.distance * .10 / spread.strates * Math.sqrt(640 / height)));
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.uniform1i(ink.at("uSites"), 0); gl.uniform1i(ink.at("uCount"), world.relief.length / 4);
+    bindRelief(ink);
     gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL);
     gl.bindVertexArray(mesh.vao); gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
     marks(cam, tool, height, opened); gl.bindVertexArray(null);

@@ -93,6 +93,8 @@ h1 { width: fit-content; margin-top: 4px; font: normal clamp(32px,4.7vw,80px)/1.
 .crossing.chosen { color: var(--accent); border-color: var(--accent); }
 .colophon { border-top: 1px solid var(--rule); display: flex; align-items: center; justify-content: space-between; gap: 15px; min-height: 40px; font: 11px/1.5 var(--mono); color: var(--soft); }
 .colophon b { margin-inline: 5px; }
+.edition-link { color: var(--ink); text-underline-offset: 3px; }
+.reading .density-note { margin-top: 5px; color: var(--soft); font: 11px/1.45 var(--mono); }
 kbd { font: 9px var(--mono); margin-left: 2px; }
 .register { position: relative; margin: 98px auto 28px; width: min(660px,88%); }
 .register h2 { font: 35px var(--serif); margin: 5px 0 12px; }
@@ -115,6 +117,12 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
 .studio .marks .mark[data-laid] { padding: 0; min-height: 24px; margin: 0; }
 .studio .mark[data-laid]::before { display: none; }
 .studio .mark[data-laid] .pin { left: var(--pin-x); top: var(--pin-y); margin: -4px; pointer-events: none; }
+.studio[data-catalogue="grand"] .mark[data-dot] { min-width: 0; min-height: 0; width: 10px; height: 10px; margin: 0; padding: 0; }
+.studio[data-catalogue="grand"] .mark[data-dot]::before { display: none; }
+.studio[data-catalogue="grand"] .mark[data-dot] .flag { position: absolute; top: -7px; left: 100%; visibility: hidden; }
+.studio[data-catalogue="grand"] .mark[data-dot][data-left-name] .flag { right: 100%; left: auto; }
+.studio[data-catalogue="grand"] .mark[data-dot]:is(:hover,:focus-visible,.chosen) { z-index: 1; }
+.studio[data-catalogue="grand"] .mark[data-dot]:is(:hover,:focus-visible,.chosen) .flag { visibility: visible; background: var(--paper); }
 @media (min-height: 560px) and (min-width: 761px) { .studio { min-height: max(540px,100svh); } }
 @media (max-width: 760px) {
   .studio { grid-template-rows: auto minmax(345px,1fr) auto auto; }

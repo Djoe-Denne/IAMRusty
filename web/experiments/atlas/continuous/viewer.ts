@@ -9,10 +9,10 @@ import { attachGestures } from "./gestures";
 import { WorldLabels } from "./labels";
 import { fly, frameSite, overviewDistance, position, underPointer, worldCamera, zoomPose, type Bookmarks, type Pose } from "./navigation";
 import { stoneField } from "./stone";
-import { atlasWorld, spread, type Site, type WorldPlate } from "./world";
+import { atlasWorld, spread, type Site, type World, type WorldPlate } from "./world";
 
 export class WorldViewer {
-  private readonly world = atlasWorld();
+  private readonly world: World;
   private readonly labels = new WorldLabels();
   private readonly branch = new OpenBranch();
   private readonly res: Resources;
@@ -41,6 +41,7 @@ export class WorldViewer {
     private readonly bookmarks: Bookmarks, enter: (id: string) => void, private readonly reportCut: (tool: number) => void) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: false });
     if (!gl) throw new Error("WebGL 2 indisponible.");
+    this.world = atlasWorld();
     this.pose = { ...defaultView(plate), target: [0, 0, 0] };
     this.magnification = canvas.parentElement?.querySelector<HTMLElement>("[data-magnification]") ?? null;
     this.res = new Resources(gl);
@@ -122,7 +123,7 @@ export class WorldViewer {
     const named = mark ? this.world.byId.get(mark) : undefined;
     const pivot = named ? position(this.world, named, this.plate, from.tool) : x === undefined || y === undefined ? from.target :
       underPointer(this.world, this.here, this.plate, cam, this.width, this.height, x, y, from.tool);
-    const next = zoomPose(from, delta, pivot, this.plate);
+    const next = zoomPose(from, delta, pivot, this.plate, this.world.dense ? .005 : .024);
     if (this.motion) this.dolly = next; else this.pose = next;
     this.invalidate();
   }

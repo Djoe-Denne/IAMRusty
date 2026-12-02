@@ -1,6 +1,11 @@
 import { clamp } from "./space";
 
 export interface LabelBox { x: number; y: number; w: number; h: number }
+export function attachPoint(button: HTMLElement, x: number, y: number, width: number) {
+  button.style.transform = `translate(${(x - 5).toFixed(2)}px,${(y - 5).toFixed(2)}px)`;
+  button.style.setProperty("--pin-x", "5px"); button.style.setProperty("--pin-y", "5px");
+  button.toggleAttribute("data-left-name", x > width / 2);
+}
 export function placeLabel(x: number, y: number, width: number, height: number,
   viewportWidth: number, viewportHeight: number, occupied: LabelBox[], pinRadius = 0) {
   const gap = pinRadius ? pinRadius + 4 : 10, right = x + gap, left = x - gap - width;

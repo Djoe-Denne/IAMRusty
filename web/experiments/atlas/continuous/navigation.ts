@@ -1,4 +1,4 @@
-import { camera, clamp, defaultView, lerp, mix3, type Camera, type V3, type View } from "../space";
+import { camera, clamp, defaultView, dot, lerp, mix3, sub, type Camera, type V3, type View } from "../space";
 import { chartAt, landmarkInRock, onSurface, outline } from "./geology";
 import { screenPoint } from "./projection";
 import { spread, type Site, type World, type WorldPlate } from "./world";
@@ -13,6 +13,33 @@ export function position(world: World, site: Site, plate: WorldPlate, tool: numb
 export function frameSite(world: World, site: Site, plate: WorldPlate, tool: number): Pose {
   const view = defaultView(plate);
   if (site.node.kind === "atlas") return { ...view, distance: overviewDistance(plate), tool, target: plate === "strates" ? [0, .34, 0] : [0, 0, 0] };
+  if (world.dense) {
+    // High ground is read from above; galaxy disks remain inclined in space.
+    const pitch = plate === "strates" ? 1.33 : site.node.kind === "domain" ? .64 : 1.15;
+    const radius = plate === "strates" ? site.landRadius : site.skyRadius;
+    const target = position(world, site, plate, tool);
+    const pose = { ...view, pitch, target, tool, distance: radius * (site.node.kind === "project" ? 4.3 : 2.9) };
+    if (plate === "sillage" && site.node.kind === "study") {
+      // Start facing this galaxy's disk so its hundred stars do not eclipse
+      // each other in portrait. Orbiting afterwards is unrestricted.
+      const tilt = .16 + .64 * Math.sin(site.diskPhase * 1.7);
+      pose.yaw = (tilt >= 0 ? Math.PI : 0) - site.diskPhase * .74;
+      pose.pitch = Math.min(1.42, Math.PI / 2 - Math.abs(tilt));
+    }
+    if (plate === "strates" && site.node.kind === "study") {
+      // On a steep face, part of the survey can be closer to the eye than its
+      // centre. Fit the actual stations when opening it, including label space.
+      const cam = worldCamera(pose, 1.52, plate);
+      for (const child of site.node.children) {
+        const station = world.byId.get(child.id);
+        if (!station) continue;
+        const offset = sub(position(world, station, plate, tool), target);
+        const span = Math.max(Math.abs(dot(offset, cam.right)) / cam.aspect, Math.abs(dot(offset, cam.up)));
+        pose.distance = Math.max(pose.distance, dot(offset, cam.back) + cam.focal * span / .72);
+      }
+    }
+    return pose;
+  }
   const skyFraming = site.node.kind === "domain" ? 2.7 : site.node.kind === "study" ? 3.15 : 4.3;
   return { ...view, tool, target: position(world, site, plate, tool),
     pitch: plate === "strates" ? .88 : view.pitch,
@@ -82,8 +109,8 @@ export function underPointer(world: World, here: Site, plate: WorldPlate, cam: C
   }
   return ray(cam.distance);
 }
-export function zoomPose(pose: Pose, delta: number, point: V3, plate: WorldPlate): Pose {
-  const distance = clamp(pose.distance * Math.exp(clamp(delta * .0014, -1.7, 1.7)), .024, overviewDistance(plate) * 2.4);
+export function zoomPose(pose: Pose, delta: number, point: V3, plate: WorldPlate, minDistance = .024): Pose {
+  const distance = clamp(pose.distance * Math.exp(clamp(delta * .0014, -1.7, 1.7)), minDistance, overviewDistance(plate) * 2.4);
   const ratio = distance / pose.distance;
   const target = mix3(point, pose.target, ratio);
   return { ...pose, distance, target };

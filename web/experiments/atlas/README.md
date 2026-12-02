@@ -32,11 +32,21 @@ Both instruments support pinch, two-finger pan, continuous wheel input and keybo
 
 **Sillage.** The domains occupy separate regions. At Atlas each emits one unresolved point, sized by its actual project population. On entry, that point fades as the light of its member galaxies appears at their permanent positions. A filament joins siblings that share a method. When a family opens, the other galaxies and their filaments fade, leaving the chosen disk and its project stars. The gas, dark lanes and grains within the disk resolve according to projected size. Project systems lie on its arms. Each star and its observation orbit share a centre. Distances are composition units, not astronomical measurements.
 
-**Changes between editions.** An added observation appends a tally mark without re-spacing the old ones. An added project changes local relief through a compactly supported contribution and can add genuine method connections. Existing anchors remain fixed. These properties are tested on synthetic snapshot changes; there is no live update feed. A very dense future corpus would need placement collision handling. The study does not implement core extraction.
+**Changes between editions.** An added observation appends a tally mark without re-spacing the old ones. In the small collection, an added project changes local relief through a compactly supported contribution and can add genuine method connections. Existing anchors remain fixed. These properties are tested on synthetic snapshot changes; there is no live update feed. The study does not implement core extraction.
 
 **What was measured.** With camera and ambient time fixed, the browser suite registered a patch of the cut at Eaux côtières and the light of Hydrophone Delta across four framebuffer widths (768, 960, 1216 and 1440 at a fixed 2:1 aspect). Relative to the 960 CSS-pixel view, the largest measured displacement was 0.79 px for the rock and 0.35 px for the star; the deliberately shifted control moved 2 px. These are measurements of two identifiable features, not a bound for every pixel of the scene. A separate GPU check followed two intersecting mineral transects through ten fractional magnifications, sampling 41 locations per line. The largest 90th-percentile colour change on either line was 0.050 on a 0–1 channel scale.
 
 At widths of 320, 360, 390 and 1280 CSS pixels, every expected point and name was unobstructed in the default views of the collection, its four domains, its nine families and Delta (120 views across the two instruments). The portrait tests separately clicked each of the four domain points and names, checked the destination and returned. Emulated touch at 360 × 740 also verified a drag starting on a project name followed immediately by a tap on that name.
+
+## Large fictional catalogue
+
+Open [Sillage with 50,000 projects](http://127.0.0.1:4190/?continu&fonds=grand#sillage) or [Strates with 50,000 projects](http://127.0.0.1:4190/?continu&fonds=grand#strates). Each of the **10 domains** contains **50 families**; each of the **500 families** contains **100 projects**. The original 19 projects are included in those totals. The footer switches between catalogues; it keeps the current place when that place exists in both.
+
+![Sillage and Strates side by side, showing ten domains, the fifty families of Terre vivante, and the hundred projects of Eaux côtières.](./large-catalogue.webp)
+
+Try [the 50 galaxies of Terre vivante](http://127.0.0.1:4190/?continu&fonds=grand#sillage/terre), [the 100 stations at Eaux côtières](http://127.0.0.1:4190/?continu&fonds=grand#strates/terre/eaux), or [project 100 of family 50 in the tenth domain](http://127.0.0.1:4190/?continu&fonds=grand#sillage/lumieres/lumieres-f50/lumieres-f50-p100). At a crowded scale, the scene shows points and as many names as it can place clearly. Hover or focus a point to read its name; open the Index for the full list of that place’s children. The wheel changes the view without opening a branch.
+
+The large edition expands the authored catalogue on the device from fixed French vocabulary and numbered seats in `large-catalogue.ts`. Projects have stable links, counts and methods. They occupy survey stations on terrain formed by 10 domains and 500 families. The 50,000 records are fictional and do not require a separate download, service or account. The same opt-in query works on the self-contained `atlas.html`.
 
 ## The product question
 

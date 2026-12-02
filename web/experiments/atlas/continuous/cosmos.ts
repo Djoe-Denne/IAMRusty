@@ -222,6 +222,31 @@ function seat(ink: Ink, site: Site, radius: number, selected: string | null) {
   gl.uniform1f(ink.at("uSelected"), Number(site.node.id === selected));
 }
 
+interface Edge { a: Site; b: Site; weight: number; phase: number }
+function siblingEdges(sites: readonly Site[], dense: boolean): Edge[] {
+  const edges: Edge[] = [];
+  for (const [i, a] of sites.entries()) {
+    for (let j = i + 1; j < sites.length; j++) {
+      const b = sites[j];
+      if (!b) continue;
+      const weight = shared(a.node, b.node).length;
+      if (weight) edges.push({ a, b, weight, phase: (seed(a.node.id + ":" + b.node.id) % 6283) / 1000 });
+    }
+  }
+  if (!dense) return edges;
+  // Only siblings of the opened parent are considered (at most 100). Prefer
+  // stronger real method intersections; a degree-three graph stays legible at
+  // high fan-out rather than drawing a bright complete graph.
+  edges.sort((a, b) => b.weight - a.weight);
+  const degree = new Map<Site, number>();
+  return edges.filter(edge => {
+    const a = degree.get(edge.a) ?? 0, b = degree.get(edge.b) ?? 0;
+    if (a >= 3 || b >= 3) return false;
+    degree.set(edge.a, a + 1); degree.set(edge.b, b + 1);
+    return true;
+  });
+}
+
 export function cosmicField(res: Resources, world: World) {
   const gl = res.gl;
   const gas = res.ink(screenVertex, gasFragment);
@@ -230,16 +255,25 @@ export function cosmicField(res: Resources, world: World) {
   const orbit = res.ink(orbitVertex, orbitFragment);
   const thread = res.ink(threadVertex, threadFragment);
   const vao = res.vao();
-  const domains = world.sites.filter(site => site.node.kind === "domain");
-  const galaxies = world.sites.filter(site => site.node.kind === "study");
-  const systems = world.sites.filter(site => site.node.kind === "project");
-  const members = [...galaxies, ...systems];
-  const edges = members.flatMap((a, i) => members.slice(i + 1).flatMap(b => {
-    const parent = a.node.parent;
-    if (!parent || b.node.parent !== parent) return [];
-    const weight = shared(a.node, b.node).length;
-    return weight ? [{ a, b, parent, weight, phase: (seed(a.node.id + ":" + b.node.id) % 6283) / 1000 }] : [];
-  }));
+  const dense = world.dense;
+  const branches = new Map<Place, { sites: Site[]; edges?: Edge[] }>();
+  const branch = (node: Place) => {
+    let result = branches.get(node);
+    if (!result) {
+      const sites = node.children.map(child => world.byId.get(child.id)).filter((site): site is Site => !!site);
+      sites.sort((a, b) => a.node.id < b.node.id ? -1 : a.node.id > b.node.id ? 1 : 0);
+      result = { sites };
+      branches.set(node, result);
+      // Repeated visits never retain an ever-growing graph of the corpus.
+      if (branches.size > 8) {
+        const oldest = branches.keys().next();
+        if (!oldest.done) branches.delete(oldest.value);
+      }
+    }
+    return result;
+  };
+  const root = world.sites[0]?.node;
+  const domains = root ? branch(root).sites : [];
   const box: Extent = { pixels: 0, x: 0, y: 0, width: 0, height: 0 };
   const childOpening = new Map<Place, number>();
   const scissor = (dpr: number) => {
@@ -263,6 +297,17 @@ export function cosmicField(res: Resources, world: World) {
     for (const [node, weight] of opened) {
       if (node.parent) childOpening.set(node.parent, Math.max(childOpening.get(node.parent) ?? 0, weight));
     }
+    const parents = [...opened.keys()].filter(node =>
+      (opened.get(node) ?? 0) > 0 && (node.kind === "domain" || node.kind === "study"));
+    parents.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "domain" ? -1 : 1;
+      const aa = `${a.parent?.id ?? ""}/${a.id}`, bb = `${b.parent?.id ?? ""}/${b.id}`;
+      return aa < bb ? -1 : aa > bb ? 1 : 0;
+    });
+    // Sorted parents and siblings preserve the original canonical painter order,
+    // without scanning folded branches even in the small specimen.
+    const galaxies = parents.filter(node => node.kind === "domain").flatMap(node => branch(node).sites);
+    const systems = parents.filter(node => node.kind === "study").flatMap(node => branch(node).sites);
     const inside = (site: Site) => {
       const parent = site.node.parent;
       if (!parent) return 0;
@@ -286,15 +331,19 @@ export function cosmicField(res: Resources, world: World) {
     // Only the opened branch lends its light to its real children. Subpixel
     // filtering within those structures still follows projected size.
     thread.use(cam, time, 1, 0, dpr);
-    for (const edge of edges) {
-      const opening = (opened.get(edge.parent) ?? 0) * (1 - (childOpening.get(edge.parent) ?? 0));
+    for (const parent of parents) {
+      const opening = (opened.get(parent) ?? 0) * (1 - (childOpening.get(parent) ?? 0));
       if (opening <= 0) continue;
-      gl.uniform1f(thread.at("uAlpha"), opening);
-      gl.uniform3fv(thread.at("uStart"), edge.a.sky);
-      gl.uniform3fv(thread.at("uEnd"), edge.b.sky);
-      gl.uniform1f(thread.at("uPhase"), edge.phase);
-      gl.uniform1f(thread.at("uActive"), Number(edge.a.node.id === selected || edge.b.node.id === selected));
-      gl.drawArraysInstanced(gl.LINE_STRIP, 0, 80, 3 + Math.min(4, edge.weight));
+      const group = branch(parent);
+      group.edges ??= siblingEdges(group.sites, dense);
+      for (const edge of group.edges) {
+        gl.uniform1f(thread.at("uAlpha"), opening);
+        gl.uniform3fv(thread.at("uStart"), edge.a.sky);
+        gl.uniform3fv(thread.at("uEnd"), edge.b.sky);
+        gl.uniform1f(thread.at("uPhase"), edge.phase);
+        gl.uniform1f(thread.at("uActive"), Number(edge.a.node.id === selected || edge.b.node.id === selected));
+        gl.drawArraysInstanced(gl.LINE_STRIP, 0, 80, 3 + Math.min(4, edge.weight));
+      }
     }
 
     gl.enable(gl.SCISSOR_TEST);
