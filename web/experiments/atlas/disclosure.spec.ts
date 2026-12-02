@@ -165,10 +165,26 @@ async function aimAtCanvas(page: Page) {
 async function moveWithoutEntering(page: Page, expected: Entries) {
   const url = page.url(), stage = page.locator(".stage"), canvas = page.locator("canvas");
   await expect(canvas).toHaveAttribute("data-distance", /.+/);
-  const before = await canvas.getAttribute("data-distance");
+  const initialDistance = Number(await canvas.getAttribute("data-distance"));
+  const readout = page.locator("[data-magnification]");
+  await expect(readout).toContainText("1,00×");
   await aimAtCanvas(page);
   await page.mouse.wheel(0, -320); await settled(page);
-  await expect(canvas).not.toHaveAttribute("data-distance", before ?? "");
+  let distance = Number(await canvas.getAttribute("data-distance"));
+  expect(distance).toBeLessThan(initialDistance);
+  // Measure the wheel response, then reach each test magnification by ordinary
+  // input. The readout and camera must agree without changing the open place.
+  const wheelGain = Math.log(distance / initialDistance) / -320;
+  for (const magnification of [2, 4, 8]) {
+    const wantedDistance = initialDistance / magnification;
+    await aimAtCanvas(page);
+    await page.mouse.wheel(0, Math.log(wantedDistance / distance) / wheelGain); await settled(page);
+    distance = Number(await canvas.getAttribute("data-distance"));
+    expect(initialDistance / distance).toBeCloseTo(magnification, 2);
+    await expect(readout).toContainText(`${String(magnification)},00×`);
+    await expect(page).toHaveURL(url);
+    await scope(page, expected);
+  }
   await expect(canvas).toHaveAttribute("data-target", /^\[/);
   const targetBefore = await canvas.getAttribute("data-target");
   await stage.focus();
