@@ -48,6 +48,10 @@ Try [the 50 galaxies of Terre vivante](http://127.0.0.1:4190/?continu&fonds=gran
 
 The large edition expands the authored catalogue on the device from fixed French vocabulary and numbered seats in `large-catalogue.ts`. Projects have stable links, counts and methods. They occupy survey stations on terrain formed by 10 domains and 500 families. The 50,000 records are fictional and do not require a separate download, service or account. The same opt-in query works on the self-contained `atlas.html`.
 
+**Reading the dense field.** Across 40 browser views at widths of 320, 360, 390 and 1280 CSS pixels, all 2,480 expected point centres and all persistently drawn names were unobstructed. A family of 100 displayed between two and twelve names at rest in these views; every project remained in the Index. The fixed-camera registration check measured a maximum drift of 0.56 CSS px on the cut and 0.35 CSS px on the star. The last project in the last family was also reachable from the single-file edition with networking disabled.
+
+On a Windows desktop with Edge 158 and an RTX 3090, the 95th-percentile animation-frame interval was 7.0 ms during 3.2-second wheel samples in the views with 50 families and 100 projects, at 1280 × 800 and 390 × 844. Six instrument/Index round trips returned to the same three WebGL programs, two vertex arrays, two buffers and one texture in Strates. These are desktop observations, including the portrait viewport; physical mobile performance has not been measured.
+
 ## The product question
 
 [Manifesto](../../../docs/functional/projet.md) already supports public project discovery. The question here is whether someone arriving without a project name can find another piece of work through a **reason they can explain**. The map uses a fictional collection of 4 domains, 9 families, 19 projects and 177 published observations over one 30-day window. Names, classifications, methods and counts are fixtures. Links are intersections of named methods, not similarity scores. Up to three projects in other domains are offered at a leaf. Distance, hue and apparent mass are not measures of merit.
