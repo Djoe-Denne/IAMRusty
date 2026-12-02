@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { atlas, catalogue, destinations, lineage, shared, type Place } from "./catalogue";
+import { atlas, destinations, lineage, shared, type Place } from "./catalogue";
 import { WorldViewer } from "./continuous/viewer";
-import { atlasWorld } from "./continuous/world";
 import type { Bookmarks } from "./continuous/navigation";
 import { plates, plateIds } from "./instruments";
 import { Observatory } from "./observatory";
@@ -13,11 +12,16 @@ import "./studio.css";
 const kindNames = { atlas: "Collection", domain: "Domaine", study: "Famille", project: "Projet" };
 const fmt = (n: number) => String(n).padStart(2, "0");
 const countProjects = (n: number) => `${String(n)} projet${n === 1 ? "" : "s"}`;
+function contentsOf(node: Place) {
+  if (node.kind === "study") return `${countProjects(node.projects)} dans « ${node.name} »`;
+  const count = node.children.length, kind = node.kind === "atlas" ? "domaine" : "famille";
+  return `${String(count)} ${kind}${count === 1 ? "" : "s"} à explorer · ${countProjects(node.projects)} au total`;
+}
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 const continuousEdition = new URLSearchParams(location.search).has("continu");
 const worldReading = {
-  strates: "Suivez un fil d’ocre dans la roche. La molette resserre la vue ; la coupe traverse les mêmes couches à toute distance.",
-  sillage: "Un nœud lumineux abrite des galaxies. Approchez une tache ambrée dans un de leurs bras : son système y était déjà.",
+  strates: "Quatre domaines se partagent cette roche. Ouvrez un domaine pour découvrir ses familles, ou suivez d’abord une veine à la molette.",
+  sillage: "Un point de lumière par domaine. Ouvrez-en un pour découvrir ses galaxies, puis une galaxie pour voir ses projets.",
 };
 const leafKeys = {
   sillage: "Un éclat ambré sur l’orbite témoin pour chaque observation publiée en trente jours. Leur espacement ne représente pas des dates.",
@@ -49,13 +53,12 @@ function Studio() {
   const plate = route.plate, instrument = plates[plate], leaf = here.kind === "project";
   const worldPlate = continuousEdition && plate !== "contrepoint" ? plate : null;
   const field = useMemo(() => worldPlate ? null : fieldFor(here, plate), [here, plate, worldPlate]);
-  const marks = useMemo(() => worldPlate ? atlasWorld().sites.filter(s => s.node !== atlas).map(s => s.node)
-    : field?.anchors.map(a => a.node) ?? [], [field, worldPlate]);
+  const marks = useMemo(() => worldPlate ? here.children : field?.anchors.map(a => a.node) ?? [], [field, here, worldPlate]);
   const choices = useMemo(() => destinations(here), [here]);
   const selected = choices.find(node => node.id === marked);
   const asIndex = index || !gpu;
   const cut = !asIndex && field && plate === "strates" && !leaf ? cutReading(field, tool, selected) : null;
-  const bridge = plate === "sillage" && selected && !leaf ? choices.filter(node => node !== selected)
+  const bridge = plate === "sillage" && selected && !leaf && !(worldPlate && here === atlas) ? choices.filter(node => node !== selected)
     .map(node => ({ node, methods: shared(node, selected) })).filter(pair => pair.methods.length > 0)
     .sort((a, b) => b.methods.length - a.methods.length)[0] : undefined;
 
@@ -128,7 +131,7 @@ function Studio() {
     go(node);
   }
   useLayoutEffect(() => {
-    enterFromCanvas.current = id => { const place = catalogue.get(id); if (place) enter(place); };
+    enterFromCanvas.current = id => { const child = here.children.find(node => node.id === id); if (child) enter(child); };
   });
   function selectOrEnter(node: Place) {
     if (marked === node.id) enter(node);
@@ -193,7 +196,8 @@ function Studio() {
         <span className="folio">{fmt(i + 1)}</span><span>{node.name}<small>{leaf ? `En commun : ${shared(here, node).join(", ")}` : `${kindNames[node.kind]} · ${countProjects(node.projects)}`}</small></span><i aria-hidden>↗</i>
       </button></li>)}</ol>;
   }
-  return <main className="studio" data-plate={plate} data-world={worldPlate ? "continuous" : undefined} data-mode={asIndex ? "index" : "scene"}
+  return <main className="studio" data-plate={plate} data-world={worldPlate ? "continuous" : undefined}
+    data-level={worldPlate ? here.kind : undefined} data-mode={asIndex ? "index" : "scene"}
     onKeyDown={event => {
       if (event.key === "Escape" && route.steps.length > 1) { event.preventDefault(); back(); }
     }}>
@@ -284,19 +288,18 @@ function Studio() {
         <p>{note}</p>
         {leaf && <div className="methods">{Array.from(here.methods).join(" · ")}</div>}
         <details className="key"><summary>Lire la matière</summary><p>{worldPlate === "strates"
-          ? "Les veines et les courbes appartiennent à la roche. À proximité d’un projet, une marque gravée correspond à une observation. La coupe reste à la même altitude dans tout le terrain."
-          : worldPlate === "sillage" && !leaf ? "Les filaments relient des galaxies qui partagent une méthode. Les nœuds ambrés sont les systèmes des projets ; les poussières ne sont pas des projets."
+          ? "Les veines et les courbes appartiennent à la roche. Ouvrir un domaine révèle les noms de ses familles. Dans un projet ouvert, une marque gravée correspond à une observation."
+          : worldPlate === "sillage" && !leaf ? "Le point d’un domaine réunit la lumière de ses familles. Ouvrez-le pour voir leurs galaxies. Les filaments relient les lieux ouverts à l’exploration qui partagent une méthode."
           : leaf ? leafKeys[plate] : instrument.legend}</p></details>
       </div>
       <div className="actions">
         {leaf ? <><div className="kicker passage-label">Continuer par méthode</div>
           {choices.map(n => <button key={n.id} className={`crossing${marked === n.id ? " chosen" : ""}`} onClick={() => { enter(n); }}>
             <span>{n.name} ↗</span><small>{shared(here, n).join(", ")}</small></button>)}</>
-          : <><span className="kicker">{selected ? countProjects(selected.projects) : worldPlate
-            ? `${countProjects(here.projects)} dans ${here === atlas ? "la collection" : `« ${here.name} »`}`
+          : <><span className="kicker">{selected ? countProjects(selected.projects) : worldPlate ? contentsOf(here)
             : `${countProjects(here.projects)} à cette échelle`}</span>
             <button className="enter" onClick={() => { if (selected) enter(selected); else focusChoices(); }}>
-              {selected ? instrument.enter : "Parcourir les repères"} <span aria-hidden>↗</span></button>
+               {selected ? worldPlate ? `Ouvrir ${selected.name}` : instrument.enter : "Parcourir les repères"} <span aria-hidden>↗</span></button>
             {cut?.sample && <button className="crossing" onClick={() => { if (cut.sample) go(cut.sample); }}>
               <span>Prélever : {cut.sample.name} ↘</span><small>Entrée exposée par la coupe</small></button>}
             {bridge && <button className="crossing" onClick={() => { go(bridge.node); }}>

@@ -8,7 +8,9 @@ interface Label { button: HTMLButtonElement; site: Site; width: number; height: 
 export class WorldLabels {
   private labels: Label[] = [];
   private visible: { id: string; x: number; y: number }[] = [];
+  clear() { this.labels = []; this.visible = []; }
   bind(layer: HTMLElement, world: World) {
+    this.clear();
     this.labels = Array.from(layer.querySelectorAll("button[data-mark]")).flatMap(button => {
       if (!(button instanceof HTMLButtonElement)) return [];
       const site = world.byId.get(button.dataset.mark ?? "");
@@ -22,27 +24,28 @@ export class WorldLabels {
     }
   }
   project(world: World, plate: WorldPlate, cam: Camera, w: number, h: number,
-    here: Site, tool: number, selected: string | null) {
-    const occupied: LabelBox[] = [];
-    this.visible = [];
-    const rank = (s: Site) => s.node.id === selected ? 0 : s.node.parent === here.node ? 1 :
-      s.node.kind === "project" ? 2 : s.node.kind === "study" ? 3 : 4;
-    const ordered = [...this.labels].sort((a, b) => rank(a.site) - rank(b.site));
-    for (const l of ordered) {
-      const { site, button } = l, radius = plate === "strates" ? site.landRadius : site.skyRadius;
-      const p = screenPoint(position(world, site, plate, tool), cam, w, h);
-      const span = p.pixels * radius;
-      const minSpan = site.node.kind === "domain" ? 4 : site.node.kind === "study"
-        ? (plate === "strates" ? Math.max(70, h * .14) : 45) : plate === "strates" ? Math.max(49, h * .10) : 11;
-      const eligible = site !== here && p.depth > .002 && span < h * .95
-        && (span >= minSpan || here.node === site.node.parent)
+    tool: number, selected: string | null, opening: number) {
+    // Reserve all point hit areas before placing even the selected name. A
+    // label may move to the other side of a pin, but must never steal its tap.
+    const pinRadius = 12, occupied: LabelBox[] = [];
+    const ordered = [...this.labels].sort((a, b) => Number(b.site.node.id === selected) - Number(a.site.node.id === selected));
+    const projected = ordered.map(label => {
+      const p = screenPoint(position(world, label.site, plate, tool), cam, w, h);
+      const eligible = opening > .06 && p.depth > .002
         && p.x >= 6 && p.x <= w - 6 && p.y >= 28 && p.y <= h - 44;
-      const box = eligible ? placeLabel(p.x, p.y, l.width, l.height, w, h, occupied) : undefined;
+      if (eligible) occupied.push({ x: p.x - pinRadius, y: p.y - pinRadius, w: 2 * pinRadius, h: 2 * pinRadius });
+      return { label, p, eligible };
+    });
+    this.visible = [];
+    for (const { label, p, eligible } of projected) {
+      const { site, button } = label;
+      const box = eligible ? placeLabel(p.x, p.y, label.width, label.height, w, h, occupied, pinRadius) : undefined;
       if (!box && button === document.activeElement) button.closest<HTMLElement>(".stage")?.focus({ preventScroll: true });
       button.style.visibility = box ? "visible" : "hidden";
       if (!box) continue;
+      button.style.opacity = String(opening);
       occupied.push(box); this.visible.push({ id: site.node.id, x: p.x, y: p.y });
-      attachLabel(button, box, p.x, p.y);
+      attachLabel(button, box, p.x, p.y, true);
     }
   }
   pick(x: number, y: number) {

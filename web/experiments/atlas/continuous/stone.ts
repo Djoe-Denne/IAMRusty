@@ -2,7 +2,8 @@ import { fragmentHeader, noise, Resources } from "../gpu";
 import { type Camera } from "../space";
 import { chartAt, elevation, ripples } from "./geology";
 import { worldVertex } from "./projection";
-import type { World } from "./world";
+import { spread, type World } from "./world";
+import type { Place } from "../catalogue";
 
 const surface = `
 uniform highp sampler2D uSites;
@@ -43,8 +44,8 @@ float sampleAxis(float t,float f) {
 }
 void main() {
   float u=sampleAxis(aGrid.x,uFocus.x), v=sampleAxis(aGrid.y,uFocus.y);
-  float x=u*(3.15-.24*v*v+.09*sin(v*5.+.68))+.15*v;
-  float z=v*(1.87-.27*pow(u*u,2.)+.085*sin(u*7.-.68));
+  float x=${spread.strates.toFixed(2)}*(u*(3.15-.24*v*v+.09*sin(v*5.+.68))+.15*v);
+  float z=${spread.strates.toFixed(2)}*v*(1.87-.27*pow(u*u,2.)+.085*sin(u*7.-.68));
   vec3 sampleRock=reliefSample(vec2(x,z)); float h=sampleRock.x; vTop=h; vWall=aGrid.z;
   vNormal=vec3(-sampleRock.y,1.,-sampleRock.z);
   vWorld=vec3(x,mix(min(h,1.94-2.02*uTool),-.63+.065*sin(x*3.+z),aGrid.w),z);
@@ -124,8 +125,10 @@ function grid(res: Resources) {
 
 function engravings(res: Resources, world: World) {
   const gl = res.gl, vao = res.vao(), data: number[] = [];
+  const ranges = new Map<Place, { first: number; count: number }>();
   for (const site of world.sites) {
     if (site.node.kind !== "project") continue;
+    ranges.set(site.node, { first: data.length / 3, count: 2 * site.node.observations });
     for (let i = 0; i < site.node.observations; i++) {
       const angle = site.diskPhase + i * 2.39996323;
       for (const r of [.127, .138]) {
@@ -142,26 +145,32 @@ uniform float uHeight;
 out float vRead;
 void main(){ vec3 p=aMark; p.y=min(p.y,1.94-2.02*uTool)+.00045;
   gl_Position=projectWorld(p); vRead=smoothstep(2.,7.,.012*uFocal*uHeight/(2.*max(.001,gl_Position.w))); }`,
-  fragmentHeader + `in float vRead; void main(){ink=vec4(.30,.16,.065,.75*vRead);}`);
-  return (cam: Camera, tool: number, height: number) => {
+  fragmentHeader + `uniform float uAlpha; in float vRead; void main(){ink=vec4(.30,.16,.065,.75*uAlpha*vRead);}`);
+  return (cam: Camera, tool: number, height: number, opened: ReadonlyMap<Place, number>) => {
     ink.use(cam, 0, 1, tool, 1); gl.uniform1f(ink.at("uHeight"), height);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false); gl.bindVertexArray(vao); gl.drawArrays(gl.LINES, 0, data.length / 3); gl.depthMask(true);
+    gl.depthMask(false); gl.bindVertexArray(vao);
+    for (const [node, opacity] of opened) {
+      const range = ranges.get(node);
+      if (!range) continue;
+      gl.uniform1f(ink.at("uAlpha"), opacity); gl.drawArrays(gl.LINES, range.first, range.count);
+    }
+    gl.depthMask(true);
   };
 }
 
 export function stoneField(res: Resources, world: World) {
   const gl = res.gl, ink = res.ink(vertex, rock), mesh = grid(res);
   const marks = engravings(res, world), texture = res.floatRow(world.relief);
-  return (cam: Camera, height: number, tool: number) => {
+  return (cam: Camera, height: number, tool: number, opened: ReadonlyMap<Place, number>) => {
     const focus = chartAt(cam.target[0], cam.target[2]);
     ink.use(cam, 0, 1, tool, 1);
     gl.uniform2f(ink.at("uFocus"), ...focus);
-    gl.uniform1f(ink.at("uSpan"), Math.max(.001, cam.distance * .10 * Math.sqrt(640 / height)));
+    gl.uniform1f(ink.at("uSpan"), Math.max(.001, cam.distance * .10 / spread.strates * Math.sqrt(640 / height)));
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.uniform1i(ink.at("uSites"), 0); gl.uniform1i(ink.at("uCount"), world.relief.length / 4);
     gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL);
     gl.bindVertexArray(mesh.vao); gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
-    marks(cam, tool, height); gl.bindVertexArray(null);
+    marks(cam, tool, height, opened); gl.bindVertexArray(null);
   };
 }

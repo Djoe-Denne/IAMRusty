@@ -1,4 +1,4 @@
-import { shared } from "../catalogue";
+import { shared, type Place } from "../catalogue";
 import { fragmentHeader, noise, rayHeader, screenVertex, type Ink, type Resources } from "../gpu";
 import { seed, type Camera, type V3 } from "../space";
 import { worldVertex } from "./projection";
@@ -100,12 +100,12 @@ void main() {
 }`;
 
 const coreVertex = worldVertex + disk + `
-uniform float uPixels;
+uniform float uPixels, uPoint;
 out vec3 vColor;
 out float vBright;
 void main() {
   gl_Position=projectWorld(uCenter);
-  gl_PointSize=clamp(uPixels*.42,1.4,86.)*uDpr;
+  gl_PointSize=(uPoint>.5 ? uPixels : clamp(uPixels*.42,1.4,86.))*uDpr;
   vColor=vec3(1.,.69,.32);
   vBright=uAlpha*(.8+.15*uSelected);
 }`;
@@ -230,21 +230,26 @@ export function cosmicField(res: Resources, world: World) {
   const orbit = res.ink(orbitVertex, orbitFragment);
   const thread = res.ink(threadVertex, threadFragment);
   const vao = res.vao();
+  const domains = world.sites.filter(site => site.node.kind === "domain");
   const galaxies = world.sites.filter(site => site.node.kind === "study");
   const systems = world.sites.filter(site => site.node.kind === "project");
-  const ordered = galaxies; // World descriptors already have a canonical order.
-  const edges = ordered.flatMap((a, i) => ordered.slice(i + 1).flatMap(b => {
-    const weight = a.node.parent !== b.node.parent ? shared(a.node, b.node).length : 0;
-    return weight ? [{ a, b, weight, phase: (seed(a.node.id + ":" + b.node.id) % 6283) / 1000 }] : [];
+  const members = [...galaxies, ...systems];
+  const edges = members.flatMap((a, i) => members.slice(i + 1).flatMap(b => {
+    const parent = a.node.parent;
+    if (!parent || b.node.parent !== parent) return [];
+    const weight = shared(a.node, b.node).length;
+    return weight ? [{ a, b, parent, weight, phase: (seed(a.node.id + ":" + b.node.id) % 6283) / 1000 }] : [];
   }));
   const box: Extent = { pixels: 0, x: 0, y: 0, width: 0, height: 0 };
+  const childOpening = new Map<Place, number>();
   const scissor = (dpr: number) => {
     gl.scissor(Math.floor(box.x * dpr), Math.floor(box.y * dpr),
       Math.ceil((box.x + box.width) * dpr) - Math.floor(box.x * dpr),
       Math.ceil((box.y + box.height) * dpr) - Math.floor(box.y * dpr));
   };
 
-  return (cam: Camera, width: number, height: number, time: number, dpr: number, selected: string | null) => {
+  return (cam: Camera, width: number, height: number, time: number, dpr: number, selected: string | null,
+    opened: ReadonlyMap<Place, number>) => {
     if (width <= 0 || height <= 0) return;
     gl.bindVertexArray(vao);
     gl.disable(gl.DEPTH_TEST);
@@ -252,9 +257,39 @@ export function cosmicField(res: Resources, world: World) {
     gl.blendFunc(gl.ONE, gl.ONE);
     gl.disable(gl.SCISSOR_TEST);
 
-    // Cross-domain methods terminate at occupied galaxies, not empty route seats.
+    // Once a child opens, fade its peers and the parent-level threads.
+    // The chosen galaxy still surrounds its own stars at their true positions.
+    childOpening.clear();
+    for (const [node, weight] of opened) {
+      if (node.parent) childOpening.set(node.parent, Math.max(childOpening.get(node.parent) ?? 0, weight));
+    }
+    const inside = (site: Site) => {
+      const parent = site.node.parent;
+      if (!parent) return 0;
+      const peerOpening = (childOpening.get(parent) ?? 0) - (opened.get(site.node) ?? 0);
+      return (opened.get(parent) ?? 0) * (1 - peerOpening);
+    };
+
+    // At atlas scale each domain is one point at its permanent address. Its
+    // light represents its actual project population, even after a manual zoom.
+    core.use(cam, time, 1, 0, dpr);
+    gl.uniform1f(core.at("uPoint"), 1);
+    for (const domain of domains) {
+      const folded = inside(domain) * (1 - (opened.get(domain.node) ?? 0));
+      if (folded <= 0) continue;
+      seat(core, domain, domain.skyRadius, selected);
+      gl.uniform1f(core.at("uAlpha"), folded);
+      gl.uniform1f(core.at("uPixels"), 12 + 2.2 * Math.log2(domain.node.projects + 1));
+      gl.drawArrays(gl.POINTS, 0, 1);
+    }
+
+    // Only the opened branch lends its light to its real children. Subpixel
+    // filtering within those structures still follows projected size.
     thread.use(cam, time, 1, 0, dpr);
     for (const edge of edges) {
+      const opening = (opened.get(edge.parent) ?? 0) * (1 - (childOpening.get(edge.parent) ?? 0));
+      if (opening <= 0) continue;
+      gl.uniform1f(thread.at("uAlpha"), opening);
       gl.uniform3fv(thread.at("uStart"), edge.a.sky);
       gl.uniform3fv(thread.at("uEnd"), edge.b.sky);
       gl.uniform1f(thread.at("uPhase"), edge.phase);
@@ -266,24 +301,28 @@ export function cosmicField(res: Resources, world: World) {
     gas.use(cam, time, 1, 0, dpr);
     for (const galaxy of galaxies) {
       // A bounded, asymmetric domain cloud is the sum of its occupied child lobes.
+      const opening = inside(galaxy);
+      if (opening <= 0) continue;
       const haloRadius = galaxy.skyRadius * 2.15;
       if (!extent(cam, galaxy.sky, haloRadius * 1.37, width, height, box)) continue;
       const halo = 1 - smooth(95, 490, box.pixels);
       if (halo <= .002 || box.pixels < .7) continue;
       scissor(dpr);
       seat(gas, galaxy, haloRadius, selected);
-      gl.uniform1f(gas.at("uAlpha"), halo * .58);
+      gl.uniform1f(gas.at("uAlpha"), opening * halo * .58);
       gl.uniform1f(gas.at("uCloud"), 1);
       gl.uniform1f(gas.at("uDetail"), 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     for (const galaxy of galaxies) {
+      const opening = inside(galaxy);
+      if (opening <= 0) continue;
       if (!extent(cam, galaxy.sky, galaxy.skyRadius * 1.37, width, height, box)) continue;
       if (box.pixels < .65) continue;
       scissor(dpr);
       const detail = smooth(12, 150, box.pixels);
       seat(gas, galaxy, galaxy.skyRadius, selected);
-      gl.uniform1f(gas.at("uAlpha"), smooth(.65, 3, box.pixels) * .86);
+      gl.uniform1f(gas.at("uAlpha"), opening * smooth(.65, 3, box.pixels) * .86);
       gl.uniform1f(gas.at("uCloud"), 0);
       gl.uniform1f(gas.at("uDetail"), detail);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -292,15 +331,19 @@ export function cosmicField(res: Resources, world: World) {
 
     grains.use(cam, time, 1, 0, dpr);
     for (const galaxy of galaxies) {
+      const opening = inside(galaxy);
+      if (opening <= 0) continue;
       if (!extent(cam, galaxy.sky, galaxy.skyRadius * 1.37, width, height, box)) continue;
       const detail = smooth(12, 150, box.pixels);
       if (detail < .002) continue;
       seat(grains, galaxy, galaxy.skyRadius, selected);
-      gl.uniform1f(grains.at("uAlpha"), detail);
+      gl.uniform1f(grains.at("uAlpha"), opening * detail);
       gl.drawArrays(gl.POINTS, 0, 5200);
     }
 
     for (const system of systems) {
+      const opening = inside(system);
+      if (opening <= 0) continue;
       // Tally rings grow append-only, so include the outermost ring in culling.
       const tallyRadius = .9 + .075 * Math.floor(Math.max(0, system.node.observations - 1) / 24);
       if (!extent(cam, system.sky, system.skyRadius * Math.max(1.1, tallyRadius), width, height, box)) continue;
@@ -310,11 +353,12 @@ export function cosmicField(res: Resources, world: World) {
       // Resolution changes its energy/extent, never its position or identity.
       const proxy = smooth(.035, .45, pixels) * (.28 + .72 * resolved);
       if (proxy < .002) continue;
-      core.use(cam, time, proxy, 0, dpr);
+      core.use(cam, time, opening * proxy, 0, dpr);
+      gl.uniform1f(core.at("uPoint"), 0);
       seat(core, system, system.skyRadius, selected);
       gl.uniform1f(core.at("uPixels"), pixels);
       gl.drawArrays(gl.POINTS, 0, 1);
-      const detail = smooth(8, 48, pixels);
+      const detail = (opened.get(system.node) ?? 0) * smooth(8, 48, pixels);
       if (detail < .002) continue;
       orbit.use(cam, time, detail, 0, dpr);
       seat(orbit, system, system.skyRadius, selected);

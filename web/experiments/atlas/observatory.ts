@@ -8,6 +8,7 @@ import { strates } from "./strates";
 
 export const ground = fragmentHeader + rayHeader + noise + `
 uniform int uPlate;
+uniform float uGroundScale;
 float stars(vec2 p,float scale,float chance) {
   p*=scale; vec2 cell=floor(p); vec3 k=vec3(cell,scale);
   vec2 spot=vec2(hash3(k+.3),hash3(k+3.1))*.82+.09;
@@ -27,7 +28,7 @@ void main() {
   } else if(uPlate==1) {
     vec3 eye=uTarget+uBack*uDistance;
     vec3 floorP=eye+rd*((-.73-eye.y)/min(-.001,rd.y));
-    float shade=exp(-.63*pow(length((floorP.xz-vec2(.28,.28))/vec2(2.84,1.66)),3.));
+    float shade=exp(-.63*pow(length((floorP.xz/max(1.,uGroundScale)-vec2(.28,.28))/vec2(2.84,1.66)),3.));
     col=mix(vec3(.905,.892,.835),vec3(.53,.54,.46),shade*.66);
     col+=.014*noise3(vec3(uv*83.,3.));
   } else {

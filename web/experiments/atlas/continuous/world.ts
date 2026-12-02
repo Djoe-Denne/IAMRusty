@@ -2,6 +2,8 @@ import { atlas, type Place } from "../catalogue";
 import { seed, tau, type V3 } from "../space";
 
 export type WorldPlate = "strates" | "sillage";
+// Distances between territories grow faster than the objects within them.
+export const spread = { strates: 2, sillage: 5.5 } as const;
 export type Pair = [number, number];
 export interface Site {
   node: Place;
@@ -44,26 +46,28 @@ function inDisk(parent: Site, r: number, angle: number, lift: number): V3 {
 
 function locate(node: Place, parent?: Site): Site {
   const diskPhase = unit(node.id, "inclination") * tau;
-  if (!parent) return { node, land: [0, 0], landRadius: 3.2, sky: [0, 0, 0], skyRadius: 3.2, diskPhase };
+  if (!parent) return { node, land: [0, 0], landRadius: 3.2 * spread.strates, sky: [0, 0, 0], skyRadius: 3.2 * spread.sillage, diskPhase };
   const ordinal = Object.hasOwn(slots, node.id) ? slots[node.id] : undefined;
   const bearing = ordinal === undefined ? tau * unit(node.id, "bearing") : ordinal * 2.26 + 2.92;
   const angle = bearing + .63 * Math.sin(parent.diskPhase);
   if (node.kind === "domain") {
     const known = Object.hasOwn(homes, node.id) ? homes[node.id] : undefined;
-    const sky: V3 = known ?? [2.4 * Math.cos(angle), .3 * Math.sin(diskPhase), 1.4 * Math.sin(angle)];
-    return { node, sky, land: [sky[0], sky[2]], landRadius: 1.55, skyRadius: 1.06, diskPhase };
+    const [x, y, z] = known ?? [2.4 * Math.cos(angle), .3 * Math.sin(diskPhase), 1.4 * Math.sin(angle)];
+    const sky: V3 = [x * spread.sillage, y * spread.sillage, z * spread.sillage];
+    return { node, sky, land: [x * spread.strates, z * spread.strates], landRadius: 1.76, skyRadius: 1.92, diskPhase };
   }
   const study = node.kind === "study";
-  const radial = ordinal === undefined ? .36 + .36 * unit(node.id, "radius") : .48 + .055 * ordinal;
-  const reach = parent.landRadius * radial * (study ? .91 : 1);
+  const radial = ordinal === undefined ? .46 + .27 * unit(node.id, "radius") : .60 + .055 * ordinal;
+  const reach = parent.landRadius * radial;
   const land: Pair = [parent.land[0] + reach * Math.cos(angle), parent.land[1] + .76 * reach * Math.sin(angle)];
-  const r = .36 + .37 * unit(node.id, "arm-radius");
+  const grain = unit(node.id, "arm-radius");
+  const r = ordinal === undefined ? .27 + .58 * grain : .34 + .235 * ordinal + .04 * grain;
   const arm = (ordinal ?? seed(node.id)) % 2;
   const phi = parent.diskPhase + 4.8 * Math.sqrt(r + .04) + Math.PI * arm + .12 * Math.sin(diskPhase);
-  const sky: V3 = study ? [parent.sky[0] + parent.skyRadius * .65 * Math.cos(angle),
-    parent.sky[1] + parent.skyRadius * .27 * Math.sin(angle + diskPhase),
-    parent.sky[2] + parent.skyRadius * .62 * Math.sin(angle)] : inDisk(parent, r, phi, .012 * Math.sin(phi));
-  return { node, land, sky, landRadius: study ? .58 : .17, skyRadius: study ? .34 : .024, diskPhase };
+  const sky: V3 = study ? [parent.sky[0] + parent.skyRadius * .77 * Math.cos(angle),
+    parent.sky[1] + parent.skyRadius * .23 * Math.sin(angle + diskPhase),
+    parent.sky[2] + parent.skyRadius * .70 * Math.sin(angle)] : inDisk(parent, r, phi, .012 * Math.sin(phi));
+  return { node, land, sky, landRadius: study ? .62 : .17, skyRadius: study ? .38 : .024, diskPhase };
 }
 
 export function createWorld(root: Place): World {

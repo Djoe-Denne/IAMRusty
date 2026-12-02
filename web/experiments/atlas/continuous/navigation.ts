@@ -1,20 +1,22 @@
 import { camera, clamp, defaultView, lerp, mix3, type Camera, type V3, type View } from "../space";
 import { chartAt, landmarkInRock, onSurface, outline } from "./geology";
 import { screenPoint } from "./projection";
-import type { Site, World, WorldPlate } from "./world";
+import { spread, type Site, type World, type WorldPlate } from "./world";
 
 export interface Pose extends View { target: V3 }
 export type Bookmarks = WeakMap<object, Partial<Record<WorldPlate, Pose>>>;
 export const worldCamera = (p: Pose, aspect: number, plate: WorldPlate) => camera(p, aspect, plate, p.target);
+export const overviewDistance = (plate: WorldPlate) => defaultView(plate).distance * spread[plate] * (plate === "sillage" ? .8 : 1);
 export function position(world: World, site: Site, plate: WorldPlate, tool: number): V3 {
   return plate === "strates" ? landmarkInRock(world, site, tool) : site.sky;
 }
 export function frameSite(world: World, site: Site, plate: WorldPlate, tool: number): Pose {
   const view = defaultView(plate);
-  if (site.node.kind === "atlas") return { ...view, tool, target: plate === "strates" ? [0, .34, 0] : [0, 0, 0] };
+  if (site.node.kind === "atlas") return { ...view, distance: overviewDistance(plate), tool, target: plate === "strates" ? [0, .34, 0] : [0, 0, 0] };
+  const skyFraming = site.node.kind === "domain" ? 2.7 : site.node.kind === "study" ? 3.15 : 4.3;
   return { ...view, tool, target: position(world, site, plate, tool),
     pitch: plate === "strates" ? .88 : view.pitch,
-    distance: plate === "strates" ? 2.45 * site.landRadius : 4.3 * site.skyRadius };
+    distance: plate === "strates" ? 2.75 * site.landRadius : skyFraming * site.skyRadius };
 }
 export function interpolatePose(from: Pose, to: Pose, progress: number): Pose {
   const t = progress * progress * (3 - 2 * progress);
@@ -43,13 +45,14 @@ function rayAt(cam: Camera, x: number, y: number, width: number, height: number)
     return [component(0), component(1), component(2)];
   };
 }
-export function underPointer(world: World, plate: WorldPlate, cam: Camera, width: number, height: number,
+export function underPointer(world: World, here: Site, plate: WorldPlate, cam: Camera, width: number, height: number,
   x: number, y: number, tool: number) {
   const ray = rayAt(cam, x, y, width, height);
   if (plate === "sillage") {
     let best = 1, depth = cam.distance;
-    for (const site of world.sites) {
-      if (site.node.kind === "atlas") continue;
+    for (const node of here.node.children) {
+      const site = world.byId.get(node.id);
+      if (!site) continue;
       const p = screenPoint(site.sky, cam, width, height);
       if (p.depth < .002) continue;
       const radius = clamp(p.pixels * site.skyRadius * .20, 7, 54);
@@ -79,8 +82,8 @@ export function underPointer(world: World, plate: WorldPlate, cam: Camera, width
   }
   return ray(cam.distance);
 }
-export function zoomPose(pose: Pose, delta: number, point: V3): Pose {
-  const distance = clamp(pose.distance * Math.exp(clamp(delta * .0014, -1.7, 1.7)), .024, 15);
+export function zoomPose(pose: Pose, delta: number, point: V3, plate: WorldPlate): Pose {
+  const distance = clamp(pose.distance * Math.exp(clamp(delta * .0014, -1.7, 1.7)), .024, overviewDistance(plate) * 2.4);
   const ratio = distance / pose.distance;
   const target = mix3(point, pose.target, ratio);
   return { ...pose, distance, target };

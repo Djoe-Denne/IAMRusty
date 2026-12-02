@@ -7,7 +7,7 @@ uniform vec3 uTarget,uRight,uUp,uBack;
 uniform float uDistance,uAspect,uFocal,uTime,uAlpha,uTool,uDpr;
 vec4 projectWorld(vec3 p) {
   vec3 q=p-uTarget; float d=uDistance-dot(q,uBack);
-  return vec4(dot(q,uRight)*uFocal/uAspect,dot(q,uUp)*uFocal,d*1.00002-.002,d);
+  return vec4(dot(q,uRight)*uFocal/uAspect,dot(q,uUp)*uFocal,d-.002,d);
 }
 `;
 export function screenPoint(p: V3, cam: Camera, width: number, height: number) {

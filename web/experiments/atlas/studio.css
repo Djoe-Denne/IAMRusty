@@ -103,9 +103,12 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
 .index-entries small, .folio { color: var(--soft); }
 .studio[data-mode="index"] canvas { visibility: hidden; }
 .studio[data-world="continuous"] canvas { cursor: grab; }
-.studio[data-world="continuous"] .mark { padding: 0; min-height: 24px; }
+.studio[data-world="continuous"] .mark { padding: 0; min-height: 24px; touch-action: none; user-select: none; }
 .studio[data-world="continuous"] .mark .flag { padding: 3px 6px; background: color-mix(in srgb,var(--paper) 78%,transparent); }
-.studio[data-world="continuous"] .mark::before { display: none; }
+.studio[data-world="continuous"] .mark::before { left: var(--pin-x); top: var(--pin-y); width: var(--leader-length); transform-origin: left center; transform: rotate(var(--leader-angle)) translateX(4px); pointer-events: none; opacity: .65; }
+.studio[data-level="atlas"] .mark .flag span { font-size: clamp(16px,1.55vw,22px); }
+.studio[data-level="domain"] .mark .flag span { font-size: clamp(14px,1.22vw,18px); }
+.studio[data-world="continuous"][data-plate="strates"] .survey-head :is(.collection,.scale) { background: var(--paper); padding: 2px 6px; }
 .studio[data-world="continuous"] .mark .pin { left: var(--pin-x); top: var(--pin-y); margin: -4px; width: 8px; height: 8px; pointer-events: none; }
 .studio[data-world="continuous"] .apparatus { justify-content: flex-start; flex-wrap: wrap; gap: 4px 12px; }
 .studio[data-world="continuous"] .gesture { margin-left: auto; }
@@ -136,6 +139,7 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
   .caption { grid-template-columns: 1fr; }
   .actions, .reading { grid-column: auto; grid-row: auto; max-width: none; }
   .actions .kicker:not(.passage-label) { display: none; }
+  .studio[data-world="continuous"] .actions .kicker { display: block; }
   .actions .enter { padding: 3px 0; justify-content: flex-start; }
   .kicker, .edition, .scale { font-size: 10px; }
   .apparatus { bottom: 6px; }

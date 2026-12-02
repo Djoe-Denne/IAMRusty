@@ -1,5 +1,5 @@
 import { clamp, cutHeight, type V3 } from "../space";
-import type { Pair, Site, World } from "./world";
+import { spread, type Pair, type Site, type World } from "./world";
 
 // Octaves and bands are fixed in the rock, including when a camera zooms past them.
 export const ripples = [
@@ -32,10 +32,11 @@ export function landmarkInRock(world: World, site: Site, tool: number): V3 {
 // Original specimen outline. Invert it only to centre the sampling mesh;
 // all material, cutting, landmarks and heights are evaluated in actual world XYZ.
 export function outline(u: number, v: number): Pair {
-  return [u * (3.15 - .24 * v * v + .09 * Math.sin(v * 5 + .68)) + .15 * v,
-    v * (1.87 - .27 * u ** 4 + .085 * Math.sin(u * 7 - .68))];
+  return [spread.strates * (u * (3.15 - .24 * v * v + .09 * Math.sin(v * 5 + .68)) + .15 * v),
+    spread.strates * v * (1.87 - .27 * u ** 4 + .085 * Math.sin(u * 7 - .68))];
 }
 export function chartAt(x: number, z: number): Pair {
+  x /= spread.strates; z /= spread.strates;
   let u = clamp(x / 3.15, -.998, .998), v = clamp(z / 1.87, -.998, .998);
   for (let i = 0; i < 4; i++) {
     u = clamp((x - .15 * v) / (3.15 - .24 * v * v + .09 * Math.sin(v * 5 + .68)), -.998, .998);

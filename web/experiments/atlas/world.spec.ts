@@ -17,6 +17,14 @@ function clone(node: Place, parent: Place | null = null): Place {
   return copy;
 }
 
+test("each domain has its own territory on the slab and in the sky", () => {
+  const domains = createWorld(atlas).sites.filter(site => site.node.kind === "domain");
+  for (const [i, a] of domains.entries()) for (const b of domains.slice(i + 1)) {
+    expect(Math.hypot(a.land[0] - b.land[0], a.land[1] - b.land[1])).toBeGreaterThan(a.landRadius + b.landRadius);
+    expect(Math.hypot(a.sky[0] - b.sky[0], a.sky[1] - b.sky[1], a.sky[2] - b.sky[2])).toBeGreaterThan(a.skyRadius + b.skyRadius);
+  }
+});
+
 test("a fixed catalogue has identical addresses, samples and disk orientations in any arrival order", () => {
   const a = createWorld(atlas), b = createWorld(clone(atlas));
   expect(a.sites).toHaveLength(33);
@@ -80,7 +88,7 @@ test("free zoom is reversible between semantic addresses; a cross-domain flight 
     const address = from.target;
     let view = from;
     for (const amount of [-31, -42, -97, 97, 42, 31]) {
-      view = zoomPose(view, amount, address);
+      view = zoomPose(view, amount, address, plate);
       const pin = screenPoint(address, worldCamera(view, 1.6, plate), 960, 600);
       expect(pin.x).toBeCloseTo(480, 7); expect(pin.y).toBeCloseTo(300, 7);
     }

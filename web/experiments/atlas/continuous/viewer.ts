@@ -3,16 +3,18 @@ import { Resources, screenVertex, type Ink } from "../gpu";
 import { ground } from "../observatory";
 import { clamp, defaultView, lerp, mix3, type Camera, type V3 } from "../space";
 import { cosmicField } from "./cosmos";
+import { OpenBranch } from "./disclosure";
 import { onSurface } from "./geology";
 import { attachGestures } from "./gestures";
 import { WorldLabels } from "./labels";
-import { fly, frameSite, position, underPointer, worldCamera, zoomPose, type Bookmarks, type Pose } from "./navigation";
+import { fly, frameSite, overviewDistance, position, underPointer, worldCamera, zoomPose, type Bookmarks, type Pose } from "./navigation";
 import { stoneField } from "./stone";
-import { atlasWorld, type Site, type WorldPlate } from "./world";
+import { atlasWorld, spread, type Site, type WorldPlate } from "./world";
 
 export class WorldViewer {
   private readonly world = atlasWorld();
   private readonly labels = new WorldLabels();
+  private readonly branch = new OpenBranch();
   private readonly res: Resources;
   private paper: Ink | null = null;
   private readonly magnification: HTMLElement | null;
@@ -79,7 +81,9 @@ export class WorldViewer {
     this.save();
     const to = this.bookmarks.get(visit)?.[this.plate] ?? frameSite(this.world, site, this.plate, this.pose.tool);
     this.dolly = null;
-    this.flight = animate && this.motion && this.here ? { from: this.pose, to, since: performance.now() } : null;
+    const now = performance.now();
+    this.flight = animate && this.motion && this.here ? { from: this.pose, to, since: now } : null;
+    this.branch.visit(node, this.flight !== null, now);
     if (this.flight) this.canvas.parentElement?.setAttribute("aria-busy", "true");
     else this.canvas.parentElement?.removeAttribute("aria-busy");
     if (!this.flight) this.pose = to;
@@ -89,9 +93,10 @@ export class WorldViewer {
     this.active = active; this.motion = motion;
     if (!active || !motion) {
       this.pose = this.flight?.to ?? this.dolly ?? this.pose;
+      this.branch.finish();
       this.interrupt();
     }
-    if (!active) { cancelAnimationFrame(this.frame); this.frame = 0; this.tick = 0; this.save(); }
+    if (!active) { cancelAnimationFrame(this.frame); this.frame = 0; this.tick = 0; this.labels.clear(); this.save(); }
     this.invalidate();
   }
   select(id: string | null) { this.selected = id; this.invalidate(); }
@@ -110,13 +115,14 @@ export class WorldViewer {
   pick(x: number, y: number) { return this.labels.pick(x, y); }
   private camera() { return worldCamera(this.pose, this.width / this.height, this.plate); }
   zoom(delta: number, x?: number, y?: number, mark?: string) {
+    if (!this.here) return;
     const from = this.dolly ?? this.pose;
     this.interrupt(true);
     const cam = worldCamera(from, this.width / this.height, this.plate);
     const named = mark ? this.world.byId.get(mark) : undefined;
     const pivot = named ? position(this.world, named, this.plate, from.tool) : x === undefined || y === undefined ? from.target :
-      underPointer(this.world, this.plate, cam, this.width, this.height, x, y, from.tool);
-    const next = zoomPose(from, delta, pivot);
+      underPointer(this.world, this.here, this.plate, cam, this.width, this.height, x, y, from.tool);
+    const next = zoomPose(from, delta, pivot, this.plate);
     if (this.motion) this.dolly = next; else this.pose = next;
     this.invalidate();
   }
@@ -135,8 +141,8 @@ export class WorldViewer {
     let target: V3;
     if (this.plate === "strates") {
       const slope = Math.max(.18, Math.sin(this.pose.pitch));
-      const px = clamp(x + scale * (-dx * cam.right[0] + dy * cam.up[0] / (slope * slope)), -3.2, 3.2);
-      const pz = clamp(z + scale * (-dx * cam.right[2] + dy * cam.up[2] / (slope * slope)), -1.92, 1.92);
+      const px = clamp(x + scale * (-dx * cam.right[0] + dy * cam.up[0] / (slope * slope)), -3.2 * spread.strates, 3.2 * spread.strates);
+      const pz = clamp(z + scale * (-dx * cam.right[2] + dy * cam.up[2] / (slope * slope)), -1.92 * spread.strates, 1.92 * spread.strates);
       target = onSurface(this.world, px, pz, this.pose.tool);
       target[1] += y - onSurface(this.world, x, z, this.pose.tool)[1];
     } else target = [x + scale * (-dx * cam.right[0] + dy * cam.up[0]),
@@ -151,7 +157,10 @@ export class WorldViewer {
     gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
     gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT);
     this.paper?.use(cam, this.clock, 1, this.pose.tool, this.dpr);
-    if (this.paper) gl.uniform1i(this.paper.at("uPlate"), this.plate === "strates" ? 1 : 3);
+    if (this.paper) {
+      gl.uniform1i(this.paper.at("uPlate"), this.plate === "strates" ? 1 : 3);
+      gl.uniform1f(this.paper.at("uGroundScale"), spread.strates);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   private render = (now: number) => {
@@ -160,6 +169,7 @@ export class WorldViewer {
     const dt = this.tick ? clamp(now - this.tick, 0, 60) : 16;
     if (this.motion && this.tick) this.clock += dt / 1000;
     this.tick = now;
+    if (this.branch.moving) { this.branch.sample(now); this.dirty = true; }
     if (this.flight) {
       const t = clamp((now - this.flight.since) / 1050);
       this.pose = t === 1 ? this.flight.to : fly(this.world, this.plate, this.flight.from, this.flight.to, t);
@@ -178,16 +188,17 @@ export class WorldViewer {
       this.dirty = true;
     }
     const cam = this.camera(); this.backdrop(cam);
-    this.stone?.(cam, this.height, this.pose.tool);
-    this.sky?.(cam, this.width, this.height, this.clock, this.dpr, this.selected);
+    this.stone?.(cam, this.height, this.pose.tool, this.branch.weights);
+    this.sky?.(cam, this.width, this.height, this.clock, this.dpr, this.selected, this.branch.weights);
     if (this.dirty) {
-      this.labels.project(this.world, this.plate, cam, this.width, this.height, this.here, this.pose.tool, this.selected);
+      this.labels.project(this.world, this.plate, cam, this.width, this.height, this.pose.tool, this.selected,
+        this.branch.weights.get(this.here.node) ?? 0);
       const data = this.canvas.dataset;
       data.distance = String(this.pose.distance); data.target = JSON.stringify(this.pose.target); data.cut = String(this.pose.tool);
-      if (this.magnification) this.magnification.textContent = ` · ${(defaultView(this.plate).distance / this.pose.distance).toFixed(2).replace(".", ",")}×`;
+      if (this.magnification) this.magnification.textContent = ` · ${(overviewDistance(this.plate) / this.pose.distance).toFixed(2).replace(".", ",")}×`;
       this.dirty = false;
     }
-    if (this.flight || this.dolly || (this.motion && this.sky)) this.schedule(); else this.tick = 0;
+    if (this.flight || this.dolly || this.branch.moving || (this.motion && this.sky && this.here.node.kind !== "atlas")) this.schedule(); else this.tick = 0;
   };
   dispose() {
     this.save(); this.interrupt(); this.active = false; cancelAnimationFrame(this.frame);

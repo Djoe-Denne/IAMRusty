@@ -4,18 +4,10 @@ import { onSurface } from "./continuous/geology";
 import { frameSite, worldCamera } from "./continuous/navigation";
 import { screenPoint } from "./continuous/projection";
 import { createWorld } from "./continuous/world";
+import { installFrameProbe, type Frame } from "./frame-probe";
 
 type Plate = "strates" | "sillage";
 type Pose = { distance: number; target: number[]; cut: number };
-type Frame = { pixels: number[]; width: number; height: number; serial: number };
-type Probe = { frame: Frame | null; error: string | null };
-
-declare global {
-  interface Window {
-    atlasFrameProbe?: Probe;
-    atlasSwatch?: (u: number, v: number) => number[];
-  }
-}
 
 const places = [
   { id: "terre", name: "Terre vivante" },
@@ -27,64 +19,6 @@ const places = [
 // RGB values are normalized to [0, 1]; exclude labels/DOM by reading the GPU.
 const imageTolerance = 0.025;
 const smallStepTolerance = 0.055;
-
-async function installFrameProbe(page: Page) {
-  await page.addInitScript(() => {
-    const probe: Probe = { frame: null, error: null };
-    window.atlasFrameProbe = probe;
-    const raf = window.requestAnimationFrame.bind(window);
-    let draws = 0, sampled = 0;
-    const observed = new WeakSet<WebGL2RenderingContext>();
-    window.requestAnimationFrame = callback => raf(time => {
-      const canvas = document.querySelector("canvas");
-      const gl = canvas?.getContext("webgl2");
-      if (gl && !observed.has(gl)) {
-        const arrays = gl.drawArrays.bind(gl), elements = gl.drawElements.bind(gl);
-        gl.drawArrays = (...args) => { draws++; arrays(...args); };
-        gl.drawElements = (...args) => { draws++; elements(...args); };
-        observed.add(gl);
-      }
-      callback(time);
-      if (draws === sampled) return;
-      sampled = draws;
-      if (!gl) { probe.error = "No WebGL2 framebuffer"; return; }
-      const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
-      if (!width || !height) { probe.error = "Empty framebuffer"; return; }
-      // Read before the browser discards a non-preserved drawing buffer.
-      // Do not inspect shaders, uniforms, meshes, or the number of draw calls.
-      const rgba = new Uint8Array(width * height * 4);
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-      const error = gl.getError();
-      if (error !== gl.NO_ERROR) { probe.error = `readPixels GL error ${String(error)}`; return; }
-      window.atlasSwatch = (u, v) => {
-        const x = u * width - .5, y = (1 - v) * height - .5;
-        const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
-        const channels = [0, 0, 0];
-        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const i = ((iy + dy) * width + ix + dx) * 4;
-          for (let c = 0; c < 3; c++) {
-            const low = (1 - fx) * (rgba[i + c] ?? 0) + fx * (rgba[i + 4 + c] ?? 0);
-            const high = (1 - fx) * (rgba[i + 4 * width + c] ?? 0) + fx * (rgba[i + 4 * width + 4 + c] ?? 0);
-            channels[c] = (channels[c] ?? 0) + ((1 - fy) * low + fy * high) / (9 * 255);
-          }
-        }
-        return channels;
-      };
-      const pixels: number[] = [];
-      // A regular central mask avoids edge clipping and canvas decorations.
-      for (let y = 0; y < 64; y++) {
-        for (let x = 0; x < 96; x++) {
-          const sx = Math.floor(width * (0.18 + (x + 0.5) / 96 * 0.64));
-          const sy = Math.floor(height * (0.18 + (y + 0.5) / 64 * 0.64));
-          const offset = (sy * width + sx) * 4;
-          pixels.push(rgba[offset] ?? 0, rgba[offset + 1] ?? 0, rgba[offset + 2] ?? 0);
-        }
-      }
-      probe.frame = { pixels, width, height, serial: (probe.frame?.serial ?? 0) + 1 };
-      probe.error = null;
-    });
-  });
-}
 
 async function frame(page: Page): Promise<Frame> {
   // Cache the last *drawn* frame: an idle/paused renderer need not schedule rAF.
@@ -146,8 +80,8 @@ async function wheel(page: Page, delta: number) {
   await settled(page);
 }
 
-async function drag(page: Page, shift = false) {
-  const box = await page.locator("canvas").boundingBox();
+async function drag(page: Page, shift = false, selector = "canvas") {
+  const box = await page.locator(selector).boundingBox();
   if (!box) throw new Error("Missing world canvas bounds");
   const x = box.x + box.width * 0.45, y = box.y + box.height * 0.6;
   if (shift) await page.keyboard.down("Shift");
@@ -206,6 +140,16 @@ async function attachFrame(page: Page, info: TestInfo, name: string, image: Fram
 }
 
 for (const plate of ["strates", "sillage"] as const) {
+  test(`${plate}: dragging a name moves the camera; a subsequent tap still opens it`, async ({ page }) => {
+    await open(page, plate, "/terre/eaux");
+    const before = await pose(page), url = page.url(), flag = '[data-mark="delta"] .flag';
+    await drag(page, plate === "sillage", flag);
+    const after = await pose(page);
+    expect(after.target).not.toEqual(before.target);
+    expect(page.url()).toBe(url);
+    await page.locator(flag).click(); await expect(page).toHaveURL(/\/eaux\/delta$/);
+  });
+
   test(`${plate}: wheeling on a name approaches that landmark without opening it`, async ({ page }) => {
     await open(page, plate);
     const start = await pose(page);
@@ -316,14 +260,18 @@ test("strates: free zoom passes every canonical semantic scale without artificia
   expect(difference(initialImage, closeImage), "scale traversal must be visible in actual GPU output").toBeGreaterThan(0.005);
 });
 
-test("the same mineral transect keeps its colour pattern at fractional magnifications", async ({ page }, info) => {
+test("two intersecting mineral transects keep their colour patterns at fractional magnifications", async ({ page }, info) => {
   await installFrameProbe(page); await open(page, "strates", "/terre/eaux");
   await page.getByRole("slider", { name: "Profondeur de coupe" }).fill("87"); await settled(page);
   const world = createWorld(atlas), site = world.byId.get("eaux");
   if (!site) throw new Error("Missing Eaux côtières");
   const reference = frameSite(world, site, "strates", .87);
-  const points = Array.from({ length: 41 }, (_, i) =>
-    onSurface(world, site.land[0] + (i - 20) * .0035, site.land[1] + (i - 20) * .002, .87));
+  // The earlier oblique transect now runs along a bed. The north–south line
+  // crosses that bed. Follow both fixed sets of addresses through every zoom.
+  // The near end of the oblique camera's view is shorter than its far end.
+  const lines = [{ dx: .0035, dz: .002, offsetZ: 0 }, { dx: 0, dz: .0035, offsetZ: -.025 }], samplesPerLine = 41;
+  const points = lines.flatMap(({ dx, dz, offsetZ }) => Array.from({ length: samplesPerLine }, (_, i) =>
+    onSurface(world, site.land[0] + (i - 20) * dx, site.land[1] + offsetZ + (i - 20) * dz, .87)));
   // On the exposed plane all samples remain visible and no camera occlusion is possible.
   for (const p of points) expect(p[1]).toBeCloseTo(reference.target[1], 6);
   const size = await page.locator("canvas").boundingBox();
@@ -331,20 +279,25 @@ test("the same mineral transect keeps its colour pattern at fractional magnifica
   async function swatches(distance: number) {
     const { width, height } = size ?? { width: 0, height: 0 };
     const cam = worldCamera({ ...reference, distance }, width / height, "strates");
-    const screen = points.map(p => screenPoint(p, cam, width, height)).map(p => [p.x / width, p.y / height]);
+    const projected = points.map(p => screenPoint(p, cam, width, height));
+    expect(projected.every(p => p.x >= 2 && p.y >= 2 && p.x < width - 2 && p.y < height - 2),
+      "the full 3×3 sampling footprint of every witness must remain in the framebuffer").toBe(true);
+    const screen = projected.map(p => [p.x / width, p.y / height]);
     return page.evaluate(coords => coords.map(([x, y]) => {
       if (!window.atlasSwatch || x === undefined || y === undefined) throw new Error("Swatches unavailable");
       return window.atlasSwatch(x, y);
     }), screen);
   }
   const start = await swatches((await pose(page)).distance), drift: number[] = [];
-  const reds = start.map(rgb => rgb[0] ?? 0);
+  const reds = start.slice(samplesPerLine).map(rgb => rgb[0] ?? 0);
   expect(Math.max(...reds) - Math.min(...reds), "a uniform paper or cut cap cannot witness a vein").toBeGreaterThan(.12);
   for (let i = 0; i < 10; i++) {
     await page.getByRole("button", { name: "Rapprocher le point de vue" }).click(); await settled(page);
     const current = await swatches((await pose(page)).distance);
-    const errors = current.map((rgb, j) => Math.max(...rgb.map((v, k) => Math.abs(v - (start[j]?.[k] ?? 0))))).sort((a, b) => a - b);
-    drift.push(errors[Math.floor(errors.length * .9)] ?? 1);
+    const errors = current.map((rgb, j) => Math.max(...rgb.map((v, k) => Math.abs(v - (start[j]?.[k] ?? 0)))));
+    const perLine = lines.map((_, line) => errors.slice(line * samplesPerLine, (line + 1) * samplesPerLine)
+      .sort((a, b) => a - b)[Math.floor(samplesPerLine * .9)] ?? 1);
+    drift.push(Math.max(...perLine));
   }
   await info.attach("material-transect", { body: JSON.stringify({ initial: start, rgb90thPercentiles: drift }), contentType: "application/json" });
   expect(Math.max(...drift), "90% of reprojected vein samples must keep their colour, including filtered grain").toBeLessThan(.12);
@@ -610,7 +563,9 @@ test("native zoom shortcuts remain available; a culled focused mark hands off to
   });
   expect(native).toBe(true);
   await mark.focus();
-  await mark.dispatchEvent("wheel", { bubbles: true, cancelable: true, deltaY: -1600 });
+  // Zoom towards the opposite domain to put Terre outside the frustum; a
+  // magnified point that stays in view remains available to open explicitly.
+  await page.locator('[data-mark="arts"]').dispatchEvent("wheel", { bubbles: true, cancelable: true, deltaY: -1600 });
   await expect(mark).toBeHidden(); await expect(stage).toBeFocused();
 });
 

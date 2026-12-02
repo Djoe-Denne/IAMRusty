@@ -4,28 +4,34 @@ interface Controls {
   zoom(delta: number, x?: number, y?: number, mark?: string): void;
   pick(x: number, y: number): string | null;
 }
-interface Touch { x: number; y: number; downX: number; downY: number; dragged: boolean }
+interface Touch { x: number; y: number; downX: number; downY: number; dragged: boolean; mark: HTMLButtonElement | null }
 
 export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, enter: (id: string) => void, orbitByDefault: boolean) {
   const pointers = new Map<number, Touch>();
+  const handledMarks = new WeakSet<HTMLButtonElement>();
+  let lastTouch: number | null = null;
   const events = new AbortController(), options = { signal: events.signal };
   const stage = canvas.parentElement ?? canvas;
+  const markAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLButtonElement>("button[data-mark]") : null;
   stage.addEventListener("wheel", e => {
     if (e.ctrlKey || e.metaKey) return;
-    const mark = e.target instanceof Element ? e.target.closest<HTMLButtonElement>("button[data-mark]")?.dataset.mark : undefined;
+    const mark = markAt(e.target)?.dataset.mark;
     if (e.target !== canvas && !mark) return;
     e.preventDefault();
     const r = canvas.getBoundingClientRect();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? r.height : 1;
     controls.zoom(e.deltaY * unit, e.clientX - r.left, e.clientY - r.top, mark);
   }, { ...options, passive: false });
-  canvas.addEventListener("pointerdown", e => {
+  stage.addEventListener("pointerdown", e => {
     if (e.button !== 0 && e.button !== 2) return;
-    canvas.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, downX: e.clientX, downY: e.clientY, dragged: false });
+    const mark = markAt(e.target);
+    if (e.target !== canvas && !mark) return;
+    if (mark) handledMarks.delete(mark);
+    (mark ?? canvas).setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, downX: e.clientX, downY: e.clientY, dragged: false, mark });
     if (pointers.size > 1) for (const p of pointers.values()) p.dragged = true;
   }, options);
-  canvas.addEventListener("pointermove", e => {
+  stage.addEventListener("pointermove", e => {
     const p = pointers.get(e.pointerId);
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
@@ -47,15 +53,31 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
     }
     p.x = e.clientX; p.y = e.clientY;
   }, options);
-  canvas.addEventListener("pointerup", e => {
+  stage.addEventListener("pointerup", e => {
     const p = pointers.get(e.pointerId);
     pointers.delete(e.pointerId);
-    if (!p || p.dragged || e.button !== 0) return;
+    if (!p || e.button !== 0) return;
+    const touch = e.pointerType === "touch";
+    if (touch && e.isPrimary) lastTouch = e.pointerId;
+    if (p.mark) {
+      if (p.dragged || touch) handledMarks.add(p.mark);
+      // Some touch browsers omit the compatibility click for a tap just
+      // after a drag. Activate the native button once on the observed tap.
+      if (touch && !p.dragged) p.mark.click();
+      return;
+    }
+    if (p.dragged) return;
     const r = canvas.getBoundingClientRect(), id = controls.pick(e.clientX - r.left, e.clientY - r.top);
     if (id) enter(id);
   }, options);
-  canvas.addEventListener("pointercancel", e => { pointers.delete(e.pointerId); }, options);
-  canvas.addEventListener("lostpointercapture", e => { pointers.delete(e.pointerId); }, options);
-  canvas.addEventListener("contextmenu", e => { e.preventDefault(); }, options);
+  stage.addEventListener("click", e => {
+    const mark = markAt(e.target);
+    if (!e.detail || !mark) return; // Keyboard, assistive and button.click() activation.
+    const touchHandled = e instanceof PointerEvent && e.pointerType === "touch" && e.pointerId === lastTouch;
+    if (handledMarks.delete(mark) || touchHandled) { e.preventDefault(); e.stopPropagation(); }
+  }, { ...options, capture: true });
+  stage.addEventListener("pointercancel", e => { pointers.delete(e.pointerId); }, options);
+  document.addEventListener("lostpointercapture", e => { pointers.delete(e.pointerId); }, options);
+  stage.addEventListener("contextmenu", e => { if (e.target === canvas || markAt(e.target)) e.preventDefault(); }, options);
   return () => { events.abort(); pointers.clear(); };
 }
