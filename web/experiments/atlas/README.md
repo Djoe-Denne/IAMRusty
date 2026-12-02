@@ -41,6 +41,10 @@ node node_modules/vite/bin/vite.js preview experiments/atlas --host 127.0.0.1 --
 
 Open [Sillage](http://127.0.0.1:4188/#sillage), [Strates](http://127.0.0.1:4188/#strates) or [Contrepoint](http://127.0.0.1:4188/#contrepoint). A built site can also be served from a subdirectory on any static HTTP server. The experiment has its own HTML, CSP and Vite entry; no production route, account, API, asset server or feature flag is needed. It uses React/TypeScript for navigation and an independent WebGL 2/GLSL renderer for the scene. The CSP disables script-initiated network connections; use a static build for review rather than HMR.
 
+For an offline edition, run `python experiments/atlas/portable.py ../.tmp/atlas-site` from `web/` after building. Open the resulting `atlas.html` directly, or send that one file. It includes all three instruments and the bundled license notices, and authorizes its inline module by its SHA-256 hash.
+
+The portable file was opened using `file://` in an offline Edge context. All three instruments, the three-level descent, the cross-domain passage and return worked with zero HTTP requests or console errors. Separately, losing and restoring the WebGL context at Hydrophone Delta switched to the index and back to the same project.
+
 Checks, separately from `web/`:
 
 ```shell

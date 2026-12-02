@@ -1,0 +1,32 @@
+"""Package a trusted, locally built Atlas edition for offline file:// viewing."""
+
+from base64 import b64encode
+from hashlib import sha256
+from html import escape
+from pathlib import Path
+import re
+import sys
+
+if len(sys.argv) != 2:
+    raise SystemExit("Usage: python portable.py <atlas-build-directory>")
+site = Path(sys.argv[1]).resolve(strict=True)
+html = (site / "index.html").read_text(encoding="utf-8")
+script = re.search(r'<script type="module" crossorigin src="(\./assets/[^"]+\.js)"></script>', html)
+sheet = re.search(r'<link rel="stylesheet" crossorigin href="(\./assets/[^"]+\.css)">', html)
+if not script or not sheet:
+    raise ValueError("This edition expects the atlas build with one module and one stylesheet.")
+
+js = (site / script[1]).read_text(encoding="utf-8")
+css = (site / sheet[1]).read_text(encoding="utf-8")
+if "</script" in js.lower() or "</style" in css.lower():
+    raise ValueError("The bundle cannot be embedded verbatim.")
+notices = (site / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+digest = b64encode(sha256(js.encode("utf-8")).digest()).decode("ascii")
+html = html.replace("script-src 'self'", f"script-src 'sha256-{digest}'")
+html = html.replace('<link rel="license" href="./THIRD-PARTY-NOTICES.md" />', "")
+html = html.replace("</body>", '<template id="third-party-notices"><pre>' + escape(notices) + "</pre></template></body>")
+html = html.replace(sheet[0], "<style>" + css + "</style>")
+html = html.replace(script[0], '<script type="module">' + js + "</script>")
+out = site / "atlas.html"
+out.write_bytes(html.encode("utf-8"))
+print(out, out.stat().st_size)
