@@ -40,7 +40,7 @@ void main() {
     vec3 cold=mix(vec3(.11,.29,.45),vec3(.39,.55,.66),cloud);
     vec3 ember=mix(vec3(.61,.20,.10),vec3(1.0,.62,.34),cloud);
     vec3 pigment=mix(cold,ember,smoothstep(.72,.99,1.-r+.14*sin(uPhase)+cloud*.31));
-    light+=trans*stepSize*(smoke*pigment*6.8 + core*vec3(1.,.68,.37)*5.2);
+    light+=trans*stepSize*(smoke*pigment*7.7 + core*vec3(1.,.62,.31)*3.1);
     trans*=exp(-stepSize*(smoke*.9+density*pow(1.-cloud,4.)*24.));
   }
   ink=vec4((1.-exp(-light*1.65))*(1.+.12*uSelected)*uAlpha,0.);
@@ -63,8 +63,8 @@ void main() {
   gl_Position=projectWorld(uCenter+diskFrame()*p3*uRadius);
   float rare=pow(rnd(id+9u),17.);
   gl_PointSize=clamp((.9+rare*3.2)*uDpr*6.2/gl_Position.w,.8,11.);
-  vBright=(.11+.36*rnd(id)+rare*.8)*uAlpha;
-  vColor=mix(vec3(.37,.68,.85),vec3(1.,.81,.58),clamp(1.13-r+.25*rnd(id),0.,1.));
+  vBright=(.086+.31*rnd(id)+rare*.72)*uAlpha;
+  vColor=mix(vec3(.35,.68,.87),vec3(1.,.78,.53),clamp(1.06-r+.25*rnd(id),0.,1.));
 }`;
 const stars = fragmentHeader + `
 in vec3 vColor; in float vBright;
@@ -78,25 +78,42 @@ uniform vec3 uStart, uEnd;
 uniform float uWeight, uActive;
 out float vLight;
 void main() {
-  float t=float(gl_VertexID)/95., i=float(gl_InstanceID);
+  float t=float(gl_VertexID)/127., i=float(gl_InstanceID);
   float a=sin(3.141593*t), phi=i*2.39996;
   vec3 chord=uEnd-uStart;
   vec3 side=normalize(cross(chord,vec3(0.,1.,0.)));
-  float spread=.035+uWeight*.017;
-  vec3 p=mix(uStart,uEnd,t)+side*a*(.24+.14*sin(6.28*t+uStart.x)+spread*cos(phi+t*5.));
-  p.y+=a*(.17+.16*sin(6.28*t+uEnd.z)+spread*sin(phi+t*7.));
+  float spread=.065+uWeight*.027;
+  vec3 p=mix(uStart,uEnd,t)+side*a*(.33+.32*sin(6.28*t+uStart.x)+spread*cos(phi+t*5.));
+  p.y+=a*(.31+.28*sin(6.28*t+uEnd.z)+spread*sin(phi+t*7.));
   gl_Position=projectWorld(p);
   float pulse=pow(.5+.5*cos(17.*t-uTime*(.27+.11*uWeight)+phi*.14),8.);
-  vLight=(.013+.035*pulse+.035*uActive)*(.35+.65*a)*uAlpha;
+  vLight=(.025+.055*pulse+.060*uActive)*(.35+.65*a)*uAlpha;
 }`;
 const threadFragment = fragmentHeader + `in float vLight;
 void main(){ink=vec4(vec3(.62,.80,.85)*vLight,0.);}`;
+
+const orbitVertex = vertexHeader + disk + `
+uniform float uCount, uGrains;
+out float vGrain;
+void main() {
+  float phase=float(gl_VertexID)/uCount*6.283185+uPhase;
+  vec3 p=vec3(1.05*cos(phase)-.13,.14*sin(phase)+.055,.79*sin(phase));
+  gl_Position=projectWorld(uCenter+diskFrame()*p*uRadius);
+  gl_PointSize=3.5*uDpr; vGrain=uGrains;
+}`;
+const orbitFragment = fragmentHeader + `in float vGrain; uniform float uAlpha;
+void main() {
+  float light=.18;
+  if(vGrain>.5) {vec2 p=gl_PointCoord*2.-1.; if(dot(p,p)>1.) discard; light=.88;}
+  ink=vec4(vec3(.98,.64,.34)*light*uAlpha,0.);
+}`;
 
 export function sillage(res: Resources, field: Field): Draw {
   const gl = res.gl;
   const gas = res.ink(screenVertex, dust);
   const grain = res.ink(starVertex, stars);
   const thread = res.ink(threadVertex, threadFragment);
+  const orbit = field.node.kind === "project" ? res.ink(orbitVertex, orbitFragment) : null;
   const edges = field.anchors.flatMap((a, i) => field.anchors.slice(i + 1).flatMap((b, k) => {
     const weight = shared(a.node, b.node).length;
     return weight ? [{ a, b, i, j: i + k + 1, weight }] : [];
@@ -111,7 +128,7 @@ export function sillage(res: Resources, field: Field): Draw {
       gl.uniform3fv(thread.at("uEnd"), edge.b.pos);
       gl.uniform1f(thread.at("uWeight"), edge.weight);
       gl.uniform1f(thread.at("uActive"), Number(edge.i === selected || edge.j === selected));
-      gl.drawArraysInstanced(gl.LINE_STRIP, 0, 96, 7 + 3 * edge.weight);
+      gl.drawArraysInstanced(gl.LINE_STRIP, 0, 128, 9 + 3 * edge.weight);
     }
     for (const ink of [gas, grain]) {
       ink.use(cam, time, alpha, tool, dpr);
@@ -124,6 +141,19 @@ export function sillage(res: Resources, field: Field): Draw {
         if (ink === gas) gl.drawArrays(gl.TRIANGLES, 0, 3);
         else gl.drawArrays(gl.POINTS, 0, 2300 + 1300 * a.node.projects);
       });
+    }
+    const specimen = field.anchors[0];
+    if (orbit && specimen) {
+      orbit.use(cam, time, alpha, tool, dpr);
+      gl.uniform3fv(orbit.at("uCenter"), specimen.pos);
+      gl.uniform1f(orbit.at("uPhase"), specimen.phase);
+      gl.uniform1f(orbit.at("uRadius"), specimen.radius);
+      gl.uniform1f(orbit.at("uCount"), 256);
+      gl.uniform1f(orbit.at("uGrains"), 0);
+      gl.drawArrays(gl.LINE_LOOP, 0, 256);
+      gl.uniform1f(orbit.at("uCount"), specimen.node.observations);
+      gl.uniform1f(orbit.at("uGrains"), 1);
+      gl.drawArrays(gl.POINTS, 0, specimen.node.observations);
     }
   };
 }

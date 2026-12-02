@@ -12,7 +12,7 @@ void main() {
 }`;
 const fragment = fragmentHeader + noise + `
 in vec3 vWorld; in float vHeight; flat in float vWall;
-uniform float uSeed,uAlpha,uTool,uMarked;
+uniform float uSeed,uAlpha,uTool,uMarked,uNotches;
 uniform vec3 uMark;
 float stroke(float value) {
   float d=abs(fract(value+.5)-.5);
@@ -40,6 +40,11 @@ void main() {
   col=mix(col,vec3(.93,.65,.32),.58*(1.-smoothstep(.009,.039,abs(vHeight-(1.94-uTool*2.02))))*top);
   float survey=exp(-3.5*length(p.xz-uMark.xz))*uMarked;
   col+=survey*vec3(.10,.045,.008);
+  if(vWall>.5 && uNotches>0.) {
+    float angle=atan(p.z,p.x);
+    float notch=stroke(angle*uNotches/6.283185)*smoothstep(-.46,-.38,h)*(1.-smoothstep(-.24,-.16,h));
+    col=mix(col,vec3(.21,.15,.09),notch*.92);
+  }
   ink=vec4(col,uAlpha);
 }`;
 
@@ -47,8 +52,9 @@ function slab(field: Field) {
   const cols = 178, rows = 102, vertices: number[] = [], indices: number[] = [];
   function point(col: number, row: number, wall: number, floor: boolean) {
     const u = col / cols * 2 - 1, v = row / rows * 2 - 1, k = field.seed * 0.06;
-    const x = u * (3.15 - 0.24 * v * v + 0.09 * Math.sin(v * 5 + k)) + 0.15 * v;
-    const z = v * (1.87 - 0.27 * u ** 4 + 0.085 * Math.sin(u * 7 - k));
+    const core = field.node.kind === "project";
+    const x = core ? 1.53 * u * Math.sqrt(1 - 0.5 * v * v) : u * (3.15 - 0.24 * v * v + 0.09 * Math.sin(v * 5 + k)) + 0.15 * v;
+    const z = core ? 1.53 * v * Math.sqrt(1 - 0.5 * u * u) : v * (1.87 - 0.27 * u ** 4 + 0.085 * Math.sin(u * 7 - k));
     const y = floor ? -0.63 + 0.065 * Math.sin(x * 3 + z) : relief(field, x, z);
     const index = vertices.length / 4;
     vertices.push(x, y, z, wall);
@@ -91,6 +97,7 @@ export function strates(res: Resources, field: Field): Draw {
     gl.uniform3fv(ink.at("uMark"), mark?.pos ?? [0, 0, 0]);
     gl.uniform1f(ink.at("uMarked"), Number(Boolean(mark)));
     gl.uniform1f(ink.at("uSeed"), field.seed * 0.07);
+    gl.uniform1f(ink.at("uNotches"), field.node.kind === "project" ? field.node.observations : 0);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

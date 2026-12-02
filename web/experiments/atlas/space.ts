@@ -82,21 +82,39 @@ export function landmark(field: Field, anchor: Anchor, tool: number): V3 {
   const [x, , z] = anchor.pos;
   return [x, Math.min(relief(field, x, z), cutHeight(tool)), z];
 }
+export function cutReading(field: Field, tool: number, selected: Place | undefined) {
+  const plane = cutHeight(tool);
+  let exposed = 0, sample: Place | undefined;
+  for (const anchor of field.anchors) {
+    const height = relief(field, anchor.pos[0], anchor.pos[2]);
+    if (plane >= height) continue;
+    exposed++;
+    if (anchor.node !== selected || !selected.children.length) continue;
+    const depth = clamp((height - plane) / (height - cutHeight(1)));
+    const index = Math.min(selected.children.length - 1, Math.floor(depth * selected.children.length));
+    sample = selected.children[index];
+  }
+  return { exposed, sample };
+}
 
 export interface View { yaw: number; pitch: number; distance: number; tool: number }
 export function defaultView(plate: Plate): View {
   if (plate === "strates") return { yaw: -0.32, pitch: 0.58, distance: 7.8, tool: 0.12 };
   if (plate === "contrepoint") return { yaw: -0.08, pitch: 0.075, distance: 7.15, tool: 0.5 };
-  return { yaw: 0.14, pitch: 0.44, distance: 6.95, tool: 0 };
+  return { yaw: 0.14, pitch: 0.50, distance: 6.35, tool: 0 };
 }
 export interface Camera {
   target: V3; right: V3; up: V3; back: V3; distance: number; aspect: number; focal: number;
 }
-export function camera(view: View, aspect: number, target: V3 = origin): Camera {
+export function camera(view: View, aspect: number, plate: Plate, target: V3 = origin): Camera {
   const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);
   const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-  return { target, right: [cy, 0, -sy], up: [-sy * sp, cp, -cy * sp], back: [sy * cp, sp, cy * cp],
-    distance: view.distance * Math.max(1, 1.52 / aspect), aspect, focal: 2.31 };
+  // Hang the deep-field plate diagonally in portrait; picking and travel share this basis.
+  const portrait = plate === "sillage" ? clamp((1.32 - aspect) / 0.55) : 0;
+  const roll = portrait * 0.76, c = Math.cos(roll), s = Math.sin(roll);
+  return { target, right: [c * cy + s * sy * sp, -s * cp, -c * sy + s * cy * sp],
+    up: [s * cy - c * sy * sp, c * cp, -s * sy - c * cy * sp], back: [sy * cp, sp, cy * cp],
+    distance: view.distance * Math.max(1, (1.52 - portrait * 0.36) / aspect), aspect, focal: 2.31 };
 }
 export function project(pos: V3, cam: Camera) {
   const local = sub(pos, cam.target);

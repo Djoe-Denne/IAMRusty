@@ -69,14 +69,13 @@ export class Resources {
   private readonly cleanup: (() => void)[] = [];
   private readonly programs = new Map<string, Ink>();
   constructor(readonly gl: WebGL2RenderingContext, private readonly library?: Resources) {}
-  ink(vertex: string, fragment: string) {
+  ink(vertex: string, fragment: string): Ink {
     if (this.library) return this.library.ink(vertex, fragment);
     const key = vertex + fragment;
     const cached = this.programs.get(key);
     if (cached) return cached;
     const gl = this.gl, program = gl.createProgram();
-    if (!program) throw new Error("Programme WebGL indisponible.");
-    this.cleanup.push(() => gl.deleteProgram(program));
+    this.cleanup.push(() => { gl.deleteProgram(program); });
     for (const [kind, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
       const shader = gl.createShader(kind);
       if (!shader) throw new Error("Shader indisponible.");
@@ -98,15 +97,13 @@ export class Resources {
   }
   vao() {
     const value = this.gl.createVertexArray();
-    if (!value) throw new Error("Géométrie indisponible.");
-    this.cleanup.push(() => this.gl.deleteVertexArray(value));
+    this.cleanup.push(() => { this.gl.deleteVertexArray(value); });
     this.gl.bindVertexArray(value);
     return value;
   }
   buffer(target: number, data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>) {
     const value = this.gl.createBuffer();
-    if (!value) throw new Error("Mémoire graphique indisponible.");
-    this.cleanup.push(() => this.gl.deleteBuffer(value));
+    this.cleanup.push(() => { this.gl.deleteBuffer(value); });
     this.gl.bindBuffer(target, value);
     this.gl.bufferData(target, data, this.gl.STATIC_DRAW);
   }

@@ -41,21 +41,33 @@ button:focus-visible, input:focus-visible, h1:focus-visible { outline: 2px solid
 .edition, .kicker { letter-spacing: .12em; text-transform: uppercase; }
 .edition { color: var(--ink); }
 .crumbs { margin-top: 5px; font: 12px/1.5 var(--mono); color: var(--soft); }
-.scale { color: var(--soft); letter-spacing: .05em; }
+.scale { color: var(--soft); letter-spacing: .05em; white-space: nowrap; }
 .scale b { color: var(--ink); font-weight: 500; }
 .marks { pointer-events: none; }
-.mark { position: absolute; left: 0; top: 0; width: 0; height: 0; padding: 0; visibility: hidden; pointer-events: auto; white-space: nowrap; text-align: left; }
+.mark { position: absolute; left: 0; top: 0; width: max-content; min-width: 24px; min-height: 28px; padding: 17px 0 0 17px; visibility: hidden; pointer-events: auto; white-space: nowrap; text-align: left; }
+.mark::before { content: ""; position: absolute; top: 4px; left: 3px; width: 17px; height: 1px; background: var(--accent); opacity: .7; transform-origin: left center; transform: rotate(45deg); }
 .mark .pin { position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; border: 1px solid var(--accent); border-radius: 50%; }
 .mark .pin::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent); }
-.mark .flag { position: absolute; top: 9px; left: 8px; padding: 5px 8px 7px; color: var(--ink); background: color-mix(in srgb,var(--paper) 82%,transparent); display: inline-flex; gap: 6px; align-items: baseline; border-left: 1px solid var(--rule); }
+.mark .flag { padding: 3px 6px 5px; color: var(--ink); background: color-mix(in srgb,var(--paper) 69%,transparent); display: inline-flex; gap: 6px; align-items: baseline; border-left: 1px solid var(--rule); }
 .mark .flag small { font: 9px var(--mono); color: var(--accent); }
 .mark .flag span { font: 15px var(--serif); }
 .mark.chosen .flag, .mark:hover .flag, .mark:focus-visible .flag { background: var(--paper); border-color: var(--accent); }
 .mark:focus-visible .flag { outline: 2px solid var(--accent); }
 .mark.chosen .pin { outline: 1px solid var(--accent); outline-offset: 4px; }
 .studio[data-plate="strates"] .pin { border-radius: 0; transform: rotate(45deg); }
-.studio[data-plate="contrepoint"] .flag { top: -14px; left: 12px; }
-.studio[data-plate="contrepoint"] .pin { width: 10px; height: 2px; top: -1px; border: none; background: var(--accent); }
+.studio[data-plate="contrepoint"] .mark { padding: 0 0 0 14px; margin-top: -12px; }
+.studio[data-plate="contrepoint"] .mark::before { top: 12px; transform: none; width: 11px; }
+.studio[data-plate="contrepoint"] .pin { width: 10px; height: 2px; top: 11px; border: none; background: var(--accent); }
+.mark[data-flip] { translate: -100% 0; padding-inline: 0 17px; }
+.mark[data-flip] .pin { left: auto; right: -5px; }
+.mark[data-flip]::before { left: auto; right: 3px; transform-origin: right center; transform: rotate(-45deg); }
+.studio[data-plate="contrepoint"] .mark[data-flip] { padding-inline: 0 14px; }
+.studio[data-plate="contrepoint"] .mark[data-flip]::before { transform: none; }
+.stage:focus-visible { outline: 1px solid var(--accent); outline-offset: -3px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.key { margin-top: 6px; color: var(--soft); font: 11px var(--mono); }
+.key summary { cursor: pointer; width: fit-content; }
+.key p { font: 12px/1.5 var(--mono); }
 .apparatus { position: absolute; bottom: 14px; inset-inline: clamp(17px,3.8vw,72px); display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--soft); pointer-events: none; }
 .magnifier, .scale-control { display: inline-flex; align-items: center; gap: 10px; pointer-events: auto; padding: 3px 6px; background: var(--paper); }
 .magnifier button { width: 30px; height: 28px; font-size: 18px; }
@@ -78,6 +90,7 @@ h1 { width: fit-content; margin-top: 4px; font: normal clamp(32px,4.7vw,80px)/1.
 .enter span, .crossing small { color: var(--accent); }
 .crossing { display: block; padding: 3px 0; font-size: 13px; }
 .crossing small, .index-entries small { display: block; font: 10px/1.5 var(--mono); }
+.crossing.chosen { color: var(--accent); border-color: var(--accent); }
 .colophon { border-top: 1px solid var(--rule); display: flex; align-items: center; justify-content: space-between; gap: 15px; min-height: 40px; font: 11px/1.5 var(--mono); color: var(--soft); }
 .colophon b { margin-inline: 5px; }
 kbd { font: 9px var(--mono); margin-left: 2px; }
@@ -103,15 +116,16 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
   .colophon { flex-wrap: wrap; gap: 2px 12px; padding-block: 4px; }
   .colophon > span { order: 3; width: 100%; font-size: 10px; }
   .mark .flag span { font-size: 13px; }
-  .mark .flag { left: 0; top: 8px; padding: 4px 5px; gap: 3px; }
-  .mark:nth-child(3) .flag, .studio[data-plate="contrepoint"] .flag { left: auto; right: 7px; }
-  .studio[data-plate="contrepoint"] .flag { top: -9px; }
+  .mark { padding: 13px 0 0 12px; }
+  .mark .flag { padding: 4px 5px; gap: 3px; }
   .reading p { font-size: 13px; }
 }
 @media (max-width: 440px) {
+  .mark .flag span { font-size: 12px; }
+  .mark .flag small { font-size: 10px; }
   .caption { grid-template-columns: 1fr; }
   .actions, .reading { grid-column: auto; grid-row: auto; max-width: none; }
-  .actions .kicker { display: none; }
+  .actions .kicker:not(.passage-label) { display: none; }
   .actions .enter { padding: 3px 0; justify-content: flex-start; }
   .kicker, .edition, .scale { font-size: 10px; }
   .apparatus { bottom: 6px; }

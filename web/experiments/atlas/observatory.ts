@@ -1,3 +1,4 @@
+import { lineage } from "./catalogue";
 import { contrepoint } from "./contrepoint";
 import { fragmentHeader, noise, rayHeader, Resources, screenVertex, type Draw, type Ink } from "./gpu";
 import { sillage } from "./sillage";
@@ -82,7 +83,10 @@ export class Observatory {
   };
   private visibility = () => {
     this.lastTick = 0;
-    if (document.hidden) { cancelAnimationFrame(this.frame); this.frame = 0; }
+    if (document.hidden) {
+      cancelAnimationFrame(this.frame); this.frame = 0;
+      this.finishTravel();
+    }
     else this.invalidate();
   };
   private invalidate() {
@@ -91,17 +95,18 @@ export class Observatory {
   configure(active: boolean, motion: boolean) {
     this.active = active;
     this.motion = motion;
-    if (!motion) this.finishTravel();
+    if (!motion || !active) this.finishTravel();
     if (!active) { cancelAnimationFrame(this.frame); this.frame = 0; this.lastTick = 0; }
     this.invalidate();
   }
   private finishTravel() {
     this.travel?.previous.resources.dispose();
     this.travel = null;
+    this.canvas.parentElement?.removeAttribute("aria-busy");
   }
-  mount(field: Field, outward: boolean, layer: HTMLElement) {
+  mount(field: Field, outward: boolean, layer: HTMLElement, animate: boolean) {
     this.markers = Array.from(layer.querySelectorAll("button[data-mark]"));
-    if (this.scene?.field === field) { this.invalidate(); return; }
+    if (this.scene && sceneKey(this.scene.field) === sceneKey(field)) { this.invalidate(); return; }
     const resources = new Resources(this.gl, this.library);
     let draw: Draw;
     try { draw = renderers[field.plate](resources, field); }
@@ -110,12 +115,15 @@ export class Observatory {
     const old = this.scene;
     if (old) {
       this.views.set(sceneKey(old.field), { ...this.view });
-      if (this.motion && old.field.plate === field.plate && this.active) {
+      if (animate && this.motion && old.field.plate === field.plate && this.active && !document.hidden) {
         this.travel = { previous: old, from: this.view, start: performance.now(), outward };
+        this.canvas.parentElement?.setAttribute("aria-busy", "true");
       } else old.resources.dispose();
     }
     this.scene = { field, resources, draw };
-    this.view = { ...(this.views.get(sceneKey(field)) ?? defaultView(field.plate)) };
+    const initial = defaultView(field.plate);
+    if (field.node.kind === "project") initial.distance *= field.plate === "contrepoint" ? 0.83 : 0.72;
+    this.view = { ...(this.views.get(sceneKey(field)) ?? initial) };
     this.selection = -1;
     this.invalidate();
   }
@@ -129,7 +137,7 @@ export class Observatory {
     this.invalidate();
   }
   zoom(delta: number) {
-    this.view.distance = clamp(this.view.distance * Math.exp(delta * 0.0008), 4.7, 10.1);
+    this.view.distance = clamp(this.view.distance * Math.exp(delta * 0.0008), 3.6, 10.1);
     this.invalidate();
   }
   get tool() { return this.view.tool; }
@@ -137,7 +145,7 @@ export class Observatory {
   pick(x: number, y: number) {
     if (!this.scene || this.travel) return null;
     const { field } = this.scene;
-    const cam = camera(this.view, this.width / this.height);
+    const cam = camera(this.view, this.width / this.height, field.plate);
     let best = 1, id: string | null = null;
     for (const a of field.anchors) {
       const [u, v, d] = project(landmark(field, a, this.tool), cam);
@@ -153,6 +161,8 @@ export class Observatory {
       if (!a) return;
       const [x, y, depth] = project(landmark(field, a, this.tool), cam);
       const visible = depth > 0.1 && x > 0.01 && x < 0.99 && y > 0.035 && y < 0.94;
+      const flip = (1 - x) * this.width < Math.min(163, this.width * 0.42);
+      if (flip !== element.hasAttribute("data-flip")) element.toggleAttribute("data-flip", flip);
       element.style.visibility = visible && alpha > 0.4 ? "visible" : "hidden";
       element.style.opacity = String(alpha);
       element.style.transform = `translate(${(x * this.width).toFixed(1)}px,${(y * this.height).toFixed(1)}px)`;
@@ -167,13 +177,14 @@ export class Observatory {
     const parent = trip.outward ? scene : trip.previous, child = trip.outward ? trip.previous : scene;
     const pv = trip.outward ? this.view : trip.from, cv = trip.outward ? trip.from : this.view;
     const t = smooth(trip.outward ? 1 - progress : progress);
-    const anchor = parent.field.anchors.find(a => a.node.id === child.field.node.id) ?? parent.field.anchors[0];
+    const family = lineage(child.field.node);
+    const anchor = parent.field.anchors.find(a => family.includes(a.node)) ?? parent.field.anchors[0];
     const focus = anchor ? landmark(parent.field, anchor, pv.tool) : origin;
     const s = 0.22, arch = Math.sin(Math.PI * t);
     const turn = { sillage: 0.12, strates: -0.07, contrepoint: 0.26 }[parent.field.plate];
     const view = { ...pv, yaw: lerp(pv.yaw, cv.yaw, t) + arch * turn, pitch: lerp(pv.pitch, cv.pitch, t),
       distance: pv.distance * (cv.distance * s / pv.distance) ** t };
-    const pc = camera(view, aspect, mix3(origin, focus, t));
+    const pc = camera(view, aspect, parent.field.plate, mix3(origin, focus, t));
     const q = sub(pc.target, focus);
     const cc: Camera = { ...pc, target: [q[0] / s, q[1] / s, q[2] / s], distance: pc.distance / s };
     const appear = smooth(clamp((t - 0.15) / 0.7));
@@ -188,7 +199,7 @@ export class Observatory {
     if (this.motion && this.lastTick) this.clock += Math.min(0.06, (now - this.lastTick) / 1000);
     this.lastTick = now;
     const gl = this.gl, aspect = this.width / this.height;
-    const cam = camera(this.view, aspect);
+    const cam = camera(this.view, aspect, scene.field.plate);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
