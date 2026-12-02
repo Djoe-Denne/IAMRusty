@@ -1,0 +1,53 @@
+import { clamp, cutHeight, type V3 } from "../space";
+import type { Pair, Site, World } from "./world";
+
+// Octaves and bands are fixed in the rock, including when a camera zooms past them.
+export const ripples = [
+  [3.8, 3.1, .081], [10.4, -7.8, .029], [-22.1, 25.3, .011],
+  [55.6, 43.1, .0037], [113.2, -95.1, .0011], [-231.5, 194.3, .00031],
+] as const;
+export function elevation(world: World, x: number, z: number) {
+  const u = x + .13 * Math.sin(z * 2.1 + .68) + .048 * Math.cos(z * 4.4 - x);
+  const v = z + .10 * Math.sin(x * 1.85 - .68);
+  const warp = 1.55 * Math.sin(v * 2.1 + .68);
+  let stone = 0;
+  const c = world.relief;
+  for (let i = 0; i < c.length; i += 4) {
+    const dx = (u - (c[i] ?? 0)) * (c[i + 2] ?? 0);
+    const dz = (v - (c[i + 1] ?? 0)) * (c[i + 2] ?? 0) * 1.19;
+    const w = Math.max(0, 1 - .68 * (dx * dx + dz * dz));
+    stone += (c[i + 3] ?? 0) * w * w * w;
+  }
+  let folds = 0;
+  for (const [kx, kz, amplitude] of ripples) folds += amplitude * Math.sin(u * kx + v * kz + warp);
+  return .11 + stone * (.85 + .15 * Math.sin(3.8 * u + 3.1 * v + warp)) + folds;
+}
+export function onSurface(world: World, x: number, z: number, tool: number): V3 {
+  return [x, Math.min(elevation(world, x, z), cutHeight(tool)), z];
+}
+export function landmarkInRock(world: World, site: Site, tool: number): V3 {
+  return onSurface(world, site.land[0], site.land[1], tool);
+}
+
+// Original specimen outline. Invert it only to centre the sampling mesh;
+// all material, cutting, landmarks and heights are evaluated in actual world XYZ.
+export function outline(u: number, v: number): Pair {
+  return [u * (3.15 - .24 * v * v + .09 * Math.sin(v * 5 + .68)) + .15 * v,
+    v * (1.87 - .27 * u ** 4 + .085 * Math.sin(u * 7 - .68))];
+}
+export function chartAt(x: number, z: number): Pair {
+  let u = clamp(x / 3.15, -.998, .998), v = clamp(z / 1.87, -.998, .998);
+  for (let i = 0; i < 4; i++) {
+    u = clamp((x - .15 * v) / (3.15 - .24 * v * v + .09 * Math.sin(v * 5 + .68)), -.998, .998);
+    v = clamp(z / (1.87 - .27 * u ** 4 + .085 * Math.sin(u * 7 - .68)), -.998, .998);
+  }
+  return [u, v];
+}
+
+// A single connected mesh. The density of samples changes continuously, while
+// both endpoints and the focus are fixed. There are no independent tile borders.
+export function sampleAxis(t: number, focus: number, span: number) {
+  const edge = t < 0 ? -1 - focus : 1 - focus;
+  const core = Math.min(span, 1 - Math.abs(focus));
+  return focus + core * t + (Math.abs(edge) - core) * t ** 3;
+}

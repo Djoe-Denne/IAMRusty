@@ -1,0 +1,87 @@
+import { camera, clamp, defaultView, lerp, mix3, type Camera, type V3, type View } from "../space";
+import { chartAt, landmarkInRock, onSurface, outline } from "./geology";
+import { screenPoint } from "./projection";
+import type { Site, World, WorldPlate } from "./world";
+
+export interface Pose extends View { target: V3 }
+export type Bookmarks = WeakMap<object, Partial<Record<WorldPlate, Pose>>>;
+export const worldCamera = (p: Pose, aspect: number, plate: WorldPlate) => camera(p, aspect, plate, p.target);
+export function position(world: World, site: Site, plate: WorldPlate, tool: number): V3 {
+  return plate === "strates" ? landmarkInRock(world, site, tool) : site.sky;
+}
+export function frameSite(world: World, site: Site, plate: WorldPlate, tool: number): Pose {
+  const view = defaultView(plate);
+  if (site.node.kind === "atlas") return { ...view, tool, target: plate === "strates" ? [0, .34, 0] : [0, 0, 0] };
+  return { ...view, tool, target: position(world, site, plate, tool),
+    pitch: plate === "strates" ? .88 : view.pitch,
+    distance: plate === "strates" ? 2.45 * site.landRadius : 4.3 * site.skyRadius };
+}
+export function interpolatePose(from: Pose, to: Pose, progress: number): Pose {
+  const t = progress * progress * (3 - 2 * progress);
+  const yawDelta = Math.atan2(Math.sin(to.yaw - from.yaw), Math.cos(to.yaw - from.yaw));
+  // A long crossing pulls out in proportion to actual world separation.
+  const travel = Math.hypot(...from.target.map((x, i) => x - (to.target[i] ?? 0)));
+  const arch = Math.max(0, travel - Math.max(from.distance, to.distance)) * 1.65 * Math.sin(Math.PI * t);
+  return { target: mix3(from.target, to.target, t), yaw: from.yaw + yawDelta * t, pitch: lerp(from.pitch, to.pitch, t),
+    tool: lerp(from.tool, to.tool, t), distance: from.distance * (to.distance / from.distance) ** t + arch };
+}
+export function fly(world: World, plate: WorldPlate, from: Pose, to: Pose, progress: number) {
+  const pose = interpolatePose(from, to, progress);
+  if (plate === "strates") {
+    const clearance = (p: Pose) => p.target[1] - onSurface(world, p.target[0], p.target[2], p.tool)[1];
+    const t = progress * progress * (3 - 2 * progress);
+    pose.target[1] = onSurface(world, pose.target[0], pose.target[2], pose.tool)[1] + lerp(clearance(from), clearance(to), t);
+  }
+  return pose;
+}
+
+function rayAt(cam: Camera, x: number, y: number, width: number, height: number) {
+  const u = (2 * x / width - 1) * cam.aspect / cam.focal, v = (1 - 2 * y / height) / cam.focal;
+  return (depth: number): V3 => {
+    const component = (i: 0 | 1 | 2) => cam.target[i] + cam.back[i] * (cam.distance - depth)
+      + (cam.right[i] * u + cam.up[i] * v) * depth;
+    return [component(0), component(1), component(2)];
+  };
+}
+export function underPointer(world: World, plate: WorldPlate, cam: Camera, width: number, height: number,
+  x: number, y: number, tool: number) {
+  const ray = rayAt(cam, x, y, width, height);
+  if (plate === "sillage") {
+    let best = 1, depth = cam.distance;
+    for (const site of world.sites) {
+      if (site.node.kind === "atlas") continue;
+      const p = screenPoint(site.sky, cam, width, height);
+      if (p.depth < .002) continue;
+      const radius = clamp(p.pixels * site.skyRadius * .20, 7, 54);
+      const relative = Math.hypot(x - p.x, y - p.y) / radius;
+      if (relative < best) { best = relative; depth = lerp(cam.distance, p.depth, (1 - relative ** 2) ** 2); }
+    }
+    return ray(depth);
+  }
+  const delta = (depth: number) => {
+    const [px, py, pz] = ray(depth);
+    return py - onSurface(world, px, pz, tool)[1];
+  };
+  let a = .001;
+  for (let b = a + cam.distance * .029; b < cam.distance + 11; b += Math.max(.002, b * .055 + cam.distance * .026)) {
+    if (delta(b) <= 0) {
+      let end = b;
+      for (let j = 0; j < 11; j++) {
+        const mid = (a + end) / 2;
+        if (delta(mid) > 0) a = mid; else end = mid;
+      }
+      const hit = ray((a + end) / 2), chart = outline(...chartAt(hit[0], hit[2]));
+      // The analytical rock extends past the hand-cut edge. The paper around
+      // the specimen is not another surface to which the wheel should fly.
+      return Math.hypot(chart[0] - hit[0], chart[1] - hit[2]) < .02 ? hit : cam.target;
+    }
+    a = b;
+  }
+  return ray(cam.distance);
+}
+export function zoomPose(pose: Pose, delta: number, point: V3): Pose {
+  const distance = clamp(pose.distance * Math.exp(clamp(delta * .0014, -1.7, 1.7)), .024, 15);
+  const ratio = distance / pose.distance;
+  const target = mix3(point, pose.target, ratio);
+  return { ...pose, distance, target };
+}

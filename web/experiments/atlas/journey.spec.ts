@@ -96,6 +96,34 @@ test("direct links, reversible cutting and tuning", async ({ page }) => {
   await confirmPlace(page, "Limon mobile");
 });
 
+test("portrait labels keep their own hit areas after the selection caption resizes", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const plate of plates) {
+      await page.goto(`/#${plate.id}`);
+      const buttons = page.locator("button[data-mark]");
+      await expect(buttons.nth(1)).toBeVisible();
+      if (await buttons.nth(1).getAttribute("aria-pressed") !== "true") await buttons.nth(1).click();
+      await expect(buttons.nth(1)).toHaveAttribute("aria-pressed", "true");
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); })));
+      const misses = await buttons.evaluateAll(list => list.flatMap(button => {
+        const label = button.querySelector(".flag");
+        if (!label) return [button.textContent];
+        const rect = label.getBoundingClientRect();
+        const others = list.filter(other => other !== button);
+        const overlapping = others.some(other => {
+          const r = other.getBoundingClientRect();
+          return rect.left < r.right && rect.right > r.left && rect.top < r.bottom && rect.bottom > r.top;
+        });
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return overlapping || hit?.closest("button") !== button ? [button.textContent] : [];
+      }));
+      expect(misses, `${plate.name} · ${String(width)}px`).toEqual([]);
+    }
+  }
+});
+
 test("a section can sample beneath a selected summit and a filament can lead elsewhere", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/#strates");

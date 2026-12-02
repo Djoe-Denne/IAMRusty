@@ -1,0 +1,328 @@
+import { shared } from "../catalogue";
+import { fragmentHeader, noise, rayHeader, screenVertex, type Ink, type Resources } from "../gpu";
+import { seed, type Camera, type V3 } from "../space";
+import { worldVertex } from "./projection";
+import type { Site, World } from "./world";
+
+// This frame and the two-armed backbone are also the world's system-placement
+// frame. Neither time, selection, the camera, nor a sibling's ordinal enters it.
+const disk = `
+uniform vec3 uCenter;
+uniform float uRadius, uPhase, uSelected;
+mat3 diskFrame() {
+  float a=uPhase*.74, b=.16+.64*sin(uPhase*1.7);
+  vec3 x=vec3(cos(a),0.,sin(a)), n=vec3(-sin(a),0.,cos(a));
+  return mat3(x,vec3(0.,cos(b),0.)-n*sin(b),n*cos(b)+vec3(0.,sin(b),0.));
+}
+float turn(float r) { return uPhase+4.8*sqrt(r+.04); }
+`;
+
+const random = `
+float rnd(uint x) {
+  x^=x>>16; x*=2246822519u; x^=x>>13; x*=3266489917u; x^=x>>16;
+  return float(x)/4294967296.;
+}
+`;
+
+const gasFragment = fragmentHeader + rayHeader + disk + noise + `
+uniform float uDetail, uCloud;
+void main() {
+  vec3 ro=transpose(diskFrame())*(uTarget+uBack*uDistance-uCenter)/uRadius;
+  vec3 rd=transpose(diskFrame())*ray();
+  float b=dot(ro,rd), h=b*b-dot(ro,ro)+1.85;
+  if(h<=0.) discard;
+  float lo=max(0.,-b-sqrt(h)), hi=-b+sqrt(h);
+  if(hi<=lo) discard;
+  float stepSize=(hi-lo)/28., trans=1.;
+  vec3 light=vec3(0.);
+  for(int j=0;j<28;j++) {
+    vec3 p=ro+(lo+(float(j)+.5)*stepSize)*rd;
+    float r=length(p.xz), angle=atan(p.z,p.x);
+    vec3 q=p*4.6+vec3(uPhase,0.,0.);
+    float cloud=.66*noise3(q+1.6*noise3(q*1.7))+.34*noise3(q*3.8);
+    float envelope=1.-smoothstep(.72,1.3,length(p));
+    if(uCloud>.5) {
+      // One lobe per real child, not an invented light at a cluster's centre.
+      float mist=envelope*envelope*smoothstep(.22,.82,cloud)*.36;
+      vec3 pigment=mix(vec3(.12,.27,.32),vec3(.55,.53,.36),cloud);
+      light+=trans*stepSize*mist*pigment;
+      trans*=exp(-stepSize*mist*.8);
+    } else {
+      float warp=.036*sin(2.*angle+r*3.+uPhase)*r;
+      float height=abs(p.y-warp)/(.058+.12*exp(-5.*r));
+      if(height>4. || r>1.3) continue;
+      float arm=pow(.5+.5*cos(2.*(angle-turn(r))+2.1*(cloud-.5)),4.);
+      float density=exp(-height*height*.85-r*1.8)*(1.-smoothstep(.82,1.3,r));
+      float smoke=density*(.14+1.7*arm)*smoothstep(.19,.85,cloud);
+      float core=exp(-r*r*48.-abs(p.y)*12.);
+      vec3 cold=mix(vec3(.10,.29,.37),vec3(.42,.64,.68),cloud);
+      vec3 warm=mix(vec3(.57,.25,.10),vec3(.96,.72,.40),cloud);
+      vec3 pigment=mix(cold,warm,smoothstep(.47,.98,1.-r+cloud*.25));
+      // A narrow displaced lane absorbs rather than emitting a second arm.
+      float lane=pow(.5+.5*cos(2.*(angle-turn(r))+.48),14.);
+      float absorption=density*(pow(1.-cloud,3.)*19.+lane*2.7);
+      light+=trans*stepSize*(smoke*pigment*6.8+core*vec3(1.,.72,.39)*2.8);
+      trans*=exp(-stepSize*(smoke*.8+absorption));
+    }
+  }
+  // Gas gives energy to the resolved grains; it is never drawn twice as a proxy.
+  float energy=mix(1.,.69,uDetail);
+  ink=vec4((1.-exp(-light*1.55))*uAlpha*energy*(1.+.08*uSelected),0.);
+}`;
+
+const grainVertex = worldVertex + disk + random + `
+out vec3 vColor;
+out float vBright;
+void main() {
+  uint id=uint(gl_VertexID)*11u+uint(uPhase*991.);
+  float r=.012+pow(rnd(id+1u),1.28)*1.24;
+  float scatter=(rnd(id+2u)+rnd(id+3u)-1.)*(.44+.48*r);
+  float angle=turn(r)+3.141593*floor(2.*rnd(id+4u))+scatter;
+  if(rnd(id+5u)<.16) angle=rnd(id+6u)*6.283185;
+  float y=(rnd(id+7u)+rnd(id+8u)-1.)*(.055+.12*exp(-5.*r));
+  y+=.036*sin(2.*angle+r*3.+uPhase)*r;
+  vec3 local=vec3(cos(angle)*r,y,sin(angle)*r);
+  gl_Position=projectWorld(uCenter+diskFrame()*local*uRadius);
+  float rare=pow(rnd(id+9u),22.);
+  gl_PointSize=clamp((.72+rare*2.6)*uDpr,.7,7.*uDpr);
+  vBright=(.045+.15*rnd(id)+rare*.56)*uAlpha;
+  vColor=mix(vec3(.35,.68,.77),vec3(1.,.84,.61),clamp(1.05-r+.2*rnd(id),0.,1.));
+  if(gl_Position.w<=.001) { gl_Position=vec4(2.,2.,2.,1.); vBright=0.; }
+}`;
+
+const pointFragment = fragmentHeader + `
+in vec3 vColor;
+in float vBright;
+void main() {
+  vec2 p=gl_PointCoord*2.-1.; float d=dot(p,p);
+  if(d>1.) discard;
+  ink=vec4(vColor*exp(-3.8*d)*vBright,0.);
+}`;
+
+const coreVertex = worldVertex + disk + `
+uniform float uPixels;
+out vec3 vColor;
+out float vBright;
+void main() {
+  gl_Position=projectWorld(uCenter);
+  gl_PointSize=clamp(uPixels*.42,1.4,86.)*uDpr;
+  vColor=vec3(1.,.69,.32);
+  vBright=uAlpha*(.8+.15*uSelected);
+}`;
+
+const coreFragment = fragmentHeader + `
+in vec3 vColor;
+in float vBright;
+void main() {
+  vec2 p=gl_PointCoord*2.-1.; float d=dot(p,p);
+  if(d>1.) discard;
+  vec3 color=mix(vColor,vec3(1.,.94,.76),exp(-d*70.));
+  ink=vec4(color*(exp(-d*9.)*.42+exp(-d*65.)*.85)*vBright,0.);
+}`;
+
+const orbitVertex = worldVertex + disk + `
+uniform float uTally;
+out vec3 vColor;
+out float vBright;
+void main() {
+  float i=float(gl_VertexID);
+  // Fixed indexed seats: appending an observation does not redistribute history.
+  float a=uPhase+i*2.39996323;
+  float radius=.77+.075*floor(i/24.);
+  if(uTally<.5) { a=uPhase+i/192.*6.283185; radius=.77; }
+  vec3 p=vec3(cos(a)*radius,.055+.10*sin(a),sin(a)*radius*.79);
+  gl_Position=projectWorld(uCenter+diskFrame()*p*uRadius);
+  gl_PointSize=2.7*uDpr;
+  vColor=mix(vec3(.70,.40,.16),vec3(1.,.84,.53),uTally);
+  vBright=uAlpha*mix(.24,.88,uTally);
+}`;
+
+const orbitFragment = fragmentHeader + `
+in vec3 vColor;
+in float vBright;
+uniform float uTally;
+void main() {
+  float light=1.;
+  if(uTally>.5) {
+    vec2 p=gl_PointCoord*2.-1.; float d=dot(p,p);
+    if(d>1.) discard;
+    light=exp(-d*2.5);
+  }
+  ink=vec4(vColor*vBright*light,0.);
+}`;
+
+const threadVertex = worldVertex + `
+uniform vec3 uStart, uEnd;
+uniform float uActive, uPhase;
+out float vLight;
+void main() {
+  float t=float(gl_VertexID)/79., strand=float(gl_InstanceID);
+  vec3 chord=uEnd-uStart;
+  vec3 axis=normalize(chord);
+  vec3 helper=abs(axis.y)>.9 ? vec3(1.,0.,0.) : vec3(0.,1.,0.);
+  vec3 side=normalize(cross(axis,helper)), other=cross(axis,side);
+  float envelope=sin(3.141593*t);
+  float width=length(chord)*.018;
+  float phi=strand*2.399963+uPhase;
+  vec3 p=mix(uStart,uEnd,t)+envelope*width*
+    (side*(1.9*sin(t*4.+uPhase)+cos(phi))+other*(sin(phi)+sin(t*5.+uPhase)));
+  gl_Position=projectWorld(p);
+  float pulse=pow(.5+.5*cos(t*19.-uTime*.22+uPhase),10.);
+  vLight=uAlpha*(.027+.045*pulse+.042*uActive)*(.38+.62*envelope);
+}`;
+const threadFragment = fragmentHeader + `
+in float vLight;
+void main() { ink=vec4(vec3(.48,.72,.74)*vLight,0.); }
+`;
+
+function smooth(lo: number, hi: number, value: number) {
+  const t = Math.max(0, Math.min(1, (value - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+}
+
+interface Extent {
+  pixels: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// Conservative projected cube around a sphere, including off-axis perspectives.
+// Near-plane intersections use the whole viewport rather than dropping context.
+function extent(cam: Camera, center: V3, radius: number, width: number, height: number, out: Extent) {
+  const x = center[0] - cam.target[0], y = center[1] - cam.target[1], z = center[2] - cam.target[2];
+  const depth = cam.distance - x * cam.back[0] - y * cam.back[1] - z * cam.back[2];
+  out.pixels = radius * cam.focal * height / Math.max(.001, depth);
+  if (depth + radius <= .001) return false;
+  if (depth - radius <= .001) {
+    out.x = 0; out.y = 0; out.width = width; out.height = height;
+    return true;
+  }
+  const cx = x * cam.right[0] + y * cam.right[1] + z * cam.right[2];
+  const cy = x * cam.up[0] + y * cam.up[1] + z * cam.up[2];
+  const sx = cam.focal / cam.aspect, sy = cam.focal;
+  const left = Math.min((cx - radius) / (depth - radius), (cx - radius) / (depth + radius)) * sx;
+  const right = Math.max((cx + radius) / (depth - radius), (cx + radius) / (depth + radius)) * sx;
+  const bottom = Math.min((cy - radius) / (depth - radius), (cy - radius) / (depth + radius)) * sy;
+  const top = Math.max((cy + radius) / (depth - radius), (cy + radius) / (depth + radius)) * sy;
+  if (right < -1 || left > 1 || top < -1 || bottom > 1) return false;
+  out.x = Math.max(0, (left + 1) * width * .5 - 2);
+  out.y = Math.max(0, (bottom + 1) * height * .5 - 2);
+  out.width = Math.min(width, (right + 1) * width * .5 + 2) - out.x;
+  out.height = Math.min(height, (top + 1) * height * .5 + 2) - out.y;
+  return true;
+}
+
+function seat(ink: Ink, site: Site, radius: number, selected: string | null) {
+  const gl = ink.gl;
+  gl.uniform3fv(ink.at("uCenter"), site.sky);
+  gl.uniform1f(ink.at("uRadius"), radius);
+  gl.uniform1f(ink.at("uPhase"), site.diskPhase);
+  gl.uniform1f(ink.at("uSelected"), Number(site.node.id === selected));
+}
+
+export function cosmicField(res: Resources, world: World) {
+  const gl = res.gl;
+  const gas = res.ink(screenVertex, gasFragment);
+  const grains = res.ink(grainVertex, pointFragment);
+  const core = res.ink(coreVertex, coreFragment);
+  const orbit = res.ink(orbitVertex, orbitFragment);
+  const thread = res.ink(threadVertex, threadFragment);
+  const vao = res.vao();
+  const galaxies = world.sites.filter(site => site.node.kind === "study");
+  const systems = world.sites.filter(site => site.node.kind === "project");
+  const ordered = galaxies; // World descriptors already have a canonical order.
+  const edges = ordered.flatMap((a, i) => ordered.slice(i + 1).flatMap(b => {
+    const weight = a.node.parent !== b.node.parent ? shared(a.node, b.node).length : 0;
+    return weight ? [{ a, b, weight, phase: (seed(a.node.id + ":" + b.node.id) % 6283) / 1000 }] : [];
+  }));
+  const box: Extent = { pixels: 0, x: 0, y: 0, width: 0, height: 0 };
+  const scissor = (dpr: number) => {
+    gl.scissor(Math.floor(box.x * dpr), Math.floor(box.y * dpr),
+      Math.ceil((box.x + box.width) * dpr) - Math.floor(box.x * dpr),
+      Math.ceil((box.y + box.height) * dpr) - Math.floor(box.y * dpr));
+  };
+
+  return (cam: Camera, width: number, height: number, time: number, dpr: number, selected: string | null) => {
+    if (width <= 0 || height <= 0) return;
+    gl.bindVertexArray(vao);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.disable(gl.SCISSOR_TEST);
+
+    // Cross-domain methods terminate at occupied galaxies, not empty route seats.
+    thread.use(cam, time, 1, 0, dpr);
+    for (const edge of edges) {
+      gl.uniform3fv(thread.at("uStart"), edge.a.sky);
+      gl.uniform3fv(thread.at("uEnd"), edge.b.sky);
+      gl.uniform1f(thread.at("uPhase"), edge.phase);
+      gl.uniform1f(thread.at("uActive"), Number(edge.a.node.id === selected || edge.b.node.id === selected));
+      gl.drawArraysInstanced(gl.LINE_STRIP, 0, 80, 3 + Math.min(4, edge.weight));
+    }
+
+    gl.enable(gl.SCISSOR_TEST);
+    gas.use(cam, time, 1, 0, dpr);
+    for (const galaxy of galaxies) {
+      // A bounded, asymmetric domain cloud is the sum of its occupied child lobes.
+      const haloRadius = galaxy.skyRadius * 2.15;
+      if (!extent(cam, galaxy.sky, haloRadius * 1.37, width, height, box)) continue;
+      const halo = 1 - smooth(95, 490, box.pixels);
+      if (halo <= .002 || box.pixels < .7) continue;
+      scissor(dpr);
+      seat(gas, galaxy, haloRadius, selected);
+      gl.uniform1f(gas.at("uAlpha"), halo * .58);
+      gl.uniform1f(gas.at("uCloud"), 1);
+      gl.uniform1f(gas.at("uDetail"), 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    for (const galaxy of galaxies) {
+      if (!extent(cam, galaxy.sky, galaxy.skyRadius * 1.37, width, height, box)) continue;
+      if (box.pixels < .65) continue;
+      scissor(dpr);
+      const detail = smooth(12, 150, box.pixels);
+      seat(gas, galaxy, galaxy.skyRadius, selected);
+      gl.uniform1f(gas.at("uAlpha"), smooth(.65, 3, box.pixels) * .86);
+      gl.uniform1f(gas.at("uCloud"), 0);
+      gl.uniform1f(gas.at("uDetail"), detail);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+
+    grains.use(cam, time, 1, 0, dpr);
+    for (const galaxy of galaxies) {
+      if (!extent(cam, galaxy.sky, galaxy.skyRadius * 1.37, width, height, box)) continue;
+      const detail = smooth(12, 150, box.pixels);
+      if (detail < .002) continue;
+      seat(grains, galaxy, galaxy.skyRadius, selected);
+      gl.uniform1f(grains.at("uAlpha"), detail);
+      gl.drawArrays(gl.POINTS, 0, 5200);
+    }
+
+    for (const system of systems) {
+      // Tally rings grow append-only, so include the outermost ring in culling.
+      const tallyRadius = .9 + .075 * Math.floor(Math.max(0, system.node.observations - 1) / 24);
+      if (!extent(cam, system.sky, system.skyRadius * Math.max(1.1, tallyRadius), width, height, box)) continue;
+      const pixels = box.pixels / Math.max(1.1, tallyRadius);
+      const resolved = smooth(1.1, 9, pixels);
+      // The unresolved amber knot is already at this exact system centre.
+      // Resolution changes its energy/extent, never its position or identity.
+      const proxy = smooth(.035, .45, pixels) * (.28 + .72 * resolved);
+      if (proxy < .002) continue;
+      core.use(cam, time, proxy, 0, dpr);
+      seat(core, system, system.skyRadius, selected);
+      gl.uniform1f(core.at("uPixels"), pixels);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      const detail = smooth(8, 48, pixels);
+      if (detail < .002) continue;
+      orbit.use(cam, time, detail, 0, dpr);
+      seat(orbit, system, system.skyRadius, selected);
+      gl.uniform1f(orbit.at("uTally"), 0);
+      gl.drawArrays(gl.LINE_LOOP, 0, 192);
+      gl.uniform1f(orbit.at("uTally"), 1);
+      gl.drawArrays(gl.POINTS, 0, Math.max(0, Math.floor(system.node.observations)));
+    }
+    gl.bindVertexArray(null);
+  };
+}

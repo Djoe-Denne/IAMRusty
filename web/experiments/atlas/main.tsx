@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { atlas, destinations, lineage, shared, type Place } from "./catalogue";
+import { atlas, catalogue, destinations, lineage, shared, type Place } from "./catalogue";
+import { WorldViewer } from "./continuous/viewer";
+import { atlasWorld } from "./continuous/world";
+import type { Bookmarks } from "./continuous/navigation";
 import { plates, plateIds } from "./instruments";
 import { Observatory } from "./observatory";
 import { useJourney } from "./route";
-import { clamp, cutReading, fieldFor } from "./space";
+import { clamp, cutReading, fieldFor, type View } from "./space";
 import "./studio.css";
 
 const kindNames = { atlas: "Collection", domain: "Domaine", study: "Famille", project: "Projet" };
 const fmt = (n: number) => String(n).padStart(2, "0");
 const countProjects = (n: number) => `${String(n)} projet${n === 1 ? "" : "s"}`;
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+const continuousEdition = new URLSearchParams(location.search).has("continu");
+const worldReading = {
+  strates: "Suivez un fil d’ocre dans la roche. La molette resserre la vue ; la coupe traverse les mêmes couches à toute distance.",
+  sillage: "Un nœud lumineux abrite des galaxies. Approchez une tache ambrée dans un de leurs bras : son système y était déjà.",
+};
 const leafKeys = {
   sillage: "Un éclat ambré sur l’orbite témoin pour chaque observation publiée en trente jours. Leur espacement ne représente pas des dates.",
   strates: "Le terrain est devenu une carotte. Sur sa tranche, une incision correspond à une observation publiée en trente jours.",
@@ -18,7 +26,7 @@ const leafKeys = {
 };
 
 function Studio() {
-  const { route, outward, go, back, compare } = useJourney();
+  const { route, visit, outward, go, back, compare } = useJourney();
   const [marked, setMarked] = useState<string | null>(null);
   const [tool, setTool] = useState(0);
   const [motion, setMotion] = useState(!motionPreference.matches);
@@ -27,16 +35,26 @@ function Studio() {
   const [revision, setRevision] = useState(0);
   const canvas = useRef<HTMLCanvasElement>(null), layer = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLElement>(null);
-  const engine = useRef<Observatory | null>(null);
+  const engine = useRef<Observatory | WorldViewer | null>(null);
+  const bookmarks = useRef<Bookmarks>(new WeakMap()), visitMarks = useRef(new WeakMap<object, string>());
+  const sketchViews = useRef(new Map<string, View>()), register = useRef<HTMLElement | null>(null);
+  const bindRegister = useCallback((node: HTMLElement | null) => {
+    if (!node && register.current?.contains(document.activeElement)) stage.current?.focus({ preventScroll: true });
+    register.current = node;
+  }, []);
+  const enterFromCanvas = useRef<(id: string) => void>(() => {});
   const previous = useRef(route), memory = useRef(new Map<string, string>());
   const pointer = useRef<{ id: number; x: number; y: number; lastX: number; lastY: number; startTool: number; dragged: boolean } | null>(null);
   const here = route.steps.at(-1) ?? atlas;
   const plate = route.plate, instrument = plates[plate], leaf = here.kind === "project";
-  const field = useMemo(() => fieldFor(here, plate), [here, plate]);
+  const worldPlate = continuousEdition && plate !== "contrepoint" ? plate : null;
+  const field = useMemo(() => worldPlate ? null : fieldFor(here, plate), [here, plate, worldPlate]);
+  const marks = useMemo(() => worldPlate ? atlasWorld().sites.filter(s => s.node !== atlas).map(s => s.node)
+    : field?.anchors.map(a => a.node) ?? [], [field, worldPlate]);
   const choices = useMemo(() => destinations(here), [here]);
   const selected = choices.find(node => node.id === marked);
   const asIndex = index || !gpu;
-  const cut = !asIndex && plate === "strates" && !leaf ? cutReading(field, tool, selected) : null;
+  const cut = !asIndex && field && plate === "strates" && !leaf ? cutReading(field, tool, selected) : null;
   const bridge = plate === "sillage" && selected && !leaf ? choices.filter(node => node !== selected)
     .map(node => ({ node, methods: shared(node, selected) })).filter(pair => pair.methods.length > 0)
     .sort((a, b) => b.methods.length - a.methods.length)[0] : undefined;
@@ -49,6 +67,7 @@ function Studio() {
 
   const failGraphics = useCallback((error: unknown) => {
     console.warn("Atlas : index textuel actif.", error instanceof Error ? error.message : "Contexte perdu.");
+    if (document.activeElement?.closest(".marks, .apparatus, .index-toggle")) stage.current?.focus({ preventScroll: true });
     engine.current?.dispose();
     engine.current = null;
     setGpu(false);
@@ -56,7 +75,8 @@ function Studio() {
   useLayoutEffect(() => {
     const surface = canvas.current;
     if (!surface) return;
-    try { engine.current = new Observatory(surface); setGpu(true); }
+    try { engine.current = worldPlate ? new WorldViewer(surface, worldPlate, bookmarks.current, id => { enterFromCanvas.current(id); }, setTool)
+      : new Observatory(surface, sketchViews.current); setGpu(true); }
     catch (error) { failGraphics(error); }
     const lost = (event: Event) => { event.preventDefault(); failGraphics(null); };
     const restored = () => { setRevision(n => n + 1); };
@@ -67,18 +87,19 @@ function Studio() {
       surface.removeEventListener("webglcontextrestored", restored);
       engine.current?.dispose(); engine.current = null;
     };
-  }, [revision, failGraphics]);
+  }, [revision, failGraphics, worldPlate]);
   useLayoutEffect(() => {
     engine.current?.configure(!asIndex, motion);
-  }, [asIndex, motion, revision]);
+  }, [asIndex, motion, revision, worldPlate]);
   useLayoutEffect(() => {
     const old = previous.current;
     const changed = old.steps.at(-1) !== here;
-    const nextMark = memory.current.get(here.id) ?? null;
+    const nextMark = (worldPlate ? visitMarks.current.get(visit) : memory.current.get(here.id)) ?? null;
     setMarked(nextMark);
     try {
       if (!asIndex && layer.current && engine.current) {
-        engine.current.mount(field, outward.current, layer.current, changed);
+        if (engine.current instanceof WorldViewer) engine.current.mountPlace(here, visit, layer.current, changed);
+        else if (field) engine.current.mount(field, outward.current, layer.current, changed);
         engine.current.select(nextMark);
         if (plate === "contrepoint" && !leaf && nextMark) {
           const voice = choices.findIndex(node => node.id === nextMark);
@@ -90,9 +111,10 @@ function Studio() {
     } catch (error) { failGraphics(error); }
     previous.current = route;
     if (changed) stage.current?.focus({ preventScroll: true });
-  }, [asIndex, field, here, route, revision, failGraphics, outward, choices, leaf, plate]);
+  }, [asIndex, field, here, route, visit, revision, failGraphics, outward, choices, leaf, plate, worldPlate]);
   function mark(node: Place) {
     memory.current.set(here.id, node.id);
+    if (worldPlate) visitMarks.current.set(visit, node.id);
     setMarked(node.id);
     if (!asIndex) engine.current?.select(node.id);
     if (plate === "contrepoint" && !leaf) {
@@ -105,6 +127,9 @@ function Studio() {
     mark(node);
     go(node);
   }
+  useLayoutEffect(() => {
+    enterFromCanvas.current = id => { const place = catalogue.get(id); if (place) enter(place); };
+  });
   function selectOrEnter(node: Place) {
     if (marked === node.id) enter(node);
     else mark(node);
@@ -145,17 +170,17 @@ function Studio() {
   }
   useEffect(() => {
     const surface = canvas.current;
-    if (!surface || plate !== "sillage" || asIndex) return;
+    if (!surface || plate !== "sillage" || asIndex || worldPlate) return;
     const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey) return;
+      if (event.ctrlKey || event.metaKey) return;
       event.preventDefault(); engine.current?.zoom(event.deltaY);
     };
     surface.addEventListener("wheel", wheel, { passive: false });
     return () => { surface.removeEventListener("wheel", wheel); };
-  }, [plate, asIndex]);
+  }, [plate, asIndex, worldPlate]);
 
   const mapPath = lineage(here);
-  const note = leaf ? here.note : (selected?.note ?? (here === atlas ? instrument.sentence : here.note));
+  const note = leaf ? here.note : (selected?.note ?? (here === atlas ? (worldPlate ? worldReading[worldPlate] : instrument.sentence) : here.note));
   function focusChoices() {
     const selector = asIndex ? ".index-entries button" : "button[data-mark]";
     const buttons = stage.current?.querySelectorAll<HTMLButtonElement>(selector);
@@ -168,7 +193,7 @@ function Studio() {
         <span className="folio">{fmt(i + 1)}</span><span>{node.name}<small>{leaf ? `En commun : ${shared(here, node).join(", ")}` : `${kindNames[node.kind]} · ${countProjects(node.projects)}`}</small></span><i aria-hidden>↗</i>
       </button></li>)}</ol>;
   }
-  return <main className="studio" data-plate={plate} data-mode={asIndex ? "index" : "scene"}
+  return <main className="studio" data-plate={plate} data-world={worldPlate ? "continuous" : undefined} data-mode={asIndex ? "index" : "scene"}
     onKeyDown={event => {
       if (event.key === "Escape" && route.steps.length > 1) { event.preventDefault(); back(); }
     }}>
@@ -183,7 +208,17 @@ function Studio() {
     </header>
     <section className="stage" ref={stage} tabIndex={0} aria-label={`${instrument.title} : ${here.name}`}
       aria-describedby="atlas-keys" onKeyDown={event => {
-        if (event.target !== stage.current) return;
+        if (event.target !== stage.current || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (engine.current instanceof WorldViewer && !asIndex) {
+          if (event.key === "+" || event.key === "=" || event.key === "-") {
+            event.preventDefault(); engine.current.zoom(event.key === "-" ? 105 : -105); return;
+          }
+          if (event.shiftKey && ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key)) {
+            event.preventDefault();
+            engine.current.pan(event.key === "ArrowRight" ? -38 : event.key === "ArrowLeft" ? 38 : 0,
+              event.key === "ArrowUp" ? 38 : event.key === "ArrowDown" ? -38 : 0); return;
+          }
+        }
         const index = choices.findIndex(node => node.id === marked);
         if (event.key === "Enter") {
           event.preventDefault();
@@ -194,43 +229,49 @@ function Studio() {
           const node = choices[next]; if (node) mark(node);
         }
       }}>
-      <span className="sr-only" id="atlas-keys">Flèches gauche et droite : choisir un repère. Entrée : le rejoindre. Échap : revenir au lieu précédent.</span>
-      <canvas ref={canvas} aria-hidden="true" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
+      <span className="sr-only" id="atlas-keys">Flèches gauche et droite : choisir un repère. Entrée : le rejoindre. Échap : revenir au lieu précédent.
+        {worldPlate && " Plus et moins : grossir librement. Maj et les flèches : déplacer le regard."}</span>
+      <canvas ref={canvas} aria-hidden="true" onPointerDown={worldPlate ? undefined : pointerDown}
+        onPointerMove={worldPlate ? undefined : pointerMove} onPointerUp={worldPlate ? undefined : pointerUp}
         onLostPointerCapture={() => { pointer.current = null; }} onPointerCancel={() => { pointer.current = null; }} />
       <div className="marks" ref={layer} aria-label="Repères dans la scène" hidden={asIndex}>
-        {!leaf && field.anchors.map((a, i) => <button key={`${plate}/${here.id}/${a.node.id}`} data-mark={a.node.id}
-          className={`mark${marked === a.node.id ? " chosen" : ""}`} aria-pressed={marked === a.node.id}
-          aria-label={`${fmt(i + 1)} ${a.node.name}`}
-          onClick={() => { selectOrEnter(a.node); }}><span className="pin" aria-hidden /><span className="flag">
-            <small>{fmt(i + 1)}</small><span>{a.node.name}</span></span></button>)}
+        {(!leaf || worldPlate) && marks.map((node, i) => <button key={`${plate}/${node.id}`} data-mark={node.id}
+          className={`mark${marked === node.id ? " chosen" : ""}`} aria-pressed={marked === node.id}
+          aria-label={worldPlate ? node.name : `${fmt(i + 1)} ${node.name}`}
+          onClick={() => { if (worldPlate) enter(node); else selectOrEnter(node); }}><span className="pin" aria-hidden /><span className="flag">
+            {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span></span></button>)}
       </div>
       <div className="survey-head">
         <div className="collection"><span className="edition">Atlas des passages</span>
           <nav className="crumbs" aria-label="Position dans le catalogue">{mapPath.map((node, i) =>
             <span key={node.id}>{i > 0 && <span aria-hidden> / </span>}{node.name}</span>)}</nav>
         </div>
-        <span className="scale"><b>{fmt(mapPath.length)}</b> / 04 <span>· {kindNames[here.kind]}</span></span>
+        <span className="scale">{worldPlate ? <>Monde continu <b data-magnification /></>
+          : <><b>{fmt(mapPath.length)}</b> / 04 <span>· {kindNames[here.kind]}</span></>}</span>
       </div>
-      {asIndex && <section className="register" aria-label="Exploration textuelle">
+      {asIndex && <section className="register" ref={bindRegister} aria-label="Exploration textuelle">
         <div className="kicker">{gpu ? "Index du lieu" : "Index du lieu · WebGL 2 indisponible"}</div>
         <h2>{here === atlas ? "Domaines à explorer" : here.name}</h2>
         {leaf && <p>Passages vers d’autres domaines</p>}
         {indexEntries()}
       </section>}
       {!asIndex && <div className="apparatus">
-        {plate === "sillage" ? <div className="magnifier" aria-label="Grossissement">
+        {(plate === "sillage" || worldPlate) && <div className="magnifier" aria-label="Grossissement">
           <button aria-label="Éloigner le point de vue" onClick={() => { engine.current?.zoom(190); }}>−</button>
           <span>Distance</span><button aria-label="Rapprocher le point de vue" onClick={() => { engine.current?.zoom(-190); }}>+</button>
           <button title="Pivoter à gauche" aria-label="Pivoter à gauche" onClick={() => { engine.current?.orbit(-28, 0); }}>↶</button>
           <button title="Pivoter à droite" aria-label="Pivoter à droite" onClick={() => { engine.current?.orbit(28, 0); }}>↷</button>
-        </div> : <label className="scale-control">
+        </div>}
+        {plate !== "sillage" && <label className="scale-control">
           {plate === "strates" ? "Coupe" : leaf ? "Torsion" : "Accord"}
           <input type="range" min="0" max="100" step="1" value={Math.round(tool * 100)} onChange={e => { adjust(Number(e.target.value) / 100); }}
             aria-label={plate === "strates" ? "Profondeur de coupe" : leaf ? "Torsion du timbre" : "Position d’accord"} />
           <output>{plate === "strates" || leaf ? `${String(Math.round(tool * 100))} %` : selected ? `${fmt(choices.indexOf(selected) + 1)} / ${fmt(choices.length)}` : "Libre"}</output>
-          {cut && <span className="exposed">{cut.exposed} / {field.anchors.length} en coupe</span>}
+          {cut && <span className="exposed">{cut.exposed} / {marks.length} en coupe</span>}
         </label>}
-        <span className="gesture">{plate === "contrepoint" && leaf ? "Glisser pour infléchir le timbre" : instrument.gesture}</span>
+        <span className="gesture">{worldPlate === "sillage" ? "Molette : approcher · Glisser : orbiter · Maj : déplacer"
+          : worldPlate === "strates" ? "Molette : approcher · Glisser : déplacer · Maj : orbiter"
+          : plate === "contrepoint" && leaf ? "Glisser pour infléchir le timbre" : instrument.gesture}</span>
       </div>}
     </section>
     <section className="caption" aria-label="Lecture du lieu">
@@ -242,13 +283,18 @@ function Studio() {
         {selected && !leaf && <strong>{selected.name}</strong>}
         <p>{note}</p>
         {leaf && <div className="methods">{Array.from(here.methods).join(" · ")}</div>}
-        <details className="key"><summary>Lire la matière</summary><p>{leaf ? leafKeys[plate] : instrument.legend}</p></details>
+        <details className="key"><summary>Lire la matière</summary><p>{worldPlate === "strates"
+          ? "Les veines et les courbes appartiennent à la roche. À proximité d’un projet, une marque gravée correspond à une observation. La coupe reste à la même altitude dans tout le terrain."
+          : worldPlate === "sillage" && !leaf ? "Les filaments relient des galaxies qui partagent une méthode. Les nœuds ambrés sont les systèmes des projets ; les poussières ne sont pas des projets."
+          : leaf ? leafKeys[plate] : instrument.legend}</p></details>
       </div>
       <div className="actions">
         {leaf ? <><div className="kicker passage-label">Continuer par méthode</div>
           {choices.map(n => <button key={n.id} className={`crossing${marked === n.id ? " chosen" : ""}`} onClick={() => { enter(n); }}>
             <span>{n.name} ↗</span><small>{shared(here, n).join(", ")}</small></button>)}</>
-          : <><span className="kicker">{selected ? countProjects(selected.projects) : `${countProjects(here.projects)} à cette échelle`}</span>
+          : <><span className="kicker">{selected ? countProjects(selected.projects) : worldPlate
+            ? `${countProjects(here.projects)} dans ${here === atlas ? "la collection" : `« ${here.name} »`}`
+            : `${countProjects(here.projects)} à cette échelle`}</span>
             <button className="enter" onClick={() => { if (selected) enter(selected); else focusChoices(); }}>
               {selected ? instrument.enter : "Parcourir les repères"} <span aria-hidden>↗</span></button>
             {cut?.sample && <button className="crossing" onClick={() => { if (cut.sample) go(cut.sample); }}>

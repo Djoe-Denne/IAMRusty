@@ -24,6 +24,7 @@ export function fragmentFor(route: Route) {
 export function useJourney() {
   const [route, setRoute] = useState(() => parseRoute(location.hash));
   const visits = useRef<Route[]>([route]), cursor = useRef(0);
+  const initialVisit = useRef({}), visitKeys = useRef<object[]>([initialVisit.current]);
   const outward = useRef(false), keepPlate = useRef<Plate | null>(null);
   useEffect(() => {
     function restore() {
@@ -37,7 +38,7 @@ export function useJourney() {
         cursor.current = slot;
       } else {
         outward.current = false;
-        visits.current = [current]; cursor.current = 0;
+        visits.current = [current]; visitKeys.current = [{}]; cursor.current = 0;
       }
       if (keepPlate.current) current.plate = keepPlate.current;
       keepPlate.current = null;
@@ -60,9 +61,13 @@ export function useJourney() {
     keepPlate.current = null;
     if (push) {
       visits.current.splice(cursor.current + 1);
+      visitKeys.current.splice(cursor.current + 1, Infinity, {});
       cursor.current++;
       history.pushState({ atlasVisit: cursor.current }, "", fragmentFor(next));
-    } else history.replaceState({ atlasVisit: cursor.current }, "", fragmentFor(next));
+    } else {
+      if (visits.current[cursor.current]?.steps.at(-1) !== next.steps.at(-1)) visitKeys.current[cursor.current] = {};
+      history.replaceState({ atlasVisit: cursor.current }, "", fragmentFor(next));
+    }
     visits.current[cursor.current] = next;
     setRoute(next);
   }
@@ -84,5 +89,5 @@ export function useJourney() {
     outward.current = false;
     write({ ...route, plate }, false);
   }
-  return { route, outward, go, back, compare };
+  return { route, visit: visitKeys.current[cursor.current] ?? initialVisit.current, outward, go, back, compare };
 }

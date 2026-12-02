@@ -1,11 +1,12 @@
 import { lineage } from "./catalogue";
+import { attachLabel, placeLabel, type LabelBox } from "./label-layout";
 import { contrepoint } from "./contrepoint";
 import { fragmentHeader, noise, rayHeader, Resources, screenVertex, type Draw, type Ink } from "./gpu";
 import { sillage } from "./sillage";
 import { camera, clamp, defaultView, landmark, lerp, mix3, origin, project, sub, type Camera, type Field, type View } from "./space";
 import { strates } from "./strates";
 
-const ground = fragmentHeader + rayHeader + noise + `
+export const ground = fragmentHeader + rayHeader + noise + `
 uniform int uPlate;
 float stars(vec2 p,float scale,float chance) {
   p*=scale; vec2 cell=floor(p); vec3 k=vec3(cell,scale);
@@ -16,11 +17,12 @@ float stars(vec2 p,float scale,float chance) {
 void main() {
   vec3 rd=ray();
   vec3 col; float speck=hash3(vec3(gl_FragCoord.xy,1.))-.5;
-  if(uPlate==0) {
+  if(uPlate==0 || uPlate==3) {
     vec2 sky=rd.xy/(.7+abs(rd.z));
     float mist=noise3(rd*5.7+vec3(3.,1.,0.))*.65+noise3(rd*15.)*.35;
     float veil=exp(-5.*abs(rd.y+.35-.20*rd.x-.25*mist));
-    float pin=stars(sky,310.,.91)+stars(sky,139.,.94);
+    // The continuous edition gets its points of light from the world renderer.
+    float pin=uPlate==0 ? stars(sky,310.,.91)+stars(sky,139.,.94) : 0.;
     col=vec3(.022,.035,.057)+veil*mist*vec3(.053,.081,.099)+pin*vec3(.49,.54,.56);
   } else if(uPlate==1) {
     vec3 eye=uTarget+uBack*uDistance;
@@ -46,11 +48,11 @@ export class Observatory {
   private readonly library: Resources;
   private readonly paper: Ink;
   private readonly resize: ResizeObserver;
-  private readonly views = new Map<string, View>();
   private scene: Scene | null = null;
   private travel: Travel | null = null;
   private view = defaultView("sillage");
   private markers: HTMLButtonElement[] = [];
+  private markerSizes: { width: number; height: number }[] = [];
   private selection = -1;
   private frame = 0;
   private lastTick = 0;
@@ -61,7 +63,7 @@ export class Observatory {
   private width = 1;
   private height = 1;
   private disposed = false;
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly views: Map<string, View>) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: false });
     if (!gl) throw new Error("WebGL 2 indisponible.");
     this.gl = gl;
@@ -79,6 +81,7 @@ export class Observatory {
     this.dpr = Math.min(window.devicePixelRatio || 1, 1.6, Math.sqrt(2_100_000 / (this.width * this.height)));
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
+    this.measureMarkers();
     this.invalidate();
   };
   private visibility = () => {
@@ -106,6 +109,7 @@ export class Observatory {
   }
   mount(field: Field, outward: boolean, layer: HTMLElement, animate: boolean) {
     this.markers = Array.from(layer.querySelectorAll("button[data-mark]"));
+    this.measureMarkers();
     if (this.scene && sceneKey(this.scene.field) === sceneKey(field)) { this.invalidate(); return; }
     const resources = new Resources(this.gl, this.library);
     let draw: Draw;
@@ -155,16 +159,31 @@ export class Observatory {
     }
     return id;
   }
+  private measureMarkers() {
+    for (const mark of this.markers) {
+      mark.toggleAttribute("data-laid", this.width <= 480);
+      if (this.width <= 480) mark.removeAttribute("data-flip");
+    }
+    this.markerSizes = this.width <= 480 ? this.markers.map(m => ({ width: m.offsetWidth, height: m.offsetHeight })) : [];
+  }
   private positionMarkers(field: Field, cam: Camera, alpha: number) {
+    const occupied: LabelBox[] = [];
     this.markers.forEach((element, index) => {
       const a = field.anchors[index];
       if (!a) return;
       const [x, y, depth] = project(landmark(field, a, this.tool), cam);
       const visible = depth > 0.1 && x > 0.01 && x < 0.99 && y > 0.035 && y < 0.94;
-      const flip = (1 - x) * this.width < Math.min(163, this.width * 0.42);
-      if (flip !== element.hasAttribute("data-flip")) element.toggleAttribute("data-flip", flip);
       element.style.visibility = visible && alpha > 0.4 ? "visible" : "hidden";
       element.style.opacity = String(alpha);
+      const size = this.markerSizes[index];
+      if (size) {
+        const box = placeLabel(x * this.width, y * this.height, size.width, size.height, this.width, this.height, occupied);
+        if (box) { occupied.push(box); attachLabel(element, box, x * this.width, y * this.height); }
+        else element.style.visibility = "hidden";
+        return;
+      }
+      const flip = (1 - x) * this.width < Math.min(163, this.width * 0.42);
+      if (flip !== element.hasAttribute("data-flip")) element.toggleAttribute("data-flip", flip);
       element.style.transform = `translate(${(x * this.width).toFixed(1)}px,${(y * this.height).toFixed(1)}px)`;
     });
   }
@@ -215,6 +234,7 @@ export class Observatory {
     if (this.travel || (this.motion && scene.field.plate !== "strates")) this.invalidate();
   };
   dispose() {
+    if (this.scene) this.views.set(sceneKey(this.scene.field), { ...this.view });
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();

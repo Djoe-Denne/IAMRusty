@@ -107,6 +107,18 @@ export class Resources {
     this.gl.bindBuffer(target, value);
     this.gl.bufferData(target, data, this.gl.STATIC_DRAW);
   }
+  floatRow(data: Float32Array<ArrayBuffer>) {
+    const gl = this.gl, texture = gl.createTexture();
+    this.cleanup.push(() => { gl.deleteTexture(texture); });
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, Math.max(1, data.length / 4), 1, 0,
+      gl.RGBA, gl.FLOAT, data.length ? data : new Float32Array(4));
+    return texture;
+  }
   dispose() {
     this.programs.clear();
     for (const release of this.cleanup.splice(0).reverse()) release();
