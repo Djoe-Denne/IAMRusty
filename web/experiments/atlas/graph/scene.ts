@@ -23,9 +23,10 @@ export interface GraphRegion extends GraphPoint {
 }
 
 export type Place = SystemPoint | GraphRegion;
+export interface GalaxyRegion extends GraphRegion { members: readonly SystemPoint[] }
 export interface GraphScene {
   projects: readonly SystemPoint[];
-  galaxies: readonly GraphRegion[];
+  galaxies: readonly GalaxyRegion[];
   clusters: readonly GraphRegion[];
   groups: readonly GraphRegion[];
 }

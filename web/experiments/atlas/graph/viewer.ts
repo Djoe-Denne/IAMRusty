@@ -2,8 +2,9 @@ import { attachGestures } from "../continuous/gestures";
 import { stellarDiameter, stellarProfile } from "../continuous/cosmos";
 import { Resources, type Ink as Shader } from "../gpu";
 import type { Camera } from "../space";
-import { depthWeights } from "./depth";
-import { galaxyInk, galaxyRadius, graphProjection, systemRadius } from "./galaxy";
+import { depthWeights, worldDepth } from "./depth";
+import { diskOpening, galaxyInk, graphProjection, systemRadius } from "./galaxy";
+import { galaxyRadius, galaxySlice } from "./galaxy-slice";
 import { cosmicWeb } from "./cosmic-web";
 import { StarIndicator } from "./indicator";
 import { branchSpans, categoryColors, type GraphPoint, type GraphPose, type GraphScene, type Place, type SystemPoint } from "./scene";
@@ -38,12 +39,13 @@ function compactProjectNames(projects: readonly GraphPoint[]) {
 const vertex = graphProjection + stellarDiameter + `
 layout(location=1) in vec3 colour;
 layout(location=3) in float strength;
-uniform float profileFocus, localCommunity, localStars;
+uniform float profileFocus, localCommunity, localStars, homeDepthGain;
 uniform float dpr, selectedIndex;
 out vec3 tint;
 out float power, focus, coreRatio, markRatio, ringRatio, contextFade, local;
 void main() {
-  gl_Position=vec4(graphPixel(3.)*2./viewport,0.,1.);
+  float home=1.-step(.5,abs(localDepth.z-localCommunity));
+  gl_Position=vec4(graphPixel(3.,mix(1.,homeDepthGain,home))*2./viewport,0.,1.);
   float highlight=1.-step(.25,abs(float(gl_VertexID)-selectedIndex));
   float markSize=mix(8.,17.,smoothstep(3.,6.,zoom));
   float restSize=max(markSize,min(86.,zoom*1.15));
@@ -53,8 +55,8 @@ void main() {
   gl_PointSize=dpr*diameter;
   coreRatio=coreSize/diameter; markRatio=markSize/diameter; ringRatio=(markSize+6.)/diameter;
   tint=colour; power=strength; focus=highlight;
-  contextFade=1.-profileFocus*step(.5,abs(localDepth.z-localCommunity));
-  local=localStars*(1.-step(.5,abs(localDepth.z-localCommunity)));
+  contextFade=1.-profileFocus*(1.-home);
+  local=localStars*home;
 }`;
 const pointsFragment = `#version 300 es
 precision highp float;
@@ -102,6 +104,8 @@ export class GraphViewer {
   private readonly places: readonly Place[];
   private visible: { point: Place; x: number; y: number; alpha: number }[] | null = null;
   private readonly neighbourhoods = new Map<string, number>();
+  private readonly slices: ReturnType<typeof galaxySlice>[];
+  private homeFit = 1;
   private readonly span: ReturnType<typeof branchSpans>;
   private scope: readonly [number, number] = [0, 0];
   private scopeLevel: number = rank.project;
@@ -126,6 +130,7 @@ export class GraphViewer {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
     if (!gl) throw new Error("WebGL2 is required for the project graph.");
     this.gl = gl;
+    this.slices = scene.galaxies.map(galaxySlice);
     this.compactNames = compactProjectNames(scene.projects);
     this.resources = new Resources(gl);
     this.points = this.ink(pointsFragment);
@@ -231,8 +236,10 @@ export class GraphViewer {
     };
   }
   private scale(): number { return Math.min(this.width, this.height) * .39 * this.pose.zoom; }
-  private project(p: GraphPoint) {
-    const q: V3 = [p.x - this.pose.x, p.y - this.pose.y, dot(p.depth, this.depthScale) - this.targetDepth];
+  private project(p: Place) {
+    const community = this.neighbourhoods.get(p.id) ?? -1;
+    const fit = community === this.localCommunity ? this.homeFit : this.slices[community]?.compact ?? 1;
+    const q: V3 = [p.x - this.pose.x, p.y - this.pose.y, worldDepth(p.depth, this.depthScale, fit) - this.targetDepth];
     const { right, up } = this.basis(), scale = this.scale();
     return { x: this.width / 2 + dot(q, right) * scale, y: this.height / 2 - dot(q, up) * scale };
   }
@@ -300,7 +307,8 @@ export class GraphViewer {
     this.visible = null;
     this.indicator.clearPointer();
     this.depthScale = depthWeights(this.pose.zoom);
-    this.targetDepth = dot([this.pose.z, this.pose.communityOffset, this.pose.projectOffset], this.depthScale);
+    this.homeFit = this.slices[this.localCommunity]?.at(diskOpening(this.pose.zoom)) ?? 1;
+    this.targetDepth = worldDepth([this.pose.z, this.pose.communityOffset, this.pose.projectOffset], this.depthScale, this.homeFit);
     this.canvas.dataset.zoom = String(this.pose.zoom);
     this.canvas.dataset.target = JSON.stringify([this.pose.x, this.pose.y, this.targetDepth]);
     const output = this.canvas.parentElement?.parentElement?.querySelector<HTMLOutputElement>("[data-graph-magnification]");
@@ -329,7 +337,7 @@ export class GraphViewer {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.galaxies.count);
     }
     this.galaxies.draw({ cam: this.opticalCamera(), width: this.width, height: this.height, time: 0,
-      dpr: this.dpr, selected: this.selected }, this.pose.zoom, this.depthScale, this.scope, this.scopeLevel,
+      dpr: this.dpr, selected: this.selected }, this.pose.zoom, this.depthScale, this.scope, this.scopeLevel, this.homeFit,
       this.selected ? this.byId.get(this.selected) : undefined);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.drawPoints();
@@ -358,6 +366,7 @@ export class GraphViewer {
     gl.uniform1f(u("zoom"), this.pose.zoom);
     gl.uniform1f(u("profileFocus"), this.profileFocus(Math.hypot(right[2], up[2])));
     gl.uniform1f(u("localCommunity"), this.localCommunity);
+    gl.uniform1f(u("homeDepthGain"), this.homeFit / (this.slices[this.localCommunity]?.compact ?? 1));
     gl.uniform1f(u("localStars"), this.localStarVisibility());
     gl.uniform2f(u("scope"), ...this.scope);
     gl.uniform1f(u("scopeLevel"), this.scopeLevel);
@@ -485,7 +494,9 @@ export class GraphViewer {
     const hex = categoryColors[p.category] ?? "#a9b8bc";
     const rgb = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
     const [z, communityOffset, projectOffset] = p.depth;
-    return [p.x, p.y, z, ...rgb, this.strength(p), communityOffset, projectOffset, this.neighbourhoods.get(p.id) ?? -1, ...this.span(p.community)];
+    const community = this.neighbourhoods.get(p.id) ?? -1;
+    const compactOffset = projectOffset * (this.slices[community]?.compact ?? 1);
+    return [p.x, p.y, z, ...rgb, this.strength(p), communityOffset, compactOffset, community, ...this.span(p.community)];
   }
   private profileFocus(side: number) {
     return this.localCommunity < 0 ? 0 : .82 * fade(.35, 1, side) * fade(2, 5, this.pose.zoom);

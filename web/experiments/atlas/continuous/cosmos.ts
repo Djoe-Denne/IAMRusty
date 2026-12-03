@@ -2,17 +2,18 @@ import { shared, type Place } from "../catalogue";
 import { fragmentHeader, noise, screenVertex, type Ink, type Resources } from "../gpu";
 import { seed, type Camera, type V3 } from "../space";
 import { clusterLight } from "./cluster-light";
+import { diskProfileGLSL } from "./disk-profile";
 import { skyRayHeader as rayHeader, worldVertex } from "./projection";
 import { skyChildren } from "./sky-hierarchy";
 import type { Site, World } from "./world";
 
 // This frame and the two-armed backbone are also the world's system-placement
 // frame. Neither time, selection, the camera, nor a sibling's ordinal enters it.
-const disk = `
+const disk = diskProfileGLSL + `
 uniform vec3 uCenter;
 uniform float uRadius, uPhase, uSelected;
 mat3 diskFrame() {
-  float a=uPhase*.74;
+  float a=diskRotation(uPhase);
   return mat3(vec3(cos(a),sin(a),0.),vec3(0.,0.,1.),vec3(-sin(a),cos(a),0.));
 }
 float turn(float r) { return uPhase+4.8*sqrt(r+.04); }
@@ -52,9 +53,8 @@ void main() {
       light+=trans*stepSize*mist*pigment;
       trans*=exp(-stepSize*mist*.8);
     } else {
-      float warp=.036*sin(2.*angle+r*3.+uPhase)*r;
-      float height=abs(p.y-warp)/(.058+.12*exp(-5.*r));
-      if(height>4. || r>1.3) continue;
+      float height=abs(p.y-diskWarp(r,angle,uPhase))/diskHeight(r,.058);
+      if(height>4. || r>diskEdge) continue;
       float arm=pow(.5+.5*cos(2.*(angle-turn(r))+2.1*(cloud-.5)),4.);
       float density=exp(-height*height*.85-r*1.8)*(1.-smoothstep(.82,1.3,r));
       float smoke=density*(.14+1.7*arm)*smoothstep(.19,.85,cloud);
@@ -83,8 +83,8 @@ void main() {
   float scatter=(rnd(id+2u)+rnd(id+3u)-1.)*(.44+.48*r);
   float angle=turn(r)+3.141593*floor(2.*rnd(id+4u))+scatter;
   if(rnd(id+5u)<.16) angle=rnd(id+6u)*6.283185;
-  float y=(rnd(id+7u)+rnd(id+8u)-1.)*(.055+.12*exp(-5.*r));
-  y+=.036*sin(2.*angle+r*3.+uPhase)*r;
+  float y=(rnd(id+7u)+rnd(id+8u)-1.)*diskHeight(r,stellarRim);
+  y+=diskWarp(r,angle,uPhase);
   vec3 local=vec3(cos(angle)*r,y,sin(angle)*r);
   gl_Position=projectWorld(uCenter+diskFrame()*local*uRadius);
   float rare=pow(rnd(id+9u),22.);

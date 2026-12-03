@@ -294,7 +294,7 @@ test("graph: zoom opens local chronological depth beyond ordinary magnification"
     if (i > 0) await (i < 3 ? farther : closer).click();
     await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(serial);
     await expect(canvas(page)).toHaveAttribute("data-zoom", String(zoom));
-    const side = await page.evaluate(() => {
+    const { light, seat } = await page.evaluate(id => {
       const { frame, rgba } = window.atlasFrameProbe ?? {};
       if (!frame || !rgba) throw new Error("Missing isolated project");
       let total = 0, offset = 0;
@@ -305,10 +305,19 @@ test("graph: zoom opens local chronological depth beyond ordinary magnification"
         total += weight;
       }
       if (!total) throw new Error("Earlier sibling is not visible in profile");
-      return offset / total;
-    });
-    expect(side, "Earlier sibling must stay to the left of the selected project").toBeLessThan(-2);
-    samples.push(-side / zoom);
+      const button = document.querySelector<HTMLButtonElement>(`button[data-mark="${id}"]:not([hidden])`);
+      const anchor = button?.hasAttribute("data-pin") ? button : button?.previousElementSibling;
+      const surface = document.querySelector(".graph-stage canvas");
+      if (!(anchor instanceof HTMLElement) || !surface) throw new Error("Missing sibling seat");
+      return { light: offset / total * surface.clientWidth / frame.width,
+        seat: new DOMMatrix(anchor.style.transform).m41 - surface.clientWidth / 2 };
+    }, earlier);
+    // At low zoom the thin layer can separate two dates by a fraction of a
+    // pixel. Check the actual light against its seat as well as the date order.
+    expect(Math.abs(light - seat), "GPU star follows its projected seat").toBeLessThan(1);
+    expect(seat, "Earlier sibling stays to the left").toBeLessThan(0);
+    if (zoom === 8) expect(light, "Resolved sibling is visibly left of the selected project").toBeLessThan(-2);
+    samples.push(-seat / zoom);
   }
   const [atEight = 0, atFour = 0, atTwo = 0, backFour = 0, backEight = 0] = samples;
   expect(atFour).toBeGreaterThan(atTwo * 2);
@@ -553,4 +562,119 @@ test.describe("graph on a touch screen", () => {
     await expect(surface).toHaveAttribute("data-target", dragged);
     await cdp.detach();
   });
+});
+
+declare global {
+  interface Window {
+    atlasStellarSlice?: { zoom: number; x: number; y: number; z: number; radius: number; phase: number; targetY: number; targetZ: number };
+  }
+}
+
+test("graph: Fonds lisibles dates stay inside their luminous stellar slice while zoom unfolds them", async ({ page }, testInfo) => {
+  const galaxy = "amas-oh-archives-accessibles-etude-03";
+  const members = data.projects.filter(p => persistedPosition(p.id).community === galaxy)
+    .sort((a, b) => a.createdOn.localeCompare(b.createdOn) || a.id.localeCompare(b.id));
+  expect(members).toHaveLength(42);
+  expect(members[0]?.id).toBe("oh-demarches-observatoire-03");
+  expect(members.at(-1)?.id).toBe("oh-demarches-modele-04");
+  const centre = {
+    x: members.reduce((sum, p) => sum + persistedPosition(p.id).x, 0) / members.length,
+    y: members.reduce((sum, p) => sum + persistedPosition(p.id).y, 0) / members.length,
+  };
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await installFrameProbe(page);
+  await page.addInitScript(({ x, y }) => {
+    // Observe the shipped optical material, without changing any draw or position.
+    const prototype = WebGL2RenderingContext.prototype;
+    const draw = Object.getOwnPropertyDescriptors(prototype).drawArrays.value;
+    if (!draw) throw new Error("Missing WebGL2 draw method");
+    prototype.drawArrays = function (mode: number, first: number, count: number) {
+      if (mode === this.POINTS && this.canvas instanceof HTMLCanvasElement) {
+        const program: unknown = this.getParameter(this.CURRENT_PROGRAM);
+        if (program instanceof WebGLProgram) {
+          const uniform = (name: string): unknown => {
+            const location = this.getUniformLocation(program, name);
+            return location === null ? null : this.getUniform(program, location);
+          };
+          const center = uniform("uCenter"), radius = uniform("uRadius"), phase = uniform("uPhase"), target = uniform("uTarget");
+          if (center instanceof Float32Array && Math.abs((center[0] ?? Infinity) - x) < 1e-5
+            && Math.abs((center[1] ?? Infinity) - y) < 1e-5 && typeof radius === "number" && typeof phase === "number"
+            && target instanceof Float32Array) {
+            window.atlasStellarSlice = { zoom: Number(this.canvas.dataset.zoom), x: center[0] ?? NaN, y: center[1] ?? NaN,
+              z: center[2] ?? NaN, radius, phase, targetY: target[1] ?? NaN, targetZ: target[2] ?? NaN };
+          }
+        }
+      }
+      draw.call(this, mode, first, count);
+    };
+  }, centre);
+  await page.goto(`${root}/${galaxy}`);
+  const graph = main(page), surface = canvas(page);
+  await expect(surface).toHaveAttribute("data-zoom", "6");
+  await graph.getByRole("button", { name: "De profil : dates" }).click();
+  const serial = () => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
+  const samples = [];
+  for (const zoom of [3, 6, 3]) {
+    const before = await serial();
+    await graph.getByRole("button", {
+      name: zoom === 6 ? "Rapprocher le point de vue" : "Éloigner le point de vue", exact: true,
+    }).click();
+    await expect(surface).toHaveAttribute("data-zoom", String(zoom));
+    await expect.poll(serial).toBeGreaterThan(before);
+    await expect.poll(() => page.evaluate(() => window.atlasStellarSlice?.zoom)).toBe(zoom);
+    const sample = await surface.evaluate((element, rows) => {
+      if (!(element instanceof HTMLCanvasElement)) throw new Error("Missing graph canvas");
+      const material = window.atlasStellarSlice;
+      if (!material) throw new Error("Missing observed galaxy material");
+      const zoom = Number(element.dataset.zoom), width = element.clientWidth, height = element.clientHeight;
+      const scale = Math.min(width, height) * .39 * zoom;
+      const labels = element.parentElement?.querySelector(".graph-labels");
+      if (!labels) throw new Error("Missing actual graph marks");
+      const seats = rows.map(row => {
+        const button = labels.querySelector<HTMLButtonElement>(`button[data-mark="${row.id}"]`);
+        if (!button || button.hidden) throw new Error(`Member has no profile seat: ${row.id} at ${String(zoom)}×`);
+        const anchor = button.hasAttribute("data-pin") ? button : button.previousElementSibling;
+        // Named labels move to avoid collisions. Their preceding anchor stays at
+        // the star; the 1px pin is itself seated there. Never measure label text.
+        if (!(anchor instanceof HTMLElement)) throw new Error(`Missing anchor: ${row.id}`);
+        const transform = new DOMMatrix(anchor.style.transform);
+        const sx = transform.m41, sy = transform.m42;
+        const z = material.targetZ + (sx - width / 2) / scale;
+        const dx = (row.x - material.x) / material.radius, dy = (row.y - material.y) / material.radius;
+        const angle = Math.atan2(dy, dx) - material.phase * .74;
+        // At distant zoom the published XY can extend past the compact disk.
+        // Use the physical rim there: the gas shader ends at 1.3 radii.
+        const r = Math.min(1.3, Math.hypot(dx, dy));
+        // Optical acceptance envelope: the grain layer, not the much broader
+        // gas raymarch cutoff, point corona, scene extent or chronology formula.
+        const warp = material.radius * .036 * r * Math.sin(2 * angle + 3 * r + material.phase);
+        const halfThickness = material.radius * (.055 + .12 * Math.exp(-5 * r));
+        const displacement = z - material.z;
+        return { id: row.id, date: row.date, displacement, halfThickness, warp,
+          overflowPx: (Math.abs(displacement - warp) - halfThickness) * scale,
+          yErrorPx: Math.abs(sy - (height / 2 - (row.y - material.targetY) * scale)) };
+      });
+      return { zoom, radius: material.radius, scale, seats };
+    }, members.map(p => ({ id: p.id, date: p.createdOn, ...persistedPosition(p.id) })));
+    samples.push(sample);
+  }
+  await testInfo.attach("stellar-slice-seats", { body: JSON.stringify(samples, null, 2), contentType: "application/json" });
+  const spans: number[] = [];
+  for (const sample of samples) {
+    const worst = sample.seats.reduce((a, b) => a.overflowPx > b.overflowPx ? a : b);
+    expect.soft(worst.overflowPx,
+      `${String(sample.zoom)}× ${worst.id}: seat must be inside local warped luminous thickness (CSS px overflow)`).toBeLessThanOrEqual(.75);
+    expect(Math.max(...sample.seats.map(p => p.yErrorPx)), "Profile retains the persisted XY height").toBeLessThanOrEqual(.75);
+    for (const [i, current] of sample.seats.entries()) {
+      const previous = sample.seats[i - 1];
+      if (previous) expect(current.displacement + .002 / sample.scale, `${previous.id} precedes ${current.id}`).toBeGreaterThanOrEqual(previous.displacement);
+    }
+    const span = (sample.seats.at(-1)?.displacement ?? NaN) - (sample.seats[0]?.displacement ?? NaN);
+    spans.push(span);
+    expect(span * sample.scale, `${String(sample.zoom)}× retains a visible temporal range`).toBeGreaterThan(1);
+  }
+  const [start = NaN, open = NaN, restored = NaN] = spans;
+  expect(open, "Zoom unfolds dates beyond ordinary screen magnification").toBeGreaterThan(start * 1.01);
+  expect(restored, "Returning to 3× restores the temporal slice").toBeCloseTo(start, 5);
+  await expect(page).toHaveURL(new RegExp(`#sillage/${galaxy}$`));
 });
