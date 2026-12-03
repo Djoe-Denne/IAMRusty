@@ -82,10 +82,8 @@ test("graph: Index search opens the real project and Back restores the camera", 
   await searchDelta(page);
   await expect(main(page)).toHaveAttribute("data-mode", "scene");
   const position = persistedPosition(deltaId);
-  const project = data.projects.find(p => p.id === deltaId);
-  if (!project) throw new Error("Missing Hydrophone Delta");
-  const z = (Date.parse(project.createdOn) - Date.UTC(2024, 0, 1)) / (86_400_000 * 365.25 * 3);
-  await expect(canvas(page)).toHaveAttribute("data-target", JSON.stringify([position.x, position.y, z]));
+  await expect(canvas(page)).toHaveAttribute("data-target", new RegExp(
+    `^\\[${String(position.x).replace(".", "\\.")},${String(position.y).replace(".", "\\.")},`));
   await main(page).getByRole("button", { name: /Retour/ }).click();
   await expect(page).toHaveURL(/#sillage$/);
   await expect(main(page)).toHaveAttribute("data-mode", "index");
@@ -228,4 +226,55 @@ test("graph: nearby projects never displace the visible selection from its saved
       expect(offset, `${String(zoom)}× at ${String(width)} CSS px, DPR 1`).toBeLessThanOrEqual(1);
     }
   }
+});
+
+test("graph: zoom opens local chronological depth beyond ordinary magnification", async ({ page }) => {
+  const earlier = "oh-eaux-cotieres-protocole-01";
+  const vertex = data.projects.findIndex(p => p.id === earlier);
+  expect(vertex).toBeGreaterThanOrEqual(0);
+  expect(persistedPosition(earlier).community).toBe(persistedPosition(deltaId).community);
+  await installFrameProbe(page);
+  await page.addInitScript(({ index, size }) => {
+    // Isolate one real vertex, keeping the actual program, buffers, camera and draw path.
+    const prototype = WebGL2RenderingContext.prototype;
+    const draw = Object.getOwnPropertyDescriptors(prototype).drawArrays.value;
+    if (!draw) throw new Error("Missing WebGL2 draw method");
+    prototype.drawArrays = function (this: WebGL2RenderingContext, mode: number, first: number, count: number) {
+      if (mode === this.POINTS && count === size) draw.call(this, mode, first + index, 1);
+    };
+  }, { index: vertex, size: data.projects.length });
+  await page.goto(`${root}/${deltaId}`);
+  const graph = main(page);
+  const initialSerial = await page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
+  await graph.getByRole("button", { name: "De profil : dates" }).click();
+  const farther = graph.getByRole("button", { name: "Éloigner le point de vue" });
+  const closer = graph.getByRole("button", { name: "Rapprocher le point de vue" });
+  const samples: number[] = [];
+  for (const [i, zoom] of [8, 4, 2, 4, 8].entries()) {
+    const serial = i === 0 ? initialSerial : await page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
+    if (i > 0) await (i < 3 ? farther : closer).click();
+    await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(serial);
+    await expect(canvas(page)).toHaveAttribute("data-zoom", String(zoom));
+    const side = await page.evaluate(() => {
+      const { frame, rgba } = window.atlasFrameProbe ?? {};
+      if (!frame || !rgba) throw new Error("Missing isolated project");
+      let total = 0, offset = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        const weight = Math.max(0, (rgba[i + 1] ?? 0) - 30);
+        const x = (i / 4) % frame.width + .5;
+        offset += weight * (x - frame.width / 2);
+        total += weight;
+      }
+      if (!total) throw new Error("Earlier sibling is not visible in profile");
+      return offset / total;
+    });
+    expect(side, "Earlier sibling must stay to the left of the selected project").toBeLessThan(-2);
+    samples.push(-side / zoom);
+  }
+  const [atEight = 0, atFour = 0, atTwo = 0, backFour = 0, backEight = 0] = samples;
+  expect(atFour).toBeGreaterThan(atTwo * 2);
+  expect(atEight).toBeGreaterThan(atFour * 1.4);
+  expect(backFour).toBeCloseTo(atFour, 1);
+  expect(backEight).toBeCloseTo(atEight, 1);
+  await expect(page).toHaveURL(/#sillage\/oh-hydrophone-delta$/);
 });

@@ -2,6 +2,24 @@
   "format": "leiden-modularity-fa2-linlog-v1",
   "datasetId": "oud-hive-atlas-synthetic-500",
   "semanticDigest": "e11e6c2ecd4395bcba1d32300af377c22fa73994cb704982eef680061127544b",
+  "communityGroups": {
+    "amas-oh-acces-soins-etude-03": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-accessibilite-web-jeu-de-donnees-01": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-acoustique-ouverte-etude-02": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-archives-accessibles-etude-03": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-bati-sobre-etude-03": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-cantines-etude-01": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-capteurs-citoyens-jeu-de-donnees-02": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-cartes-offline-jeu-de-donnees-01": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-compost-etude-03": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-contenants-etude-03": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-crues-rapides-etude-01": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-dunes-jeu-de-donnees-02": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-feux-paysages-etude-01": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-ilots-chaleur-etude-04": "groupe-amas-oh-acces-soins-etude-03",
+    "amas-oh-mares-etude-03": "groupe-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-memoires-orales-etude-02": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01"
+  },
   "positions": {
     "oh-acces-soins-etude-03": {
       "x": 0.2826046,

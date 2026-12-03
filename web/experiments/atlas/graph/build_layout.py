@@ -63,10 +63,10 @@ def offset(key):
     return np.array([r * math.cos(theta), r * math.sin(theta)])
 
 
-def communities(graph):
+def communities(graph, prefix="amas-"):
     ids = list(graph)
     if len(ids) == 1:
-        return {ids[0]: "amas-" + ids[0]}
+        return {ids[0]: prefix + ids[0]}
     index = {key: i for i, key in enumerate(ids)}
     links = list(graph.edges.data("weight"))
     weighted = ig.Graph(n=len(ids), edges=[(index[a], index[b]) for a, b, _ in links], directed=False)
@@ -79,7 +79,7 @@ def communities(graph):
     # Leiden's numeric labels are implementation details, not public addresses.
     membership = {}
     for group in partition:
-        key = "amas-" + min(ids[j] for j in group)
+        key = prefix + min(ids[j] for j in group)
         membership.update((ids[i], key) for i in group)
     return membership
 
@@ -103,8 +103,7 @@ def fit(xy, radius):
     return {key: (point - middle) * radius / (extent or 1) for key, point in xy.items()}
 
 
-def placement(graph):
-    membership = communities(graph)
+def aggregate(graph, membership):
     coarse = nx.Graph()
     coarse.add_nodes_from(sorted(set(membership.values())))
     weights = defaultdict(float)
@@ -113,6 +112,12 @@ def placement(graph):
         if left != right:
             weights[left, right] += weight
     coarse.add_weighted_edges_from((a, b, w) for (a, b), w in sorted(weights.items()))
+    return coarse
+
+
+def placement(graph):
+    membership = communities(graph)
+    coarse = aggregate(graph, membership)
     centres = fit(linlog(coarse, {c: offset(c) for c in coarse}, 180), 18 * math.sqrt(len(graph)))
     initial = {key: centres[membership[key]] + 4 * offset(key) for key in graph}
     xy = fit(linlog(graph, initial, 350), .94)
@@ -191,7 +196,15 @@ def layout(data, previous=None):
     if previous is not None and (previous["format"] != FORMAT or previous["datasetId"] != data["datasetId"]):
         raise ValueError("Incompatible previous edition")
     seats = placement(graph) if previous is None else insert_projects(graph, previous)
+    membership = {key: seat["community"] for key, seat in seats.items()}
+    groups = previous.get("communityGroups") if previous else None
+    if groups is None:
+        groups = communities(aggregate(graph, membership), prefix="groupe-")
+    elif groups.keys() != set(membership.values()) or not all(
+            isinstance(key, str) and key.startswith("groupe-") for key in groups.values()):
+        raise ValueError("Invalid group of communities in the previous edition")
     return {"format": FORMAT, "datasetId": data["datasetId"], "semanticDigest": graph_digest(graph),
+            "communityGroups": dict(sorted(groups.items())),
             "positions": dict(sorted(seats.items()))}
 
 

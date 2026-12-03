@@ -1,9 +1,11 @@
+import type { Depth } from "./depth";
+
 export interface GraphPoint {
   id: string;
   name: string;
   x: number;
   y: number;
-  z: number;
+  depth: Depth;
   category: number;
   shape: number;
   stars: number;
@@ -24,6 +26,8 @@ export interface GraphPose {
   x: number;
   y: number;
   z: number;
+  communityOffset: number;
+  projectOffset: number;
   zoom: number;
   yaw: number;
   pitch: number;

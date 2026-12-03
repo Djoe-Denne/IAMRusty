@@ -7,7 +7,7 @@ import unittest
 
 import networkx as nx
 
-from build_layout import HERE, graph_from, layout
+from build_layout import HERE, aggregate, graph_from, layout
 
 
 class GraphLayoutTests(unittest.TestCase):
@@ -29,6 +29,13 @@ class GraphLayoutTests(unittest.TestCase):
         self.assertNotEqual(len(groups), 51)
         for group in groups.values():
             self.assertTrue(nx.is_connected(graph.subgraph(group)))
+        parents = self.saved["communityGroups"]
+        self.assertEqual(parents.keys(), groups.keys())
+        self.assertGreater(len(set(parents.values())), 1)
+        self.assertLess(len(set(parents.values())), len(groups))
+        coarse = aggregate(graph, {key: p["community"] for key, p in self.saved["positions"].items()})
+        for parent in set(parents.values()):
+            self.assertTrue(nx.is_connected(coarse.subgraph(c for c in groups if parents[c] == parent)))
 
     def test_full_rebuild_ignores_order_and_all_activity(self):
         changed = copy.deepcopy(self.data)
@@ -54,6 +61,7 @@ class GraphLayoutTests(unittest.TestCase):
         old = self.saved["positions"]
         seats = placed["positions"]
         self.assertEqual({k: seats[k] for k in old}, old)
+        self.assertEqual(placed["communityGroups"], self.saved["communityGroups"])
         self.assertEqual(seats[key]["community"], old[a]["community"])
         barycentre = [.9 * old[a][d] + .1 * old[b][d] for d in ("x", "y")]
         self.assertLess(math.dist([seats[key]["x"], seats[key]["y"]], barycentre), .00801)

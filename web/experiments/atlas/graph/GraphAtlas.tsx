@@ -52,7 +52,9 @@ function Legend() {
     <ul>{catalogue.categories.map((c, i) => <li key={c.id}><b style={{ color: categoryColors[i] }} aria-hidden>●</b> {c.label}</li>)}</ul>
     <ul>{catalogue.classes.map((c, i) => <li key={c.id}><b aria-hidden>{shapeGlyphs[i]}</b> {c.label}</li>)}</ul>
     <p>Les traits indiquent une proximité de sujets, de méthodes et d’angles de travail. Un poids élevé marque un lien plus fort.
-      La distance sur le plan est une approximation de ces liens. De profil, les créations récentes sont à droite.</p>
+      La distance sur le plan est une approximation de ces liens.</p>
+    <p>De profil, chaque amas se place à la date médiane de ses projets ; chaque groupe d’amas, à la médiane de ses amas.
+      En approchant, les écarts se déploient à l’intérieur des groupes. Au sein d’un même groupe, les dates récentes sont à droite.</p>
   </details>;
 }
 
@@ -120,7 +122,7 @@ export function GraphAtlas() {
     <div className="graph-heading"><p className="kicker">{!here ? "Oud Hive / Fonds fictif" : "record" in here ? "Projet / Oud Hive" : "Amas / Oud Hive"}</p>
       <h1 ref={heading} tabIndex={-1}>{here?.name ?? "Carte des proximités"}</h1>
       <p>{!here ? `${number.format(catalogue.projects.length)} projets · ${String(catalogue.clusters.length)} amas · ${number.format(catalogue.scene.edges.length)} liens pondérés`
-        : "members" in here ? `${String(here.count)} projets · Création la plus récente : ${frenchDay(here.latest)}`
+        : "members" in here ? `${String(here.count)} projets · Date médiane de création : ${frenchDay(here.medianDay)}`
         : description(here)}</p></div>
     <section className="graph-stage" aria-label="Carte de Sillage" hidden={index} tabIndex={0} onKeyDown={e => {
       if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;

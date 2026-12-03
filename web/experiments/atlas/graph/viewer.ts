@@ -1,5 +1,6 @@
 import { attachGestures } from "../continuous/gestures";
 import { Resources, type Ink as Shader } from "../gpu";
+import { depthWeights } from "./depth";
 import { categoryColors, type GraphPoint, type GraphPose, type GraphScene } from "./scene";
 
 type V3 = readonly [number, number, number];
@@ -21,24 +22,28 @@ layout(location=1) in vec3 colour;
 layout(location=2) in float shape;
 layout(location=3) in float strength;
 layout(location=4) in float selected;
+layout(location=5) in vec3 localDepth;
 uniform vec3 target, right, up;
 uniform vec2 viewport;
+uniform vec2 depthScale;
+uniform float profileFocus, localCommunity;
 uniform float scale, dpr, zoom, selectedIndex, drawCentre;
 out vec3 tint;
-out float form, power, focus, coreRatio;
+out float form, power, focus, coreRatio, contextFade;
 void main() {
-  vec3 q=position-target;
+  vec3 q=vec3(position.xy,position.z+dot(localDepth.xy,depthScale))-target;
   gl_Position=vec4(2.*dot(q,right)*scale/viewport.x,2.*dot(q,up)*scale/viewport.y,0.,1.);
   float highlight=1.-step(.25,abs(selected-selectedIndex));
   float coreSize=mix(4.,12.,smoothstep(1.,3.,zoom));
   gl_PointSize=dpr*mix(coreSize+highlight*6.,10.,drawCentre);
   coreRatio=coreSize/(coreSize+highlight*6.);
   tint=colour; form=shape; power=strength; focus=highlight;
+  contextFade=1.-profileFocus*step(.5,abs(localDepth.z-localCommunity));
 }`;
 const pointsFragment = `#version 300 es
 precision highp float;
 in vec3 tint;
-in float form, power, focus, coreRatio;
+in float form, power, focus, coreRatio, contextFade;
 uniform float zoom;
 uniform bool selectionOverlay;
 out vec4 outColor;
@@ -57,16 +62,16 @@ void main() {
   float density=exp(-r*r*5.)*(1.-smoothstep(.8,1.,r));
   float a=mix(density,detailed,smoothstep(1.3,2.4,zoom));
   float halo=focus*smoothstep(.72,.82,length(raw))*(1.-smoothstep(.88,.98,length(raw)));
-  outColor=vec4(mix(tint*(.7+power*.3),vec3(1.,.92,.7),halo),max(a*(.62+power*.33),halo));
+  outColor=vec4(mix(tint*(.7+power*.3),vec3(1.,.92,.7),halo),max(a*(.62+power*.33)*contextFade,halo));
 }`;
 const edgesFragment = `#version 300 es
 precision highp float;
 in vec3 tint;
-in float power;
-uniform float zoom;
+in float power, contextFade;
+uniform float zoom, sideView;
 out vec4 outColor;
 void main() {
-  outColor=vec4(tint,(.025+.32*power)*smoothstep(3.,4.5,zoom));
+  outColor=vec4(tint,(.025+.32*power)*smoothstep(3.,4.5,zoom)*contextFade*mix(1.,.42,sideView));
 }`;
 const centroidsFragment = `#version 300 es
 precision highp float;
@@ -89,13 +94,17 @@ export class GraphViewer {
   private readonly pool: Mark[] = [];
   private readonly sizes = new Map<string, { width: number; height: number; text: string }>();
   private readonly byId = new Map<string, GraphPoint>();
+  private readonly neighbourhoods = new Map<string, number>();
   private readonly observer: ResizeObserver;
   private readonly detach: () => void;
   private readonly events = new AbortController();
   private readonly fonts: FontFaceSet;
-  private pose: GraphPose = { x: 0, y: 0, z: 0, zoom: 1, yaw: 0, pitch: 0 };
+  private pose: GraphPose = { x: 0, y: 0, z: 0, communityOffset: 0, projectOffset: 0, zoom: 1, yaw: 0, pitch: 0 };
+  private depthScale = depthWeights(1);
+  private targetDepth = 0;
   private selected: string | null = null;
   private selectedIndex = -1;
+  private localCommunity = -1;
   private width = 1;
   private height = 1;
   private dpr = 1;
@@ -115,6 +124,9 @@ export class GraphViewer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     labels.classList.add("graph-labels");
     for (const point of [...scene.clusters, ...scene.projects]) this.byId.set(point.id, point);
+    const communityIndices = new Map(scene.clusters.map((p, index) => [p.id, index]));
+    for (const [id, index] of communityIndices) this.neighbourhoods.set(id, index);
+    for (const p of scene.projects) this.neighbourhoods.set(p.id, communityIndices.get(p.community) ?? -1);
     labels.addEventListener("click", event => {
       const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-mark]") : null;
       if (button && labels.contains(button) && button.dataset.mark) open(button.dataset.mark);
@@ -146,19 +158,21 @@ export class GraphViewer {
     this.invalidate();
   }
   frame(id: string | null): void {
-    if (id === null) this.pose = { ...this.pose, x: 0, y: 0, z: 0, zoom: 1 };
+    if (id === null) this.pose = { ...this.pose, x: 0, y: 0, z: 0, communityOffset: 0, projectOffset: 0, zoom: 1 };
     else {
       const point = this.byId.get(id);
       if (!point) return;
       const cluster = this.scene.clusters.find(p => p.id === id);
       const zoom = cluster ? clamp(1 / Math.max(.04, cluster.radius * 1.3), 1, 24) : Math.max(8, this.pose.zoom);
-      this.pose = { ...this.pose, x: point.x, y: point.y, z: point.z, zoom };
+      const [z, communityOffset, projectOffset] = point.depth;
+      this.pose = { ...this.pose, x: point.x, y: point.y, z, communityOffset, projectOffset, zoom };
     }
     this.invalidate();
   }
   select(id: string | null): void {
     this.selected = id;
     this.selectedIndex = this.scene.projects.findIndex(p => p.id === id);
+    this.localCommunity = id ? this.neighbourhoods.get(id) ?? -1 : -1;
     this.invalidate();
   }
   orient(view: "face" | "profile"): void {
@@ -200,7 +214,7 @@ export class GraphViewer {
   }
   private scale(): number { return Math.min(this.width, this.height) * .39 * this.pose.zoom; }
   private project(p: GraphPoint) {
-    const q: V3 = [p.x - this.pose.x, p.y - this.pose.y, p.z - this.pose.z];
+    const q: V3 = [p.x - this.pose.x, p.y - this.pose.y, dot(p.depth, this.depthScale) - this.targetDepth];
     const { right, up } = this.basis(), scale = this.scale();
     return { x: this.width / 2 + dot(q, right) * scale, y: this.height / 2 - dot(q, up) * scale };
   }
@@ -263,8 +277,10 @@ export class GraphViewer {
   };
   private remeasure = () => { this.sizes.clear(); this.invalidate(); };
   private invalidate(): void {
+    this.depthScale = depthWeights(this.pose.zoom);
+    this.targetDepth = dot([this.pose.z, this.pose.communityOffset, this.pose.projectOffset], this.depthScale);
     this.canvas.dataset.zoom = String(this.pose.zoom);
-    this.canvas.dataset.target = JSON.stringify([this.pose.x, this.pose.y, this.pose.z]);
+    this.canvas.dataset.target = JSON.stringify([this.pose.x, this.pose.y, this.targetDepth]);
     const output = this.canvas.parentElement?.parentElement?.querySelector<HTMLOutputElement>("[data-graph-magnification]");
     if (output) output.value = `${magnification.format(this.pose.zoom)}×`;
     if (!this.disposed && !this.pending && !this.gl.isContextLost()) this.pending = requestAnimationFrame(this.render);
@@ -285,13 +301,18 @@ export class GraphViewer {
   };
   private draw(ink: Ink, mode: number, selectedOnly = false): void {
     const gl = this.gl, { right, up } = this.basis();
+    const side = Math.hypot(right[2], up[2]);
     gl.useProgram(ink.shader.program);
     gl.bindVertexArray(ink.vao);
     const u = (name: string) => ink.shader.at(name);
-    gl.uniform3f(u("target"), this.pose.x, this.pose.y, this.pose.z);
+    gl.uniform3f(u("target"), this.pose.x, this.pose.y, this.targetDepth);
     gl.uniform3f(u("right"), ...right);
     gl.uniform3f(u("up"), ...up);
     gl.uniform2f(u("viewport"), this.width, this.height);
+    gl.uniform2f(u("depthScale"), this.depthScale[1], this.depthScale[2]);
+    gl.uniform1f(u("profileFocus"), this.profileFocus(side));
+    gl.uniform1f(u("localCommunity"), this.localCommunity);
+    if (ink === this.edges) gl.uniform1f(u("sideView"), side);
     gl.uniform1f(u("scale"), this.scale());
     gl.uniform1f(u("dpr"), this.dpr);
     gl.uniform1f(u("zoom"), this.pose.zoom);
@@ -303,12 +324,16 @@ export class GraphViewer {
   private layoutLabels(): void {
     const active = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.mark : undefined;
     const priority = (p: { point: GraphPoint }) => p.point.id === this.selected || p.point.id === active;
+    const { right, up } = this.basis();
+    const localFirst = this.profileFocus(Math.hypot(right[2], up[2])) > .3;
+    const inCommunity = (p: { point: GraphPoint }) => this.neighbourhoods.get(p.point.id) === this.localCommunity;
     const candidates = [
       ...this.scene.clusters.map(point => ({ point, cluster: true, alpha: 1 - fade(2, 5, this.pose.zoom), ...this.project(point) })),
       ...this.scene.projects.map(point => ({ point, cluster: false, alpha: fade(4, 8, this.pose.zoom), ...this.project(point) })),
     ].filter(p => p.point.id === active || (p.alpha > .02 || p.point.id === this.selected)
       && p.x >= 0 && p.y >= 0 && p.x <= this.width && p.y <= this.height);
-    const ordered = [...candidates.filter(priority), ...candidates.filter(p => !priority(p))];
+    const order = (p: { point: GraphPoint }) => priority(p) ? 0 : localFirst && !inCommunity(p) ? 2 : 1;
+    const ordered = candidates.sort((a, b) => order(a) - order(b));
     this.measureLabels(ordered);
     const cores = (this.pose.zoom >= 1.8 ? this.scene.projects : this.scene.clusters).map(p => ({ id: p.id, ...this.project(p) }))
       .filter(p => p.x >= -8 && p.y >= -8 && p.x <= this.width + 8 && p.y <= this.height + 8);
@@ -331,7 +356,7 @@ export class GraphViewer {
       const mark = this.mark(p.point, p.cluster, text);
       mark.button.setAttribute("aria-pressed", String(p.point.id === this.selected));
       mark.button.style.transform = `translate(${String(box.x)}px, ${String(box.y)}px)`;
-      mark.button.style.setProperty("--graph-label-opacity", String(p.alpha));
+      mark.button.style.setProperty("--graph-label-opacity", String(p.alpha * (localFirst && !inCommunity(p) ? .55 : 1)));
       mark.anchor.style.transform = `translate(${String(p.x)}px, ${String(p.y)}px)`;
       const alpha = priority(p) ? 1 : p.alpha;
       mark.anchor.style.opacity = String(alpha);
@@ -399,7 +424,11 @@ export class GraphViewer {
   private values(p: GraphPoint, strength: number, selected = 0): number[] {
     const hex = categoryColors[p.category] ?? "#a9b8bc";
     const rgb = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
-    return [p.x, p.y, p.z, ...rgb, p.shape, strength, selected];
+    const [z, communityOffset, projectOffset] = p.depth;
+    return [p.x, p.y, z, ...rgb, p.shape, strength, selected, communityOffset, projectOffset, this.neighbourhoods.get(p.id) ?? -1];
+  }
+  private profileFocus(side: number) {
+    return this.localCommunity < 0 ? 0 : .82 * fade(.35, 1, side) * fade(2, 5, this.pose.zoom);
   }
   private uploadPoints(): void {
     const data = this.scene.projects.flatMap((p, index) => this.values(p, this.strength(p), index));
@@ -420,14 +449,14 @@ export class GraphViewer {
   private upload(ink: Ink, data: number[]): void {
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, ink.buffer);
     this.gl.bufferData(this.gl.ARRAY_BUFFER, new Float32Array(data), this.gl.STATIC_DRAW);
-    ink.count = data.length / 9;
+    ink.count = data.length / 12;
   }
   private ink(fragment: string): Ink {
     const gl = this.gl, shader = this.resources.ink(vertex, fragment), vao = this.resources.vao();
     const buffer = this.resources.buffer(gl.ARRAY_BUFFER, new Float32Array(0));
-    for (const [location, size, offset] of [[0, 3, 0], [1, 3, 3], [2, 1, 6], [3, 1, 7], [4, 1, 8]] as const) {
+    for (const [location, size, offset] of [[0, 3, 0], [1, 3, 3], [2, 1, 6], [3, 1, 7], [4, 1, 8], [5, 3, 9]] as const) {
       gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, size, gl.FLOAT, false, 36, offset * 4);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, 48, offset * 4);
     }
     return { shader, vao, buffer, count: 0 };
   }
