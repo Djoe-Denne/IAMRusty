@@ -12,25 +12,31 @@ uniform int uCount;
 ${dense ? reliefBinsShader : ""}
 vec3 reliefSample(vec2 p) {
   float u=p.x+.13*sin(p.y*2.1+.68)+.048*cos(p.y*4.4-p.x);
-  float v=p.y+.10*sin(p.x*1.85-.68), warp=1.55*sin(v*2.1+.68), stone=0.;
-  vec2 slope=vec2(0.);
-  ${dense ? "int bin=reliefBin(vec2(u,v)); int count=int(texelFetch(uBins,ivec2(0,bin),0).x);" : "int count=uCount;"}
+  float v=p.y+.10*sin(p.x*1.85-.68), warp=1.55*sin(v*2.1+.68);
+  float weights=1., stone=.11;
+  vec2 dStone=vec2(0.), dWeights=vec2(0.);
+  ${dense ? "int bin=reliefBin(p); int count=int(texelFetch(uBins,ivec2(0,bin),0).x);" : "int count=uCount;"}
   for(int i=0;i<count;i++) {
     vec4 c=${dense ? "texelFetch(uBins,ivec2(i+1,bin),0)" : "texelFetch(uSites,ivec2(i,0),0)"};
-    vec2 d=(vec2(u,v)-c.xy)*c.z*vec2(1.,1.19);
-    float w=max(0.,1.-.68*dot(d,d)); stone+=c.w*w*w*w;
-    slope-=4.08*c.w*w*w*c.z*d*vec2(1.,1.19);
+    vec2 scale=c.z*vec2(1.,1.19), d=(p-c.xy)*scale;
+    float d2=dot(d,d);
+    if(d2<1e-10) return vec3(c.w,0.,0.);
+    float w=max(0.,1.-.68*d2), weight=w*w*w/d2;
+    vec2 gradient=-2.*d*scale*(2.04*w*w+weight)/d2;
+    weights+=weight; stone+=c.w*weight;
+    dWeights+=gradient; dStone+=c.w*gradient;
   }
-  float phase=3.8*u+3.1*v+warp, gain=.85+.15*sin(phase), folds=0.;
+  float phase;
+  vec2 slope=vec2(0.);
   float dWarp=3.255*cos(v*2.1+.68);
-  slope=slope*gain+stone*.15*cos(phase)*vec2(3.8,3.1+dWarp);
   ${ripples.map(([kx, kz, amplitude]) => {
     const k = `vec2(${String(kx)},${String(kz)})`, a = String(amplitude);
-    return `phase=dot(${k},vec2(u,v))+warp; folds+=${a}*sin(phase); slope+=${a}*cos(phase)*(${k}+vec2(0.,dWarp));`;
+    return `phase=dot(${k},vec2(u,v))+warp; stone+=${a}*sin(phase); slope+=${a}*cos(phase)*(${k}+vec2(0.,dWarp));`;
   }).join("\n")}
   float t=sin(p.y*4.4-p.x);
   vec2 dx=vec2(1.+.048*t,.185*cos(p.x*1.85-.68)), dz=vec2(.273*cos(p.y*2.1+.68)-.2112*t,1.);
-  return vec3(.11+stone*gain+folds,dot(slope,dx),dot(slope,dz));
+  float height=stone/weights;
+  return vec3(height,(vec2(dot(slope,dx),dot(slope,dz))+dStone-height*dWeights)/weights);
 }`; }
 const vertex = (dense: boolean) => worldVertex + surface(dense) + `
 layout(location=0) in vec4 aGrid;
@@ -63,9 +69,16 @@ in vec3 vNormal;
 in float vTop;
 flat in float vWall;
 uniform float uTool;
+// Integral of a periodic stripe centred on integer phase. Integrating a
+// symmetric pixel footprint preserves both its centre and its mean coverage
+// when framebuffer resolution changes, even for the thinnest quartz seams.
+float stripeIntegral(float phase,float radius) {
+  float cell=phase+radius;
+  return floor(cell)*(2.*radius)+min(fract(cell),2.*radius);
+}
 float line(float phase,float radius) {
-  float pixel=max(.0002,fwidth(phase)), d=abs(fract(phase+.5)-.5);
-  return (1.-smoothstep(max(0.,radius-.5*pixel),radius+.65*pixel,d))*(1.-smoothstep(.35,.8,pixel));
+  float width=max(.0002,fwidth(phase)), p=fract(phase+.5)-.5;
+  return clamp((stripeIntegral(p+.5*width,radius)-stripeIntegral(p-.5*width,radius))/width,0.,1.);
 }
 float textureBand(vec3 p,float frequency) {
   float width=max(length(dFdx(p)),length(dFdy(p)))*frequency;

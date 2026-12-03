@@ -300,19 +300,7 @@ async function skyMetrics(page: Page, anchors?: Pin[]) {
       }
       return { id: pin.id, peak, haloArea };
     });
-    // Local tile medians tolerate sky gradients; disconnected bright pixels
-    // away from all four sources expose unlabelled galaxies/hidden strays.
-    let strayArea = 0, largestStrayTile = 0;
-    for (let top = 0; top < cssHeight; top += 32) for (let left = 0; left < cssWidth; left += 32) {
-      const tile: { x: number; y: number; light: number }[] = [];
-      for (let y = top + 1; y < Math.min(top + 32, cssHeight); y += 2)
-        for (let x = left + 1; x < Math.min(left + 32, cssWidth); x += 2) tile.push({ x, y, light: lum(x, y) });
-      const backdrop = median(tile.map(pixel => pixel.light));
-      const area = tile.filter(pixel => pixel.light - backdrop > .08
-        && projected.every(pin => Math.hypot(pin.x - pixel.x, pin.y - pixel.y) > 14)).length * 4;
-      strayArea += area; largestStrayTile = Math.max(largestStrayTile, area);
-    }
-    return { serial, width, height, sources, strayArea, largestStrayTile };
+    return { serial, width, height, sources };
   }, anchors ?? await pins(page));
 }
 
@@ -342,52 +330,103 @@ test("the unopened sibling galaxy fades when Instruments libres is entered", asy
   expect(after.sources.find(s => s.id === "calcul")?.peak).toBeLessThan(.08);
 });
 
-test("Sillage overview renders four distant point sources, not unlabeled galaxy disks", async ({ page }, info) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await installFrameProbe(page);
-  await open(page, "sillage");
-  let priorSerial = 0;
-  for (const state of ["overview", "zoomed-without-opening", "selected-without-opening"]) {
-    if (state === "zoomed-without-opening") {
-      await aimAtCanvas(page);
-      await page.mouse.wheel(0, -40); await settled(page);
-    } else if (state === "selected-without-opening") {
-      await page.locator(".stage").focus(); await page.keyboard.press("ArrowRight"); await settled(page);
-    }
-    const metrics = await skyMetrics(page);
-    await info.attach(`${state}-gpu-metrics`, { body: Buffer.from(JSON.stringify(metrics)), contentType: "application/json" });
-    await info.attach(`${state}-canvas`, { body: await page.locator("canvas").screenshot(), contentType: "image/png" });
-    await scope(page, domains);
-    if (state !== "selected-without-opening") expect(metrics.serial).toBeGreaterThan(priorSerial);
-    priorSerial = metrics.serial;
-    expect(metrics.sources.map(source => source.id).sort()).toEqual(domains.map(([id]) => id).sort());
-    for (const source of metrics.sources) {
-      expect(source.peak, `${source.id}: removing all GPU content is not sparse rendering`).toBeGreaterThan(.10);
-      expect(source.haloArea, `${source.id}: distant source must not paint an extended galaxy disk`).toBeLessThan(160);
-    }
-    // Measure both the occupied area and the largest stray tile in CSS px².
-    expect(metrics.strayArea, "unlabelled bright structure away from the four sources").toBeLessThan(160);
-    expect(metrics.largestStrayTile, "a hidden bright object cannot hide in the global average").toBeLessThan(40);
-    await expect(page).toHaveURL(/\?continu#sillage$/);
+async function familyAddresses(page: Page, owner = "atlas") {
+  const world = atlasWorld(), here = world.byId.get(owner), box = await page.locator("canvas").boundingBox();
+  if (!here || !box) throw new Error("Missing world owner or canvas");
+  const pose = frameSite(world, here, "sillage", 0);
+  pose.distance = Number(await page.locator("canvas").getAttribute("data-distance"));
+  const target = await page.locator("canvas").getAttribute("data-target");
+  if (!target) throw new Error("Missing camera target");
+  const parsed: unknown = JSON.parse(target);
+  if (!Array.isArray(parsed) || parsed.length !== 3 || !parsed.every((v: unknown) => typeof v === "number" && Number.isFinite(v))) {
+    throw new Error("Invalid camera target");
   }
+  pose.target = [Number(parsed[0]), Number(parsed[1]), Number(parsed[2])];
+  const camera = worldCamera(pose, box.width / box.height, "sillage");
+  return world.sites.filter(site => site.node.kind === "study" && (owner === "atlas" || site.node.parent?.id === owner))
+    .map(site => {
+      const p = screenPoint(site.sky, camera, box.width, box.height);
+      return { id: site.node.id, x: box.x + p.x, y: box.y + p.y };
+    });
+}
 
-  const earth = page.locator('[data-mark="terre"]');
-  for (let i = 0; i < 2; i++) {
-    await earth.dispatchEvent("wheel", { bubbles: true, cancelable: true, deltaY: -750 });
-    await settled(page);
-  }
-  await expect(page).toHaveURL(/\?continu#sillage$/);
-  const close = await skyMetrics(page);
-  const point = close.sources.find(source => source.id === "terre");
-  expect(point?.peak).toBeGreaterThan(.10);
-  expect(point?.haloArea).toBeLessThan(160);
-  expect(close.strayArea).toBeLessThan(160);
+async function familyFrame(page: Page, anchors: Pin[]) {
+  await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(0);
+  return page.locator("canvas").evaluate((canvas, anchors) => {
+    const probe = window.atlasFrameProbe;
+    if (!probe?.frame || !probe.rgba || probe.error) throw new Error(probe?.error ?? "No real GPU frame");
+    const { width, height, serial } = probe.frame, rgba = probe.rgba, box = canvas.getBoundingClientRect();
+    const light = (x: number, y: number) => {
+      const px = Math.floor((x - box.x) * width / box.width);
+      const py = Math.floor((box.y + box.height - y) * height / box.height);
+      if (px < 0 || px >= width || py < 0 || py >= height) throw new Error("Family aperture outside frame");
+      const i = (py * width + px) * 4;
+      return (.2126 * (rgba[i] ?? 0) + .7152 * (rgba[i + 1] ?? 0) + .0722 * (rgba[i + 2] ?? 0)) / 255;
+    };
+    const sources = anchors.map(pin => {
+      const nearest = Math.min(...anchors.filter(other => other.id !== pin.id)
+        .map(other => Math.hypot(pin.x - other.x, pin.y - other.y)));
+      // Disjoint apertures prevent a single domain point satisfying several
+      // family oracles. No constraints on decorative grains elsewhere.
+      const radius = Math.min(10, nearest * .28), background: number[] = [];
+      for (let i = 0; i < 48; i++) {
+        const a = i * Math.PI / 24;
+        background.push(light(pin.x + (radius + 3) * Math.cos(a), pin.y + (radius + 3) * Math.sin(a)));
+      }
+      background.sort((a, b) => a - b);
+      const backdrop = background[24] ?? 0;
+      let peak = 0, area = 0, bright = { x: pin.x, y: pin.y };
+      for (let y = -radius; y <= radius; y++) for (let x = -radius; x <= radius; x++) {
+        if (Math.hypot(x, y) > radius) continue;
+        const contrast = light(pin.x + x, pin.y + y) - backdrop;
+        if (contrast > peak) { peak = contrast; bright = { x: pin.x + x, y: pin.y + y }; }
+        if (contrast > .08) area++;
+      }
+      return { ...pin, radius, peak, area, bright };
+    });
+    return { serial, width, height, sources };
+  }, anchors);
+}
 
-  await earth.click(); await settled(page); await scope(page, families, true);
-  const group = await skyMetrics(page);
-  await info.attach("opened-galaxies", { body: JSON.stringify(group), contentType: "application/json" });
-  for (const galaxy of group.sources) {
-    expect(galaxy.peak).toBeGreaterThan(.10);
-    expect(galaxy.haloArea, `${galaxy.id}: each opened disk must have light away from its core`).toBeGreaterThan(16);
-  }
-});
+for (const [domain] of domains) {
+  test(`Sillage root cluster ${domain}: visible family galaxies retain domain ownership until explicit entry`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await installFrameProbe(page); await open(page, "sillage");
+    const world = atlasWorld(), owner = world.byId.get(domain);
+    if (!owner) throw new Error(`Missing domain ${domain}`);
+    const children: Entries = owner.node.children.map(node => [node.id, node.name]);
+    for (const state of ["folded", "zoomed-without-opening"]) {
+      if (state === "zoomed-without-opening") {
+        await aimAtCanvas(page); await page.mouse.wheel(0, -40); await settled(page);
+      }
+      const frame = await familyFrame(page, await familyAddresses(page));
+      await info.attach(`${state}-gpu-frame`, { body: JSON.stringify(frame), contentType: "application/json" });
+      await info.attach(`${state}-canvas`, { body: await page.locator("canvas").screenshot(), contentType: "image/png" });
+      await expect(page).toHaveURL(/\?continu#sillage$/); await scope(page, domains);
+      for (const [id] of children) {
+        const source = frame.sources.find(source => source.id === id);
+        if (!source) throw new Error(`Missing projected family ${id}`);
+        expect(source.radius, `${id}: distinguishable family aperture`).toBeGreaterThan(2);
+        expect(source.peak, `${domain}/${id}: galaxy light at its permanent projected address`).toBeGreaterThan(.08);
+        expect(source.area, `${domain}/${id}: a visible member, not an isolated bright pixel`).toBeGreaterThanOrEqual(3);
+      }
+      if (state === "zoomed-without-opening") {
+        const candidates = frame.sources.filter(source => children.some(([id]) => id === source.id));
+        const member = await page.evaluate(candidates => candidates.find(source =>
+          document.elementFromPoint(source.bright.x, source.bright.y)?.tagName === "CANVAS"), candidates);
+        if (!member) throw new Error(`No unobscured, visibly drawn member of ${domain}`);
+        await page.mouse.click(member.bright.x, member.bright.y);
+      }
+    }
+    await expect(page).toHaveURL(new RegExp(`#sillage/${domain}$`));
+    await settled(page); await scope(page, children, true);
+    const opened = await skyMetrics(page, await familyAddresses(page, domain));
+    await info.attach("opened-family-galaxies", { body: JSON.stringify(opened), contentType: "application/json" });
+    for (const source of opened.sources) {
+      expect(source.peak, `${source.id}: opened galaxy remains visible`).toBeGreaterThan(.10);
+      expect(source.haloArea, `${source.id}: extended family disk after domain entry`).toBeGreaterThan(16);
+    }
+    await page.getByRole("button", { name: /Retour/ }).click();
+    await expect(page).toHaveURL(/#sillage$/); await settled(page); await scope(page, domains);
+  });
+}

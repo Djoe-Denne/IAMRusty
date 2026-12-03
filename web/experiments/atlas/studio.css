@@ -117,7 +117,7 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
 .studio .marks .mark[data-laid] { padding: 0; min-height: 24px; margin: 0; }
 .studio .mark[data-laid]::before { display: none; }
 .studio .mark[data-laid] .pin { left: var(--pin-x); top: var(--pin-y); margin: -4px; pointer-events: none; }
-.studio[data-catalogue="grand"] .mark[data-dot] { min-width: 0; min-height: 0; width: 10px; height: 10px; margin: 0; padding: 0; }
+.studio[data-catalogue="grand"] .mark[data-dot] { min-width: 0; min-height: 0; width: var(--dot-size,10px); height: var(--dot-size,10px); margin: 0; padding: 0; }
 .studio[data-catalogue="grand"] .mark[data-dot]::before { display: none; }
 .studio[data-catalogue="grand"] .mark[data-dot] .flag { position: absolute; top: -7px; left: 100%; visibility: hidden; }
 .studio[data-catalogue="grand"] .mark[data-dot][data-left-name] .flag { right: 100%; left: auto; }

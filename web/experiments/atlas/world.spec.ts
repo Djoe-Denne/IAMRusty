@@ -11,6 +11,7 @@ function find(world: World, id: string) {
   return place;
 }
 const coords = (s: Site) => [s.land, s.landRadius, s.sky, s.skyRadius, s.diskPhase];
+const address = (s: Site) => [s.land, s.sky, s.diskPhase];
 function clone(node: Place, parent: Place | null = null): Place {
   const copy = { ...node, parent, methods: new Set(node.methods), children: [] as Place[] };
   copy.children = [...node.children].reverse().map(child => clone(child, copy));
@@ -40,22 +41,80 @@ test("a fixed catalogue has identical addresses, samples and disk orientations i
   }
 });
 
-test("an observation and a new project change local content without repacking the edition", () => {
+test("observations preserve physical sizes and a project addition preserves existing addresses", () => {
   const baseline = createWorld(atlas), snapshot = clone(atlas), fresh = createWorld(snapshot);
   const delta = find(fresh, "delta").node;
   for (let ancestor: Place | null = delta; ancestor; ancestor = ancestor.parent) ancestor.observations++;
   const observed = createWorld(snapshot);
   expect(find(observed, "delta").node.observations).toBe(20);
   expect(observed.relief).toEqual(baseline.relief);
+  for (const site of baseline.sites) expect(coords(find(observed, site.node.id))).toEqual(coords(site));
   const coast = find(fresh, "eaux").node;
   coast.children.unshift({ ...delta, id: "nouvelle-bouee", parent: coast, observations: 3 });
   for (let ancestor: Place | null = coast; ancestor; ancestor = ancestor.parent) { ancestor.projects++; ancestor.observations += 3; }
   const larger = createWorld(snapshot);
-  for (const s of baseline.sites) expect(coords(find(larger, s.node.id))).toEqual(coords(s));
+  for (const s of baseline.sites) expect(address(find(larger, s.node.id))).toEqual(address(s));
+  expect(find(larger, "eaux").skyRadius).toBeGreaterThan(find(baseline, "eaux").skyRadius);
+  for (const s of baseline.sites.filter(s => !["atlas", "terre", "eaux"].includes(s.node.id))) {
+    expect(coords(find(larger, s.node.id)), `${s.node.id}: unrelated size and orientation guards`).toEqual(coords(s));
+  }
   const addition = find(larger, "nouvelle-bouee");
   expect(elevation(larger, ...addition.land)).toBeGreaterThan(elevation(baseline, ...addition.land));
   for (const s of baseline.sites.filter(s => s.node.parent?.parent?.id === "arts")) {
     expect(elevation(larger, ...s.land)).toBe(elevation(baseline, ...s.land));
+  }
+});
+
+test("actual projects enlarge a family disk and raise uncapped rock at fixed family and domain addresses", () => {
+  const root = clone(atlas), baseline = createWorld(root);
+  const family = find(baseline, "eaux").node, template = family.children[0];
+  if (!template) throw new Error("Missing coast project fixture");
+  // Deliberately leave cached aggregate counters unchanged: actual children,
+  // not observation totals or a stale `projects` summary, are the measure.
+  for (let i = 0; i < 12; i++) family.children.push({
+    ...template, id: `buoy-${String(i)}`, parent: family, children: [], observations: 0,
+  });
+  const larger = createWorld(root);
+  expect.soft(find(larger, "eaux").skyRadius, "physical disk grows with actual projects")
+    .toBeGreaterThan(find(baseline, "eaux").skyRadius);
+  for (const id of ["eaux", "terre"]) {
+    const before = find(baseline, id), after = find(larger, id);
+    expect(address(after), `${id}: population must not move its address`).toEqual(address(before));
+    expect.soft(elevation(larger, ...before.land), `${id}: uncapped rock rises at the same xz`)
+      .toBeGreaterThan(elevation(baseline, ...before.land));
+  }
+});
+
+function peakContribution(world: World, site: Site) {
+  const peaks: number[] = [];
+  // Public CPU/GPU relief samples are x,z,inverse footprint,peak. Locate by
+  // physical address, never by traversal order or a copied sizing formula.
+  for (let i = 0; i < world.relief.length; i += 4) {
+    const x = world.relief[i], z = world.relief[i + 1], height = world.relief[i + 3];
+    if (x !== undefined && z !== undefined && height !== undefined
+      && Math.abs(x - site.land[0]) < 1e-6 && Math.abs(z - site.land[1]) < 1e-6) peaks.push(height);
+  }
+  expect(peaks, `${site.node.id}: one terrain contribution at its address`).toHaveLength(1);
+  const peak = peaks[0];
+  if (peak === undefined) throw new Error(`Missing summit for ${site.node.id}`);
+  return peak;
+}
+
+test("equal actual family populations have equal physical radius and peak contribution regardless of seed", () => {
+  const world = createWorld(atlas), soil = find(world, "sols"), scores = find(world, "partitions");
+  expect(soil.node.children).toHaveLength(2);
+  expect(scores.node.children).toHaveLength(2);
+  expect(soil.diskPhase).not.toBe(scores.diskPhase);
+  expect(soil.land).not.toEqual(scores.land);
+  expect(soil.skyRadius).toBe(scores.skyRadius);
+  expect(peakContribution(world, soil)).toBeCloseTo(peakContribution(world, scores), 7);
+  // Compare the actual uncut surface at every marked subject, not just the
+  // coefficient texture: folds and neighbouring hills must not change rank.
+  const subjects = world.sites.filter(s => s.node.kind === "study" || s.node.kind === "domain");
+  for (const a of subjects) for (const b of subjects) {
+    const h = elevation(world, ...a.land), k = elevation(world, ...b.land);
+    if (a.node.projects > b.node.projects) expect(h).toBeGreaterThan(k);
+    if (a.node.projects === b.node.projects) expect(h).toBeCloseTo(k, 6);
   }
 });
 

@@ -21,8 +21,8 @@ function contentsOf(node: Place) {
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 const continuousEdition = largeEdition || new URLSearchParams(location.search).has("continu");
 const worldReading = {
-  strates: `${largeEdition ? "Dix" : "Quatre"} domaines se partagent cette roche. Ouvrez un domaine pour découvrir ses familles, ou suivez d’abord une veine à la molette.`,
-  sillage: "Un point de lumière par domaine. Ouvrez-en un pour découvrir ses galaxies, puis une galaxie pour voir ses projets.",
+  strates: "Plus un sujet rassemble de projets, plus son sommet est haut. Ouvrez un domaine pour comparer ses familles.",
+  sillage: "Chaque amas est un domaine, chaque galaxie une famille. Ouvrez un amas pour en lire les noms, puis une galaxie pour voir ses projets.",
 };
 const leafKeys = {
   sillage: "Un éclat ambré sur l’orbite témoin pour chaque observation publiée en trente jours. Leur espacement ne représente pas des dates.",
@@ -298,8 +298,8 @@ function Studio() {
           : "Survolez ou parcourez les points pour lire leur nom. L’Index donne la liste complète."}</p>}
         {leaf && <div className="methods">{Array.from(here.methods).join(" · ")}</div>}
         <details className="key"><summary>Lire la matière</summary><p>{worldPlate === "strates"
-          ? "Les veines et les courbes appartiennent à la roche. Ouvrir un domaine révèle les noms de ses familles. Dans un projet ouvert, une marque gravée correspond à une observation."
-          : worldPlate === "sillage" && !leaf ? "Le point d’un domaine réunit la lumière de ses familles. Ouvrez-le pour voir leurs galaxies. Les filaments relient les lieux ouverts à l’exploration qui partagent une méthode."
+          ? "Avant la coupe, deux sujets qui comptent autant de projets culminent à la même hauteur. Les courbes suivent le relief. Dans un projet ouvert, chaque gravure correspond à une observation."
+          : worldPlate === "sillage" && !leaf ? "Comptez les galaxies pour connaître le nombre de familles. Plus une famille compte de projets, plus son disque est grand. Les filaments relient des lieux qui partagent une méthode."
           : leaf ? leafKeys[plate] : instrument.legend}</p></details>
       </div>
       <div className="actions">

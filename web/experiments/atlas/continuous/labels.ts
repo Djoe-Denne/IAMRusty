@@ -6,6 +6,19 @@ import type { Site, World, WorldPlate } from "./world";
 
 interface Label { button: HTMLButtonElement; flag: HTMLElement; site: Site; width: number; height: number }
 
+// Keep names off the centres of the visible galaxies. Only the domain gets
+// a button; these boxes reserve ink, they are not extra navigation targets.
+function reserveGalaxies(world: World, domain: Site, cam: Camera, w: number, h: number, occupied: LabelBox[]) {
+  for (const node of domain.node.children) {
+    const family = world.byId.get(node.id);
+    if (!family) continue;
+    const p = screenPoint(family.sky, cam, w, h);
+    if (p.depth <= .002 || p.x < 0 || p.y < 0 || p.x > w || p.y > h) continue;
+    const r = clamp(family.skyRadius * p.pixels, 3, 10);
+    occupied.push({ x: p.x - r, y: p.y - r, w: 2 * r, h: 2 * r });
+  }
+}
+
 // In a dense portrait field there may be room for names only in the margins.
 // Each stays connected to its real point.
 function marginLabel(x: number, y: number, label: Label, w: number, h: number, occupied: LabelBox[]) {
@@ -59,6 +72,7 @@ export class WorldLabels {
       const eligible = opening > .06 && p.depth > .002
         && p.x >= 6 && p.x <= w - 6 && p.y >= 28 && p.y <= h - 44;
       if (eligible) occupied.push({ x: p.x - pinRadius, y: p.y - pinRadius, w: 2 * pinRadius, h: 2 * pinRadius });
+      if (plate === "sillage" && label.site.node.kind === "domain") reserveGalaxies(world, label.site, cam, w, h, occupied);
       return { label, p, eligible };
     });
     this.visible = [];
@@ -71,7 +85,7 @@ export class WorldLabels {
       const { site, button } = label;
       const named = eligible && (visibleIndex++ % stride === 0 || site.node.id === selected || button === document.activeElement);
       let box = named ? placeLabel(p.x, p.y, label.width, label.height, w, h, occupied, pinRadius) : undefined;
-      if (!box && named && dense) box = marginLabel(p.x, p.y, label, w, h, occupied);
+      if (!box && named && (dense || site.node.kind === "domain")) box = marginLabel(p.x, p.y, label, w, h, occupied);
       const point = dense && eligible && !box;
       button.toggleAttribute("data-dot", point);
       if (!box && !point && button === document.activeElement) button.closest<HTMLElement>(".stage")?.focus({ preventScroll: true });
@@ -80,11 +94,20 @@ export class WorldLabels {
       button.style.opacity = String(opening);
       this.visible.push({ id: site.node.id, x: p.x, y: p.y });
       if (box) { occupied.push(box); attachLabel(button, box, p.x, p.y, true); }
-      else attachPoint(button, p.x, p.y, w);
+      else {
+        // The canvas already picks the nearest centre, including the space
+        // around a dot. Its native hover/focus button must not steal a closer
+        // neighbour's tap, even when an orbit projects two stations together.
+        let radius = 5;
+        for (const other of projected) if (other.eligible && other.label !== label) {
+          radius = Math.min(radius, .49 * Math.max(Math.abs(p.x - other.p.x), Math.abs(p.y - other.p.y)));
+        }
+        attachPoint(button, p.x, p.y, w, radius);
+      }
     }
   }
-  pick(x: number, y: number) {
-    let best = 30, id: string | null = null;
+  pick(x: number, y: number, radius = 30) {
+    let best = radius, id: string | null = null;
     for (const v of this.visible) {
       const d = Math.hypot(v.x - x, v.y - y);
       if (d < best) { best = d; id = v.id; }

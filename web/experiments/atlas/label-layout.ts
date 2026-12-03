@@ -1,9 +1,10 @@
 import { clamp } from "./space";
 
 export interface LabelBox { x: number; y: number; w: number; h: number }
-export function attachPoint(button: HTMLElement, x: number, y: number, width: number) {
-  button.style.transform = `translate(${(x - 5).toFixed(2)}px,${(y - 5).toFixed(2)}px)`;
-  button.style.setProperty("--pin-x", "5px"); button.style.setProperty("--pin-y", "5px");
+export function attachPoint(button: HTMLElement, x: number, y: number, width: number, radius = 5) {
+  button.style.transform = `translate(${(x - radius).toFixed(2)}px,${(y - radius).toFixed(2)}px)`;
+  button.style.setProperty("--dot-size", `${(2 * radius).toFixed(2)}px`);
+  button.style.setProperty("--pin-x", `${radius.toFixed(2)}px`); button.style.setProperty("--pin-y", `${radius.toFixed(2)}px`);
   button.toggleAttribute("data-left-name", x > width / 2);
 }
 export function placeLabel(x: number, y: number, width: number, height: number,

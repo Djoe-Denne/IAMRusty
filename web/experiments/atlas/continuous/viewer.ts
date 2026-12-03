@@ -7,7 +7,7 @@ import { OpenBranch } from "./disclosure";
 import { onSurface } from "./geology";
 import { attachGestures } from "./gestures";
 import { WorldLabels } from "./labels";
-import { fly, frameSite, overviewDistance, position, underPointer, worldCamera, zoomPose, type Bookmarks, type Pose } from "./navigation";
+import { clusterMemberAt, fly, frameSite, overviewDistance, position, underPointer, worldCamera, zoomPose, type Bookmarks, type Pose } from "./navigation";
 import { stoneField } from "./stone";
 import { atlasWorld, spread, type Site, type World, type WorldPlate } from "./world";
 
@@ -113,7 +113,15 @@ export class WorldViewer {
     const top = onSurface(this.world, x, z, tool)[1], old = onSurface(this.world, x, z, this.pose.tool)[1];
     this.pose = { ...this.pose, tool, target: [x, y + top - old, z] }; this.invalidate();
   }
-  pick(x: number, y: number) { return this.labels.pick(x, y); }
+  pick(x: number, y: number) {
+    if (this.plate === "sillage" && this.here?.node.kind === "atlas") {
+      const pin = this.labels.pick(x, y, 7);
+      if (pin) return pin;
+      const member = clusterMemberAt(this.world, this.here, this.camera(), this.width, this.height, x, y);
+      if (member) return member.owner;
+    }
+    return this.labels.pick(x, y);
+  }
   private camera() { return worldCamera(this.pose, this.width / this.height, this.plate); }
   zoom(delta: number, x?: number, y?: number, mark?: string) {
     if (!this.here) return;

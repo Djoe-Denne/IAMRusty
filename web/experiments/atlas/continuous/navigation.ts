@@ -72,10 +72,37 @@ function rayAt(cam: Camera, x: number, y: number, width: number, height: number)
     return [component(0), component(1), component(2)];
   };
 }
+// Hit the same projected ellipse as the folded galaxy. Only a pointer event
+// needs this lookup, and the result belongs to the domain that contains it.
+export function clusterMemberAt(world: World, root: Site, cam: Camera, width: number, height: number, x: number, y: number) {
+  let best = 1, hit: { owner: string; depth: number } | undefined;
+  for (const domain of root.node.children) for (const node of domain.children) {
+    const family = world.byId.get(node.id);
+    if (!family) continue;
+    const p = screenPoint(family.sky, cam, width, height);
+    if (p.depth < .002) continue;
+    const radius = Math.max(5, 1.35 * p.pixels * family.skyRadius);
+    const dx = x - p.x, dy = p.y - y;
+    if (Math.abs(dx) > radius || Math.abs(dy) > radius) continue;
+    const a = family.diskPhase * .74, b = .16 + .64 * Math.sin(family.diskPhase * 1.7);
+    const axis: V3 = [Math.cos(a), 0, Math.sin(a)];
+    const normal: V3 = [Math.sin(a) * Math.sin(b), Math.cos(b), -Math.cos(a) * Math.sin(b)];
+    const ux = dot(axis, cam.right), uy = dot(axis, cam.up), length = Math.hypot(ux, uy);
+    const c = length > .01 ? ux / length : 1, s = length > .01 ? uy / length : 0;
+    const minor = Math.max(5, radius * Math.max(.26, Math.abs(dot(normal, cam.back))));
+    const relative = ((dx * c + dy * s) / radius) ** 2 + ((dy * c - dx * s) / minor) ** 2;
+    if (relative < best) { best = relative; hit = { owner: domain.id, depth: p.depth }; }
+  }
+  return hit;
+}
 export function underPointer(world: World, here: Site, plate: WorldPlate, cam: Camera, width: number, height: number,
   x: number, y: number, tool: number) {
   const ray = rayAt(cam, x, y, width, height);
   if (plate === "sillage") {
+    if (here.node.kind === "atlas") {
+      const member = clusterMemberAt(world, here, cam, width, height, x, y);
+      if (member) return ray(member.depth);
+    }
     let best = 1, depth = cam.distance;
     for (const node of here.node.children) {
       const site = world.byId.get(node.id);

@@ -4,6 +4,7 @@ import { createWorld } from "./continuous/world";
 import { frameSite, position, worldCamera } from "./continuous/navigation";
 import { screenPoint } from "./continuous/projection";
 import { expandCatalogue } from "./large-catalogue";
+import { project } from "./places";
 
 type Venue = "sillage" | "strates";
 const large = "/?continu&fonds=grand";
@@ -104,6 +105,16 @@ test("large data: every branch contains real unique projects and preserves the s
     const before = normal.byId.get(id), after = reordered.byId.get(id);
     expect(after?.land).toEqual(before?.land);
     expect(after?.sky).toEqual(before?.sky);
+  }
+  const coast = normal.byId.get("eaux");
+  if (!coast) throw new Error("Missing coast survey");
+  const buoy = project(coast.node, "added-buoy", "Bouée ajoutée", "", 0);
+  coast.node.children = [buoy, ...coast.node.children.filter(child => child !== buoy)];
+  const extended = createWorld(root);
+  expect(extended.byId.get("eaux")?.skyRadius).toBeGreaterThan(coast.skyRadius);
+  for (const id of ["terre", "eaux", "delta", "eaux-p100", "lumieres-f50-p100"]) {
+    expect(extended.byId.get(id)?.land, id).toEqual(normal.byId.get(id)?.land);
+    expect(extended.byId.get(id)?.sky, id).toEqual(normal.byId.get(id)?.sky);
   }
 });
 

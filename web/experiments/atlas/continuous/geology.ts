@@ -11,21 +11,25 @@ export function elevation(world: World, x: number, z: number) {
   const u = x + .13 * Math.sin(z * 2.1 + .68) + .048 * Math.cos(z * 4.4 - x);
   const v = z + .10 * Math.sin(x * 1.85 - .68);
   const warp = 1.55 * Math.sin(v * 2.1 + .68);
-  let stone = 0;
+  // Compact inverse-distance interpolation passes through each measured
+  // summit. A neighbouring hill or a decorative fold cannot change its rank.
+  let stone = 0, weights = 1;
   const c = world.relief;
   const grid = world.dense ? reliefGrid(world) : null;
-  const indices = grid?.cells[reliefCell(grid, u, v)];
+  const indices = grid?.cells[reliefCell(grid, x, z)];
   const count = indices ? indices.length : c.length / 4;
   for (let j = 0; j < count; j++) {
     const i = indices?.[j] ?? j * 4;
-    const dx = (u - (c[i] ?? 0)) * (c[i + 2] ?? 0);
-    const dz = (v - (c[i + 1] ?? 0)) * (c[i + 2] ?? 0) * 1.19;
-    const w = Math.max(0, 1 - .68 * (dx * dx + dz * dz));
-    stone += (c[i + 3] ?? 0) * w * w * w;
+    const dx = (x - (c[i] ?? 0)) * (c[i + 2] ?? 0);
+    const dz = (z - (c[i + 1] ?? 0)) * (c[i + 2] ?? 0) * 1.19;
+    const d2 = dx * dx + dz * dz, summit = c[i + 3] ?? 0;
+    if (d2 < 1e-10) return summit;
+    const w = Math.max(0, 1 - .68 * d2), weight = w * w * w / d2;
+    weights += weight; stone += weight * summit;
   }
   let folds = 0;
   for (const [kx, kz, amplitude] of ripples) folds += amplitude * Math.sin(u * kx + v * kz + warp);
-  return .11 + stone * (.85 + .15 * Math.sin(3.8 * u + 3.1 * v + warp)) + folds;
+  return (.11 + folds + stone) / weights;
 }
 export function onSurface(world: World, x: number, z: number, tool: number): V3 {
   return [x, Math.min(elevation(world, x, z), cutHeight(tool)), z];

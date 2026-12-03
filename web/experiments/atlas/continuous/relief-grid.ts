@@ -1,6 +1,6 @@
 import type { World } from "./world";
 
-// The polynomial peaks have compact support in warped (u,v), not world (x,z).
+// Summit footprints have compact support in physical (x,z) coordinates.
 // Bin complete support boxes, retaining coefficient order in every cell: neither
 // zoom nor the current visit can change the field or its summation order.
 const cols = 32, rows = 24;
