@@ -36,6 +36,24 @@ class GraphLayoutTests(unittest.TestCase):
         coarse = aggregate(graph, {key: p["community"] for key, p in self.saved["positions"].items()})
         for parent in set(parents.values()):
             self.assertTrue(nx.is_connected(coarse.subgraph(c for c in groups if parents[c] == parent)))
+        clusters = self.saved["galaxyClusters"]
+        self.assertEqual(clusters.keys(), groups.keys())
+        self.assertEqual((len(set(parents.values())), len(set(clusters.values())), len(groups)), (3, 6, 16))
+        for cluster in set(clusters.values()):
+            galaxies = [c for c in groups if clusters[c] == cluster]
+            self.assertEqual(len({parents[c] for c in galaxies}), 1)
+            self.assertTrue(nx.is_connected(coarse.subgraph(galaxies)))
+
+    def test_existing_edition_adds_only_the_cluster_memberships(self):
+        legacy = dict(self.saved)
+        del legacy["galaxyClusters"]
+        self.assertEqual(layout(self.data, legacy), self.saved)
+        changed = copy.deepcopy(self.saved)
+        a = "amas-oh-acces-soins-etude-03"
+        b = "amas-oh-acoustique-ouverte-etude-02"
+        changed["galaxyClusters"][a] = changed["galaxyClusters"][b]
+        with self.assertRaisesRegex(ValueError, "crosses its parent group"):
+            layout(self.data, changed)
 
     def test_full_rebuild_ignores_order_and_all_activity(self):
         changed = copy.deepcopy(self.data)
@@ -62,6 +80,7 @@ class GraphLayoutTests(unittest.TestCase):
         seats = placed["positions"]
         self.assertEqual({k: seats[k] for k in old}, old)
         self.assertEqual(placed["communityGroups"], self.saved["communityGroups"])
+        self.assertEqual(placed["galaxyClusters"], self.saved["galaxyClusters"])
         self.assertEqual(seats[key]["community"], old[a]["community"])
         barycentre = [.9 * old[a][d] + .1 * old[b][d] for d in ("x", "y")]
         self.assertLess(math.dist([seats[key]["x"], seats[key]["y"]], barycentre), .00801)

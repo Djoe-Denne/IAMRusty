@@ -39,7 +39,7 @@ void main() {
   if(aAlpha<=.001) gl_Position=vec4(2.,2.,2.,1.);
 }`;
 
-const envelopeFragment = fragmentHeader + noise + `
+export const envelopeFragment = fragmentHeader + noise + `
 in vec2 vLocal;
 in vec2 vAxis;
 in float vFlatten;

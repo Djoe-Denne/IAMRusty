@@ -20,6 +20,24 @@
     "amas-oh-mares-etude-03": "groupe-amas-oh-acoustique-ouverte-etude-02",
     "amas-oh-memoires-orales-etude-02": "groupe-amas-oh-accessibilite-web-jeu-de-donnees-01"
   },
+  "galaxyClusters": {
+    "amas-oh-acces-soins-etude-03": "archipel-amas-oh-acces-soins-etude-03",
+    "amas-oh-accessibilite-web-jeu-de-donnees-01": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-acoustique-ouverte-etude-02": "archipel-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-archives-accessibles-etude-03": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-bati-sobre-etude-03": "archipel-amas-oh-acces-soins-etude-03",
+    "amas-oh-cantines-etude-01": "archipel-amas-oh-cantines-etude-01",
+    "amas-oh-capteurs-citoyens-jeu-de-donnees-02": "archipel-amas-oh-capteurs-citoyens-jeu-de-donnees-02",
+    "amas-oh-cartes-offline-jeu-de-donnees-01": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01",
+    "amas-oh-compost-etude-03": "archipel-amas-oh-compost-etude-03",
+    "amas-oh-contenants-etude-03": "archipel-amas-oh-cantines-etude-01",
+    "amas-oh-crues-rapides-etude-01": "archipel-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-dunes-jeu-de-donnees-02": "archipel-amas-oh-acoustique-ouverte-etude-02",
+    "amas-oh-feux-paysages-etude-01": "archipel-amas-oh-capteurs-citoyens-jeu-de-donnees-02",
+    "amas-oh-ilots-chaleur-etude-04": "archipel-amas-oh-acces-soins-etude-03",
+    "amas-oh-mares-etude-03": "archipel-amas-oh-compost-etude-03",
+    "amas-oh-memoires-orales-etude-02": "archipel-amas-oh-accessibilite-web-jeu-de-donnees-01"
+  },
   "positions": {
     "oh-acces-soins-etude-03": {
       "x": 0.2826046,

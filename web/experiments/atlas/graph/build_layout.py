@@ -115,6 +115,28 @@ def aggregate(graph, membership):
     return coarse
 
 
+def galaxy_clusters(graph, membership, groups, saved):
+    """Partition the galaxy graph within each published parent, never across parents."""
+    if saved is not None:
+        if saved.keys() != groups.keys() or not all(isinstance(c, str) and c.startswith("archipel-")
+                                                    for c in saved.values()):
+            raise ValueError("Invalid saved galaxy clusters")
+        for cluster in set(saved.values()):
+            if len({groups[g] for g in groups if saved[g] == cluster}) != 1:
+                raise ValueError("A galaxy cluster crosses its parent group")
+        return saved
+    coarse = aggregate(graph, membership)
+    clusters = {}
+    for parent in sorted(set(groups.values())):
+        children = sorted(g for g in groups if groups[g] == parent)
+        subgraph = nx.Graph()
+        subgraph.add_nodes_from(children)
+        subgraph.add_weighted_edges_from(sorted((min(a, b), max(a, b), w)
+                                                for a, b, w in coarse.subgraph(children).edges.data("weight")))
+        clusters.update(communities(subgraph, prefix="archipel-"))
+    return clusters
+
+
 def placement(graph):
     membership = communities(graph)
     coarse = aggregate(graph, membership)
@@ -203,8 +225,10 @@ def layout(data, previous=None):
     elif groups.keys() != set(membership.values()) or not all(
             isinstance(key, str) and key.startswith("groupe-") for key in groups.values()):
         raise ValueError("Invalid group of communities in the previous edition")
+    clusters = galaxy_clusters(graph, membership, groups, previous.get("galaxyClusters") if previous else None)
     return {"format": FORMAT, "datasetId": data["datasetId"], "semanticDigest": graph_digest(graph),
             "communityGroups": dict(sorted(groups.items())),
+            "galaxyClusters": dict(sorted(clusters.items())),
             "positions": dict(sorted(seats.items()))}
 
 

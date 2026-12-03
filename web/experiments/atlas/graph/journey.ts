@@ -58,8 +58,8 @@ export function useGraphJourney(viewer: RefObject<GraphViewer | null>, search: R
     };
   }, [display, remember]);
 
-  const open = useCallback((id: string, mode: "scene" | "index" = "scene") => {
-    if (!catalogue.byId.has(id)) return;
+  const open = useCallback((id: string | null, mode: "scene" | "index" = "scene") => {
+    if (id !== null && !catalogue.byId.has(id)) return;
     remember();
     const next = fresh(id, mode);
     if (id === current.current.id) { display(next, slot.current); return; }
@@ -72,8 +72,9 @@ export function useGraphJourney(viewer: RefObject<GraphViewer | null>, search: R
     if (slot.current > 0) { history.back(); return; }
     const id = current.current.id, here = id ? catalogue.byId.get(id) : undefined;
     if (!here) return;
-    const parent = "community" in here ? here.community : null;
-    history.replaceState({ graphVisit: 0 }, "", fragment(parent)); display(fresh(parent), 0);
+    const parent = here.kind === "project" ? here.community : here.parent;
+    history.replaceState({ graphVisit: 0 }, "", fragment(parent));
+    display(fresh(parent, current.current.index ? "index" : "scene"), 0);
   }, [display]);
   function toggleIndex() {
     remember();

@@ -103,25 +103,31 @@ void main() {
   ink=vec4(vColor*exp(-3.8*d)*vBright,0.);
 }`;
 
-const coreVertex = worldVertex + disk + `
+export const stellarDiameter = `
+float stellarDiameter(float pixels) { return clamp(pixels*.42,1.4,86.); }
+`;
+const coreVertex = worldVertex + disk + stellarDiameter + `
 uniform float uPixels, uPoint;
 out vec3 vColor;
 out float vBright;
 void main() {
   gl_Position=projectWorld(uCenter);
-  gl_PointSize=(uPoint>.5 ? uPixels : clamp(uPixels*.42,1.4,86.))*uDpr;
+  gl_PointSize=(uPoint>.5 ? uPixels : stellarDiameter(uPixels))*uDpr;
   vColor=vec3(1.,.69,.32);
   vBright=uAlpha*(.8+.15*uSelected);
 }`;
 
-const coreFragment = fragmentHeader + `
+export const stellarProfile = `
+vec3 stellarColor(vec3 rim, float d) { return mix(rim,vec3(1.,.94,.76),exp(-d*70.)); }
+float stellarEnergy(float d) { return exp(-d*9.)*.42+exp(-d*65.)*.85; }
+`;
+const coreFragment = fragmentHeader + stellarProfile + `
 in vec3 vColor;
 in float vBright;
 void main() {
   vec2 p=gl_PointCoord*2.-1.; float d=dot(p,p);
   if(d>1.) discard;
-  vec3 color=mix(vColor,vec3(1.,.94,.76),exp(-d*70.));
-  ink=vec4(color*(exp(-d*9.)*.42+exp(-d*65.)*.85)*vBright,0.);
+  ink=vec4(stellarColor(vColor,d)*stellarEnergy(d)*vBright,0.);
 }`;
 
 const orbitVertex = worldVertex + disk + `
@@ -231,12 +237,74 @@ function extent(cam: Camera, center: V3, radius: number, width: number, height: 
   return true;
 }
 
-function seat(ink: Ink, site: Site, radius: number, selected: string | null) {
+export interface LightSite { node: { id: string }; sky: V3; skyRadius: number; diskPhase: number }
+export interface SkyView { cam: Camera; width: number; height: number; time: number; dpr: number; selected: string | null }
+
+function seat(ink: Ink, site: LightSite, radius: number, selected: string | null) {
   const gl = ink.gl;
   gl.uniform3fv(ink.at("uCenter"), site.sky);
   gl.uniform1f(ink.at("uRadius"), radius);
   gl.uniform1f(ink.at("uPhase"), site.diskPhase);
   gl.uniform1f(ink.at("uSelected"), Number(site.node.id === selected));
+}
+
+// Only optical material is shared. Each catalogue supplies its own addresses,
+// radii, disclosure and, where real observations exist, their orbital tally.
+export function resolvedSky(res: Resources) {
+  const gl = res.gl, vao = res.vao();
+  const gas = res.ink(screenVertex, gasFragment), grains = res.ink(grainVertex, pointFragment);
+  const orbit = res.ink(orbitVertex, orbitFragment);
+  const box: Extent = { pixels: 0, x: 0, y: 0, width: 0, height: 0 };
+  function disks<T extends LightSite>(view: SkyView, sites: readonly T[], visibility: (site: T) => number) {
+    const { cam, width, height, time, dpr, selected } = view;
+    gl.bindVertexArray(vao);
+    gl.enable(gl.SCISSOR_TEST);
+    gas.use(cam, time, 1, 0, dpr);
+    // Keep the original painter order: broad mist, absorbing disks, then grains.
+    for (const mist of [true, false]) {
+      gl.uniform1f(gas.at("uCloud"), Number(mist));
+      for (const site of sites) {
+        const opening = visibility(site);
+        if (opening <= .001) continue;
+        const radius = site.skyRadius * (mist ? 2.15 : 1);
+        if (!extent(cam, site.sky, radius * 1.37, width, height, box)) continue;
+        const resolved = smooth(18, 68, box.pixels / ((mist ? 2.15 : 1) * 1.37));
+        if (resolved <= .002) continue;
+        const opacity = mist ? (1 - smooth(95, 490, box.pixels)) * .58 : smooth(.65, 3, box.pixels) * .86;
+        if (opacity <= .001) continue;
+        gl.scissor(Math.floor(box.x * dpr), Math.floor(box.y * dpr),
+          Math.ceil((box.x + box.width) * dpr) - Math.floor(box.x * dpr),
+          Math.ceil((box.y + box.height) * dpr) - Math.floor(box.y * dpr));
+        seat(gas, site, radius, selected);
+        gl.uniform1f(gas.at("uAlpha"), opening * resolved * opacity);
+        gl.uniform1f(gas.at("uDetail"), mist ? 0 : smooth(12, 150, box.pixels));
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    grains.use(cam, time, 1, 0, dpr);
+    for (const site of sites) {
+      const opening = visibility(site);
+      if (opening <= .001 || !extent(cam, site.sky, site.skyRadius * 1.37, width, height, box)) continue;
+      const resolved = smooth(18, 68, box.pixels / 1.37), detail = smooth(12, 150, box.pixels);
+      if (resolved <= .002 || detail < .002) continue;
+      seat(grains, site, site.skyRadius, selected);
+      gl.uniform1f(grains.at("uAlpha"), opening * resolved * detail);
+      gl.drawArrays(gl.POINTS, 0, 5200);
+    }
+  }
+  function orbitAt(view: SkyView, system: LightSite, detail: number, observations: number) {
+    gl.bindVertexArray(vao);
+    orbit.use(view.cam, view.time, detail, 0, view.dpr);
+    seat(orbit, system, system.skyRadius, view.selected);
+    gl.uniform1f(orbit.at("uTally"), 0);
+    gl.drawArrays(gl.LINE_LOOP, 0, 192);
+    if (observations > 0) {
+      gl.uniform1f(orbit.at("uTally"), 1);
+      gl.drawArrays(gl.POINTS, 0, Math.floor(observations));
+    }
+  }
+  return { vao, disks, orbitAt };
 }
 
 interface Edge { a: Site; b: Site; weight: number; phase: number }
@@ -268,12 +336,10 @@ function siblingEdges(sites: readonly Site[], dense: boolean): Edge[] {
 
 export function cosmicField(res: Resources, world: World) {
   const gl = res.gl;
-  const gas = res.ink(screenVertex, gasFragment);
-  const grains = res.ink(grainVertex, pointFragment);
+  const material = resolvedSky(res);
   const core = res.ink(coreVertex, coreFragment);
-  const orbit = res.ink(orbitVertex, orbitFragment);
   const thread = res.ink(threadVertex, threadFragment);
-  const vao = res.vao();
+  const vao = material.vao;
   const dense = world.dense;
   const branches = new Map<Place, { sites: Site[]; edges?: Edge[] }>();
   const branch = (node: Place) => {
@@ -312,12 +378,6 @@ export function cosmicField(res: Resources, world: World) {
     }
     return alpha;
   };
-  const scissor = (dpr: number) => {
-    gl.scissor(Math.floor(box.x * dpr), Math.floor(box.y * dpr),
-      Math.ceil((box.x + box.width) * dpr) - Math.floor(box.x * dpr),
-      Math.ceil((box.y + box.height) * dpr) - Math.floor(box.y * dpr));
-  };
-
   return (cam: Camera, width: number, height: number, time: number, dpr: number, selected: string | null,
     opened: ReadonlyMap<Place, number>) => {
     if (width <= 0 || height <= 0) return;
@@ -392,55 +452,8 @@ export function cosmicField(res: Resources, world: World) {
       }
     }
 
-    gl.enable(gl.SCISSOR_TEST);
-    gas.use(cam, time, 1, 0, dpr);
-    for (const galaxy of galaxies) {
-      // A bounded, asymmetric domain cloud is the sum of its occupied child lobes.
-      const opening = inside(galaxy);
-      if (opening <= 0) continue;
-      const haloRadius = galaxy.skyRadius * 2.15;
-      if (!extent(cam, galaxy.sky, haloRadius * 1.37, width, height, box)) continue;
-      const resolved = smooth(18, 68, box.pixels / (2.15 * 1.37));
-      if (resolved <= .002) continue;
-      const halo = 1 - smooth(95, 490, box.pixels);
-      if (halo <= .002 || box.pixels < .7) continue;
-      scissor(dpr);
-      seat(gas, galaxy, haloRadius, selected);
-      gl.uniform1f(gas.at("uAlpha"), opening * resolved * halo * .58);
-      gl.uniform1f(gas.at("uCloud"), 1);
-      gl.uniform1f(gas.at("uDetail"), 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
-    for (const galaxy of galaxies) {
-      const opening = inside(galaxy);
-      if (opening <= 0) continue;
-      if (!extent(cam, galaxy.sky, galaxy.skyRadius * 1.37, width, height, box)) continue;
-      if (box.pixels < .65) continue;
-      const resolved = smooth(18, 68, box.pixels / 1.37);
-      if (resolved <= .002) continue;
-      scissor(dpr);
-      const detail = smooth(12, 150, box.pixels);
-      seat(gas, galaxy, galaxy.skyRadius, selected);
-      gl.uniform1f(gas.at("uAlpha"), opening * resolved * smooth(.65, 3, box.pixels) * .86);
-      gl.uniform1f(gas.at("uCloud"), 0);
-      gl.uniform1f(gas.at("uDetail"), detail);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
-    gl.disable(gl.SCISSOR_TEST);
-
-    grains.use(cam, time, 1, 0, dpr);
-    for (const galaxy of galaxies) {
-      const opening = inside(galaxy);
-      if (opening <= 0) continue;
-      if (!extent(cam, galaxy.sky, galaxy.skyRadius * 1.37, width, height, box)) continue;
-      const resolved = smooth(18, 68, box.pixels / 1.37);
-      if (resolved <= .002) continue;
-      const detail = smooth(12, 150, box.pixels);
-      if (detail < .002) continue;
-      seat(grains, galaxy, galaxy.skyRadius, selected);
-      gl.uniform1f(grains.at("uAlpha"), opening * resolved * detail);
-      gl.drawArrays(gl.POINTS, 0, 5200);
-    }
+    const view = { cam, width, height, time, dpr, selected };
+    material.disks(view, galaxies, inside);
 
     for (const system of systems) {
       const opening = inside(system);
@@ -461,12 +474,7 @@ export function cosmicField(res: Resources, world: World) {
       gl.drawArrays(gl.POINTS, 0, 1);
       const detail = (opened.get(system.node) ?? 0) * smooth(8, 48, pixels);
       if (detail < .002) continue;
-      orbit.use(cam, time, detail, 0, dpr);
-      seat(orbit, system, system.skyRadius, selected);
-      gl.uniform1f(orbit.at("uTally"), 0);
-      gl.drawArrays(gl.LINE_LOOP, 0, 192);
-      gl.uniform1f(orbit.at("uTally"), 1);
-      gl.drawArrays(gl.POINTS, 0, Math.max(0, Math.floor(system.node.observations)));
+      material.orbitAt(view, system, detail, system.node.observations);
     }
     gl.bindVertexArray(null);
   };

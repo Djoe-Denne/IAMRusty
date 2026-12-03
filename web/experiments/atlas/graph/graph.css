@@ -3,6 +3,8 @@
   padding-inline: clamp(16px,4vw,70px);
 }
 .graph-heading { padding-block: 18px 14px; }
+.graph-address { color: var(--soft); font: 11px/1.6 var(--mono); overflow-wrap: anywhere; }
+.graph-address a { color: inherit; text-decoration-color: var(--rule); text-underline-offset: .2em; }
 .graph-heading h1 { margin: 3px 0 6px; font-size: clamp(27px,4vw,56px); overflow-wrap: anywhere; }
 .graph-heading h1:focus:not(:focus-visible) { outline: none; }
 .graph-heading > p:last-child, .graph-tools span, .graph-aside { color: var(--soft); font: 12px/1.5 var(--mono); }

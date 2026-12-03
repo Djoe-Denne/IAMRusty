@@ -1,15 +1,16 @@
 import source from "./oud-hive-atlas-500-projets.json";
 import published from "./layout.json";
 import { calendarDepth, median, type Depth } from "./depth";
-import type { GraphCluster, GraphPoint, GraphScene } from "./scene";
+import type { GraphRegion, GraphPoint, GraphScene, SystemPoint } from "./scene";
 
 type RecordOfProject = (typeof source.projects)[number];
-export interface Project extends GraphPoint {
+export interface Project extends SystemPoint {
   record: RecordOfProject;
   family: string;
-  community: string;
+  classification: number;
 }
-export interface Community extends GraphCluster {
+export interface Community extends GraphRegion {
+  children: Community[];
   members: Project[];
   medianDay: string;
 }
@@ -33,6 +34,9 @@ function mostFrequent<T extends string | number>(items: readonly T[]) {
   for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]), "fr")).map(([id]) => id);
 }
+const galaxyParents: Readonly<Record<string, string>> = published.galaxyClusters;
+const groupParents: Readonly<Record<string, string>> = published.communityGroups;
+
 function communityPoint(id: string, members: Project[], depth: Depth, middle: number): Community {
   const count = members.length;
   const x = members.reduce((sum, p) => sum + p.x, 0) / count, y = members.reduce((sum, p) => sum + p.y, 0) / count;
@@ -40,15 +44,16 @@ function communityPoint(id: string, members: Project[], depth: Depth, middle: nu
   for (const p of members) radius = Math.max(radius, Math.hypot(p.x - x, p.y - y));
   // Editorial names describe the computed membership; they never assign it.
   const name = mostFrequent(members.map(p => p.family)).slice(0, 2).join(" · ");
-  return { id, name, x, y, depth, shape: 0, category: mostFrequent(members.map(p => p.category))[0] ?? 0,
-    stars: 0, radius, count, members: members.sort(byTitle), medianDay: new Date(middle).toISOString().slice(0, 10) };
+  const parent = galaxyParents[id];
+  if (!parent) throw new Error(`Galaxie sans amas : ${id}`);
+  return { id, kind: "galaxy", parent, children: [], name, x, y, depth,
+    radius, count, members: members.sort(byTitle), medianDay: new Date(middle).toISOString().slice(0, 10) };
 }
 
 function dateCommunities(grouped: ReadonlyMap<string, UndatedProject[]>) {
-  const parents: Readonly<Record<string, string>> = published.communityGroups;
   const datesByGroup = new Map<string, number[]>();
   const rows = [...grouped].map(([id, members]) => {
-    const parent = parents[id];
+    const parent = groupParents[id];
     if (!parent) throw new Error(`Amas sans groupe : ${id}`);
     const middle = median(members.map(creationDate));
     const siblings = datesByGroup.get(parent);
@@ -65,6 +70,32 @@ function dateCommunities(grouped: ReadonlyMap<string, UndatedProject[]>) {
   });
 }
 
+function aggregateRegions(children: Community[], kind: "group" | "cluster"): Community[] {
+  const byParent = new Map<string, Community[]>();
+  for (const child of children) {
+    if (!child.parent) throw new Error(`Région sans parent : ${child.id}`);
+    const siblings = byParent.get(child.parent);
+    if (siblings) siblings.push(child); else byParent.set(child.parent, [child]);
+  }
+  return [...byParent].map(([id, regions]): Community => {
+    const first = regions[0];
+    if (!first) throw new Error(`Région vide : ${id}`);
+    const members = regions.flatMap(r => r.members);
+    // Keep the original three group anchors independent of the intervening partition.
+    const galaxies = kind === "group" ? regions.flatMap(r => r.children) : regions;
+    const x = galaxies.reduce((s, c) => s + c.x, 0) / galaxies.length;
+    const y = galaxies.reduce((s, c) => s + c.y, 0) / galaxies.length;
+    const radius = Math.max(...regions.map(c => Math.hypot(c.x - x, c.y - y) + c.radius));
+    const parent = kind === "group" ? null : groupParents[first.id];
+    if (parent === undefined) throw new Error(`Amas sans groupement : ${id}`);
+    const name = mostFrequent(members.map(p => kind === "cluster" ? p.family :
+      source.categories[p.category]?.label ?? p.family)).slice(0, 2).join(" · ");
+    const medianDay = new Date(median(galaxies.map(c => Date.parse(c.medianDay)))).toISOString().slice(0, 10);
+    return { id, kind, parent, name, x, y, radius, count: members.length, members, children: regions.sort(byTitle),
+      depth: [first.depth[0], kind === "group" ? 0 : median(regions.map(c => c.depth[1])), 0], medianDay };
+  }).sort(byTitle);
+}
+
 function loadCatalogue() {
   const addresses: Readonly<Record<string, Address>> = published.positions;
   const categories = source.categories, classes = source.classifications;
@@ -75,17 +106,18 @@ function loadCatalogue() {
   if (published.datasetId !== source.datasetId || Object.keys(addresses).length !== source.projects.length)
     throw new Error("Le placement ne correspond pas à ce fonds.");
   for (const record of source.projects) {
-    const seat = addresses[record.id], category = categoryIds.get(record.categoryId), shape = classIds.get(record.classificationId);
+    const seat = addresses[record.id], category = categoryIds.get(record.categoryId), classification = classIds.get(record.classificationId);
     const family = families.get(record.themeId);
     if (!seat || !Number.isFinite(seat.x) || !Number.isFinite(seat.y) || category === undefined ||
-        shape === undefined || !family || family.categoryId !== record.categoryId)
+        classification === undefined || !family || family.categoryId !== record.categoryId)
       throw new Error(`Projet sans adresse ou taxonomie valide : ${record.id}`);
-    const p = { id: record.id, name: record.title, record, ...seat, category, shape, stars: record.metrics.stars, family: family.label };
+    const p: UndatedProject = { id: record.id, name: record.title, kind: "project", record, ...seat, category, classification, stars: record.metrics.stars, family: family.label };
     const group = grouped.get(seat.community);
     if (group) group.push(p); else grouped.set(seat.community, [p]);
   }
-  const clusters = dateCommunities(grouped).sort(byTitle);
-  const datedProjects = new Map(clusters.flatMap(group => group.members.map(p => [p.id, p] as const)));
+  const galaxies = dateCommunities(grouped).sort(byTitle);
+  const clusters = aggregateRegions(galaxies, "cluster"), groups = aggregateRegions(clusters, "group");
+  const datedProjects = new Map(galaxies.flatMap(group => group.members.map(p => [p.id, p] as const)));
   const projects = source.projects.map(({ id }) => {
     const project = datedProjects.get(id);
     if (!project) throw new Error(`Projet sans profondeur : ${id}`);
@@ -103,10 +135,10 @@ function loadCatalogue() {
   }
   for (const group of neighbours.values()) group.sort((a, b) => b.weight - a.weight || byTitle(a.project, b.project));
   const byId = new Map<string, Project | Community>();
-  for (const p of [...projects, ...clusters]) byId.set(p.id, p);
-  const scene: GraphScene = { projects, clusters };
+  for (const p of [...projects, ...galaxies, ...clusters, ...groups]) byId.set(p.id, p);
+  const scene: GraphScene = { projects, galaxies, clusters, groups };
   const linkCount = source.semanticEdges.length;
-  return { byId, scene, projects: [...projects].sort(byTitle), clusters, neighbours, categories, classes, families, bridges, linkCount };
+  return { byId, scene, projects: [...projects].sort(byTitle), galaxies, clusters, groups, neighbours, categories, classes, families, bridges, linkCount };
 }
 
 export const catalogue = loadCatalogue();

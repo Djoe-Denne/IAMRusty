@@ -6,19 +6,48 @@ export interface GraphPoint {
   x: number;
   y: number;
   depth: Depth;
+}
+
+export interface SystemPoint extends GraphPoint {
+  kind: "project";
+  community: string;
   category: number;
-  shape: number;
   stars: number;
 }
 
-export interface GraphCluster extends GraphPoint {
+export interface GraphRegion extends GraphPoint {
+  kind: "group" | "cluster" | "galaxy";
+  parent: string | null;
   count: number;
   radius: number;
 }
 
+export type Place = SystemPoint | GraphRegion;
 export interface GraphScene {
-  projects: readonly (GraphPoint & { community: string })[];
-  clusters: readonly GraphCluster[];
+  projects: readonly SystemPoint[];
+  galaxies: readonly GraphRegion[];
+  clusters: readonly GraphRegion[];
+  groups: readonly GraphRegion[];
+}
+
+// Number galaxies in tree order so an entire branch fits in two vertex
+// attributes. These numbers only select lights; they are not map coordinates.
+export function branchSpans(scene: GraphScene) {
+  const spans = new Map<string, readonly [number, number]>();
+  const children = [...scene.clusters, ...scene.galaxies];
+  let next = 0;
+  function visit(region: GraphRegion) {
+    const first = next;
+    if (region.kind === "galaxy") next++;
+    else for (const child of children) if (child.parent === region.id) visit(child);
+    spans.set(region.id, [first, next - 1]);
+  }
+  for (const group of scene.groups) visit(group);
+  return (id: string) => {
+    const span = spans.get(id);
+    if (!span) throw new Error(`Région inconnue : ${id}`);
+    return span;
+  };
 }
 
 export interface GraphPose {
@@ -32,10 +61,8 @@ export interface GraphPose {
   pitch: number;
 }
 
-// Dataset order: category and classification indices are never sorted by colour.
+// Category tint is independent of the stellar profile and interaction light.
 export const categoryColors: readonly string[] = [
   "#80bb91", "#83bbcf", "#c5a176", "#e7c56e", "#b8c878",
   "#e599a6", "#bb9cd6", "#8ba6e2", "#db9974", "#86c6bc",
 ];
-// Circle, square, triangle, diamond, cross, ring, hexagon (shader forms 0–6).
-export const shapeGlyphs: readonly string[] = ["●", "■", "▲", "◆", "✚", "○", "⬢"];
