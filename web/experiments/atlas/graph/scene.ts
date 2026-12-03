@@ -19,7 +19,6 @@ export interface GraphCluster extends GraphPoint {
 export interface GraphScene {
   projects: readonly (GraphPoint & { community: string })[];
   clusters: readonly GraphCluster[];
-  edges: readonly { source: number; target: number; weight: number }[];
 }
 
 export interface GraphPose {

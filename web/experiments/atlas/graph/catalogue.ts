@@ -91,24 +91,22 @@ function loadCatalogue() {
     if (!project) throw new Error(`Projet sans profondeur : ${id}`);
     return project;
   });
-  const nodes = new Map(projects.map((p, i) => [p.id, i]));
   const neighbours = new Map<string, { project: Project; weight: number }[]>();
   for (const p of projects) neighbours.set(p.id, []);
   let bridges = 0;
-  const edges = source.semanticEdges.map(edge => {
-    const a = nodes.get(edge.source), b = nodes.get(edge.target);
-    const left = a !== undefined ? projects[a] : undefined, right = b !== undefined ? projects[b] : undefined;
-    if (a === undefined || b === undefined || !left || !right) throw new Error("Lien sémantique sans projet.");
+  for (const edge of source.semanticEdges) {
+    const left = datedProjects.get(edge.source), right = datedProjects.get(edge.target);
+    if (!left || !right) throw new Error("Lien sémantique sans projet.");
     if (left.category !== right.category) bridges++;
     neighbours.get(left.id)?.push({ project: right, weight: edge.weight });
     neighbours.get(right.id)?.push({ project: left, weight: edge.weight });
-    return { source: a, target: b, weight: edge.weight };
-  });
+  }
   for (const group of neighbours.values()) group.sort((a, b) => b.weight - a.weight || byTitle(a.project, b.project));
   const byId = new Map<string, Project | Community>();
   for (const p of [...projects, ...clusters]) byId.set(p.id, p);
-  const scene: GraphScene = { projects, clusters, edges };
-  return { byId, scene, projects: [...projects].sort(byTitle), clusters, neighbours, categories, classes, families, bridges };
+  const scene: GraphScene = { projects, clusters };
+  const linkCount = source.semanticEdges.length;
+  return { byId, scene, projects: [...projects].sort(byTitle), clusters, neighbours, categories, classes, families, bridges, linkCount };
 }
 
 export const catalogue = loadCatalogue();

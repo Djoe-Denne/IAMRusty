@@ -242,6 +242,7 @@ test("graph: zoom opens local chronological depth beyond ordinary magnification"
     prototype.drawArrays = function (this: WebGL2RenderingContext, mode: number, first: number, count: number) {
       if (mode === this.POINTS && count === size) draw.call(this, mode, first + index, 1);
     };
+    prototype.drawArraysInstanced = () => { /* Leave the galaxy light out of this isolated project sample. */ };
   }, { index: vertex, size: data.projects.length });
   await page.goto(`${root}/${deltaId}`);
   const graph = main(page);
@@ -296,4 +297,53 @@ test("graph: narrow profile labels preserve distinguishing details and stay read
   await page.goto(`${root}/oh-eaux-cotieres-etude-03`);
   const rade = graph.getByRole("button", { name: "Écoutes du littoral · Rade de Brest — Étude", exact: true });
   await expect(rade).toHaveText("Écoutes · Rade de Brest — Étude");
+});
+
+test("graph: galaxy light replaces drawn edges while actual project links remain in the record", async ({ page }) => {
+  await installFrameProbe(page);
+  await page.addInitScript(() => {
+    const prototype = WebGL2RenderingContext.prototype, methods = Object.getOwnPropertyDescriptors(prototype);
+    const arrays = methods.drawArrays.value, instanced = methods.drawArraysInstanced.value;
+    if (!arrays || !instanced) throw new Error("Missing WebGL2 drawing methods");
+    prototype.drawArrays = function (this: WebGL2RenderingContext, mode: number, first: number, count: number) {
+      if (this.canvas instanceof HTMLCanvasElement && [this.LINES, this.LINE_STRIP, this.LINE_LOOP].some(line => mode === line))
+        this.canvas.dataset.testEdges = "drawn";
+      arrays.call(this, mode, first, count);
+    };
+    prototype.drawArraysInstanced = function (this: WebGL2RenderingContext, mode: number, start: number, count: number, instances: number) {
+      if (this.canvas instanceof HTMLCanvasElement && mode === this.TRIANGLES && count === 6)
+        this.canvas.dataset.testGalaxies = String(instances);
+      instanced.call(this, mode, start, count, instances);
+    };
+  });
+  await page.goto(root);
+  const graph = main(page);
+  const serial = () => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
+  const closer = graph.getByRole("button", { name: "Rapprocher le point de vue" });
+  await closer.click();
+  const beforeFour = await serial();
+  await closer.click();
+  await expect(canvas(page)).toHaveAttribute("data-zoom", "4");
+  await expect.poll(serial).toBeGreaterThan(beforeFour);
+  await expect(canvas(page)).not.toHaveAttribute("data-test-edges", "drawn");
+  await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
+  const beforeOne = await serial();
+  await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
+  await expect(canvas(page)).toHaveAttribute("data-zoom", "1");
+  await expect.poll(serial).toBeGreaterThan(beforeOne);
+  await expect(canvas(page)).toHaveAttribute("data-test-galaxies", "16");
+  const violetPixels = await page.evaluate(() => {
+    const rgba = window.atlasFrameProbe?.rgba;
+    if (!rgba) throw new Error("Missing galaxy framebuffer");
+    let total = 0;
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i] ?? 0, g = rgba[i + 1] ?? 0, b = rgba[i + 2] ?? 0;
+      if (b > 60 && r > g + 16 && b > g + 20) total++;
+    }
+    return total;
+  });
+  expect(violetPixels).toBeGreaterThan(1_500);
+  await page.goto(`${root}/${deltaId}`);
+  await expect(graph.locator(".graph-detail .graph-list a")).toHaveCount(9);
+  await expect(canvas(page)).not.toHaveAttribute("data-test-edges", "drawn");
 });

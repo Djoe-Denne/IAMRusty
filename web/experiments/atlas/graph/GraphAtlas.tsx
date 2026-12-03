@@ -51,8 +51,8 @@ function Legend() {
       sur une échelle logarithmique plafonnée à 256 étoiles. Un projet sans étoile reste visible.</p>
     <ul>{catalogue.categories.map((c, i) => <li key={c.id}><b style={{ color: categoryColors[i] }} aria-hidden>●</b> {c.label}</li>)}</ul>
     <ul>{catalogue.classes.map((c, i) => <li key={c.id}><b aria-hidden>{shapeGlyphs[i]}</b> {c.label}</li>)}</ul>
-    <p>Les traits indiquent une proximité de sujets, de méthodes et d’angles de travail. Un poids élevé marque un lien plus fort.
-      La distance sur le plan est une approximation de ces liens.</p>
+    <p>Les galaxies rassemblent les projets proches par leurs sujets, méthodes et angles de travail. La distance sur le plan
+      est une approximation de ces proximités. Les liens pondérés se retrouvent dans les fiches des projets.</p>
     <p>De profil, chaque amas se place à la date médiane de ses projets ; chaque groupe d’amas, à la médiane de ses amas.
       En approchant, les écarts se déploient à l’intérieur des groupes. Au sein d’un même groupe, les dates récentes sont à droite.</p>
   </details>;
@@ -121,7 +121,7 @@ export function GraphAtlas() {
         {index ? gpu ? "Vue spatiale" : "Index textuel" : "Index"}</button></header>
     <div className="graph-heading"><p className="kicker">{!here ? "Oud Hive / Fonds fictif" : "record" in here ? "Projet / Oud Hive" : "Amas / Oud Hive"}</p>
       <h1 ref={heading} tabIndex={-1}>{here?.name ?? "Carte des proximités"}</h1>
-      <p>{!here ? `${number.format(catalogue.projects.length)} projets · ${String(catalogue.clusters.length)} amas · ${number.format(catalogue.scene.edges.length)} liens pondérés`
+      <p>{!here ? `${number.format(catalogue.projects.length)} projets · ${String(catalogue.clusters.length)} galaxies · ${number.format(catalogue.linkCount)} liens dans les fiches`
         : "members" in here ? `${String(here.count)} projets · Date médiane de création : ${frenchDay(here.medianDay)}`
         : description(here)}</p></div>
     <section className="graph-stage" aria-label="Carte de Sillage" hidden={index} tabIndex={0} onKeyDown={e => {
@@ -144,7 +144,7 @@ export function GraphAtlas() {
       </div>}
     <section className="graph-reading">
       {here && "record" in here ? <ProjectDetail project={here} open={open} /> : <>
-        <p>Les sujets proches forment des amas. Approchez pour distinguer les projets, puis leurs liens et leurs noms.
+        <p>Les sujets proches forment des galaxies. Approchez pour distinguer les projets, puis leurs noms.
           L’Index permet aussi de rejoindre un projet par son titre.</p>
         <p className="graph-aside">{String(catalogue.categories.length)} catégories · {String(catalogue.families.size)} familles éditoriales
           {" · "}{String(catalogue.classes.length)} types de livrables · {number.format(catalogue.bridges)} liens entre catégories</p>
