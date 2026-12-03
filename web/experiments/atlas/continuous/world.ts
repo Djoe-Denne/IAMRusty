@@ -1,4 +1,5 @@
 import { atlas, atlasGroups, type Place } from "../catalogue";
+import { refreshAdditionDates } from "../places";
 import { seed, tau, type V3 } from "../space";
 import { edgeWeight, weightedSeats } from "./weighted-layout";
 import { createSkyGroups, type SkyGroups } from "./sky-semantics";
@@ -82,7 +83,13 @@ function surveySite(node: Place, parent: Site, seat?: Pair): TerrainSite {
   return { node, land, diskPhase, landRadius: family ? .09 : .0065 };
 }
 
-export function createWorld(root: Place, groups: SkyGroups = createSkyGroups(root)): World {
+export function createWorld(root: Place, groups?: SkyGroups): World {
+  // An independently edited snapshot needs fresh maxima. The canonical
+  // catalogue already computed them when it created its projects and groups.
+  if (!groups) {
+    refreshAdditionDates(root);
+    groups = createSkyGroups(root);
+  }
   const dense = root.large === true;
   const sites: Site[] = [], byId = new Map<string, Site>(), coefficients: number[] = [];
   const sky = semanticSky(root, groups);

@@ -1,4 +1,4 @@
-import { refreshAdditionDates, validAddition, type Place } from "../places";
+import { validAddition, type Place } from "../places";
 
 export interface SkyGroups {
   byDomain: ReadonlyMap<Place, readonly Place[]>;
@@ -90,7 +90,6 @@ export function familyTheme(family: Place): { topic: number; subject: number; kn
 
 export function createSkyGroups(root: Place): SkyGroups {
   const byDomain = new Map<Place, readonly Place[]>(), ofFamily = new Map<Place, Place>();
-  refreshAdditionDates(root);
   if (!root.large) return { byDomain, ofFamily };
   for (const domain of root.children) {
     const topics = skyTopics[domain.id];

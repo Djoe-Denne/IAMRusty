@@ -78,9 +78,15 @@ function additionDepth(node: Place) {
     : -3;
 }
 
-function projectAddress(node: Place): XY {
+function projectAddress(node: Place, titleSeats: Map<string, XY>): XY {
   const known = authored[node.id];
   if (known) return known;
+  // The generated family code changes, but the same 100 role/setting titles
+  // recur throughout the edition. Only those recognized seats can be reused.
+  const separator = node.name.lastIndexOf(" ·");
+  const stem = separator < 0 ? "" : node.name.slice(0, separator);
+  const previous = titleSeats.get(stem);
+  if (previous) return previous;
   const name = normalized(node.name);
   const role = objects.findIndex(object => name.startsWith(`${object} `));
   const setting = locations.findIndex(location => name.includes(` ${location} ·`));
@@ -88,7 +94,9 @@ function projectAddress(node: Place): XY {
     // A square-to-disk map preserves the two thematic axes without corners
     // escaping the galaxy. Fixed coordinates, even if a neighbour is removed.
     const x = (role - 4.5) / 5, y = (setting - 4.5) / 5;
-    return [.82 * x * Math.sqrt(1 - y * y / 2), .82 * y * Math.sqrt(1 - x * x / 2)];
+    const xy: XY = [.82 * x * Math.sqrt(1 - y * y / 2), .82 * y * Math.sqrt(1 - x * x / 2)];
+    if (stem) titleSeats.set(stem, xy);
+    return xy;
   }
   const methods = [...node.methods].sort().map(method => methodAddresses[method]).filter((entry): entry is XY => !!entry);
   const offset = tie(node.id);
@@ -102,6 +110,7 @@ export function semanticSky(root: Place, groups: SkyGroups): ReadonlyMap<Place, 
   const result = new Map<Place, SkyAddress>();
   const dense = root.large === true;
   const depths = new Map<string, number>();
+  const titleSeats = new Map<string, XY>();
   const depthFor = (node: Place) => {
     const date = node.lastAddedOn;
     if (!date) return -3;
@@ -138,7 +147,7 @@ export function semanticSky(root: Place, groups: SkyGroups): ReadonlyMap<Place, 
         : .22 * Math.sqrt((family.children.length + 2) / 5);
       add(family, xy, radius);
       for (const node of family.children) {
-        const local = projectAddress(node);
+        const local = projectAddress(node, titleSeats);
         add(node, [xy[0] + unit * local[0], xy[1] + unit * local[1]], dense ? .0025 : .016);
       }
     }
