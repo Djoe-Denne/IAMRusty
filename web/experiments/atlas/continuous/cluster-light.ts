@@ -338,7 +338,7 @@ export function clusterLight(res: Resources, families: readonly Site[]) {
     gl.vertexAttribDivisor(location, 1);
   }
   gl.bindVertexArray(null);
-  const filaments = filamentLight(res, families);
+  let filaments: ReturnType<typeof filamentLight> | undefined;
 
   // Compact visible rows into fixed-capacity buffers. A settled ancestor with
   // 500 folded families submits zero grains, not 500 offscreen instances.
@@ -354,7 +354,12 @@ export function clusterLight(res: Resources, families: readonly Site[]) {
       seats[offset + 5] = alpha;
     }
     if (!count) return;
-    filaments(cam, time, dpr, alphas);
+    // A project reached directly has no overview links. Build their graph
+    // only when there are two visible endpoints and keep it for this renderer.
+    if (count > 1) {
+      filaments ??= filamentLight(res, families);
+      filaments(cam, time, dpr, alphas);
+    }
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, seats, 0, count * 6);

@@ -230,6 +230,73 @@ test("large opt-in does not replace the ordinary little edition", async ({ page 
   await expect(entries.filter({ hasText: "Hydrophone Delta" })).toHaveCount(1);
 });
 
+test("the narrow Index starts below its wrapped catalogue path", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await open(page, "strates", "/terre/eaux");
+  await expectIndex(page, 100);
+  const path = page.getByRole("navigation", { name: "Position dans le catalogue" });
+  const heading = page.getByText("Index du lieu", { exact: true });
+  for (const fontSize of ["", "150%"]) {
+    await path.evaluate((nav, size) => { nav.style.fontSize = size; }, fontSize);
+    const trail = await path.boundingBox(), title = await heading.boundingBox();
+    if (!trail || !title) throw new Error("Missing Index path or heading");
+    expect(title.y).toBeGreaterThan(trail.y + trail.height);
+  }
+});
+
+test("Strates identifies summit populations at the point without entering", async ({ page }) => {
+  await open(page, "strates", "/terre", false);
+  const stage = page.locator(".stage");
+  await stage.focus();
+  for (const [name, count] of [["Eaux côtières", "3 projets"], ["Sols habités", "2 projets"], ["Canopées", "1 projet"]] as const) {
+    await page.keyboard.press("ArrowRight");
+    const summit = page.getByRole("button", { name, exact: true, pressed: true });
+    await expect(summit.getByText(count, { exact: true })).toBeVisible();
+    await expect(summit).toHaveAccessibleDescription(count);
+    await expect(page).toHaveURL(url => url.hash === "#strates/terre");
+  }
+});
+
+test("dense project name leaders avoid unrelated names and point centres", async ({ page }) => {
+  for (const venue of ["sillage", "strates"] as const) {
+    await open(page, venue, "/terre/eaux");
+    const marks = page.locator(".marks [data-mark]");
+    await expect(marks).toHaveCount(100);
+    await expect(page.locator("canvas")).toHaveAttribute("data-distance", /.+/);
+    const result = await marks.evaluateAll(buttons => {
+      const points = buttons.map(button => {
+        const pin = button.querySelector(".pin")?.getBoundingClientRect();
+        const name = button.getAttribute("aria-label"), flag = button.querySelector(".flag");
+        if (!pin || !flag || !name) throw new Error("Missing labelled survey point");
+        return { button, name, flag: button.hasAttribute("data-dot") ? null : flag.getBoundingClientRect(),
+          x: pin.x + pin.width / 2, y: pin.y + pin.height / 2 };
+      });
+      const collisions = new Set<string>();
+      let drawn = 0;
+      for (const point of points) {
+        const ink = getComputedStyle(point.button, "::before"), length = parseFloat(ink.width);
+        if (!point.flag || ink.display === "none" || !length) continue;
+        drawn++;
+        const matrix = new DOMMatrixReadOnly(ink.transform);
+        for (let d = 0; d < length; d++) {
+          const x = point.x + matrix.e + d * matrix.a, y = point.y + matrix.f + d * matrix.b + parseFloat(ink.height) / 2;
+          for (const other of points) {
+            if (point === other) continue;
+            const box = other.flag;
+            if (Math.hypot(x - other.x, y - other.y) < 3 ||
+                (box && x > box.left && x < box.right && y > box.top && y < box.bottom)) {
+              collisions.add(`${point.name} → ${other.name}`);
+            }
+          }
+        }
+      }
+      return { drawn, collisions: [...collisions] };
+    });
+    expect(result.drawn, venue).toBeGreaterThan(1);
+    expect(result.collisions, venue).toEqual([]);
+  }
+});
+
 test("large without WebGL: high-ordinal direct link and complete Index remain usable", async ({ page }) => {
   await open(page, "sillage", "/terre/eaux");
   await expect(page.locator("main")).toHaveAttribute("data-mode", "index");

@@ -8,7 +8,7 @@ export function attachPoint(button: HTMLElement, x: number, y: number, width: nu
   button.toggleAttribute("data-left-name", x > width / 2);
 }
 export function placeLabel(x: number, y: number, width: number, height: number,
-  viewportWidth: number, viewportHeight: number, occupied: LabelBox[], pinRadius = 0) {
+  viewportWidth: number, viewportHeight: number, occupied: LabelBox[], pinRadius = 0, accepts?: (box: LabelBox) => boolean) {
   const gap = pinRadius ? pinRadius + 4 : 10, right = x + gap, left = x - gap - width;
   let nearest: LabelBox | undefined, minDistance = Infinity;
   for (const candidate of (right + width < viewportWidth ? [right, left] : [left, right])) {
@@ -20,7 +20,7 @@ export function placeLabel(x: number, y: number, width: number, height: number,
       if (!pinRadius) return box;
       const edgeX = clamp(x, box.x, box.x + width) - x, edgeY = clamp(y, box.y, box.y + height) - y;
       const distance = edgeX * edgeX + edgeY * edgeY;
-      if (distance < minDistance) { nearest = box; minDistance = distance; }
+      if (distance < minDistance && (!accepts || accepts(box))) { nearest = box; minDistance = distance; }
     }
   }
   return nearest;

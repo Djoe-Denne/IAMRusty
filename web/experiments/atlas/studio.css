@@ -96,7 +96,8 @@ h1 { width: fit-content; margin-top: 4px; font: normal clamp(32px,4.7vw,80px)/1.
 .edition-link { color: var(--ink); text-underline-offset: 3px; }
 .reading .density-note { margin-top: 5px; color: var(--soft); font: 11px/1.45 var(--mono); }
 kbd { font: 9px var(--mono); margin-left: 2px; }
-.register { position: relative; margin: 98px auto 28px; width: min(660px,88%); }
+.studio[data-mode="index"] .survey-head { position: static; padding: clamp(11px,2.5vw,20px) clamp(17px,3.8vw,72px) 0; }
+.register { position: relative; margin: 22px auto 28px; width: min(660px,88%); }
 .register h2 { font: 35px var(--serif); margin: 5px 0 12px; }
 .register p { color: var(--soft); font-size: 14px; }
 .index-entries { list-style: none; padding: 0; }
@@ -107,7 +108,12 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
 .studio[data-world="continuous"] canvas { cursor: grab; }
 .studio[data-world="continuous"] .mark { padding: 0; min-height: 24px; touch-action: none; user-select: none; }
 .studio[data-world="continuous"] .mark .flag { padding: 3px 6px; background: color-mix(in srgb,var(--paper) 78%,transparent); }
+.studio[data-world="continuous"] .mark .flag:has(.summit-count) { display: inline-grid; gap: 1px; }
+.studio[data-world="continuous"] .mark .summit-count { font: 10px/1.1 var(--mono); color: var(--soft); }
 .studio[data-world="continuous"] .mark::before { left: var(--pin-x); top: var(--pin-y); width: var(--leader-length); transform-origin: left center; transform: rotate(var(--leader-angle)) translateX(4px); pointer-events: none; opacity: .65; }
+.studio[data-world="continuous"] .mark:is(:hover,:focus-visible,.chosen) { z-index: 1; }
+.studio[data-world="continuous"] .mark:is(:hover,:focus-visible,.chosen)::before { height: 2px; opacity: 1; }
+.studio[data-world="continuous"] .mark:is(:hover,:focus-visible,.chosen) .pin { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--paper); }
 .studio[data-level="atlas"] .mark .flag span { font-size: clamp(16px,1.55vw,22px); }
 .studio[data-level="domain"] .mark .flag span { font-size: clamp(14px,1.22vw,18px); }
 .studio[data-world="continuous"][data-plate="strates"] .survey-head :is(.collection,.scale) { background: var(--paper); padding: 2px 6px; }

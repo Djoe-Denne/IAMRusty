@@ -249,8 +249,11 @@ function Studio() {
         {(!leaf || worldPlate) && marks.map((node, i) => <button key={`${plate}/${node.id}`} data-mark={node.id}
           className={`mark${marked === node.id ? " chosen" : ""}`} aria-pressed={marked === node.id}
           aria-label={worldPlate ? node.name : `${fmt(i + 1)} ${node.name}`}
+          aria-description={worldPlate === "strates" && node.kind !== "project" ? countProjects(node.projects) : undefined}
           onClick={() => { if (worldPlate) enter(node); else selectOrEnter(node); }}><span className="pin" aria-hidden /><span className="flag">
-            {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span></span></button>)}
+            {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span>
+            {worldPlate === "strates" && node.kind !== "project" && <small className="summit-count">{countProjects(node.projects)}</small>}
+          </span></button>)}
       </div>
       <div className="survey-head">
         <div className="collection"><span className="edition">Atlas des passages{largeEdition && " · Grand fonds"}</span>

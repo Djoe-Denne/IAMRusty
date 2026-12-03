@@ -5,6 +5,22 @@ import { screenPoint } from "./projection";
 import type { Site, World, WorldPlate } from "./world";
 
 interface Label { button: HTMLButtonElement; flag: HTMLElement; site: Site; width: number; height: number }
+interface Leader { x: number; y: number; endX: number; endY: number }
+
+function leaderTo(x: number, y: number, box: LabelBox): Leader {
+  return { x, y, endX: clamp(x, box.x, box.x + box.w), endY: clamp(y, box.y, box.y + box.h) };
+}
+
+// The separating axes of a rectangle and a segment are its two sides and
+// the normal to the segment. This includes short, vertical and diagonal leads.
+function crosses(lead: Leader, box: LabelBox) {
+  const { x, y, endX, endY } = lead;
+  if (Math.max(x, endX) < box.x || Math.min(x, endX) > box.x + box.w ||
+      Math.max(y, endY) < box.y || Math.min(y, endY) > box.y + box.h) return false;
+  const dx = endX - x, dy = endY - y;
+  const side = dx * (box.y + box.h / 2 - y) - dy * (box.x + box.w / 2 - x);
+  return 2 * Math.abs(side) <= Math.abs(dx) * box.h + Math.abs(dy) * box.w;
+}
 
 // Keep names off the centres of the visible galaxies. Only the domain gets
 // a button; these boxes reserve ink, they are not extra navigation targets.
@@ -21,13 +37,14 @@ function reserveGalaxies(world: World, domain: Site, cam: Camera, w: number, h: 
 
 // In a dense portrait field there may be room for names only in the margins.
 // Each stays connected to its real point.
-function marginLabel(x: number, y: number, label: Label, w: number, h: number, occupied: LabelBox[]) {
+function marginLabel(x: number, y: number, label: Label, w: number, h: number, occupied: LabelBox[],
+  accepts?: (box: LabelBox) => boolean) {
   let best: LabelBox | undefined, nearest = Infinity;
   for (const left of [4, w - label.width - 4]) for (let top = 36; top + label.height <= h - 43; top += label.height + 4) {
     const box = { x: left, y: top, w: label.width, h: label.height };
     if (occupied.some(o => o.x < left + box.w + 3 && o.x + o.w > left - 3 && o.y < top + box.h + 2 && o.y + o.h > top - 2)) continue;
     const distance = Math.hypot(clamp(x, left, left + box.w) - x, clamp(y, top, top + box.h) - y);
-    if (distance < nearest) { nearest = distance; best = box; }
+    if (distance < nearest && (!accepts || accepts(box))) { nearest = distance; best = box; }
   }
   return best;
 }
@@ -71,21 +88,31 @@ export class WorldLabels {
       const p = screenPoint(position(world, label.site, plate, tool), cam, w, h);
       const eligible = opening > .06 && p.depth > .002
         && p.x >= 6 && p.x <= w - 6 && p.y >= 28 && p.y <= h - 44;
-      if (eligible) occupied.push({ x: p.x - pinRadius, y: p.y - pinRadius, w: 2 * pinRadius, h: 2 * pinRadius });
+      const pin = { x: p.x - pinRadius, y: p.y - pinRadius, w: 2 * pinRadius, h: 2 * pinRadius };
+      if (eligible) occupied.push(pin);
       if (plate === "sillage" && label.site.node.kind === "domain") reserveGalaxies(world, label.site, cam, w, h, occupied);
-      return { label, p, eligible };
+      return { label, p, eligible, pin };
     });
     this.visible = [];
     const inView = projected.reduce((n, item) => n + Number(item.eligible), 0);
     // At a crowded scale, letter only a few widely distributed stations. All
     // the other stations keep their own point, keyboard target and Index name.
     const stride = dense && inView > 12 ? Math.ceil(inView / (w < 520 ? 4 : 12)) : 1;
-    let visibleIndex = 0;
-    for (const { label, p, eligible } of projected) {
+    let visibleIndex = 0, lastNamedGroup = -1;
+    const leaders: Leader[] = [];
+    for (const { label, p, eligible, pin } of projected) {
       const { site, button } = label;
-      const named = eligible && (visibleIndex++ % stride === 0 || site.node.id === selected || button === document.activeElement);
-      let box = named ? placeLabel(p.x, p.y, label.width, label.height, w, h, occupied, pinRadius) : undefined;
-      if (!box && named && (dense || site.node.kind === "domain")) box = marginLabel(p.x, p.y, label, w, h, occupied);
+      const group = eligible ? Math.floor(visibleIndex++ / stride) : -1;
+      const named = eligible && (group !== lastNamedGroup || site.node.id === selected || button === document.activeElement);
+      // Try the next station in this group if this one has no clear line.
+      // A resting name may not cross another point or cover an earlier lead.
+      const clearLead = named && stride > 1 ? (box: LabelBox) => {
+        const lead = leaderTo(p.x, p.y, box);
+        return !occupied.some(obstacle => obstacle !== pin && crosses(lead, obstacle))
+          && !leaders.some(prior => crosses(prior, box));
+      } : undefined;
+      let box = named ? placeLabel(p.x, p.y, label.width, label.height, w, h, occupied, pinRadius, clearLead) : undefined;
+      if (!box && named && (dense || site.node.kind === "domain")) box = marginLabel(p.x, p.y, label, w, h, occupied, clearLead);
       const point = dense && eligible && !box;
       button.toggleAttribute("data-dot", point);
       if (!box && !point && button === document.activeElement) button.closest<HTMLElement>(".stage")?.focus({ preventScroll: true });
@@ -93,8 +120,11 @@ export class WorldLabels {
       if (!box && !point) continue;
       button.style.opacity = String(opening);
       this.visible.push({ id: site.node.id, x: p.x, y: p.y });
-      if (box) { occupied.push(box); attachLabel(button, box, p.x, p.y, true); }
-      else {
+      if (box) {
+        lastNamedGroup = group;
+        if (clearLead) leaders.push(leaderTo(p.x, p.y, box));
+        occupied.push(box); attachLabel(button, box, p.x, p.y, true);
+      } else {
         // The canvas already picks the nearest centre, including the space
         // around a dot. Its native hover/focus button must not steal a closer
         // neighbour's tap, even when an orbit projects two stations together.
