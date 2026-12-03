@@ -71,15 +71,22 @@ void main() {
   vec2 raw=gl_PointCoord*2.-1.;
   vec2 p=raw/coreRatio;
   float d=dot(p,p), r=length(raw)/markRatio;
-  float arc=smoothstep(.74,.82,r)*(1.-smoothstep(.84,.94,r))*smoothstep(.22,.6,abs(raw.x+.32*raw.y)/markRatio);
+  float sides=smoothstep(.22,.6,abs(raw.x+.32*raw.y)/markRatio);
+  float arc=smoothstep(.72,.80,r)*(1.-smoothstep(.85,.94,r))*sides;
   float open=focus*smoothstep(3.55,6.4,zoom);
   float detail=smoothstep(3.,5.2,zoom)*(1.-open);
   float opacity=max(max(focus,local),smoothstep(2.6,5.4,zoom))*contextFade;
   vec3 star=stellarColor(mix(vec3(1.,.69,.32),tint,.50),d);
   star=mix(star,tint,arc*detail);
-  float energy=stellarEnergy(d)*(.81+.19*power)+.16*detail*arc;
+  float energy=stellarEnergy(d)*(.81+.19*power)+.48*detail*arc;
   float ring=(focus-open)*smoothstep(.74,.82,length(raw)/ringRatio)*(1.-smoothstep(.90,.98,length(raw)/ringRatio));
-  outColor=vec4(mix(star,vec3(1.,.92,.7),ring),max(clamp(energy,0.,1.)*opacity,ring));
+  float alpha=max(clamp(energy,0.,1.)*opacity,ring);
+  // Give the two short arcs a dark edge against bright galaxy dust. There
+  // is no rim around the decorative particles or the resolved stellar core.
+  float rim=smoothstep(.52,.67,r)*(1.-smoothstep(.95,1.,r))*sides;
+  float coverage=alpha+(1.-alpha)*rim*detail*opacity*.83;
+  vec3 colour=mix(star,vec3(1.,.92,.7),ring);
+  outColor=vec4(mix(vec3(.05,.03,.075),colour,alpha/max(.00001,coverage)),coverage);
 }`;
 
 const rank = { group: 0, cluster: 1, galaxy: 2, project: 3 } as const;
@@ -135,7 +142,7 @@ export class GraphViewer {
     this.resources = new Resources(gl);
     this.points = this.ink(pointsFragment);
     this.span = branchSpans(scene);
-    this.galaxies = galaxyInk(this.resources, scene.galaxies, this.span);
+    this.galaxies = galaxyInk(this.resources, scene.galaxies, this.span, this.events.signal, () => { this.invalidate(); });
     this.web = cosmicWeb(this.resources, [...scene.groups, ...scene.clusters], this.span, this.events.signal, () => { this.invalidate(); });
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);

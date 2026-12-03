@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { catalogue, fold, frenchDay, metricNames, type Community, type Project } from "./catalogue";
 import { fragment, useGraphJourney } from "./journey";
+import { starCountPerProject, stellarPopulation } from "./population";
 import { categoryColors, type GraphPose } from "./scene";
 import { GraphViewer } from "./viewer";
 import "./graph.css";
@@ -72,7 +73,9 @@ function Index({ here, open, search, initial, spatial }: {
 function Legend() {
   return <details className="graph-legend"><summary>Lire la toile et les étoiles</summary>
     <p>Les intersections lumineuses de la toile situent les groupements d’amas. Un amas contient des galaxies.
-      Dans une galaxie, chaque étoile est un système et correspond à un seul projet. Les filaments sont de la matière diffuse.</p>
+      Les filaments sont de la matière diffuse. Dans une galaxie, chaque système cliquable correspond à un projet.</p>
+    <p>Les bras comptent {number.format(starCountPerProject)} étoiles de lumière par projet, jusqu’à un million par galaxie.
+      Plus une galaxie rassemble de projets, plus elle brille, même une fois ce plafond atteint.</p>
     <p>La teinte de l’étoile indique la catégorie. Sa lumière tient compte des étoiles reçues par le projet,
       sur une échelle logarithmique plafonnée à 256. Le type de livrable se lit dans la fiche et dans l’Index.</p>
     <ul>{catalogue.categories.map((c, i) => <li key={c.id}><b style={{ color: categoryColors[i] }} aria-hidden>●</b> {c.label}</li>)}</ul>
@@ -157,7 +160,7 @@ export function GraphAtlas() {
     <div className="graph-heading">{here ? <Address here={here} open={open} index={index} /> : <p className="kicker">Univers / Oud Hive</p>}
       <h1 ref={heading} tabIndex={-1}>{here?.name ?? "Carte des proximités"}</h1>
       <p>{!here ? `${String(catalogue.groups.length)} groupements · ${String(catalogue.clusters.length)} amas · ${String(catalogue.galaxies.length)} galaxies · ${number.format(catalogue.projects.length)} systèmes`
-        : "members" in here ? here.kind === "galaxy" ? `${contents(here)} · Date médiane de création : ${frenchDay(here.medianDay)}` : `${contents(here)} · ${String(here.count)} systèmes`
+        : "members" in here ? here.kind === "galaxy" ? `${contents(here)} · ${number.format(stellarPopulation(here.count))} étoiles de lumière · Date médiane de création : ${frenchDay(here.medianDay)}` : `${contents(here)} · ${String(here.count)} systèmes`
         : description(here)}</p></div>
     <section className="graph-stage" aria-label="Carte de Sillage" hidden={index} tabIndex={0} onKeyDown={e => {
       if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;

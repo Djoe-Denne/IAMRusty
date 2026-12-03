@@ -642,11 +642,11 @@ test("graph: Fonds lisibles dates stay inside their luminous stellar slice while
         const z = material.targetZ + (sx - width / 2) / scale;
         const dx = (row.x - material.x) / material.radius, dy = (row.y - material.y) / material.radius;
         const angle = Math.atan2(dy, dx) - material.phase * .74;
-        // At distant zoom the published XY can extend past the compact disk.
-        // Use the physical rim there: the gas shader ends at 1.3 radii.
+        // Published XY can extend past the compact disk at distant zoom.
+        // The shared profile evaluates those depths at its outer radius.
         const r = Math.min(1.3, Math.hypot(dx, dy));
-        // Optical acceptance envelope: the grain layer, not the much broader
-        // gas raymarch cutoff, point corona, scene extent or chronology formula.
+        // Measure the stellar layer's half-thickness, independently of point
+        // size, bloom, the scene extent or the chronology fit being tested.
         const warp = material.radius * .036 * r * Math.sin(2 * angle + 3 * r + material.phase);
         const halfThickness = material.radius * (.055 + .12 * Math.exp(-5 * r));
         const displacement = z - material.z;
@@ -677,4 +677,159 @@ test("graph: Fonds lisibles dates stay inside their luminous stellar slice while
   expect(open, "Zoom unfolds dates beyond ordinary screen magnification").toBeGreaterThan(start * 1.01);
   expect(restored, "Returning to 3× restores the temporal slice").toBeCloseTo(start, 5);
   await expect(page).toHaveURL(new RegExp(`#sillage/${galaxy}$`));
+});
+
+// Greenheck contract: count submitted POINTS, not labels, buffers or LOD metadata.
+// The optical run alone normalizes geometry to compare equal-density exposure.
+declare global {
+  interface Window {
+    atlasDecorativeDraw?: { count: number; light: number; calls: number[];
+      sampleSource?: "default-composite" | "default-direct"; pixelRadius?: number };
+  }
+}
+
+function decorativeFixture(size: number) {
+  const galaxies = groupBy(data.projects, p => persistedPosition(p.id).community);
+  const entry = [...galaxies].find(([, members]) => members.length === size);
+  if (!entry) throw new Error(`Missing ${String(size)}-member galaxy fixture`);
+  const [id, members] = entry;
+  return { id, members, x: members.reduce((sum, p) => sum + persistedPosition(p.id).x, 0) / size,
+    y: members.reduce((sum, p) => sum + persistedPosition(p.id).y, 0) / size };
+}
+
+async function installDecorativeDrawProbe(page: Page, size: number, referenceExposure = false) {
+  const { x, y } = decorativeFixture(size);
+  await page.addInitScript(({ x, y, referenceExposure }) => {
+    const prototype = WebGL2RenderingContext.prototype;
+    const draw = Object.getOwnPropertyDescriptors(prototype).drawArrays.value;
+    if (!draw) throw new Error("Missing WebGL2 drawArrays");
+    const capture = (gl: WebGL2RenderingContext, source: "default-composite" | "default-direct") => {
+      if (gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) !== null)
+        throw new Error("Reference photometry must read the default LDR framebuffer, never the HDR attachment");
+      const observed = window.atlasDecorativeDraw;
+      if (!observed) throw new Error("Composite has no isolated stellar exposure");
+      const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (gl.getError() !== gl.NO_ERROR) throw new Error("Default LDR reference readPixels failed");
+      let light = 0;
+      for (let i = 0; i < pixels.length; i += 4)
+        light += .2126 * (pixels[i] ?? 0) + .7152 * (pixels[i + 1] ?? 0) + .0722 * (pixels[i + 2] ?? 0);
+      observed.light = light;
+      observed.sampleSource = source;
+    };
+    prototype.drawArrays = function (mode: number, first: number, count: number) {
+      const program: unknown = this.getParameter(this.CURRENT_PROGRAM);
+      if (referenceExposure && program instanceof WebGLProgram && this.getUniformLocation(program, "uLight") !== null
+        && this.getParameter(this.DRAW_FRAMEBUFFER_BINDING) === null && window.atlasDecorativeDraw) {
+        // Composite only the isolated stellar HDR attachment onto zero LDR.
+        // clearBufferfv does not change clear color, masks, framebuffer bindings
+        // or blending state; read before any labels/project stars can be drawn.
+        this.clearBufferfv(this.COLOR, 0, new Float32Array(4));
+        draw.call(this, mode, first, count);
+        capture(this, "default-composite");
+        return;
+      }
+      if (mode !== this.POINTS || !(program instanceof WebGLProgram)) {
+        if (!referenceExposure) draw.call(this, mode, first, count);
+        return;
+      }
+      const centerLocation = this.getUniformLocation(program, "uCenter");
+      const center: unknown = centerLocation && this.getUniform(program, centerLocation);
+      if (!(center instanceof Float32Array) || Math.abs((center[0] ?? Infinity) - x) > 1e-5
+        || Math.abs((center[1] ?? Infinity) - y) > 1e-5) {
+        if (!referenceExposure) draw.call(this, mode, first, count);
+        return;
+      }
+      const observed = window.atlasDecorativeDraw ??= { count: 0, light: 0, calls: [] };
+      if (!observed.calls.includes(count)) observed.calls.push(count);
+      if (referenceExposure && this.getUniformLocation(program, "uCloudMap") !== null) return;
+      const radiusLocation = this.getUniformLocation(program, "uRadius");
+      const phaseLocation = this.getUniformLocation(program, "uPhase");
+      const targetLocation = this.getUniformLocation(program, "uTarget");
+      const pixelRadiusLocation = this.getUniformLocation(program, "uPixelRadius");
+      const radius: unknown = radiusLocation && this.getUniform(program, radiusLocation);
+      const phase: unknown = phaseLocation && this.getUniform(program, phaseLocation);
+      const target: unknown = targetLocation && this.getUniform(program, targetLocation);
+      const pixelRadius: unknown = pixelRadiusLocation && this.getUniform(program, pixelRadiusLocation);
+      const normalized = referenceExposure && typeof radius === "number" && typeof phase === "number"
+        && target instanceof Float32Array;
+      if (normalized) {
+        // Same center, physical radius, phase, viewport and zoom: only the
+        // shipped per-galaxy optical energy and stellar draw remain variable.
+        this.uniform3fv(centerLocation, target);
+        this.uniform1f(radiusLocation, .12);
+        this.uniform1f(phaseLocation, 0);
+        if (!(this.canvas instanceof HTMLCanvasElement)) throw new Error("Reference exposure requires the scene canvas");
+        observed.pixelRadius = .12 * .39 * Math.min(this.canvas.clientWidth, this.canvas.clientHeight) * 6 * devicePixelRatio;
+        if (typeof pixelRadius === "number") this.uniform1f(pixelRadiusLocation, observed.pixelRadius);
+        this.clearBufferfv(this.COLOR, 0, new Float32Array(4));
+      }
+      try {
+        draw.call(this, mode, first, count);
+        observed.count = Math.max(observed.count, count);
+        if (normalized) {
+          // Older named baselines draw directly to default; HDR versions are
+          // sampled only when their real composite reaches default above.
+          if (this.getParameter(this.DRAW_FRAMEBUFFER_BINDING) === null) capture(this, "default-direct");
+        }
+      } finally {
+        if (normalized) {
+          this.uniform3fv(centerLocation, center);
+          this.uniform1f(radiusLocation, radius);
+          this.uniform1f(phaseLocation, phase);
+          if (typeof pixelRadius === "number") this.uniform1f(pixelRadiusLocation, pixelRadius);
+        }
+      }
+    };
+    if (referenceExposure) {
+      prototype.drawArraysInstanced = () => { /* Keep envelopes and project geometry out of the reference exposure. */ };
+    }
+  }, { x, y, referenceExposure });
+}
+
+for (const [size, expected] of [[9, 450_000], [13, 650_000], [26, 1_000_000], [43, 1_000_000]] as const) {
+  test(`graph: Greenheck ${String(size)} members submit ${String(expected)} decorative POINTS without new project targets`, async ({ page }, testInfo) => {
+    const fixture = decorativeFixture(size);
+    await installDecorativeDrawProbe(page, size);
+    await page.goto(`${root}/${fixture.id}`);
+    await expect(canvas(page)).toHaveAttribute("data-zoom", /^[1-9]\d*(?:\.\d+)?$/);
+    await expect.poll(() => page.evaluate(() => window.atlasDecorativeDraw?.count ?? 0)).toBeGreaterThan(0);
+    const observed = await page.evaluate(() => window.atlasDecorativeDraw);
+    await testInfo.attach("natural-galaxy-drawArrays-POINTS", { body: JSON.stringify({ size, expected, observed }),
+      contentType: "application/json" });
+    expect.soft(observed?.count, "Largest actual centered-galaxy POINTS submission, excluding the smaller cloud draw").toBe(expected);
+    const member = fixture.members[0];
+    if (!member) throw new Error("Empty galaxy fixture");
+    await page.goto(`${root}/${member.id}`);
+    await expect(main(page).getByRole("heading", { name: member.title, exact: true, level: 1 })).toBeVisible();
+    const targets = await main(page).locator("button[data-mark]").evaluateAll(nodes =>
+      nodes.map(node => node.getAttribute("data-mark") ?? ""));
+    const knownTargets = new Set([...data.projects.map(p => p.id), ...Object.keys(published.galaxyClusters),
+      ...Object.values(published.galaxyClusters), ...Object.values(published.communityGroups)]);
+    expect(targets.filter(id => data.projects.some(p => p.id === id)).length, "Opening a real project retains project targets").toBeGreaterThan(0);
+    expect(targets.filter(id => !knownTargets.has(id)), "Decorative particles never become project targets").toEqual([]);
+    await expect(page).toHaveURL(new RegExp(`#sillage/${member.id}$`));
+  });
+}
+
+test("graph: Greenheck capped 43-member light exceeds capped 26-member light at equal reference density", async ({ page }, testInfo) => {
+  const exposures = [];
+  for (const size of [26, 43]) {
+    // Each navigation gets just one probe, avoiding nested draw interception.
+    const reference = await page.context().newPage();
+    try {
+      await reference.setViewportSize({ width: 900, height: 900 });
+      await installDecorativeDrawProbe(reference, size, true);
+      await reference.goto(`${process.env.ATLAS_REFERENCE_BASELINE ?? "/"}${root}/${decorativeFixture(size).id}`);
+      await expect(canvas(reference)).toHaveAttribute("data-zoom", "6");
+      await expect.poll(() => reference.evaluate(() => window.atlasDecorativeDraw?.light ?? 0)).toBeGreaterThan(0);
+      exposures.push({ size, ...await reference.evaluate(() => window.atlasDecorativeDraw) });
+    } finally {
+      await reference.close();
+    }
+  }
+  await testInfo.attach("equal-density-rendered-exposure", { body: JSON.stringify(exposures), contentType: "application/json" });
+  for (const exposure of exposures) expect.soft(exposure.count, "Both reference exposures are capped at one million actual stars").toBe(1_000_000);
+  expect(exposures[1]?.light ?? 0, "Membership still increases rendered luminance above the count cap")
+    .toBeGreaterThan((exposures[0]?.light ?? Infinity) * 1.01);
 });

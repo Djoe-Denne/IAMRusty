@@ -200,7 +200,7 @@ interface Extent {
 
 // Conservative projected cube around a sphere, including off-axis perspectives.
 // Near-plane intersections use the whole viewport rather than dropping context.
-function extent(cam: Camera, center: V3, radius: number, width: number, height: number, out: Extent) {
+export function extent(cam: Camera, center: V3, radius: number, width: number, height: number, out: Extent) {
   const x = center[0] - cam.target[0], y = center[1] - cam.target[1], z = center[2] - cam.target[2];
   const depth = cam.distance - x * cam.back[0] - y * cam.back[1] - z * cam.back[2];
   if (cam.orthographic) {
@@ -240,7 +240,7 @@ function extent(cam: Camera, center: V3, radius: number, width: number, height: 
 export interface LightSite { node: { id: string }; sky: V3; skyRadius: number; diskPhase: number }
 export interface SkyView { cam: Camera; width: number; height: number; time: number; dpr: number; selected: string | null }
 
-function seat(ink: Ink, site: LightSite, radius: number, selected: string | null) {
+export function seat(ink: Ink, site: LightSite, radius: number, selected: string | null) {
   const gl = ink.gl;
   gl.uniform3fv(ink.at("uCenter"), site.sky);
   gl.uniform1f(ink.at("uRadius"), radius);
@@ -248,12 +248,24 @@ function seat(ink: Ink, site: LightSite, radius: number, selected: string | null
   gl.uniform1f(ink.at("uSelected"), Number(site.node.id === selected));
 }
 
-// Only optical material is shared. Each catalogue supplies its own addresses,
-// radii, disclosure and, where real observations exist, their orbital tally.
+export function systemOrbit(res: Resources, vao: WebGLVertexArrayObject) {
+  const gl = res.gl, orbit = res.ink(orbitVertex, orbitFragment);
+  return (view: SkyView, system: LightSite, detail: number, observations: number) => {
+    gl.bindVertexArray(vao);
+    orbit.use(view.cam, view.time, detail, 0, view.dpr);
+    seat(orbit, system, system.skyRadius, view.selected);
+    gl.uniform1f(orbit.at("uTally"), 0);
+    gl.drawArrays(gl.LINE_LOOP, 0, 192);
+    if (observations > 0) {
+      gl.uniform1f(orbit.at("uTally"), 1);
+      gl.drawArrays(gl.POINTS, 0, Math.floor(observations));
+    }
+  };
+}
+
 export function resolvedSky(res: Resources) {
   const gl = res.gl, vao = res.vao();
   const gas = res.ink(screenVertex, gasFragment), grains = res.ink(grainVertex, pointFragment);
-  const orbit = res.ink(orbitVertex, orbitFragment);
   const box: Extent = { pixels: 0, x: 0, y: 0, width: 0, height: 0 };
   function disks<T extends LightSite>(view: SkyView, sites: readonly T[], visibility: (site: T) => number) {
     const { cam, width, height, time, dpr, selected } = view;
@@ -293,18 +305,7 @@ export function resolvedSky(res: Resources) {
       gl.drawArrays(gl.POINTS, 0, 5200);
     }
   }
-  function orbitAt(view: SkyView, system: LightSite, detail: number, observations: number) {
-    gl.bindVertexArray(vao);
-    orbit.use(view.cam, view.time, detail, 0, view.dpr);
-    seat(orbit, system, system.skyRadius, view.selected);
-    gl.uniform1f(orbit.at("uTally"), 0);
-    gl.drawArrays(gl.LINE_LOOP, 0, 192);
-    if (observations > 0) {
-      gl.uniform1f(orbit.at("uTally"), 1);
-      gl.drawArrays(gl.POINTS, 0, Math.floor(observations));
-    }
-  }
-  return { vao, disks, orbitAt };
+  return { vao, disks, orbitAt: systemOrbit(res, vao) };
 }
 
 interface Edge { a: Site; b: Site; weight: number; phase: number }
