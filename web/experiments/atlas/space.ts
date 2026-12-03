@@ -105,6 +105,10 @@ export function defaultView(plate: Plate): View {
 }
 export interface Camera {
   target: V3; right: V3; up: V3; back: V3; distance: number; aspect: number; focal: number;
+  // Continuous sky only: distance controls scale, clipDepth bounds either side
+  // of the target plane. Omitted metadata retains every perspective sketch.
+  orthographic?: boolean;
+  clipDepth?: number;
 }
 export function camera(view: View, aspect: number, plate: Plate, target: V3 = origin): Camera {
   const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw);

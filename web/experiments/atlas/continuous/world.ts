@@ -1,6 +1,8 @@
-import { atlas, type Place } from "../catalogue";
+import { atlas, atlasGroups, type Place } from "../catalogue";
 import { seed, tau, type V3 } from "../space";
 import { edgeWeight, weightedSeats } from "./weighted-layout";
+import { createSkyGroups, type SkyGroups } from "./sky-semantics";
+import { semanticSky } from "./sky-layout";
 
 export type WorldPlate = "strates" | "sillage";
 // Distances between territories grow faster than the objects within them.
@@ -14,8 +16,10 @@ export interface Site {
   skyRadius: number;
   diskPhase: number;
 }
+type TerrainSite = Omit<Site, "sky" | "skyRadius">;
 export interface World {
   dense: boolean;
+  groups: SkyGroups;
   sites: readonly Site[];
   byId: ReadonlyMap<string, Site>;
   // x, z, inverse footprint radius, height. Also uploaded verbatim to WebGL.
@@ -36,41 +40,24 @@ const slots: Readonly<Record<string, number>> = {
 };
 const unit = (id: string, purpose: string) => seed(`${purpose}/${id}`) / 4294967296;
 
-function inDisk(parent: Site, r: number, angle: number, lift: number, scale: number): V3 {
-  const a = parent.diskPhase * .74, b = .16 + .64 * Math.sin(parent.diskPhase * 1.7);
-  const x = r * Math.cos(angle), z = r * Math.sin(angle);
-  const lateral = z * Math.cos(b) - lift * Math.sin(b);
-  return [parent.sky[0] + scale * (x * Math.cos(a) - lateral * Math.sin(a)),
-    parent.sky[1] + scale * (lift * Math.cos(b) + z * Math.sin(b)),
-    parent.sky[2] + scale * (x * Math.sin(a) + lateral * Math.cos(a))];
-}
-
-function locate(node: Place, parent?: Site): Site {
+function locate(node: Place, parent?: Site): TerrainSite {
   const diskPhase = unit(node.id, "inclination") * tau;
-  if (!parent) return { node, land: [0, 0], landRadius: 3.2 * spread.strates, sky: [0, 0, 0], skyRadius: 3.2 * spread.sillage, diskPhase };
+  if (!parent) return { node, land: [0, 0], landRadius: 3.2 * spread.strates, diskPhase };
   const ordinal = Object.hasOwn(slots, node.id) ? slots[node.id] : undefined;
   const bearing = ordinal === undefined ? tau * unit(node.id, "bearing") : ordinal * 2.26 + 2.92;
   const weight = edgeWeight(parent.node.id, node.id), rest = 1.12 - .24 * weight;
   const angle = bearing + .63 * Math.sin(parent.diskPhase) + (weight - .5) * .32;
   if (node.kind === "domain") {
     const known = Object.hasOwn(homes, node.id) ? homes[node.id] : undefined;
-    const [x, y, z] = known ?? [2.4 * Math.cos(angle), .3 * Math.sin(diskPhase), 1.4 * Math.sin(angle)];
+    const [x, , z] = known ?? [2.4 * Math.cos(angle), 0, 1.4 * Math.sin(angle)];
     const scale = 1 + .06 * weight;
-    const sky: V3 = [x * spread.sillage * scale, y * spread.sillage, z * spread.sillage * scale];
-    return { node, sky, land: [x * spread.strates * scale, z * spread.strates * scale], landRadius: 1.76, skyRadius: 1.92, diskPhase };
+    return { node, land: [x * spread.strates * scale, z * spread.strates * scale], landRadius: 1.76, diskPhase };
   }
   const study = node.kind === "study";
   const radial = ordinal === undefined ? .46 + .27 * unit(node.id, "radius") : .60 + .055 * ordinal;
   const reach = parent.landRadius * radial * rest;
   const land: Pair = [parent.land[0] + reach * Math.cos(angle), parent.land[1] + .76 * reach * Math.sin(angle)];
-  const grain = unit(node.id, "arm-radius");
-  const r = ordinal === undefined ? .27 + .58 * grain : .34 + .235 * ordinal + .04 * grain;
-  const arm = (ordinal ?? seed(node.id)) % 2;
-  const phi = parent.diskPhase + 4.8 * Math.sqrt(r + .04) + Math.PI * arm + .12 * Math.sin(diskPhase);
-  const sky: V3 = study ? [parent.sky[0] + parent.skyRadius * .77 * rest * Math.cos(angle),
-    parent.sky[1] + parent.skyRadius * .23 * Math.sin(angle + diskPhase),
-    parent.sky[2] + parent.skyRadius * .70 * rest * Math.sin(angle)] : inDisk(parent, r * rest, phi, .012 * Math.sin(phi), .38);
-  return { node, land, sky, landRadius: study ? .62 : .17, skyRadius: study ? .26 * Math.sqrt(.5 + node.children.length) : .024, diskPhase };
+  return { node, land, landRadius: study ? .62 : .17, diskPhase };
 }
 
 // Domain territories are independent from the number of neighbours. Keep
@@ -79,16 +66,12 @@ const surveyHomes: Pair[] = [
   [-3.65, -.26], [.34, -2.04], [3.65, .21], [-.72, 1.89], [-2.57, -1.94],
   [2.43, -1.55], [-1.24, -.10], [1.02, .38], [-3.49, 1.87], [2.29, 1.99],
 ];
-// The initial survey's stars have permanent seats; subsequent additions can
-// enlarge the luminous disk without changing those seats.
-const surveyDisk = .15;
-function surveySite(node: Place, parent: Site, seat?: Pair): Site {
+function surveySite(node: Place, parent: Site, seat?: Pair): TerrainSite {
   const slot = node.slot ?? 0, diskPhase = edgeWeight(node.id, "inclination") * tau;
   if (node.kind === "domain") {
     const [x, z] = surveyHomes[slot] ?? [3.6 * Math.cos(diskPhase), 2 * Math.sin(diskPhase)];
     const rest = 1.065 - .13 * edgeWeight(parent.node.id, node.id);
-    return { node, land: [x * rest, z * rest], landRadius: .92,
-      sky: [x * 3.05 * rest, -z * 2.15 * rest, z * 2.4 * rest], skyRadius: 1.92, diskPhase };
+    return { node, land: [x * rest, z * rest], landRadius: .92, diskPhase };
   }
   const family = node.kind === "study", [x, z] = seat ?? [0, 0];
   // Keep the domain's own summit clear of family stations. Distribute them
@@ -96,19 +79,18 @@ function surveySite(node: Place, parent: Site, seat?: Pair): Site {
   const r = Math.hypot(x, z);
   const scale = family && r > 0 ? Math.sqrt(.14 + .86 * r * r) / r : 1;
   const land: Pair = [parent.land[0] + parent.landRadius * scale * x, parent.land[1] + parent.landRadius * scale * z];
-  const sky: V3 = family ? [parent.sky[0] + parent.skyRadius * x,
-    parent.sky[1] + parent.skyRadius * (.62 * z + .08 * Math.cos(diskPhase)),
-    parent.sky[2] - parent.skyRadius * .78 * z] : inDisk(parent, r, Math.atan2(z, x),
-      .013 * Math.sin(diskPhase), surveyDisk);
-  return { node, land, sky, diskPhase, landRadius: family ? .09 : .0065,
-    skyRadius: family ? surveyDisk * Math.sqrt((5 + node.children.length) / 105) : .0065 };
+  return { node, land, diskPhase, landRadius: family ? .09 : .0065 };
 }
 
-export function createWorld(root: Place): World {
+export function createWorld(root: Place, groups: SkyGroups = createSkyGroups(root)): World {
   const dense = root.large === true;
   const sites: Site[] = [], byId = new Map<string, Site>(), coefficients: number[] = [];
+  const sky = semanticSky(root, groups);
   function visit(node: Place, parent?: Site, seat?: Pair) {
-    const site = dense && parent ? surveySite(node, parent, seat) : locate(node, parent);
+    const address = sky.get(node);
+    if (!address) throw new Error(`Missing semantic address for ${node.id}`);
+    const terrain = dense && parent ? surveySite(node, parent, seat) : locate(node, parent);
+    const site: Site = { ...terrain, ...address };
     sites.push(site); byId.set(node.id, site);
     // In the large survey the 510 domain and family summits make the rock.
     // Projects are stations on that surface, not 50,000 overlapping mountains.
@@ -127,8 +109,19 @@ export function createWorld(root: Place): World {
     for (const child of children) visit(child, site, seats?.get(child));
   }
   visit(root);
-  return { dense, sites, byId, relief: new Float32Array(coefficients) };
+  // Strates above retains its original physical catalogue and coefficients.
+  // Only Sillage receives semantic addresses, and virtual groups never create
+  // geological summits or increase the canonical site inventory.
+  for (const entries of groups.byDomain.values()) {
+    for (const node of entries) {
+      const address = sky.get(node);
+      const parent = node.parent ? byId.get(node.parent.id) : undefined;
+      if (!address || !parent) throw new Error(`Missing cluster address or parent for ${node.id}`);
+      byId.set(node.id, { node, ...address, land: [...parent.land], landRadius: 0, diskPhase: 0 });
+    }
+  }
+  return { dense, groups, sites, byId, relief: new Float32Array(coefficients) };
 }
 
 let fixture: World | undefined;
-export function atlasWorld(): World { return fixture ??= createWorld(atlas); }
+export function atlasWorld(): World { return fixture ??= createWorld(atlas, atlasGroups()); }

@@ -1,32 +1,55 @@
 import { camera, clamp, defaultView, dot, lerp, mix3, sub, type Camera, type V3, type View } from "../space";
 import { chartAt, landmarkInRock, onSurface, outline } from "./geology";
-import { screenPoint } from "./projection";
+import { eyeDepth, screenPoint } from "./projection";
+import { skyChildren } from "./sky-hierarchy";
 import { spread, type Site, type World, type WorldPlate } from "./world";
 
 export interface Pose extends View { target: V3 }
 export type Bookmarks = WeakMap<object, Partial<Record<WorldPlate, Pose>>>;
-export const worldCamera = (p: Pose, aspect: number, plate: WorldPlate) => camera(p, aspect, plate, p.target);
+export function worldCamera(p: Pose, aspect: number, plate: WorldPlate) {
+  const cam = camera(p, aspect, plate, p.target);
+  if (plate === "sillage") {
+    // Keep XY semantic distance and +Z recency legible in both orientations.
+    // The historical sketches retain their own portrait roll.
+    cam.right = [Math.cos(p.yaw), 0, -Math.sin(p.yaw)];
+    cam.up = [-Math.sin(p.yaw) * Math.sin(p.pitch), Math.cos(p.pitch), -Math.cos(p.yaw) * Math.sin(p.pitch)];
+    cam.orthographic = true;
+    cam.clipDepth = Math.max(64, cam.distance * 2);
+  }
+  return cam;
+}
 export const overviewDistance = (plate: WorldPlate) => defaultView(plate).distance * spread[plate] * (plate === "sillage" ? .8 : 1);
 export function position(world: World, site: Site, plate: WorldPlate, tool: number): V3 {
   return plate === "strates" ? landmarkInRock(world, site, tool) : site.sky;
 }
-export function frameSite(world: World, site: Site, plate: WorldPlate, tool: number): Pose {
+export function frameSite(world: World, site: Site, plate: WorldPlate, tool: number, aspect = 1.52): Pose {
   const view = defaultView(plate);
-  if (site.node.kind === "atlas") return { ...view, distance: overviewDistance(plate), tool, target: plate === "strates" ? [0, .34, 0] : [0, 0, 0] };
+  if (plate === "sillage") {
+    const pose: Pose = { ...view, yaw: 0, pitch: 0, tool, target: site.sky,
+      distance: site.node.kind === "atlas" ? overviewDistance(plate) : site.skyRadius * 2.9 };
+    const cam = worldCamera(pose, aspect, plate), scale = cam.distance / pose.distance;
+    // Fit the real lights, not a fictional point at a group's centre. Only the
+    // family entry inspects projects; folded domains never traverse that corpus.
+    const children = site.node.kind === "atlas"
+      ? site.node.children.flatMap(domain => domain.children)
+      : site.node.kind === "domain" ? site.node.children : skyChildren(site.node, world.groups);
+    for (const node of children) {
+      const child = world.byId.get(node.id);
+      if (!child) continue;
+      const offset = sub(child.sky, pose.target), radius = child.skyRadius * 1.4;
+      const span = Math.max((Math.abs(dot(offset, cam.right)) + radius) / aspect, Math.abs(dot(offset, cam.up)) + radius);
+      pose.distance = Math.max(pose.distance, cam.focal * span / (.70 * scale));
+    }
+    return pose;
+  }
+  if (site.node.kind === "atlas") return { ...view, distance: overviewDistance(plate), tool, target: [0, .34, 0] };
   if (world.dense) {
-    // High ground is read from above; galaxy disks remain inclined in space.
-    const pitch = plate === "strates" ? 1.33 : site.node.kind === "domain" ? .64 : 1.15;
-    const radius = plate === "strates" ? site.landRadius : site.skyRadius;
+    // High ground is read from above.
+    const pitch = 1.33;
+    const radius = site.landRadius;
     const target = position(world, site, plate, tool);
     const pose = { ...view, pitch, target, tool, distance: radius * (site.node.kind === "project" ? 4.3 : 2.9) };
-    if (plate === "sillage" && site.node.kind === "study") {
-      // Start facing this galaxy's disk so its hundred stars do not eclipse
-      // each other in portrait. Orbiting afterwards is unrestricted.
-      const tilt = .16 + .64 * Math.sin(site.diskPhase * 1.7);
-      pose.yaw = (tilt >= 0 ? Math.PI : 0) - site.diskPhase * .74;
-      pose.pitch = Math.min(1.42, Math.PI / 2 - Math.abs(tilt));
-    }
-    if (plate === "strates" && site.node.kind === "study") {
+    if (site.node.kind === "study") {
       // On a steep face, part of the survey can be closer to the eye than its
       // centre. Fit the actual stations when opening it, including label space.
       const cam = worldCamera(pose, 1.52, plate);
@@ -40,10 +63,8 @@ export function frameSite(world: World, site: Site, plate: WorldPlate, tool: num
     }
     return pose;
   }
-  const skyFraming = site.node.kind === "domain" ? 2.7 : site.node.kind === "study" ? 3.15 : 4.3;
   return { ...view, tool, target: position(world, site, plate, tool),
-    pitch: plate === "strates" ? .88 : view.pitch,
-    distance: plate === "strates" ? 2.75 * site.landRadius : skyFraming * site.skyRadius };
+    pitch: .88, distance: 2.75 * site.landRadius };
 }
 export function interpolatePose(from: Pose, to: Pose, progress: number): Pose {
   const t = progress * progress * (3 - 2 * progress);
@@ -67,16 +88,18 @@ export function fly(world: World, plate: WorldPlate, from: Pose, to: Pose, progr
 function rayAt(cam: Camera, x: number, y: number, width: number, height: number) {
   const u = (2 * x / width - 1) * cam.aspect / cam.focal, v = (1 - 2 * y / height) / cam.focal;
   return (depth: number): V3 => {
-    const component = (i: 0 | 1 | 2) => cam.target[i] + cam.back[i] * (cam.distance - depth)
-      + (cam.right[i] * u + cam.up[i] * v) * depth;
+    const component = (i: 0 | 1 | 2) => cam.target[i] + cam.back[i] * (eyeDepth(cam) - depth)
+      + (cam.right[i] * u + cam.up[i] * v) * (cam.orthographic ? cam.distance : depth);
     return [component(0), component(1), component(2)];
   };
 }
 // Hit the same projected ellipse as the folded galaxy. Only a pointer event
 // needs this lookup, and the result belongs to the domain that contains it.
-export function clusterMemberAt(world: World, root: Site, cam: Camera, width: number, height: number, x: number, y: number) {
+export function clusterMemberAt(world: World, here: Site, cam: Camera, width: number, height: number, x: number, y: number) {
   let best = 1, hit: { owner: string; depth: number } | undefined;
-  for (const domain of root.node.children) for (const node of domain.children) {
+  const members = here.node.kind === "atlas" ? here.node.children.flatMap(domain => domain.children)
+    : here.node.kind === "domain" || here.node.kind === "cluster" ? here.node.children : [];
+  for (const node of members) {
     const family = world.byId.get(node.id);
     if (!family) continue;
     const p = screenPoint(family.sky, cam, width, height);
@@ -84,14 +107,17 @@ export function clusterMemberAt(world: World, root: Site, cam: Camera, width: nu
     const radius = Math.max(5, 1.35 * p.pixels * family.skyRadius);
     const dx = x - p.x, dy = p.y - y;
     if (Math.abs(dx) > radius || Math.abs(dy) > radius) continue;
-    const a = family.diskPhase * .74, b = .16 + .64 * Math.sin(family.diskPhase * 1.7);
-    const axis: V3 = [Math.cos(a), 0, Math.sin(a)];
-    const normal: V3 = [Math.sin(a) * Math.sin(b), Math.cos(b), -Math.cos(a) * Math.sin(b)];
+    const a = family.diskPhase * .74;
+    const axis: V3 = [Math.cos(a), Math.sin(a), 0];
+    const normal: V3 = [0, 0, 1];
     const ux = dot(axis, cam.right), uy = dot(axis, cam.up), length = Math.hypot(ux, uy);
     const c = length > .01 ? ux / length : 1, s = length > .01 ? uy / length : 0;
     const minor = Math.max(5, radius * Math.max(.26, Math.abs(dot(normal, cam.back))));
     const relative = ((dx * c + dy * s) / radius) ** 2 + ((dy * c - dx * s) / minor) ** 2;
-    if (relative < best) { best = relative; hit = { owner: domain.id, depth: p.depth }; }
+    if (relative < best) {
+      const owner = here.node.kind === "atlas" ? node.parent : here.node.kind === "domain" ? world.groups.ofFamily.get(node) ?? node : node;
+      best = relative; hit = { owner: owner?.id ?? node.id, depth: p.depth };
+    }
   }
   return hit;
 }
@@ -99,19 +125,17 @@ export function underPointer(world: World, here: Site, plate: WorldPlate, cam: C
   x: number, y: number, tool: number) {
   const ray = rayAt(cam, x, y, width, height);
   if (plate === "sillage") {
-    if (here.node.kind === "atlas") {
-      const member = clusterMemberAt(world, here, cam, width, height, x, y);
-      if (member) return ray(member.depth);
-    }
-    let best = 1, depth = cam.distance;
-    for (const node of here.node.children) {
+    const member = clusterMemberAt(world, here, cam, width, height, x, y);
+    if (member) return ray(member.depth);
+    let best = 1, depth = eyeDepth(cam);
+    for (const node of skyChildren(here.node, world.groups)) {
       const site = world.byId.get(node.id);
       if (!site) continue;
       const p = screenPoint(site.sky, cam, width, height);
       if (p.depth < .002) continue;
       const radius = clamp(p.pixels * site.skyRadius * .20, 7, 54);
       const relative = Math.hypot(x - p.x, y - p.y) / radius;
-      if (relative < best) { best = relative; depth = lerp(cam.distance, p.depth, (1 - relative ** 2) ** 2); }
+      if (relative < best) { best = relative; depth = lerp(eyeDepth(cam), p.depth, (1 - relative ** 2) ** 2); }
     }
     return ray(depth);
   }

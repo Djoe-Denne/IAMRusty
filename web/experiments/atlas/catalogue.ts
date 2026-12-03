@@ -1,5 +1,6 @@
 import { expandCatalogue, largePassages } from "./large-catalogue";
 import { place, project, type Place } from "./places";
+import { createSkyGroups, type SkyGroups } from "./continuous/sky-semantics";
 export type { Kind, Place } from "./places";
 
 export const atlas = place("atlas", "Atlas", "atlas", "Quatre domaines, un fonds commun de méthodes.", null);
@@ -41,6 +42,8 @@ project(ceramics, "alveole", "Alvéoles", "Une céramique poreuse filtre l’eau
 const authoredProjects = atlas.children.flatMap(domain => domain.children.flatMap(family => family.children));
 export const largeEdition = typeof location !== "undefined" && new URLSearchParams(location.search).get("fonds") === "grand";
 if (largeEdition) expandCatalogue(atlas);
+let groups: SkyGroups | undefined;
+export function atlasGroups() { return groups ??= createSkyGroups(atlas); }
 export function lineage(node: Place): Place[] {
   return node.parent ? [...lineage(node.parent), node] : [node];
 }

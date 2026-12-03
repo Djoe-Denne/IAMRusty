@@ -1,20 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { atlas, destinations, largeEdition, lineage, shared, type Place } from "./catalogue";
+import { atlas, atlasGroups, destinations, largeEdition, shared, type Place } from "./catalogue";
 import { WorldViewer } from "./continuous/viewer";
 import type { Bookmarks } from "./continuous/navigation";
+import { skyChildren } from "./continuous/sky-hierarchy";
 import { plates, plateIds } from "./instruments";
 import { Observatory } from "./observatory";
-import { useJourney } from "./route";
+import { fragmentFor, useJourney } from "./route";
 import { clamp, cutReading, fieldFor, type View } from "./space";
 import "./studio.css";
 
-const kindNames = { atlas: "Collection", domain: "Domaine", study: "Famille", project: "Projet" };
+const kindNames = { atlas: "Collection", domain: "Domaine", cluster: "Amas", study: "Famille", project: "Projet" };
 const fmt = (n: number) => String(n).padStart(2, "0");
 const numberFormat = new Intl.NumberFormat("fr-FR");
 const countProjects = (n: number) => `${numberFormat.format(n)} projet${n === 1 ? "" : "s"}`;
-function contentsOf(node: Place) {
+const calendar = new Intl.DateTimeFormat("fr-FR", { dateStyle: "long", timeZone: "UTC" });
+function additionDate(node: Place) {
+  const day = node.lastAddedOn;
+  if (!day) return "date inconnue";
+  const instant = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(instant) ? calendar.format(instant) : "date inconnue";
+}
+function contentsOf(node: Place, sky: boolean) {
   if (node.kind === "study") return `${countProjects(node.projects)} dans « ${node.name} »`;
+  if (sky && node.kind === "cluster") return `${String(node.children.length)} galaxies · ${countProjects(node.projects)}`;
+  if (sky && node.kind === "domain" && atlasGroups().byDomain.has(node)) {
+    return `${String(skyChildren(node, atlasGroups()).length)} amas · ${String(node.children.length)} galaxies · ${countProjects(node.projects)}`;
+  }
   const count = node.children.length, kind = node.kind === "atlas" ? "domaine" : "famille";
   return `${String(count)} ${kind}${count === 1 ? "" : "s"} à explorer · ${countProjects(node.projects)} au total`;
 }
@@ -22,7 +34,7 @@ const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 const continuousEdition = largeEdition || new URLSearchParams(location.search).has("continu");
 const worldReading = {
   strates: "Plus un sujet rassemble de projets, plus son sommet est haut. Ouvrez un domaine pour comparer ses familles.",
-  sillage: "Chaque amas est un domaine, chaque galaxie une famille. Ouvrez un amas pour en lire les noms, puis une galaxie pour voir ses projets.",
+  sillage: "Les sujets proches se côtoient sur la carte. Une galaxie représente une famille, une étoile un projet.",
 };
 const leafKeys = {
   sillage: "Un éclat ambré sur l’orbite témoin pour chaque observation publiée en trente jours. Leur espacement ne représente pas des dates.",
@@ -54,12 +66,16 @@ function Studio() {
   const plate = route.plate, instrument = plates[plate], leaf = here.kind === "project";
   const worldPlate = continuousEdition && plate !== "contrepoint" ? plate : null;
   const field = useMemo(() => worldPlate ? null : fieldFor(here, plate), [here, plate, worldPlate]);
-  const marks = useMemo(() => worldPlate ? here.children : field?.anchors.map(a => a.node) ?? [], [field, here, worldPlate]);
-  const choices = useMemo(() => destinations(here), [here]);
+  const sky = worldPlate === "sillage";
+  const marks = useMemo(() => {
+    if (sky) return skyChildren(here, atlasGroups());
+    return worldPlate ? here.children : field?.anchors.map(a => a.node) ?? [];
+  }, [field, here, sky, worldPlate]);
+  const choices = useMemo(() => sky && !leaf ? marks : destinations(here), [here, marks, sky, leaf]);
   const selected = choices.find(node => node.id === marked);
   const asIndex = index || !gpu;
   const cut = !asIndex && field && plate === "strates" && !leaf ? cutReading(field, tool, selected) : null;
-  const bridge = plate === "sillage" && selected && !leaf && !(worldPlate && here === atlas) ? choices.filter(node => node !== selected)
+  const bridge = plate === "sillage" && selected && !leaf && !(worldPlate && (here === atlas || selected.kind === "cluster")) ? choices.filter(node => node !== selected)
     .map(node => ({ node, methods: shared(node, selected) })).filter(pair => pair.methods.length > 0)
     .sort((a, b) => b.methods.length - a.methods.length)[0] : undefined;
 
@@ -98,7 +114,8 @@ function Studio() {
   useLayoutEffect(() => {
     const old = previous.current;
     const changed = old.steps.at(-1) !== here;
-    const nextMark = (worldPlate ? visitMarks.current.get(visit) : memory.current.get(here.id)) ?? null;
+    const savedMark = worldPlate ? visitMarks.current.get(visit) : memory.current.get(here.id);
+    const nextMark = choices.find(node => node.id === savedMark)?.id ?? null;
     setMarked(nextMark);
     try {
       if (!asIndex && layer.current && engine.current) {
@@ -132,7 +149,7 @@ function Studio() {
     go(node);
   }
   useLayoutEffect(() => {
-    enterFromCanvas.current = id => { const child = here.children.find(node => node.id === id); if (child) enter(child); };
+    enterFromCanvas.current = id => { const child = marks.find(node => node.id === id); if (child) enter(child); };
   });
   function selectOrEnter(node: Place) {
     if (marked === node.id) enter(node);
@@ -183,9 +200,13 @@ function Studio() {
     return () => { surface.removeEventListener("wheel", wheel); };
   }, [plate, asIndex, worldPlate]);
 
-  const mapPath = lineage(here);
+  const mapPath = route.steps;
   const note = leaf ? here.note : (selected?.note ?? (here === atlas ? (worldPlate ? worldReading[worldPlate] : instrument.sentence) : here.note));
-  const otherEdition = `${largeEdition ? "?continu" : "?continu&fonds=grand"}#${[plate, ...mapPath.slice(1).map(node => node.id)].join("/")}`;
+  const otherEdition = `${largeEdition ? "?continu" : "?continu&fonds=grand"}${fragmentFor(route)}`;
+  const datedPlace = leaf ? here : selected ?? here;
+  function orientSky(view: "face" | "profile") {
+    if (engine.current instanceof WorldViewer) engine.current.orientSky(view);
+  }
   useEffect(() => {
     // On a reloaded deep link focus starts on the document, outside the stage.
     const escape = (event: KeyboardEvent) => {
@@ -203,7 +224,9 @@ function Studio() {
   function indexEntries() {
     return <ol className="index-entries">{choices.map((node, i) => <li key={node.id}>
       <button onClick={() => { enter(node); }}>
-        <span className="folio">{fmt(i + 1)}</span><span>{node.name}<small>{leaf ? `En commun : ${shared(here, node).join(", ")}` : `${kindNames[node.kind]} · ${countProjects(node.projects)}`}</small></span><i aria-hidden>↗</i>
+        <span className="folio">{fmt(i + 1)}</span><span>{node.name}<small>{leaf ? `En commun : ${shared(here, node).join(", ")}`
+          : node.kind === "cluster" ? contentsOf(node, sky) : `${kindNames[node.kind]} · ${countProjects(node.projects)}`}
+          {sky && <> · Dernier ajout : <time dateTime={node.lastAddedOn}>{additionDate(node)}</time></>}</small></span><i aria-hidden>↗</i>
       </button></li>)}</ol>;
   }
   return <main className="studio" data-plate={plate} data-catalogue={largeEdition ? "grand" : undefined} data-world={worldPlate ? "continuous" : undefined}
@@ -247,9 +270,11 @@ function Studio() {
         onLostPointerCapture={() => { pointer.current = null; }} onPointerCancel={() => { pointer.current = null; }} />
       <div className="marks" ref={layer} aria-label="Repères dans la scène" hidden={asIndex}>
         {(!leaf || worldPlate) && marks.map((node, i) => <button key={`${plate}/${node.id}`} data-mark={node.id}
+          data-cluster={node.kind === "cluster" ? "" : undefined}
           className={`mark${marked === node.id ? " chosen" : ""}`} aria-pressed={marked === node.id}
           aria-label={worldPlate ? node.name : `${fmt(i + 1)} ${node.name}`}
-          aria-description={worldPlate === "strates" && node.kind !== "project" ? countProjects(node.projects) : undefined}
+          aria-description={sky ? `${kindNames[node.kind]} · ${countProjects(node.projects)} · Dernier ajout simulé : ${additionDate(node)}`
+            : worldPlate === "strates" && node.kind !== "project" ? countProjects(node.projects) : undefined}
           onClick={() => { if (worldPlate) enter(node); else selectOrEnter(node); }}><span className="pin" aria-hidden /><span className="flag">
             {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span>
             {worldPlate === "strates" && node.kind !== "project" && <small className="summit-count">{countProjects(node.projects)}</small>}
@@ -296,20 +321,31 @@ function Studio() {
         <div className="kicker">{leaf ? here.parent?.name : selected ? `Repère · ${kindNames[selected.kind]}` : instrument.medium}</div>
         {selected && !leaf && <strong>{selected.name}</strong>}
         <p>{note}</p>
-        {largeEdition && !leaf && <p className="density-note">{here === atlas
+        {largeEdition && !leaf && <p className="density-note">{sky && marks[0]?.kind === "cluster"
+          ? "Ouvrez un amas pour nommer ses galaxies. Un clic sur une lumière ouvre d’abord son amas."
+          : sky && here.kind === "cluster" ? "Chaque galaxie de cet amas est une famille. Ouvrez-la pour voir ses projets."
+          : here === atlas
           ? "10 domaines · 50 familles par domaine · 100 projets par famille."
           : "Survolez ou parcourez les points pour lire leur nom. L’Index donne la liste complète."}</p>}
+        {sky && <div className="sky-guide">
+          <p>Dernier ajout : <time dateTime={datedPlace.lastAddedOn}>{additionDate(datedPlace)}</time> · date simulée.
+            {" "}Ajouts récents : au premier plan de face, à droite de profil.</p>
+          {!asIndex && <div role="group" aria-label="Orientation de Sillage">
+            <button type="button" title="Voir les distances entre sujets" onClick={() => { orientSky("face"); }}>De face : sujets</button>
+            <button type="button" title="Lire les dates du plus ancien au plus récent" onClick={() => { orientSky("profile"); }}>De profil : dates</button>
+          </div>}
+        </div>}
         {leaf && <div className="methods">{Array.from(here.methods).join(" · ")}</div>}
         <details className="key"><summary>Lire la matière</summary><p>{worldPlate === "strates"
           ? "Avant la coupe, deux sujets qui comptent autant de projets culminent à la même hauteur. Les courbes suivent le relief. Dans un projet ouvert, chaque gravure correspond à une observation."
-          : worldPlate === "sillage" && !leaf ? "Comptez les galaxies pour connaître le nombre de familles. Plus une famille compte de projets, plus son disque est grand. Les filaments relient des lieux qui partagent une méthode."
+          : sky && !leaf ? "De face, la distance dans le plan indique la proximité des sujets. Faites pivoter la carte pour lire la profondeur : plus le dernier projet ajouté est récent, plus le lieu est au premier plan dans la vue de face. Les dates sont fictives. Chaque disque compte une famille et grandit avec ses projets ; les filaments indiquent une méthode commune."
           : leaf ? leafKeys[plate] : instrument.legend}</p></details>
       </div>
       <div className="actions">
         {leaf ? <><div className="kicker passage-label">Continuer par méthode</div>
           {choices.map(n => <button key={n.id} className={`crossing${marked === n.id ? " chosen" : ""}`} onClick={() => { enter(n); }}>
             <span>{n.name} ↗</span><small>{shared(here, n).join(", ")}</small></button>)}</>
-          : <><span className="kicker">{selected ? countProjects(selected.projects) : worldPlate || largeEdition ? contentsOf(here)
+           : <><span className="kicker">{selected?.kind === "cluster" ? contentsOf(selected, sky) : selected ? countProjects(selected.projects) : worldPlate || largeEdition ? contentsOf(here, sky)
             : `${countProjects(here.projects)} à cette échelle`}</span>
             <button className="enter" onClick={() => { if (selected) enter(selected); else focusChoices(); }}>
                {selected ? worldPlate ? `Ouvrir ${selected.name}` : instrument.enter : "Parcourir les repères"} <span aria-hidden>↗</span></button>

@@ -309,23 +309,30 @@ test("the unopened sibling galaxy fades when Instruments libres is entered", asy
   const before = await skyMetrics(page);
   expect(before.sources.find(s => s.id === "calcul")?.peak).toBeGreaterThan(.10);
   await page.locator('[data-mark="instruments"]').click(); await settled(page);
-  // Both galaxy centres are in frame again, but the open address is still
-  // Instruments libres. An inactive disk must not look like a destination.
-  for (let i = 0; i < 8; i++) await page.getByRole("button", { name: "Éloigner le point de vue" }).click();
-  await settled(page);
+  // Keep the family open. Pull back until both real sampling apertures fit;
+  // their separation is determined by the edition's thematic coordinates.
   const canvas = page.locator("canvas"), box = await canvas.boundingBox(), world = atlasWorld();
   const family = world.byId.get("instruments"), sibling = world.byId.get("calcul");
   if (!box || !family || !sibling) throw new Error("Missing galaxy pair or canvas");
-  const pose = frameSite(world, family, "sillage", 0);
-  pose.distance = Number(await canvas.getAttribute("data-distance"));
-  const camera = worldCamera(pose, box.width / box.height, "sillage");
-  const probes = [family, sibling].map(site => {
+  const aspect = box.width / box.height, pose = frameSite(world, family, "sillage", 0, aspect);
+  const project = (distance: number) => [family, sibling].map(site => {
+    const camera = worldCamera({ ...pose, distance }, aspect, "sillage");
     const p = screenPoint(site.sky, camera, box.width, box.height);
-    expect(p.x).toBeGreaterThan(52); expect(p.x).toBeLessThan(box.width - 52);
-    expect(p.y).toBeGreaterThan(52); expect(p.y).toBeLessThan(box.height - 52);
-    return { id: site.node.id, x: box.x + p.x, y: box.y + p.y };
+    return { id: site.node.id, x: p.x, y: p.y };
   });
-  const after = await skyMetrics(page, probes);
+  const fits = (p: Pin) => p.x > 52 && p.x < box.width - 52 && p.y > 52 && p.y < box.height - 52;
+  let probes = project(Number(await canvas.getAttribute("data-distance")));
+  for (let i = 0; !probes.every(fits) && i < 18; i++) {
+    await page.getByRole("button", { name: "Éloigner le point de vue" }).click();
+    await settled(page);
+    probes = project(Number(await canvas.getAttribute("data-distance")));
+  }
+  expect(probes.every(fits), "both 52px photometric apertures must fit").toBe(true);
+  const [a, b] = probes;
+  if (!a || !b) throw new Error("Missing galaxy aperture");
+  expect(Math.hypot(a.x - b.x, a.y - b.y), "independent samples").toBeGreaterThan(104);
+  await expect(page).toHaveURL(/#sillage\/systemes\/instruments$/);
+  const after = await skyMetrics(page, probes.map(p => ({ ...p, x: box.x + p.x, y: box.y + p.y })));
   expect(after.sources.find(s => s.id === "instruments")?.peak).toBeGreaterThan(.10);
   expect(after.sources.find(s => s.id === "calcul")?.peak).toBeLessThan(.08);
 });

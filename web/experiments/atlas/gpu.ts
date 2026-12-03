@@ -61,6 +61,8 @@ export class Ink {
     g.uniform1f(this.at("uAlpha"), alpha);
     g.uniform1f(this.at("uTool"), tool);
     g.uniform1f(this.at("uDpr"), dpr);
+    g.uniform1f(this.at("uOrthographic"), Number(cam.orthographic === true));
+    g.uniform1f(this.at("uClipDepth"), cam.clipDepth ?? cam.distance);
   }
 }
 export type Draw = (cam: Camera, time: number, alpha: number, tool: number, selected: number, dpr: number) => void;

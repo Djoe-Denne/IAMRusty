@@ -9,9 +9,9 @@ export class OpenBranch {
   private changes: { node: Place; start: number; end: number }[] = [];
   private since = 0;
   get moving() { return this.changes.length !== 0; }
-  visit(place: Place, animate: boolean, now: number) {
+  visit(place: Place, animate: boolean, now: number, ancestors: readonly Place[] = lineage(place)) {
     this.sample(now);
-    const path = new Set(lineage(place));
+    const path = new Set(ancestors);
     this.changes = [];
     for (const node of new Set([...path, ...this.weights.keys()])) {
       const start = this.weights.get(node) ?? 0, end = Number(path.has(node));

@@ -9,6 +9,7 @@ import { attachGestures } from "./gestures";
 import { WorldLabels } from "./labels";
 import { clusterMemberAt, fly, frameSite, overviewDistance, position, underPointer, worldCamera, zoomPose, type Bookmarks, type Pose } from "./navigation";
 import { stoneField } from "./stone";
+import { skyLineage } from "./sky-hierarchy";
 import { atlasWorld, spread, type Site, type World, type WorldPlate } from "./world";
 
 export class WorldViewer {
@@ -42,7 +43,7 @@ export class WorldViewer {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: true, stencil: false });
     if (!gl) throw new Error("WebGL 2 indisponible.");
     this.world = atlasWorld();
-    this.pose = { ...defaultView(plate), target: [0, 0, 0] };
+    this.pose = { ...defaultView(plate), ...(plate === "sillage" ? { yaw: 0, pitch: 0 } : {}), target: [0, 0, 0] };
     this.magnification = canvas.parentElement?.querySelector<HTMLElement>("[data-magnification]") ?? null;
     this.res = new Resources(gl);
     this.resize = new ResizeObserver(this.measure); this.resize.observe(canvas);
@@ -80,11 +81,11 @@ export class WorldViewer {
     this.labels.bind(layer, this.world);
     if (this.here === site && this.visit === visit) { this.invalidate(); return; }
     this.save();
-    const to = this.bookmarks.get(visit)?.[this.plate] ?? frameSite(this.world, site, this.plate, this.pose.tool);
+    const to = this.bookmarks.get(visit)?.[this.plate] ?? frameSite(this.world, site, this.plate, this.pose.tool, this.width / this.height);
     this.dolly = null;
     const now = performance.now();
     this.flight = animate && this.motion && this.here ? { from: this.pose, to, since: now } : null;
-    this.branch.visit(node, this.flight !== null, now);
+    this.branch.visit(node, this.flight !== null, now, this.plate === "sillage" ? skyLineage(node, this.world.groups) : undefined);
     if (this.flight) this.canvas.parentElement?.setAttribute("aria-busy", "true");
     else this.canvas.parentElement?.removeAttribute("aria-busy");
     if (!this.flight) this.pose = to;
@@ -114,15 +115,21 @@ export class WorldViewer {
     this.pose = { ...this.pose, tool, target: [x, y + top - old, z] }; this.invalidate();
   }
   pick(x: number, y: number) {
-    if (this.plate === "sillage" && this.here?.node.kind === "atlas") {
-      const pin = this.labels.pick(x, y, 7);
-      if (pin) return pin;
+    if (this.plate === "sillage" && this.here && ["atlas", "domain", "cluster"].includes(this.here.node.kind)) {
       const member = clusterMemberAt(this.world, this.here, this.camera(), this.width, this.height, x, y);
       if (member) return member.owner;
+      const pin = this.labels.pick(x, y, 7);
+      if (pin) return pin;
     }
     return this.labels.pick(x, y);
   }
   private camera() { return worldCamera(this.pose, this.width / this.height, this.plate); }
+  orientSky(view: "face" | "profile") {
+    if (this.plate !== "sillage") return;
+    this.interrupt(true);
+    this.pose = { ...this.pose, yaw: view === "face" ? 0 : -Math.PI / 2, pitch: 0 };
+    this.invalidate();
+  }
   zoom(delta: number, x?: number, y?: number, mark?: string) {
     if (!this.here) return;
     const from = this.dolly ?? this.pose;
@@ -137,8 +144,12 @@ export class WorldViewer {
   }
   orbit(dx: number, dy: number) {
     this.interrupt(true);
-    this.pose = { ...this.pose, yaw: this.pose.yaw - dx * .005,
-      pitch: clamp(this.pose.pitch + dy * .004, this.plate === "strates" ? .33 : -1.42, 1.45) }; this.invalidate();
+    // A phone-width drag turns the planar sky as much as a desktop-width drag.
+    // Fixed per-pixel gains barely disclose depth in a small face-on field.
+    const turn = 2 * Math.PI / Math.max(1, this.width);
+    this.pose = { ...this.pose, yaw: this.pose.yaw - dx * (this.plate === "sillage" ? turn : .005),
+      pitch: clamp(this.pose.pitch + dy * (this.plate === "sillage" ? turn : .004),
+        this.plate === "strates" ? .33 : -1.42, 1.45) }; this.invalidate();
   }
   pan(dx: number, dy: number) {
     // Two-finger translation follows the pinch in the same event. Translate

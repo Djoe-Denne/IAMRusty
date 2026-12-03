@@ -95,6 +95,9 @@ h1 { width: fit-content; margin-top: 4px; font: normal clamp(32px,4.7vw,80px)/1.
 .colophon b { margin-inline: 5px; }
 .edition-link { color: var(--ink); text-underline-offset: 3px; }
 .reading .density-note { margin-top: 5px; color: var(--soft); font: 11px/1.45 var(--mono); }
+.sky-guide { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-top: 5px; }
+.sky-guide p, .sky-guide button { margin: 0; font: 11px/1.45 var(--mono); color: var(--soft); }
+.sky-guide button { min-height: 24px; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; padding: 3px 6px; }
 kbd { font: 9px var(--mono); margin-left: 2px; }
 .studio[data-mode="index"] .survey-head { position: static; padding: clamp(11px,2.5vw,20px) clamp(17px,3.8vw,72px) 0; }
 .register { position: relative; margin: 22px auto 28px; width: min(660px,88%); }
@@ -118,6 +121,9 @@ kbd { font: 9px var(--mono); margin-left: 2px; }
 .studio[data-level="domain"] .mark .flag span { font-size: clamp(14px,1.22vw,18px); }
 .studio[data-world="continuous"][data-plate="strates"] .survey-head :is(.collection,.scale) { background: var(--paper); padding: 2px 6px; }
 .studio[data-world="continuous"] .mark .pin { left: var(--pin-x); top: var(--pin-y); margin: -4px; width: 8px; height: 8px; pointer-events: none; }
+.studio .mark[data-cluster] .flag { max-width: clamp(100px,23vw,245px); white-space: normal; }
+.studio[data-world="continuous"] .mark[data-cluster] .pin { width: 12px; height: 12px; margin: -6px; border-style: dashed; }
+.studio .mark[data-cluster] .pin::after { display: none; }
 .studio[data-world="continuous"] .apparatus { justify-content: flex-start; flex-wrap: wrap; gap: 4px 12px; }
 .studio[data-world="continuous"] .gesture { margin-left: auto; }
 .studio .marks .mark[data-laid] { padding: 0; min-height: 24px; margin: 0; }

@@ -49,6 +49,25 @@ async function enterLast(page: Page, count: number, venue: Venue, path: string, 
   await expect(page).toHaveURL(url => url.hash === `#${venue}${path}`);
 }
 
+async function enterFamily(page: Page, venue: Venue, familyId: string, keyboard = false) {
+  const root = structuredClone(atlas); expandCatalogue(root);
+  const world = createWorld(root), family = world.byId.get(familyId)?.node;
+  if (!family?.parent) throw new Error(`Missing family ${familyId}`);
+  const domainId = family.parent.id;
+  if (venue === "sillage") {
+    const group = world.groups.ofFamily.get(family);
+    if (!group) throw new Error(`Missing cluster for ${familyId}`);
+    const entries = await expectIndex(page, 4);
+    await entries.filter({ hasText: group.name }).click();
+    await expect(page).toHaveURL(url => url.hash === `#sillage/${domainId}/${group.id}`);
+    await expectIndex(page, group.children.length);
+  } else await expectIndex(page, 50);
+  const target = page.locator(".index-entries button").filter({ hasText: family.name });
+  if (keyboard) { await target.focus(); await page.keyboard.press("Enter"); }
+  else await target.click();
+  await expect(page).toHaveURL(url => url.hash === `#${venue}/${domainId}/${familyId}`);
+}
+
 test("large data: every branch contains real unique projects and preserves the small edition", () => {
   const original = structuredClone(atlas);
   const root = structuredClone(atlas);
@@ -114,7 +133,8 @@ test("large data: every branch contains real unique projects and preserves the s
   expect(extended.byId.get("eaux")?.skyRadius).toBeGreaterThan(coast.skyRadius);
   for (const id of ["terre", "eaux", "delta", "eaux-p100", "lumieres-f50-p100"]) {
     expect(extended.byId.get(id)?.land, id).toEqual(normal.byId.get(id)?.land);
-    expect(extended.byId.get(id)?.sky, id).toEqual(normal.byId.get(id)?.sky);
+    // A newer addition may advance aggregate chronological depth, not XY.
+    expect(extended.byId.get(id)?.sky.slice(0, 2), id).toEqual(normal.byId.get(id)?.sky.slice(0, 2));
   }
 });
 
@@ -125,12 +145,15 @@ test("the large survey frames every direct child's point at the named wide and p
   const missed: string[] = [];
   let total = 0;
   for (const venue of ["strates", "sillage"] as const) {
-    for (const site of world.sites) {
+    const subjects = venue === "sillage" ? world.byId.values() : world.sites;
+    for (const site of subjects) {
       if (!site.node.children.length) continue;
-      const pose = frameSite(world, site, venue, .12);
       for (const [width, height] of [[320, 345], [1280, 550]] as const) {
+        const pose = frameSite(world, site, venue, .12, width / height);
         const cam = worldCamera(pose, width / height, venue);
-        for (const child of site.node.children) {
+        const children = venue === "sillage" && site.node.kind === "domain"
+          ? world.groups.byDomain.get(site.node) ?? site.node.children : site.node.children;
+        for (const child of children) {
           const target = world.byId.get(child.id);
           if (!target) throw new Error(`Missing ${child.id}`);
           const p = screenPoint(position(world, target, venue, .12), cam, width, height);
@@ -183,8 +206,7 @@ for (const venue of ["sillage", "strates"] as const) {
     await open(page, venue);
     let entries = await expectIndex(page, 10);
     await entries.filter({ hasText: "Terre vivante" }).click();
-    entries = await expectIndex(page, 50);
-    await entries.filter({ hasText: "Eaux côtières" }).click();
+    await enterFamily(page, venue, "eaux");
     entries = await expectIndex(page, 100);
     await expect(entries.filter({ hasText: "Hydrophone Delta" })).toHaveCount(1);
     await enterLast(page, 100, venue, "/terre/eaux/eaux-p100", true);
@@ -199,7 +221,7 @@ for (const venue of ["sillage", "strates"] as const) {
     await expectIndex(page, 100);
     await open(page, venue);
     await enterLast(page, 10, venue, "/lumieres");
-    await enterLast(page, 50, venue, "/lumieres/lumieres-f50", true);
+    await enterFamily(page, venue, "lumieres-f50", true);
     await enterLast(page, 100, venue, farPath);
     const farName = await heading.innerText();
     expect(farName).not.toBe(highName);

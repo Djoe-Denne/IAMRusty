@@ -11,9 +11,8 @@ layout(location=3) in float aAlpha;
 out float vAlpha;
 out float vPhase;
 mat3 frame() {
-  float a=aPhase*.74, b=.16+.64*sin(aPhase*1.7);
-  vec3 x=vec3(cos(a),0.,sin(a)), n=vec3(-sin(a),0.,cos(a));
-  return mat3(x,vec3(0.,cos(b),0.)-n*sin(b),n*cos(b)+vec3(0.,sin(b),0.));
+  float a=aPhase*.74;
+  return mat3(vec3(cos(a),sin(a),0.),vec3(0.,0.,1.),vec3(-sin(a),cos(a),0.));
 }
 float random(float n) { return fract(sin(n*127.1+aPhase*311.7)*43758.5453); }
 `;
@@ -34,7 +33,7 @@ void main() {
   vec2 axis=vec2(dot(basis[0],uRight),dot(basis[0],uUp));
   vAxis=length(axis)>.01 ? normalize(axis) : vec2(1.,0.);
   vFlatten=max(.26,abs(dot(basis[1],uBack)));
-  vPixels=aRadius*uFocal*uHeight/max(.001,uDistance-dot(aCenter-uTarget,uBack));
+  vPixels=aRadius*uFocal*uHeight/max(.001,worldScale(aCenter));
   vPhase=aPhase; vAlpha=aAlpha;
   gl_Position=projectWorld(aCenter+(uRight*vLocal.x+uUp*vLocal.y)*aRadius);
   if(aAlpha<=.001) gl_Position=vec4(2.,2.,2.,1.);
@@ -87,7 +86,7 @@ void main() {
   vec3 local=vec3(cos(angle)*r,y,sin(angle)*r);
   gl_Position=projectWorld(aCenter+frame()*local*aRadius);
   float rare=pow(random(id+1031.),14.);
-  float depth=max(.001,uDistance-dot(aCenter-uTarget,uBack));
+  float depth=max(.001,worldScale(aCenter));
   float pixels=aRadius*uFocal*uHeight/depth;
   gl_PointSize=(.72+rare*1.8)*uDpr;
   vBright=aAlpha*(.16+rare*.80)*smoothstep(.15,2.,pixels);

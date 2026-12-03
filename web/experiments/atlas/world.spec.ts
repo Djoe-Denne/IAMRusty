@@ -11,7 +11,9 @@ function find(world: World, id: string) {
   return place;
 }
 const coords = (s: Site) => [s.land, s.landRadius, s.sky, s.skyRadius, s.diskPhase];
-const address = (s: Site) => [s.land, s.sky, s.diskPhase];
+// Chronological depth can change when a newer descendant is added; the
+// permanent semantic address is XY. Strates and disk orientation stay fixed.
+const address = (s: Site) => [s.land, s.sky.slice(0, 2), s.diskPhase];
 function clone(node: Place, parent: Place | null = null): Place {
   const copy = { ...node, parent, methods: new Set(node.methods), children: [] as Place[] };
   copy.children = [...node.children].reverse().map(child => clone(child, copy));

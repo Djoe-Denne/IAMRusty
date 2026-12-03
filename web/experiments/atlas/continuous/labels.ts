@@ -25,14 +25,50 @@ function crosses(lead: Leader, box: LabelBox) {
 // Keep names off the centres of the visible galaxies. Only the domain gets
 // a button; these boxes reserve ink, they are not extra navigation targets.
 function reserveGalaxies(world: World, domain: Site, cam: Camera, w: number, h: number, occupied: LabelBox[]) {
+  let bounds: LabelBox | undefined;
   for (const node of domain.node.children) {
     const family = world.byId.get(node.id);
     if (!family) continue;
     const p = screenPoint(family.sky, cam, w, h);
     if (p.depth <= .002 || p.x < 0 || p.y < 0 || p.x > w || p.y > h) continue;
-    const r = clamp(family.skyRadius * p.pixels, 3, 10);
-    occupied.push({ x: p.x - r, y: p.y - r, w: 2 * r, h: 2 * r });
+    const r = domain.node.kind === "cluster" ? Math.max(5, family.skyRadius * p.pixels * 1.4) : clamp(family.skyRadius * p.pixels, 3, 10);
+    const box = { x: p.x - r, y: p.y - r, w: 2 * r, h: 2 * r };
+    occupied.push(box);
+    if (!bounds) bounds = { ...box };
+    else {
+      const right = Math.max(bounds.x + bounds.w, box.x + box.w), bottom = Math.max(bounds.y + bounds.h, box.y + box.h);
+      bounds.x = Math.min(bounds.x, box.x); bounds.y = Math.min(bounds.y, box.y);
+      bounds.w = right - bounds.x; bounds.h = bottom - bounds.y;
+    }
   }
+  return bounds;
+}
+
+// A group name belongs beside its real member disks, not at a viewport rail.
+// Search short local offsets before falling back to the global margins. The
+// same occupied set protects every other pin, galaxy disk, control and caption.
+function clusterLabel(x: number, y: number, label: Label, bounds: LabelBox, w: number, h: number,
+  occupied: LabelBox[], accepts?: (box: LabelBox) => boolean) {
+  let best: LabelBox | undefined, nearest = Infinity;
+  const consider = (left: number, top: number) => {
+    const box = { x: left, y: top, w: label.width, h: label.height };
+    if (left < 8 || left + box.w > w - 8 || top < 28 || top + box.h > h - 44) return;
+    if (occupied.some(o => o.x < left + box.w + 3 && o.x + o.w > left - 3 && o.y < top + box.h + 2 && o.y + o.h > top - 2)) return;
+    const distance = Math.hypot(clamp(x, left, left + box.w) - x, clamp(y, top, top + box.h) - y);
+    if (distance < nearest && (!accepts || accepts(box))) { nearest = distance; best = box; }
+  };
+  for (const gap of [8, 20, 36, 56, 80, 112]) {
+    for (const shift of [0, -1, 1, -2, 2]) {
+      const top = y - label.height / 2 + shift * (label.height + 8);
+      consider(bounds.x - gap - label.width, top);
+      consider(bounds.x + bounds.w + gap, top);
+    }
+    for (const left of [x - label.width / 2, bounds.x, bounds.x + bounds.w - label.width]) {
+      consider(left, bounds.y - gap - label.height);
+      consider(left, bounds.y + bounds.h + gap);
+    }
+  }
+  return best;
 }
 
 // In a dense portrait field there may be room for names only in the margins.
@@ -90,8 +126,9 @@ export class WorldLabels {
         && p.x >= 6 && p.x <= w - 6 && p.y >= 28 && p.y <= h - 44;
       const pin = { x: p.x - pinRadius, y: p.y - pinRadius, w: 2 * pinRadius, h: 2 * pinRadius };
       if (eligible) occupied.push(pin);
-      if (plate === "sillage" && label.site.node.kind === "domain") reserveGalaxies(world, label.site, cam, w, h, occupied);
-      return { label, p, eligible, pin };
+      const bounds = plate === "sillage" && (label.site.node.kind === "domain" || label.site.node.kind === "cluster")
+        ? reserveGalaxies(world, label.site, cam, w, h, occupied) : undefined;
+      return { label, p, eligible, pin, bounds };
     });
     this.visible = [];
     const inView = projected.reduce((n, item) => n + Number(item.eligible), 0);
@@ -100,7 +137,7 @@ export class WorldLabels {
     const stride = dense && inView > 12 ? Math.ceil(inView / (w < 520 ? 4 : 12)) : 1;
     let visibleIndex = 0, lastNamedGroup = -1;
     const leaders: Leader[] = [];
-    for (const { label, p, eligible, pin } of projected) {
+    for (const { label, p, eligible, pin, bounds } of projected) {
       const { site, button } = label;
       const group = eligible ? Math.floor(visibleIndex++ / stride) : -1;
       const named = eligible && (group !== lastNamedGroup || site.node.id === selected || button === document.activeElement);
@@ -112,6 +149,9 @@ export class WorldLabels {
           && !leaders.some(prior => crosses(prior, box));
       } : undefined;
       let box = named ? placeLabel(p.x, p.y, label.width, label.height, w, h, occupied, pinRadius, clearLead) : undefined;
+      if (!box && named && plate === "sillage" && site.node.kind === "cluster" && bounds) {
+        box = clusterLabel(p.x, p.y, label, bounds, w, h, occupied, clearLead);
+      }
       if (!box && named && (dense || site.node.kind === "domain")) box = marginLabel(p.x, p.y, label, w, h, occupied, clearLead);
       const point = dense && eligible && !box;
       button.toggleAttribute("data-dot", point);

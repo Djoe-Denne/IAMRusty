@@ -1,8 +1,9 @@
 import { shared, type Place } from "../catalogue";
-import { fragmentHeader, noise, rayHeader, screenVertex, type Ink, type Resources } from "../gpu";
+import { fragmentHeader, noise, screenVertex, type Ink, type Resources } from "../gpu";
 import { seed, type Camera, type V3 } from "../space";
 import { clusterLight } from "./cluster-light";
-import { worldVertex } from "./projection";
+import { skyRayHeader as rayHeader, worldVertex } from "./projection";
+import { skyChildren } from "./sky-hierarchy";
 import type { Site, World } from "./world";
 
 // This frame and the two-armed backbone are also the world's system-placement
@@ -11,9 +12,8 @@ const disk = `
 uniform vec3 uCenter;
 uniform float uRadius, uPhase, uSelected;
 mat3 diskFrame() {
-  float a=uPhase*.74, b=.16+.64*sin(uPhase*1.7);
-  vec3 x=vec3(cos(a),0.,sin(a)), n=vec3(-sin(a),0.,cos(a));
-  return mat3(x,vec3(0.,cos(b),0.)-n*sin(b),n*cos(b)+vec3(0.,sin(b),0.));
+  float a=uPhase*.74;
+  return mat3(vec3(cos(a),sin(a),0.),vec3(0.,0.,1.),vec3(-sin(a),cos(a),0.));
 }
 float turn(float r) { return uPhase+4.8*sqrt(r+.04); }
 `;
@@ -28,11 +28,14 @@ float rnd(uint x) {
 const gasFragment = fragmentHeader + rayHeader + disk + noise + `
 uniform float uDetail, uCloud;
 void main() {
-  vec3 ro=transpose(diskFrame())*(uTarget+uBack*uDistance-uCenter)/uRadius;
+  vec3 ro=transpose(diskFrame())*(rayOrigin()-uCenter)/uRadius;
   vec3 rd=transpose(diskFrame())*ray();
-  float b=dot(ro,rd), h=b*b-dot(ro,ro)+1.85;
+  float b=dot(ro,rd);
+  vec3 closest=ro-rd*b;
+  float h=1.85-dot(closest,closest);
   if(h<=0.) discard;
   float lo=max(0.,-b-sqrt(h)), hi=-b+sqrt(h);
+  if(uOrthographic>.5) hi=min(hi,2.*uClipDepth/uRadius);
   if(hi<=lo) discard;
   float stepSize=(hi-lo)/28., trans=1.;
   vec3 light=vec3(0.);
@@ -194,6 +197,19 @@ interface Extent {
 function extent(cam: Camera, center: V3, radius: number, width: number, height: number, out: Extent) {
   const x = center[0] - cam.target[0], y = center[1] - cam.target[1], z = center[2] - cam.target[2];
   const depth = cam.distance - x * cam.back[0] - y * cam.back[1] - z * cam.back[2];
+  if (cam.orthographic) {
+    const along = cam.distance - depth;
+    if (Math.abs(along) > (cam.clipDepth ?? cam.distance) + radius) return false;
+    const pixels = cam.focal * height * .5 / cam.distance;
+    const px = width * .5 + (x * cam.right[0] + y * cam.right[1] + z * cam.right[2]) * pixels;
+    const py = height * .5 + (x * cam.up[0] + y * cam.up[1] + z * cam.up[2]) * pixels;
+    const r = radius * pixels;
+    out.pixels = 2 * r;
+    if (px + r < 0 || px - r > width || py + r < 0 || py - r > height) return false;
+    out.x = Math.max(0, px - r - 2); out.y = Math.max(0, py - r - 2);
+    out.width = Math.min(width, px + r + 2) - out.x; out.height = Math.min(height, py + r + 2) - out.y;
+    return true;
+  }
   out.pixels = radius * cam.focal * height / Math.max(.001, depth);
   if (depth + radius <= .001) return false;
   if (depth - radius <= .001) {
@@ -263,7 +279,7 @@ export function cosmicField(res: Resources, world: World) {
   const branch = (node: Place) => {
     let result = branches.get(node);
     if (!result) {
-      const sites = node.children.map(child => world.byId.get(child.id)).filter((site): site is Site => !!site);
+      const sites = skyChildren(node, world.groups).map(child => world.byId.get(child.id)).filter((site): site is Site => !!site);
       sites.sort((a, b) => a.node.id < b.node.id ? -1 : a.node.id > b.node.id ? 1 : 0);
       result = { sites };
       branches.set(node, result);
@@ -278,10 +294,24 @@ export function cosmicField(res: Resources, world: World) {
   const root = world.sites[0]?.node;
   const domains = root ? branch(root).sites : [];
   // Cache only the two structural levels, never the folded project corpus.
-  const families = domains.flatMap(domain => branch(domain.node).sites);
+  const families = domains.flatMap(domain => domain.node.children.flatMap(node => {
+    const site = world.byId.get(node.id);
+    return site ? [site] : [];
+  }));
   const clusters = clusterLight(res, families);
   const box: Extent = { pixels: 0, x: 0, y: 0, width: 0, height: 0 };
   const childOpening = new Map<Place, number>();
+  const parentOf = (node: Place) => world.groups.ofFamily.get(node) ?? node.parent;
+  // A virtual group folds its actual families, never an invented central galaxy.
+  // Ancestor peer fades also apply during an interrupted cross-branch flight.
+  const peerVisibility = (node: Place, opened: ReadonlyMap<Place, number>) => {
+    let alpha = 1;
+    for (let child: Place | null = node; child; child = parentOf(child)) {
+      const parent = parentOf(child);
+      if (parent) alpha *= 1 - Math.max(0, (childOpening.get(parent) ?? 0) - (opened.get(child) ?? 0));
+    }
+    return alpha;
+  };
   const scissor = (dpr: number) => {
     gl.scissor(Math.floor(box.x * dpr), Math.floor(box.y * dpr),
       Math.ceil((box.x + box.width) * dpr) - Math.floor(box.x * dpr),
@@ -301,24 +331,31 @@ export function cosmicField(res: Resources, world: World) {
     // The chosen galaxy still surrounds its own stars at their true positions.
     childOpening.clear();
     for (const [node, weight] of opened) {
-      if (node.parent) childOpening.set(node.parent, Math.max(childOpening.get(node.parent) ?? 0, weight));
+      const parent = parentOf(node);
+      // Sum complementary cross-branch weights: using the maximum would
+      // briefly resurrect unrelated folded groups halfway through a crossing.
+      if (parent) childOpening.set(parent, Math.min(1, (childOpening.get(parent) ?? 0) + weight));
     }
     const parents = [...opened.keys()].filter(node =>
-      (opened.get(node) ?? 0) > 0 && (node.kind === "domain" || node.kind === "study"));
+      (opened.get(node) ?? 0) > 0 && (node.kind === "domain" || node.kind === "cluster" || node.kind === "study"));
     parents.sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === "domain" ? -1 : 1;
+      const rank = (node: Place) => node.kind === "domain" ? 0 : node.kind === "cluster" ? 1 : 2;
+      if (a.kind !== b.kind) return rank(a) - rank(b);
       const aa = `${a.parent?.id ?? ""}/${a.id}`, bb = `${b.parent?.id ?? ""}/${b.id}`;
       return aa < bb ? -1 : aa > bb ? 1 : 0;
     });
     // Sorted parents and siblings preserve the original canonical painter order,
     // without scanning folded branches even in the small specimen.
-    const galaxies = parents.filter(node => node.kind === "domain").flatMap(node => branch(node).sites);
+    const galaxies = parents.filter(node => node.kind === "domain").flatMap(node => node.children.flatMap(child => {
+      const site = world.byId.get(child.id);
+      return site ? [site] : [];
+    }));
     const systems = parents.filter(node => node.kind === "study").flatMap(node => branch(node).sites);
     const inside = (site: Site) => {
-      const parent = site.node.parent;
+      // Families are visible while their group is folded; projects are not.
+      const parent = site.node.kind === "study" ? site.node.parent : parentOf(site.node);
       if (!parent) return 0;
-      const peerOpening = (childOpening.get(parent) ?? 0) - (opened.get(site.node) ?? 0);
-      return (opened.get(parent) ?? 0) * (1 - peerOpening);
+      return (opened.get(parent) ?? 0) * peerVisibility(site.node, opened);
     };
 
     // Every overview light is a real family at its permanent address. Opening
@@ -341,7 +378,7 @@ export function cosmicField(res: Resources, world: World) {
     // filtering within those structures still follows projected size.
     thread.use(cam, time, 1, 0, dpr);
     for (const parent of parents) {
-      const opening = (opened.get(parent) ?? 0) * (1 - (childOpening.get(parent) ?? 0));
+      const opening = (opened.get(parent) ?? 0) * (1 - (childOpening.get(parent) ?? 0)) * peerVisibility(parent, opened);
       if (opening <= 0) continue;
       const group = branch(parent);
       group.edges ??= siblingEdges(group.sites, dense);

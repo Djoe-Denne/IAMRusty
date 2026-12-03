@@ -1,4 +1,4 @@
-import { place, project, type Place } from "./places";
+import { place, project, refreshAdditionDates, type Place } from "./places";
 
 // Five readings of ten subjects give each domain fifty families. Authored
 // families and projects occupy the first seats, including the Delta passage.
@@ -20,6 +20,27 @@ const locations = ["du Levant", "des Saules", "du Ponant", "de la Lande", "des R
 const methods = ["cartographie", "séries temporelles", "photogrammétrie", "capteurs ouverts", "colorimétrie",
   "acoustique passive", "photographie", "enquête de terrain", "dessin d’observation", "mesure optique"];
 const number = (n: number) => String(n).padStart(2, "0");
+// Explicit fictional campaign starts, not a clock, hash, or display ordering.
+// The five readings are successive campaigns, subjects start thirty days apart,
+// and ten field settings enter on successive days in ten overlapping waves.
+const campaignStarts: Readonly<Record<string, string>> = {
+  terre: "2024-01-01", systemes: "2022-01-01", arts: "2023-02-01",
+  matieres: "2023-06-01", energies: "2021-03-01", territoires: "2024-04-01",
+  memoires: "2020-05-01", mobilites: "2025-01-01", climats: "2024-07-01", lumieres: "2022-09-01",
+};
+function campaignAdditions(domain: string, family: number, cache: Map<number, string>, authoredStart?: string) {
+  const campaignStart = authoredStart ?? campaignStarts[domain];
+  if (!campaignStart) throw new Error(`Missing fictional campaign start for ${domain}`);
+  const start = Date.parse(`${campaignStart}T00:00:00Z`);
+  const campaign = authoredStart ? 0 : Math.floor(family / 10) * 60 + family % 10 * 30;
+  return Array.from({ length: 100 }, (_, entry) => {
+    const days = campaign + Math.floor(entry / 10) * 2 + entry % 10;
+    const timestamp = start + days * 86_400_000;
+    let date = cache.get(timestamp);
+    if (!date) { date = new Date(timestamp).toISOString().slice(0, 10); cache.set(timestamp, date); }
+    return date;
+  });
+}
 function word(words: readonly string[], index: number) {
   const value = words[index % words.length];
   if (!value) throw new Error("Missing word in the Atlas fixture");
@@ -28,6 +49,7 @@ function word(words: readonly string[], index: number) {
 
 export function expandCatalogue(root: Place) {
   if (root.large) return;
+  const dates = new Map<number, string>();
   for (const [d, [id, name, list]] of themes.entries()) {
     const domain = root.children.find(child => child.id === id)
       ?? place(id, name, "domain", `Cinquante familles pour explorer ${name.toLocaleLowerCase("fr")}.`, root);
@@ -39,6 +61,11 @@ export function expandCatalogue(root: Place) {
         `Cent projets fictifs composent cette série de ${domain.name}.`, domain);
       family.slot ??= f;
       const code = `${String.fromCharCode(65 + d)}${number(f + 1)}`;
+      // Complete an authored family's existing fictional field campaign,
+      // rather than fabricating a years-long cloud around its original stars.
+      const authoredDate = family.children.map(entry => entry.lastAddedOn).filter((date): date is string => !!date).sort()[0];
+      const authoredStart = authoredDate ? `${authoredDate.slice(0, 7)}-01` : undefined;
+      const additions = campaignAdditions(id, f, dates, authoredStart);
       for (let p = 0; p < 100; p++) {
         const existing = family.children[p];
         if (existing) { existing.slot ??= p; continue; }
@@ -46,12 +73,18 @@ export function expandCatalogue(root: Place) {
         const m = (p + f + 3 * d) % methods.length;
         const a = word(methods, m), b = word(methods, m + 1 + f % 7);
         const note = `${family.name} : cette équipe fictive associe ${a} et ${b} pour sa campagne de terrain.`;
-        project(family, `${family.id}-p${number(p + 1)}`, title, note, 1 + (p * 11 + f * 7 + d * 3) % 29, a, b).slot = p;
+        const entry = project(family, `${family.id}-p${number(p + 1)}`, title, note, 1 + (p * 11 + f * 7 + d * 3) % 29, a, b);
+        entry.slot = p;
+        const addition = additions[p];
+        if (!addition) throw new Error("Missing fictional project addition");
+        entry.lastAddedOn = addition;
       }
     }
   }
   root.note = "Dix domaines, cinq cents familles et cinquante mille projets fictifs à explorer.";
   root.large = true;
+  // One bottom-up pass, not an ancestor rescan for each of the 50,000 leaves.
+  refreshAdditionDates(root);
 }
 
 // Offer one actual shared-method project per other domain. Start at the
