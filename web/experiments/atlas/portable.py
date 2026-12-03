@@ -5,7 +5,9 @@ from hashlib import sha256
 from html import escape
 from pathlib import Path
 import re
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 if len(sys.argv) != 2:
     raise SystemExit("Usage: python portable.py <atlas-build-directory>")
@@ -17,6 +19,15 @@ if not script or not sheet:
     raise ValueError("This edition expects the atlas build with one module and one stylesheet.")
 
 js = (site / script[1]).read_text(encoding="utf-8")
+# The hosted edition only downloads the real graph when it is opened. Link
+# its already-built local chunks into the portable module before hashing it.
+if re.search(r"\bimport\s*\(", js):
+    cli = Path(__file__).resolve().parents[2] / "node_modules/rolldown/bin/cli.mjs"
+    with TemporaryDirectory() as temp:
+        bundle = Path(temp) / "atlas.mjs"
+        subprocess.run(["node", str(cli), str(site / script[1]), "--format", "esm",
+                        "--no-codeSplitting", "--minify", "--file", str(bundle)], check=True)
+        js = bundle.read_text(encoding="utf-8")
 css = (site / sheet[1]).read_text(encoding="utf-8")
 if "</script" in js.lower() or "</style" in css.lower():
     raise ValueError("The bundle cannot be embedded verbatim.")

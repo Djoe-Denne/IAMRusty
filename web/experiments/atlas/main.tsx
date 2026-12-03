@@ -55,6 +55,7 @@ function Studio() {
   const engine = useRef<Observatory | WorldViewer | null>(null);
   const bookmarks = useRef<Bookmarks>(new WeakMap()), visitMarks = useRef(new WeakMap<object, string>());
   const sketchViews = useRef(new Map<string, View>()), register = useRef<HTMLElement | null>(null);
+  const revealIndexHeading = useRef(false);
   const bindRegister = useCallback((node: HTMLElement | null) => {
     if (!node && register.current?.contains(document.activeElement)) stage.current?.focus({ preventScroll: true });
     register.current = node;
@@ -131,7 +132,11 @@ function Studio() {
       }
     } catch (error) { failGraphics(error); }
     previous.current = route;
-    if (changed) stage.current?.focus({ preventScroll: true });
+    if (changed && asIndex && revealIndexHeading.current) {
+      const title = register.current?.querySelector("h2");
+      title?.focus({ preventScroll: true }); title?.scrollIntoView({ block: "start" });
+    } else if (changed) stage.current?.focus({ preventScroll: true });
+    revealIndexHeading.current = false;
   }, [asIndex, field, here, route, visit, revision, failGraphics, outward, choices, leaf, plate, worldPlate]);
   function mark(node: Place) {
     memory.current.set(here.id, node.id);
@@ -145,6 +150,7 @@ function Studio() {
     }
   }
   function enter(node: Place) {
+    revealIndexHeading.current = asIndex;
     mark(node);
     go(node);
   }
@@ -276,7 +282,8 @@ function Studio() {
           aria-description={sky ? `${kindNames[node.kind]} · ${countProjects(node.projects)} · Dernier ajout simulé : ${additionDate(node)}`
             : worldPlate === "strates" && node.kind !== "project" ? countProjects(node.projects) : undefined}
           onClick={() => { if (worldPlate) enter(node); else selectOrEnter(node); }}><span className="pin" aria-hidden /><span className="flag">
-            {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span>
+             {!worldPlate && <small>{fmt(i + 1)}</small>}<span>{node.name}</span>
+             {sky && node.kind === "cluster" && <time className="profile-date" dateTime={node.lastAddedOn}>{additionDate(node)}</time>}
             {worldPlate === "strates" && node.kind !== "project" && <small className="summit-count">{countProjects(node.projects)}</small>}
           </span></button>)}
       </div>
@@ -290,7 +297,7 @@ function Studio() {
       </div>
       {asIndex && <section className="register" ref={bindRegister} aria-label="Exploration textuelle">
         <div className="kicker">{gpu ? "Index du lieu" : "Index du lieu · WebGL 2 indisponible"}</div>
-        <h2>{here === atlas ? "Domaines à explorer" : here.name}</h2>
+        <h2 tabIndex={-1}>{here === atlas ? "Domaines à explorer" : here.name}</h2>
         {leaf && <p>Passages vers d’autres domaines</p>}
         {indexEntries()}
       </section>}
@@ -358,11 +365,19 @@ function Studio() {
     <footer className="colophon">
       <button disabled={route.steps.length < 2} onClick={back}>← Retour <kbd>Échap</kbd></button>
       <span>{!leaf && `${countProjects(here.projects)} · `}{numberFormat.format(here.observations)} observations / 30 j <b>·</b> Fonds fictif
-        {" · "}<a className="edition-link" href={otherEdition}>{largeEdition ? "Voir le fonds de 19 projets" : "Explorer 50 000 projets"}</a></span>
+        {" · "}<a className="edition-link" href={otherEdition}>{largeEdition ? "Voir le fonds de 19 projets" : "Explorer 50 000 projets"}</a>
+        {" · "}<a className="edition-link" href={`?continu&fonds=graphe#sillage${here.id === "delta" ? "/oh-hydrophone-delta" : ""}`}>Carte des 500 projets</a></span>
       <button aria-pressed={!motion} onClick={() => { setMotion(!motion); }}>{motion ? "Ⅱ Suspendre" : "▷ Reprendre"} le mouvement</button>
     </footer>
   </main>;
 }
 
 const root = document.getElementById("atlas");
-if (root) createRoot(root).render(<Studio />);
+if (root) {
+  const app = createRoot(root);
+  if (new URLSearchParams(location.search).get("fonds") === "graphe") {
+    app.render(<p role="status">Ouverture de la carte des 500 projets…</p>);
+    void import("./graph/GraphAtlas").then(({ GraphAtlas }) => { app.render(<GraphAtlas />); })
+      .catch(() => { app.render(<p role="alert">Impossible d’ouvrir ce fonds. <a href="?continu#sillage">Revenir à Sillage</a></p>); });
+  } else app.render(<Studio />);
+}

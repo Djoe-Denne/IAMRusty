@@ -8,7 +8,7 @@ const channel = process.env.ATLAS_BROWSER_CHANNEL === "msedge" ? "msedge" : "chr
 
 export default defineConfig({
   testDir: ".",
-  testMatch: ["journey.spec.ts", "continuous.spec.ts", "world.spec.ts", "disclosure.spec.ts", "large.spec.ts", "semantic.spec.ts"],
+  testMatch: ["journey.spec.ts", "continuous.spec.ts", "world.spec.ts", "disclosure.spec.ts", "large.spec.ts", "semantic.spec.ts", "graph.spec.ts"],
   outputDir: out,
   workers: 1,
   timeout: 45_000,

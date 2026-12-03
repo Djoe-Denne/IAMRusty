@@ -279,6 +279,30 @@ test("cluster journey: Atlas enters Mobilités, four named destinations replace 
   await expect(page.locator(".index-entries")).not.toContainText("Atlas des traversées");
 });
 
+test("portrait: cluster names and profile dates fit, and the next Index begins at its heading", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await open(page, "/mobilites");
+  await expectClusters(page);
+  const names = page.locator(".marks .flag > span");
+  for (const name of await names.all()) {
+    const rect = await name.boundingBox();
+    if (!rect) throw new Error("Missing cluster name");
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
+  }
+  await page.getByRole("button", { name: "De profil : dates" }).click();
+  await expect(page.locator(".marks .profile-date:visible")).toHaveCount(4);
+  const entries = await index(page);
+  await entries.filter({ hasText: "Haltes et correspondances" }).click();
+  const target = entries.filter({ hasText: "Portraits des gares" });
+  await target.scrollIntoViewIfNeeded();
+  await target.click();
+  const heading = page.getByRole("heading", { name: "Portraits des gares", level: 2 });
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport();
+  await expect(entries.first()).toBeInViewport();
+});
+
 for (const activation of ["point", "name", "Enter", "Index"] as const) {
   test(`cluster journey: ${activation} enters a cluster before any family, then preserves legacy links and return`, async ({ page }) => {
     await open(page, "/mobilites");

@@ -46,6 +46,29 @@ At collection scale, a separate check tracked all nine galaxy cores at those fou
 
 At widths of 320, 360, 390 and 1280 CSS pixels, every expected point and name was unobstructed in the default views of the collection, its four domains, its nine families and Delta (120 views across the two instruments). The portrait tests separately clicked each of the four domain points and names, checked the destination and returned. Emulated touch at 360 × 740 also verified a drag starting on a project name followed immediately by a tap on that name.
 
+## Oud Hive: the 500-project semantic graph
+
+[Open the graph in Sillage](http://127.0.0.1:4190/?continu&fonds=graphe#sillage) or [go straight to Hydrophone Delta](http://127.0.0.1:4190/?continu&fonds=graphe#sillage/oh-hydrophone-delta). This edition uses the [supplied French dataset](./graph/oud-hive-atlas-500-projets.json): 500 fictional projects, 10 categories, 51 editorial families and seven deliverable types. Of its 2,641 undirected semantic links, 545 cross categories. *Hydrophone Delta* belongs to *Terre vivante* and *Eaux côtières*; its deliverable type is *Observatoire*.
+
+The overview shows density and the names of **16 computed communities**, containing 9–43 projects each. Follow a community, or zoom anywhere on the same map: project shapes emerge first, then weighted links and names. The Index can place a community on the map or open its member list directly. For example, *Eaux côtières · Sons comparables* contains 37 projects. A search for *Hydrophone Delta* aims the camera at its [published coordinates](./graph/layout.json); its page lists all nine neighbours and their link weights.
+
+Category sets colour, deliverable type sets shape, and star count sets brightness on a logarithmic scale capped at 256 stars. None of the eight activity counters determines an address or a community. In profile, newer **creation dates** are on the right; the file records creation and last activity, not a separate catalogue addition date.
+
+**How the map is built.** [Weighted Leiden](https://arxiv.org/abs/1810.08473) optimizes modularity on the supplied `semanticEdges` at resolution 1. Inter-community weights are summed and the aggregate graph is positioned with [ForceAtlas2 in LinLog mode](https://doi.org/10.1371/journal.pone.0098679). Each project starts at that community centre with a small ID-derived offset. Weighted LinLog then refines the entire graph, which is fitted once using the same scale on both axes. The displayed centres are means of the final member coordinates, and their captions come from the most frequent member families. A short distance suggests related work; it does not guarantee an edge or encode an exact similarity score.
+
+**Reproduce or extend.** From this directory, in a Python environment with `graph/requirements-layout.txt` installed:
+
+```shell
+python graph/generer-atlas-oud-hive.py --check graph/oud-hive-atlas-500-projets.json
+python graph/build_layout.py --rebuild -o layout-rebuilt.json
+python graph/test_layout.py
+python graph/build_layout.py new-edition.json --previous graph/layout.json -o new-layout.json
+```
+
+The first command validates and reproduces the source byte for byte. The full layout sorts IDs and undirected edges and seeds both algorithms. On insertion, published addresses remain fixed. A new project starts at the weighted barycentre of its placed neighbours with a small ID-based offset. Twelve local steps apply logarithmic attraction and short-range repulsion against direct neighbours, confining the new point to a small radius around its starting barycentre. Unplaced chains grow out from the existing map in deterministic waves. A deliberate global re-layout is a new edition. Python and the layout libraries are only needed to publish positions; the browser reads them locally. The standard hosted edition loads the graph module on demand, and the portable `atlas.html` includes it for `file://` use.
+
+**Registration check (`GraphAtlas-Cw7l2ZxB.js`).** At 1×, 2×, 4× and 8×, the centre of Hydrophone Delta's rendered selection ring remained within 0.018 CSS px of its saved target. Its maximum drift at fixed zoom was 0.010 CSS px across canvas widths of 768, 960, 1216 and 1440 at DPR 1. This was measured from the framebuffer, including overlapping neighbours. The 19-, 500- and 50,000-project editions also ran from the same standalone HTML file in an offline Edge context with zero HTTP requests and zero console errors.
+
 ## Large fictional catalogue
 
 Open [Sillage with 50,000 projects](http://127.0.0.1:4190/?continu&fonds=grand#sillage) or [Strates with 50,000 projects](http://127.0.0.1:4190/?continu&fonds=grand#strates). Each of the **10 domains** contains **50 families**; each of the **500 families** contains **100 projects**. The original 19 projects are included in those totals. The footer switches between catalogues; it keeps the current place when that place exists in both.
@@ -108,5 +131,7 @@ node node_modules/@playwright/test/cli.js test -c experiments/atlas/playwright.c
 ```
 
 The browser suite uses the experiment build above, starts its own preview on `127.0.0.1:4189`, and writes captures to `.tmp/atlas-browser/` at the repository root. Supply Playwright Chromium or set `ATLAS_BROWSER_CHANNEL=msedge` to use installed Edge. `journey.spec.ts` exercises the original instruments, transitions, portrait picking and text fallback. `disclosure.spec.ts` samples light at each family's actual projected address and clicks a visible galaxy to verify that its domain opens first. `continuous.spec.ts` follows mineral samples and a star through zooms and checks restoration of camera, focus and Index. `world.spec.ts` and `large.spec.ts` check the project-count encoding, fixed addresses and additions to both editions. `semantic.spec.ts` exercises both face and profile, chronological maxima, the four-cluster descent in Mobilités, real light picking, and old and new fragment addresses.
+
+`graph.spec.ts` follows a density mark to its computed community, searches for Hydrophone Delta, follows a recorded link, and checks both forms of Back. It also checks direct member lists on a narrow screen, the Index without WebGL, and the selected project's visible registration at four zoom levels.
 
 The local runs used Node 24.11.1 and Windows Edge 158. At 1280 × 800 on an RTX 3090, separate 3.2-second focused samples of the original Sillage and Contrepoint each returned 460 animation-frame intervals (median 6.9 ms; 95th percentiles 7.1 and 7.0 ms respectively). A separate run in the continuous worlds moved the camera towards and away from Delta at Eaux côtières. At the same viewport, the median was 7.5 ms and the 95th percentile 8.1 ms in both instruments (424 intervals for Strates, 423 for Sillage). Six cycles through all three instruments and the Index returned Strates to the same three programs, two vertex arrays, three buffers and one texture. These are callback intervals and counts of explicitly created and deleted WebGL objects, not GPU timing or a heap measurement. Physical touch, screen-reader comprehension and the usefulness of the taxonomy with real researchers remain unverified.

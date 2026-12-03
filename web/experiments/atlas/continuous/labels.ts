@@ -89,9 +89,11 @@ export class WorldLabels {
   private labels: Label[] = [];
   private visible: { id: string; x: number; y: number }[] = [];
   private stage: HTMLElement | null = null;
-  clear() { this.labels = []; this.visible = []; this.stage = null; }
+  private layer: HTMLElement | null = null;
+  clear() { this.labels = []; this.visible = []; this.stage = null; this.layer = null; }
   bind(layer: HTMLElement, world: World) {
     this.clear();
+    this.layer = layer;
     if (world.dense) this.stage = layer.parentElement;
     this.labels = Array.from(layer.querySelectorAll("button[data-mark]")).flatMap(button => {
       if (!(button instanceof HTMLButtonElement)) return [];
@@ -112,6 +114,11 @@ export class WorldLabels {
     // Reserve all point hit areas before placing even the selected name. A
     // label may move to the other side of a pin, but must never steal its tap.
     const dense = world.dense, pinRadius = dense ? 6 : 12, occupied: LabelBox[] = [];
+    const profile = plate === "sillage" && cam.right[2] > .999 && cam.up[1] > .999;
+    if (this.layer && this.layer.hasAttribute("data-date-profile") !== profile) {
+      this.layer.toggleAttribute("data-date-profile", profile);
+      this.measure();
+    }
     if (this.stage) {
       const rect = this.stage.getBoundingClientRect();
       for (const control of this.stage.querySelectorAll(".survey-head > *, .apparatus > *")) {
