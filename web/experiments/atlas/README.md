@@ -38,6 +38,8 @@ Both instruments support pinch, two-finger pan, continuous wheel input and keybo
 
 **What was measured.** With camera and ambient time fixed, the browser suite registered a patch of the cut at Eaux côtières and the light of Hydrophone Delta across four framebuffer widths (768, 960, 1216 and 1440 at a fixed 2:1 aspect). Relative to the 960 CSS-pixel view, the largest measured displacement was 0.79 px for the rock and 0.35 px for the star; the deliberately shifted control moved 2 px. These are measurements of two identifiable features, not a bound for every pixel of the scene. A separate GPU check followed two intersecting mineral transects through ten fractional magnifications, sampling 41 locations per line. The largest 90th-percentile colour change on either line was 0.059 on a 0–1 channel scale (rounded up).
 
+At collection scale, a separate check tracked all nine galaxy cores at those four framebuffer widths. Within disjoint apertures around the permanent family addresses, the largest displacement of the light centroid was 0.16 reference CSS px. This measures the new cluster rendering with the domains still closed.
+
 At widths of 320, 360, 390 and 1280 CSS pixels, every expected point and name was unobstructed in the default views of the collection, its four domains, its nine families and Delta (120 views across the two instruments). The portrait tests separately clicked each of the four domain points and names, checked the destination and returned. Emulated touch at 360 × 740 also verified a drag starting on a project name followed immediately by a tap on that name.
 
 ## Large fictional catalogue
