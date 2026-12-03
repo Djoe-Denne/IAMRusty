@@ -15,6 +15,21 @@ const fade = (lo: number, hi: number, n: number) => {
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const starBrightnessCap = 256;
 const magnification = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
+
+function compactProjectNames(projects: readonly GraphPoint[]) {
+  const counts = new Map<string, number>();
+  const names = projects.flatMap(({ id, name }) => {
+    const [prefix, detail] = name.split(" · ", 2);
+    if (!prefix || !detail?.includes(" — ")) return [];
+    counts.set(detail, (counts.get(detail) ?? 0) + 1);
+    return [{ id, name, prefix, detail }];
+  });
+  return new Map(names.filter(p => p.name.length > 34).map(({ id, prefix, detail }) => {
+    const text = counts.get(detail) === 1 ? detail : `${prefix.split(" ", 1)[0] ?? prefix} · ${detail}`;
+    return [id, text] as const;
+  }));
+}
+
 const vertex = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 position;
@@ -93,6 +108,7 @@ export class GraphViewer {
   private readonly marks = new Map<string, Mark>();
   private readonly pool: Mark[] = [];
   private readonly sizes = new Map<string, { width: number; height: number; text: string }>();
+  private readonly compactNames: ReadonlyMap<string, string>;
   private readonly byId = new Map<string, GraphPoint>();
   private readonly neighbourhoods = new Map<string, number>();
   private readonly observer: ResizeObserver;
@@ -116,6 +132,7 @@ export class GraphViewer {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
     if (!gl) throw new Error("WebGL2 is required for the project graph.");
     this.gl = gl;
+    this.compactNames = compactProjectNames(scene.projects);
     this.resources = new Resources(gl);
     this.points = this.ink(pointsFragment);
     this.edges = this.ink(edgesFragment);
@@ -355,8 +372,8 @@ export class GraphViewer {
       kept.add(p.point.id);
       const mark = this.mark(p.point, p.cluster, text);
       mark.button.setAttribute("aria-pressed", String(p.point.id === this.selected));
+      mark.button.toggleAttribute("data-context", localFirst && !inCommunity(p));
       mark.button.style.transform = `translate(${String(box.x)}px, ${String(box.y)}px)`;
-      mark.button.style.setProperty("--graph-label-opacity", String(p.alpha * (localFirst && !inCommunity(p) ? .55 : 1)));
       mark.anchor.style.transform = `translate(${String(p.x)}px, ${String(p.y)}px)`;
       const alpha = priority(p) ? 1 : p.alpha;
       mark.anchor.style.opacity = String(alpha);
@@ -386,7 +403,8 @@ export class GraphViewer {
       button.type = "button";
       button.className = "graph-mark";
       button.dataset.kind = cluster ? "cluster" : "project";
-      const text = this.width < 640 && point.name.length > 34 ? `${point.name.slice(0, 31).trimEnd()}…` : point.name;
+      const shortCluster = cluster && point.name.length > 34 ? `${point.name.slice(0, 31).trimEnd()}…` : point.name;
+      const text = this.width < 640 ? this.compactNames.get(point.id) ?? shortCluster : point.name;
       button.textContent = text;
       batch.append(button);
       return { id: point.id, button, text };

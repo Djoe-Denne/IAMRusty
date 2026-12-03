@@ -278,3 +278,22 @@ test("graph: zoom opens local chronological depth beyond ordinary magnification"
   expect(backEight).toBeCloseTo(atEight, 1);
   await expect(page).toHaveURL(/#sillage\/oh-hydrophone-delta$/);
 });
+
+test("graph: narrow profile labels preserve distinguishing details and stay readable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const graph = main(page);
+  const labels = graph.locator(".graph-labels button[data-mark]:visible");
+  await page.goto(`${root}/${deltaId}`);
+  await graph.getByRole("button", { name: "De profil : dates" }).click();
+  await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
+  await expect(graph.getByLabel("Grossissement")).toHaveText("4×");
+  await expect.poll(() => labels.count()).toBeGreaterThan(1);
+  for (const mark of await labels.all()) await expect(mark).toHaveCSS("opacity", "1");
+
+  await page.goto(`${root}/oh-eaux-cotieres-etude-01`);
+  const baie = graph.getByRole("button", { name: "Écoutes du littoral · Baie de Somme — Étude", exact: true });
+  await expect(baie).toHaveText("Baie de Somme — Étude");
+  await page.goto(`${root}/oh-eaux-cotieres-etude-03`);
+  const rade = graph.getByRole("button", { name: "Écoutes du littoral · Rade de Brest — Étude", exact: true });
+  await expect(rade).toHaveText("Écoutes · Rade de Brest — Étude");
+});

@@ -58,6 +58,8 @@ Category sets colour, deliverable type sets shape, and star count sets brightnes
 
 **Local depth in profile.** A second weighted Leiden pass on the aggregate graph places the 16 communities in three groups of 4, 5 and 7. These groups define depth reference planes on the same map. A community takes the median creation date of its projects; a group takes the median of its community dates, so a large community and a small one have equal weight. For an even number of children, the median is the midpoint between the two middle dates. The group planes stay fixed as you zoom. Offsets around each group's plane expand from 1× to 3.5×; offsets within each community expand from 2× to 6×. Newer siblings appear farther right in profile. Horizontal gaps between different groups at high zoom are therefore not a single calendar scale. A close profile view gives priority to the selected community's projects and keeps other links visible as context. The face-on projection and published XY coordinates are unchanged. The two older editions retain their existing chronology.
 
+Visible map buttons stay readable as markers and links fade. On narrow screens, long project labels prioritise the site and deliverable, with a topic word when needed to disambiguate. Their accessible names and Index entries retain the full titles.
+
 **Reproduce or extend.** From this directory, in a Python environment with `graph/requirements-layout.txt` installed:
 
 ```shell
