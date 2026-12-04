@@ -7,6 +7,8 @@ import { diskOpening, galaxyInk, graphProjection } from "./galaxy";
 import { compactRadius, galaxySlice } from "./galaxy-slice";
 import { branchView, cameraAxes, overview, scalePerShortSide } from "./framing";
 import { cosmicWeb } from "./cosmic-web";
+import type { Passage } from "./discovery-data";
+import { discoveryWeb, type WebPassageGeometry, type WebVariant } from "./discovery-web";
 import { StarIndicator } from "./indicator";
 import { branchSpans, categoryRgb, type GraphPoint, type GraphPose, type GraphScene, type Place, type SystemPoint } from "./scene";
 import { inDiskFrame, stellarSystem, systemView, systemZoom } from "./stellar-system";
@@ -14,7 +16,12 @@ import { inDiskFrame, stellarSystem, systemView, systemZoom } from "./stellar-sy
 type V3 = readonly [number, number, number];
 interface Mark { button: HTMLButtonElement; anchor: HTMLSpanElement; leader: HTMLSpanElement }
 interface Ink { shader: Shader; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
-interface MapLayers { points: Ink; web: ReturnType<typeof cosmicWeb>; galaxies: ReturnType<typeof galaxyInk> }
+interface MapLayers {
+  points: Ink;
+  galaxies: ReturnType<typeof galaxyInk>;
+  pink?: ReturnType<typeof cosmicWeb>;
+  density?: ReturnType<typeof discoveryWeb>;
+}
 interface Box { x: number; y: number; w: number; h: number }
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 const fade = (lo: number, hi: number, n: number) => {
@@ -22,6 +29,22 @@ const fade = (lo: number, hi: number, n: number) => {
   return t * t * (3 - 2 * t);
 };
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function visibleSegment(a: readonly [number, number], b: readonly [number, number],
+  width: number, height: number): readonly [number, number] | null {
+  let low = 0, high = 1;
+  for (const [dimension, limit] of [[0, width], [1, height]] as const) {
+    const origin = a[dimension], step = b[dimension] - origin, margin = 20;
+    if (Math.abs(step) < .001) {
+      if (origin < margin || origin > limit - margin) return null;
+      continue;
+    }
+    const enter = (margin - origin) / step, exit = (limit - margin - origin) / step;
+    low = Math.max(low, Math.min(enter, exit));
+    high = Math.min(high, Math.max(enter, exit));
+  }
+  if (low >= high || Math.hypot(b[0] - a[0], b[1] - a[1]) * (high - low) < 14) return null;
+  return [low, high];
+}
 const starBrightnessCap = 256;
 const magnification = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
 
@@ -61,7 +84,7 @@ const pointsFragment = `#version 300 es
 precision highp float;
 in vec3 tint;
 in float power, markRatio, contextFade, local;
-uniform float zoom;
+uniform float zoom, quietMarkers;
 out vec4 outColor;
 ${stellarProfile}
 void main() {
@@ -69,7 +92,7 @@ void main() {
   float d=dot(raw,raw), r=length(raw)/markRatio;
   float sides=smoothstep(.22,.6,abs(raw.x+.32*raw.y)/markRatio);
   float arc=smoothstep(.72,.80,r)*(1.-smoothstep(.85,.94,r))*sides;
-  float detail=smoothstep(3.,5.2,zoom);
+  float detail=smoothstep(3.,5.2,zoom)*(1.-quietMarkers);
   float opacity=max(local,smoothstep(2.6,5.4,zoom))*contextFade;
   vec3 star=stellarColor(mix(vec3(1.,.69,.32),tint,.50),d);
   star=mix(star,tint,arc*detail);
@@ -118,6 +141,12 @@ export class GraphViewer {
   private targetDepth = 0;
   private selected: string | null = null;
   private projectVisit: SystemPoint | null = null;
+  private guided = false;
+  private web: WebVariant = "a";
+  private passages: readonly Passage[] = [];
+  private grain = 0;
+  private quietMarkers = false;
+  private followed: ReadonlySet<string> = new Set();
   private approach: { id: string; u: number; v: number; start: number | null } | null = null;
   private localCommunity = -1;
   private width = 0;
@@ -166,7 +195,7 @@ export class GraphViewer {
       orbit: (dx, dy) => { this.orbit(dx, dy); },
       zoom: (delta, x, y) => { this.zoomAt(Math.exp(-delta * .0014), x, y); },
       pick: (x, y) => this.pick(x, y),
-    }, openFromMap, () => this.projectVisit !== null);
+    }, openFromMap, () => this.projectVisit !== null, () => !this.guided);
     this.observer = new ResizeObserver(this.resize);
     this.observer.observe(canvas);
     this.fonts = document.fonts;
@@ -175,6 +204,24 @@ export class GraphViewer {
   }
 
   capture(): GraphPose { return { ...this.pose }; }
+
+  setGuided(guided: boolean): void { this.guided = guided; }
+
+  setFollowed(followed: ReadonlySet<string>): void {
+    this.followed = followed;
+    this.invalidate();
+  }
+
+  setWeb(web: WebVariant, passages: readonly Passage[], grain: number, quietMarkers: boolean): void {
+    if (this.web === web && this.passages === passages && this.grain === grain && this.quietMarkers === quietMarkers) return;
+    this.web = web;
+    this.passages = passages;
+    this.grain = grain;
+    this.quietMarkers = quietMarkers;
+    if (this.map && !this.projectVisit && !this.canvas.parentElement?.hidden) this.prepareWeb(this.map);
+    this.invalidate();
+  }
+
   visit(id: string | null, saved: GraphPose | null): void {
     const place = id ? this.byId.get(id) : undefined;
     if (id && !place) return;
@@ -188,7 +235,10 @@ export class GraphViewer {
       const normal = this.slices[this.localCommunity]?.frame.normal ?? [0, 0, 1];
       this.system ??= stellarSystem(this.resources);
       this.system.select(this.projectVisit, normal, this.strength(this.projectVisit));
-    } else this.map ??= this.createMap();
+    } else {
+      this.map ??= this.createMap();
+      this.prepareWeb(this.map);
+    }
     this.labels.hidden = this.projectVisit !== null;
     if (saved || this.approach?.id !== id) this.approach = null;
     if (saved) this.pose = { ...saved };
@@ -363,14 +413,7 @@ export class GraphViewer {
     if (!map) return;
     gl.clearColor(.071, .047, .109, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, map.web.texture);
-    this.bindProjection(map.web.field.shader, map.web.field.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (this.pose.zoom < 4.35) {
-      this.bindProjection(map.web.knots.shader, map.web.knots.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, map.web.knots.count);
-    }
+    this.drawWeb(map);
     gl.blendFunc(gl.ONE, gl.ONE);
     if (this.pose.zoom > 1.25 && this.pose.zoom < 5) {
       this.bindProjection(map.galaxies.shader, map.galaxies.vao);
@@ -381,9 +424,63 @@ export class GraphViewer {
       this.scene.galaxies[this.localCommunity]?.id);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.drawPoints(map.points);
-    this.layoutLabels();
+    const labelBounds = this.layoutLabels();
+    this.layoutPassages(labelBounds);
     this.indicator.refresh();
   };
+  private drawWeb(map: MapLayers): void {
+    const gl = this.gl;
+    if (this.web === "a" && map.pink) {
+      const { field, knots, texture } = map.pink;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      this.bindProjection(field.shader, field.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (this.pose.zoom < 4.35) {
+        this.bindProjection(knots.shader, knots.vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, knots.count);
+      }
+    } else if (map.density) {
+      const id = this.scene.galaxies[this.localCommunity]?.id;
+      const geometry = this.web === "c" ? this.passages.map(p => this.passageGeometry(p)) : [];
+      map.density.draw({ width: this.width, height: this.height, scale: this.scale(), zoom: this.pose.zoom,
+        target: [this.pose.x, this.pose.y, this.targetDepth], right: this.axes.right, up: this.axes.up,
+        depthWeights: this.depthScale, ...(id ? { home: id } : {}), homeFit: this.homeFit, noiseSeed: this.grain }, geometry);
+    }
+    this.canvas.dataset.web = this.web;
+  }
+  private passageGeometry(p: Passage): WebPassageGeometry {
+    const end = ({ x, y, depth }: Passage["leftAnchor"], region: string): V3 => {
+      const index = this.neighbourhoods.get(region) ?? -1;
+      const fit = index === this.localCommunity ? this.homeFit : this.slices[index]?.compact ?? 1;
+      return [x, y, worldDepth(depth, this.depthScale, fit)];
+    };
+    return { start: end(p.leftAnchor, p.left.id), end: end(p.rightAnchor, p.right.id), width: Math.max(.013, p.width) };
+  }
+  private layoutPassages(labelBounds: Box[]): void {
+    if (this.web !== "c") return;
+    const labels = this.canvas.parentElement?.querySelectorAll<HTMLButtonElement>("[data-web-passage]");
+    if (!labels) return;
+    const scale = this.scale();
+    const position = (point: Readonly<V3>): readonly [number, number] => {
+      const offset: V3 = [point[0] - this.pose.x, point[1] - this.pose.y, point[2] - this.targetDepth];
+      return [this.width / 2 + dot(offset, this.axes.right) * scale, this.height / 2 - dot(offset, this.axes.up) * scale];
+    };
+    for (const [index, label] of labels.entries()) {
+      const passage = this.passages[index];
+      if (!passage) continue;
+      const { start, end } = this.passageGeometry(passage);
+      const a = position(start), b = position(end), visible = visibleSegment(a, b, this.width, this.height);
+      const badge = visible && [.5, .36, .64, .22, .78, .08, .92]
+        .map(part => visible[0] + part * (visible[1] - visible[0]))
+        .map(t => ({ x: a[0] + (b[0] - a[0]) * t - 14, y: a[1] + (b[1] - a[1]) * t - 14, w: 28, h: 28 }))
+        .find(box => !labelBounds.some(other => this.overlap(box, other, 4)));
+      label.hidden = !badge;
+      if (!badge) continue;
+      labelBounds.push(badge);
+      label.style.transform = `translate(${badge.x.toFixed(2)}px, ${badge.y.toFixed(2)}px)`;
+    }
+  }
   private drawSystem(project: SystemPoint, time: number): void {
     let { x, y } = this.project(project);
     let radius = Math.min(this.width, this.height) * .145 * this.pose.zoom / systemZoom;
@@ -425,9 +522,10 @@ export class GraphViewer {
     const gl = this.gl;
     this.bindProjection(shader, vao);
     gl.uniform1f(shader.at("dpr"), this.dpr);
+    gl.uniform1f(shader.at("quietMarkers"), Number(this.quietMarkers));
     gl.drawArrays(gl.POINTS, 0, count);
   }
-  private layoutLabels(): void {
+  private layoutLabels(): Box[] {
     const active = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.mark : undefined;
     const priority = (p: { point: Place }) => p.point.id === active;
     const localFirst = this.profileFocus() > .3;
@@ -485,6 +583,7 @@ export class GraphViewer {
       this.marks.delete(id);
       this.pool.push(mark);
     }
+    return boxes;
   }
   private overlap(a: Box, b: Box, gap: number): boolean {
     return a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
@@ -532,6 +631,9 @@ export class GraphViewer {
       this.marks.set(point.id, mark);
     }
     if (mark.button.textContent !== text) mark.button.textContent = text;
+    mark.button.toggleAttribute("data-followed", this.followed.has(point.id));
+    if (this.followed.has(point.id)) mark.button.setAttribute("aria-description", "Contient une proposition de Mon univers");
+    else mark.button.removeAttribute("aria-description");
     mark.button.dataset.kind = point.kind;
     mark.anchor.dataset.kind = point.kind;
     return mark;
@@ -554,8 +656,20 @@ export class GraphViewer {
     this.upload(points, this.scene.projects.flatMap(p => this.values(p)));
     const repaint = () => { if (!this.projectVisit) this.invalidate(); };
     const galaxies = galaxyInk(this.resources, this.slices, this.span, this.events.signal, repaint);
-    const knots = [...this.scene.groups, ...this.scene.clusters];
-    return { points, galaxies, web: cosmicWeb(this.resources, knots, this.span, this.events.signal, repaint) };
+    return { points, galaxies };
+  }
+  private prepareWeb(map: MapLayers): void {
+    if (this.web === "a") {
+      if (!map.pink) {
+        const knots = [...this.scene.groups, ...this.scene.clusters];
+        map.pink = cosmicWeb(this.resources, knots, this.span, this.events.signal, () => {
+          if (!this.projectVisit && this.web === "a") this.invalidate();
+        });
+      }
+    } else {
+      map.density ??= discoveryWeb(this.resources, this.scene);
+      if (this.web === "c" && this.passages.length) map.density.preparePassages();
+    }
   }
   private strength(p: SystemPoint): number {
     return clamp(Math.log1p(Math.max(0, p.stars)) / Math.log1p(starBrightnessCap), 0, 1);

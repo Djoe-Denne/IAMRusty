@@ -6,7 +6,8 @@ interface Controls {
 }
 interface Touch { x: number; y: number; downX: number; downY: number; dragged: boolean; mark: HTMLButtonElement | null }
 
-export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, enter: (id: string) => void, orbitByDefault: () => boolean) {
+export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, enter: (id: string) => void,
+  orbitByDefault: () => boolean, manual = () => true) {
   const pointers = new Map<number, Touch>();
   const handledMarks = new WeakSet<HTMLButtonElement>();
   let lastTouch: number | null = null;
@@ -14,7 +15,7 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
   const stage = canvas.parentElement ?? canvas;
   const markAt = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLButtonElement>("button[data-mark]") : null;
   stage.addEventListener("wheel", e => {
-    if (e.ctrlKey || e.metaKey) return;
+    if (!manual() || e.ctrlKey || e.metaKey) return;
     const mark = markAt(e.target)?.dataset.mark;
     if (e.target !== canvas && !mark) return;
     e.preventDefault();
@@ -25,10 +26,10 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
   // The surface already handles this drag. If the browser also treats it as a
   // fling, the next tap can stop that fling instead of clicking a native control.
   stage.addEventListener("touchmove", e => {
-    if (pointers.size && e.cancelable) e.preventDefault();
+    if (manual() && pointers.size && e.cancelable) e.preventDefault();
   }, { ...options, passive: false });
   stage.addEventListener("pointerdown", e => {
-    if (e.button !== 0 && e.button !== 2) return;
+    if (!manual() || (e.button !== 0 && e.button !== 2)) return;
     const mark = markAt(e.target);
     if (e.target !== canvas && !mark) return;
     if (mark) handledMarks.delete(mark);
@@ -38,7 +39,7 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
   }, options);
   stage.addEventListener("pointermove", e => {
     const p = pointers.get(e.pointerId);
-    if (!p) return;
+    if (!p || !manual()) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     const other = Array.from(pointers.values()).find(q => q !== p);
     if (other) {
@@ -61,7 +62,7 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
   stage.addEventListener("pointerup", e => {
     const p = pointers.get(e.pointerId);
     pointers.delete(e.pointerId);
-    if (!p || e.button !== 0) return;
+    if (!p || !manual() || e.button !== 0) return;
     const touch = e.pointerType === "touch";
     if (touch && e.isPrimary) lastTouch = e.pointerId;
     if (p.mark) {
@@ -77,12 +78,12 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
   }, options);
   stage.addEventListener("click", e => {
     const mark = markAt(e.target);
-    if (!e.detail || !mark) return; // Keyboard, assistive and button.click() activation.
+    if (!manual() || !e.detail || !mark) return; // Keyboard, assistive and button.click() activation.
     const touchHandled = e instanceof PointerEvent && e.pointerType === "touch" && e.pointerId === lastTouch;
     if (handledMarks.delete(mark) || touchHandled) { e.preventDefault(); e.stopPropagation(); }
   }, { ...options, capture: true });
   stage.addEventListener("pointercancel", e => { pointers.delete(e.pointerId); }, options);
   document.addEventListener("lostpointercapture", e => { pointers.delete(e.pointerId); }, options);
-  stage.addEventListener("contextmenu", e => { if (e.target === canvas || markAt(e.target)) e.preventDefault(); }, options);
+  stage.addEventListener("contextmenu", e => { if (manual() && (e.target === canvas || markAt(e.target))) e.preventDefault(); }, options);
   return () => { events.abort(); pointers.clear(); };
 }

@@ -48,6 +48,8 @@ At widths of 320, 360, 390 and 1280 CSS pixels, every expected point and name wa
 
 ## Oud Hive: the 500-project semantic graph
 
+[Compare the local Sillage discovery prototype](./sillage-discovery.md): guided versus combined navigation, personal views, and matched A/B/C backgrounds.
+
 [Open the graph in Sillage](http://127.0.0.1:4190/?continu&fonds=graphe#sillage) or [go straight to Hydrophone Delta](http://127.0.0.1:4190/?continu&fonds=graphe#sillage/oh-hydrophone-delta). This edition uses the [supplied French dataset](./graph/oud-hive-atlas-500-projets.json): 500 fictional projects, 10 categories, 51 editorial families and seven deliverable types. Of its 2,641 undirected semantic links, 545 cross categories. *Hydrophone Delta* belongs to *Terre vivante* and *Eaux côtières*; its deliverable type is *Observatoire*.
 
 The map has five scales: **universe → 3 groups of galaxy clusters → 6 clusters → 16 galaxies → 500 star systems**. The three warmest intersections belong to the three groups. Violet filaments and dark voids describe the surrounding dust; they do not trace links between projects. Open a group to find its clusters, a cluster to see its spiral galaxies, and a galaxy to find its projects. Wheel, pan and orbit change the view without adding a visit. The breadcrumb and the Index follow the same hierarchy, including without WebGL.

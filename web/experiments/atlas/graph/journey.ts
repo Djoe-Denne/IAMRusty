@@ -76,10 +76,22 @@ export function useGraphJourney(viewer: RefObject<GraphViewer | null>, search: R
     history.replaceState({ graphVisit: 0 }, "", fragment(parent));
     display(fresh(parent, current.current.index ? "index" : "scene"), 0);
   }, [display]);
+  function returnToGalaxy() {
+    const here = current.current.id ? catalogue.byId.get(current.current.id) : undefined;
+    if (here?.kind !== "project") return;
+    let index = slot.current - 1;
+    for (; index >= 0; index--) {
+      const visit = visits.current[index];
+      if (visit?.id === here.community && !visit.index) break;
+    }
+    if (index >= 0) history.go(index - slot.current);
+    else if (slot.current === 0) back();
+    else open(here.community);
+  }
   function toggleIndex() {
     remember();
     const saved = visits.current[slot.current];
     if (saved) display({ ...saved, index: !saved.index, y: 0 }, slot.current);
   }
-  return { visit, open, back, toggleIndex };
+  return { visit, open, back, returnToGalaxy, toggleIndex };
 }
