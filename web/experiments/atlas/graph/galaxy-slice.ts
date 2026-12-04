@@ -6,13 +6,17 @@ import type { GalaxyRegion, GraphRegion } from "./scene";
 
 export const diskPhase = (id: string) => seed(id) / 4294967296 * Math.PI * 2;
 
-export function compactRadius(galaxy: GraphRegion) {
+function visitCoreRadius(galaxy: GraphRegion) {
   return .042 + .42 * Math.min(.20, galaxy.radius);
 }
 
+// Leave space between spiral arms when several galaxies share the same view.
+export const compactRadius = (galaxy: GraphRegion) => .72 * visitCoreRadius(galaxy);
+
 export function galaxySlice(galaxy: GalaxyRegion) {
   const frame = diskFrame(galaxy.id), phase = diskPhase(galaxy.id), compactSize = compactRadius(galaxy);
-  let openRadius = compactSize;
+  const visitRadius = visitCoreRadius(galaxy);
+  let openRadius = visitRadius;
   const seats = galaxy.members.flatMap(p => {
     const [u, v] = diskAddress(frame, p.x - galaxy.x, p.y - galaxy.y);
     openRadius = Math.max(openRadius, Math.hypot(u, v));
@@ -20,7 +24,8 @@ export function galaxySlice(galaxy: GalaxyRegion) {
     return [{ limit: stellarDepthLimit(u, v, phase, Math.sign(p.depth[2]), frame.slope),
       height: Math.abs(p.depth[2]) * frame.normal[2] * maxProjectWeight }];
   });
-  const radiusAt = (opening: number) => compactSize + opening * (openRadius - compactSize);
+  // Keep the visited disk thick enough to read its dates even when zooming back out.
+  const radiusAt = (opening: number) => visitRadius + opening * (openRadius - visitRadius);
   // Use one positive scale for all dates. Clamping individual stars to the
   // faces of the disk would merge distinct dates and erase their ordering.
   function fit(radius: number) {
@@ -29,9 +34,8 @@ export function galaxySlice(galaxy: GalaxyRegion) {
     return scale;
   }
   const compact = fit(compactSize), resolved = fit(openRadius);
-  let lastOpening = 0, lastFit = compact;
-  return { galaxy, frame, phase, radiusAt, compact, at(opening: number) {
-    if (opening === 0) return compact;
+  let lastOpening = NaN, lastFit = resolved;
+  return { galaxy, frame, phase, compactSize, radiusAt, compact, at(opening: number) {
     if (opening === 1) return resolved;
     if (opening !== lastOpening) {
       lastFit = fit(radiusAt(opening));

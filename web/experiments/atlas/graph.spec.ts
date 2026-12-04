@@ -893,7 +893,8 @@ test("graph: Greenheck capped 43-member light exceeds capped 26-member light at 
     .toBeGreaterThan((exposures[0]?.light ?? Infinity) * 1.01);
 });
 
-type PhysicalDraw = { center: number[]; disk: number[]; right: number[]; up: number[]; count: number; zoom: number };
+type PhysicalDraw = { center: number[]; disk: number[]; right: number[]; up: number[]; count: number; zoom: number;
+  radius: number; pixelsPerWorld: number; screenCenter: number[] };
 declare global {
   interface Window {
     atlasRelief?: { camera?: { right: number[]; up: number[] }; xy?: number[][];
@@ -921,9 +922,21 @@ async function installReliefProbe(page: Page) {
         const graphRight = array("right"), graphUp = array("up");
         if (graphRight.length === 3) observed.camera = { right: graphRight, up: graphUp };
         if (mode === this.POINTS && center.length === 3) {
+          const scalar = (name: string) => {
+            const at = this.getUniformLocation(program, name);
+            return at === null ? NaN : Number(this.getUniform(program, at));
+          };
+          const target = array("uTarget"), back = array("uBack"), q = center.map((v, i) => v - (target[i] ?? NaN));
+          const dot = (axis: number[]) => q.reduce((sum, v, i) => sum + v * (axis[i] ?? NaN), 0);
+          const depth = scalar("uOrthographic") > .5 ? scalar("uDistance") : scalar("uDistance") - dot(back);
+          const width = this.canvas instanceof HTMLCanvasElement ? this.canvas.clientWidth : NaN;
+          const height = this.canvas instanceof HTMLCanvasElement ? this.canvas.clientHeight : NaN;
+          const pixelsPerWorld = .5 * height * scalar("uFocal") / depth;
           const kind = this.getUniformLocation(program, "uCloudMap") === null ? "stars" : "cloud";
           observed.draws[`${(center[0] ?? NaN).toFixed(5)},${(center[1] ?? NaN).toFixed(5)}:${kind}`] =
             { center, disk: array("uDiskFrame"), right, up, count,
+              radius: scalar("uRadius"), pixelsPerWorld,
+              screenCenter: [width / 2 + dot(right) * pixelsPerWorld, height / 2 - dot(up) * pixelsPerWorld],
               zoom: this.canvas instanceof HTMLCanvasElement ? Number(this.canvas.dataset.zoom) : NaN };
         }
         if (mode === this.POINTS && count === 500 && !observed.xy && graphRight.length === 3) {
@@ -982,6 +995,128 @@ function fixtureMedian(values: readonly number[]) {
   if (!sorted.length) throw new Error("Missing dated acceptance fixture");
   return ((sorted[Math.floor((sorted.length - 1) / 2)] ?? NaN) + (sorted[Math.floor(sorted.length / 2)] ?? NaN)) / 2;
 }
+
+// Spacing contract: untouched public entries, not a fitted/test-only camera.
+function spacingBranches() {
+  const clusters = groupBy(Object.entries(published.galaxyClusters), ([, id]) => id);
+  const groups = groupBy(Object.entries(published.galaxyClusters), ([galaxy]) =>
+    (published.communityGroups as Readonly<Record<string, string>>)[galaxy] ?? "");
+  return [
+    { kind: "universe", id: "", children: [...groups.keys()] },
+    ...[...groups].map(([id, entries]) => ({ kind: "group", id, children: [...new Set(entries.map(([, cluster]) => cluster))] })),
+    ...[...clusters].map(([id, entries]) => ({ kind: "cluster", id, children: entries.map(([galaxy]) => galaxy) })),
+  ];
+}
+
+async function entryTargets(page: Page, ids: string[]) {
+  await expect(main(page)).toHaveAttribute("data-mode", "scene");
+  await expect(canvas(page)).toHaveAttribute("data-zoom", /.+/);
+  // Labels are placed by the scheduled render, after canvas setup attributes.
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); });
+  }));
+  return canvas(page).evaluate((surface, ids) => {
+    const bounds = surface.getBoundingClientRect();
+    return ids.map(id => {
+      const button = document.querySelector<HTMLButtonElement>(`.graph-labels button[data-mark="${id}"]:not([data-pin])`);
+      const anchor = button?.previousElementSibling;
+      if (!button || !(anchor instanceof HTMLElement)) return { id, x: NaN, y: NaN, label: null,
+        width: 0, height: 0, centreInside: false, labelInside: false, reachable: false };
+      const { m41: x, m42: y } = new DOMMatrix(anchor.style.transform), box = button.getBoundingClientRect();
+      const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      return { id, x, y, label: button.textContent, width: box.width, height: box.height,
+        centreInside: x >= 0 && x <= bounds.width && y >= 0 && y <= bounds.height,
+        labelInside: box.left >= Math.max(0, bounds.left) && box.right <= Math.min(innerWidth, bounds.right)
+          && box.top >= Math.max(0, bounds.top) && box.bottom <= Math.min(innerHeight, bounds.bottom),
+        reachable: !button.hidden && !button.disabled && !!hit && (hit === button || button.contains(hit)) };
+    });
+  }, ids);
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 740 }]) {
+  test(`graph spacing: every direct child is on screen and tappable at ${String(viewport.width)}`, async ({ page }, testInfo) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize(viewport);
+    const evidence = [];
+    for (const branch of spacingBranches()) {
+      await page.goto(`${root}${branch.id ? `/${branch.id}` : ""}`);
+      const targets = await entryTargets(page, branch.children);
+      evidence.push({ branch: branch.id || "universe", targets });
+      if (branch.kind === "group" && targets.length >= 3) {
+        const shortSide = await canvas(page).evaluate(el => Math.min(el.clientWidth, el.clientHeight));
+        const distances = targets.flatMap((p, i) => targets.slice(i + 1).map(q => Math.hypot(p.x - q.x, p.y - q.y)));
+        expect.soft(Math.max(...distances) / shortSide, `${branch.id}: three stops read as a spread-out group`).toBeGreaterThan(.55);
+      }
+      for (const target of targets) {
+        const context = `${branch.id || "universe"} → ${target.id}`;
+        expect.soft(target.centreInside, `${context}: actual centre fits untouched entry`).toBe(true);
+        expect.soft(target.labelInside, `${context}: entire native label fits`).toBe(true);
+        expect.soft(target.reachable, `${context}: native label receives input`).toBe(true);
+        expect.soft(target.label?.trim(), `${context}: named native target`).toBeTruthy();
+        expect.soft(Math.min(target.width, target.height), `${context}: minimum tap target`).toBeGreaterThanOrEqual(24);
+      }
+    }
+    await testInfo.attach("untouched-entry-targets", { body: JSON.stringify(evidence), contentType: "application/json" });
+    expect(evidence).toHaveLength(10);
+  });
+}
+
+test("graph spacing: narrow keyboard visits both Lisières galaxies and Return restores the prior visit without panning", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const cluster = "archipel-amas-oh-capteurs-citoyens-jeu-de-donnees-02";
+  const children = spacingBranches().find(branch => branch.id === cluster)?.children;
+  expect(children, "The real Lisières branch has two galaxies").toHaveLength(2);
+  await page.goto(`${root}/${cluster}`);
+  const before = { target: await cameraAttr(page, "target"), zoom: await cameraAttr(page, "zoom") };
+  for (const child of children ?? []) {
+    const label = main(page).locator(`button[data-mark="${child}"]:not([data-pin])`);
+    await expect(label).toBeInViewport({ ratio: 1 });
+    await label.focus();
+    await expect(label).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`#sillage/${child}$`));
+    await expect(main(page).getByRole("heading", { level: 1 })).toBeVisible();
+    const back = main(page).getByRole("button", { name: /Retour/ });
+    await back.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`#sillage/${cluster}$`));
+    await expect(canvas(page)).toHaveAttribute("data-target", before.target);
+    await expect(canvas(page)).toHaveAttribute("data-zoom", before.zoom);
+  }
+});
+
+test("graph spacing: untouched cluster siblings have clearance between submitted compact cores", async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  await installReliefProbe(page);
+  const evidence = [];
+  for (const branch of spacingBranches().filter(branch => branch.kind === "cluster")) {
+    await page.goto(`${root}/${branch.id}`);
+    const seats = await entryTargets(page, branch.children);
+    await expect.poll(() => page.evaluate(() => Object.keys(window.atlasRelief?.draws ?? {}).length)).toBeGreaterThan(0);
+    const draws = await page.evaluate(() => window.atlasRelief?.draws ?? {});
+    const cores = seats.map(seat => {
+      const members = data.projects.filter(p => persistedPosition(p.id).community === seat.id);
+      const x = members.reduce((sum, p) => sum + persistedPosition(p.id).x, 0) / members.length;
+      const y = members.reduce((sum, p) => sum + persistedPosition(p.id).y, 0) / members.length;
+      const draw = Object.values(draws).find(d => Math.hypot((d.center[0] ?? NaN) - x, (d.center[1] ?? NaN) - y) < 1e-4);
+      expect(draw, `${seat.id}: actual sibling GPU submission`).toBeDefined();
+      const radius = (draw?.radius ?? NaN) * (draw?.pixelsPerWorld ?? NaN);
+      expect(radius, `${seat.id}: physical radius projected into CSS pixels`).toBeGreaterThan(0);
+      const [xScreen = NaN, yScreen = NaN] = draw?.screenCenter ?? [];
+      expect(Math.hypot(xScreen - seat.x, yScreen - seat.y), `${seat.id}: native anchor agrees with submitted GPU centre`).toBeLessThan(1);
+      return { ...seat, x: xScreen, y: yScreen, radius, center: draw?.center };
+    });
+    const pairs = cores.flatMap((a, i) => cores.slice(i + 1).map(b => ({
+      a: a.id, b: b.id, distance: Math.hypot(a.x - b.x, a.y - b.y), radii: a.radius + b.radius,
+      ratio: Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius),
+    })));
+    evidence.push({ branch: branch.id, cores, pairs });
+    for (const pair of pairs) expect.soft(pair.ratio, `${branch.id}: ${pair.a} / ${pair.b} compact-core clearance`).toBeGreaterThanOrEqual(1.4);
+  }
+  await testInfo.attach("submitted-compact-core-clearance", { body: JSON.stringify(evidence), contentType: "application/json" });
+  expect(evidence).toHaveLength(6);
+});
 
 // README's historical date contract gives each galaxy one vote, regardless
 // of its membership count. Derive dates from records, not production depths.

@@ -51,7 +51,7 @@ function communityPoint(id: string, members: Project[]): Community {
 }
 
 function placeGalaxies(cluster: Community) {
-  const offset = siblingDepth(cluster.children.map(g => g.medianDate), cluster.medianDate, .32);
+  const offset = siblingDepth(cluster.children.map(g => g.medianDate), cluster.medianDate, .26);
   for (const galaxy of cluster.children) {
     const z = cluster.depth[0], separation = offset(galaxy.medianDate);
     galaxy.depth = [z, separation, 0];

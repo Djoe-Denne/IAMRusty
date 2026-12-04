@@ -64,8 +64,8 @@ export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], 
   const gl = resources.gl, material = greenheckGalaxy(resources, signal, repaint);
   const orbitAt = systemOrbit(resources, material.vao);
   const shader = resources.ink(envelopeVertex, envelopeFragment), vao = resources.vao();
-  const sites = slices.map(({ galaxy: node, frame, phase, radiusAt }) => ({
-    node, frame, radiusAt, sky: [node.x, node.y, 0] as V3, skyRadius: radiusAt(0), diskPhase: phase,
+  const sites = slices.map(({ galaxy: node, frame, phase, compactSize, radiusAt }) => ({
+    node, frame, radiusAt, compactSize, sky: [node.x, node.y, 0] as V3, skyRadius: compactSize, diskPhase: phase,
     starCount: stellarPopulation(node.count), luminosity: galaxyLuminosity(node.count), branch: span(node.id)[0] ?? 0, light: 0,
   }));
   const data = sites.flatMap(({ node, skyRadius, frame, luminosity }) => [
@@ -84,7 +84,7 @@ export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], 
     for (const site of sites) {
       site.sky[2] = worldDepth(site.node.depth, weights);
       const local = site.node.id === home;
-      site.skyRadius = site.radiusAt(local ? close : 0);
+      site.skyRadius = local ? site.radiusAt(close) : site.compactSize;
       const outside = scopeLevel < 2 && (site.branch < scope[0] || site.branch > scope[1]);
       const systemContext = local && place?.kind === "project" ? 1 - .77 * close : 1;
       site.light = outside ? 0 : opening * (home && !local ? 1 - close : systemContext);

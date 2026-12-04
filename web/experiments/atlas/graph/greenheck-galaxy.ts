@@ -48,9 +48,14 @@ export function greenheckGalaxy(res: Resources, signal: AbortSignal, repaint: ()
       if (!started) { gl.bindVertexArray(vao); bloom.begin(); started = true; }
       const focused = resolvedHome && site.node.id === home;
       // Edge-on sprite columns overlap; compensate for this disk's projected area.
-      const exposure = .60 * Math.hypot(dot(view.cam.back, site.frame.normal), .10);
+      const facing = dot(view.cam.back, site.frame.normal);
+      const areaFraction = Math.hypot(facing, .10);
+      const exposure = .60 * areaFraction;
       const light = site.light * site.light * exposure;
-      const samples = focused ? site.starCount : Math.min(site.starCount, Math.max(512, Math.ceil(5 * pixelRadius * pixelRadius)));
+      // The inclined disk only covers a fraction of its enclosing circle. Keep
+      // its actual radius for geometry and compensate each sample for the stars it represents.
+      const areaSamples = Math.ceil(5 * pixelRadius * pixelRadius * Math.min(1, areaFraction));
+      const samples = focused ? site.starCount : Math.min(site.starCount, Math.max(512, areaSamples));
       const cloudCount = focused ? 5000 : Math.min(5000, Math.max(64, Math.ceil(pixelRadius * 12)));
       clouds.use(view.cam, 0, light * 5000 / cloudCount, 0, view.dpr);
       gl.bindTexture(gl.TEXTURE_2D, texture);

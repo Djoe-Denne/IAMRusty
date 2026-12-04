@@ -1,10 +1,11 @@
 import { attachGestures } from "../continuous/gestures";
 import { stellarDiameter, stellarProfile } from "../continuous/cosmos";
 import { Resources, type Ink as Shader } from "../gpu";
-import type { Camera, V3 as CameraVector } from "../space";
+import type { Camera } from "../space";
 import { depthWeights, worldDepth } from "./depth";
 import { diskOpening, galaxyInk, graphProjection, systemRadius } from "./galaxy";
 import { compactRadius, galaxySlice } from "./galaxy-slice";
+import { branchView, cameraAxes, overview, scalePerShortSide } from "./framing";
 import { cosmicWeb } from "./cosmic-web";
 import { StarIndicator } from "./indicator";
 import { branchSpans, categoryColors, type GraphPoint, type GraphPose, type GraphScene, type Place, type SystemPoint } from "./scene";
@@ -21,13 +22,6 @@ const fade = (lo: number, hi: number, n: number) => {
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const starBrightnessCap = 256;
 const magnification = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
-
-function cameraAxes(yaw: number, pitch: number, bearing: number) {
-  const c = Math.cos(bearing), s = Math.sin(bearing);
-  const turn = (x: number, y: number, z: number): CameraVector => [c * x - s * y, s * x + c * y, z];
-  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-  return { right: turn(cy, 0, -sy), up: turn(sy * sp, cp, cy * sp), back: turn(sy * cp, -sp, cy * cp) };
-}
 
 function compactProjectNames(projects: readonly GraphPoint[]) {
   const counts = new Map<string, number>();
@@ -197,19 +191,19 @@ export class GraphViewer {
   }
   frame(id: string | null): void {
     const point = id ? this.byId.get(id) : undefined;
+    if (id && !point) return;
+    const zoom = !point ? 1 : point.kind === "project" ? Math.max(8, this.pose.zoom) : point.kind === "group" ? 2 :
+      point.kind === "cluster" ? 3.7 : clamp(1 / Math.max(.04, point.radius * 1.3), 6, 24);
     if (this.pose.view === "auto") {
-      const macro = !point || point.kind === "group" || point.kind === "cluster";
-      this.pose.yaw = macro ? -.54 : 0;
-      this.pose.pitch = macro ? .17 : 0;
+      let view = point ? { yaw: 0, pitch: 0 } : overview;
+      if (point?.kind === "group" || point?.kind === "cluster") {
+        const regions = point.kind === "group" ? this.scene.clusters : this.scene.galaxies;
+        view = branchView(point, regions.filter(child => child.parent === point.id), zoom);
+      }
+      this.pose.yaw = view.yaw; this.pose.pitch = view.pitch;
     } else if (this.pose.view === "profile") this.alignProfile(id);
-    if (id === null) this.pose = { ...this.pose, x: 0, y: 0, z: 0, communityOffset: 0, projectOffset: 0, zoom: 1 };
-    else {
-      if (!point) return;
-      const zoom = point.kind === "project" ? Math.max(8, this.pose.zoom) : point.kind === "group" ? 2 :
-        point.kind === "cluster" ? 3.7 : clamp(1 / Math.max(.04, point.radius * 1.3), 6, 24);
-      const [z, communityOffset, projectOffset] = point.depth;
-      this.pose = { ...this.pose, x: point.x, y: point.y, z, communityOffset, projectOffset, zoom };
-    }
+    const [z, communityOffset, projectOffset] = point?.depth ?? [0, 0, 0];
+    this.pose = { ...this.pose, x: point?.x ?? 0, y: point?.y ?? 0, z, communityOffset, projectOffset, zoom };
     this.invalidate();
   }
   select(id: string | null): void {
@@ -260,7 +254,7 @@ export class GraphViewer {
     this.pose.bearing = frame ? Math.atan2(frame.axis[1], frame.axis[0]) - Math.PI / 2 : 0;
     this.pose.pitch = 0;
   }
-  private scale(): number { return Math.min(this.width, this.height) * .39 * this.pose.zoom; }
+  private scale(): number { return Math.min(this.width, this.height) * scalePerShortSide * this.pose.zoom; }
   private project(p: Place) {
     const community = this.neighbourhoods.get(p.id) ?? -1;
     const fit = community === this.localCommunity ? this.homeFit : this.slices[community]?.compact ?? 1;
