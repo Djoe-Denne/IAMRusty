@@ -76,14 +76,16 @@ function Legend() {
       Les filaments sont de la matière diffuse. Dans une galaxie, chaque système cliquable correspond à un projet.</p>
     <p>Les bras comptent {number.format(starCountPerProject)} étoiles de lumière par projet, jusqu’à un million par galaxie.
       Plus une galaxie rassemble de projets, plus elle brille, même une fois ce plafond atteint.</p>
-    <p>La teinte de l’étoile indique la catégorie. Sa lumière tient compte des étoiles reçues par le projet,
+    <p>Dans une galaxie, la teinte du repère indique la catégorie du projet. Sa lumière tient compte des étoiles reçues,
       sur une échelle logarithmique plafonnée à 256. Le type de livrable se lit dans la fiche et dans l’Index.</p>
     <ul>{catalogue.categories.map((c, i) => <li key={c.id}><b style={{ color: categoryColors[i] }} aria-hidden>●</b> {c.label}</li>)}</ul>
     <p>Les galaxies rassemblent les projets proches par leurs sujets, méthodes et angles de travail. La distance sur le plan
       est une approximation de ces proximités. Les liens pondérés se retrouvent dans les fiches des projets.</p>
     <p>De face, on retrouve la carte des sujets. De profil, les groupements et leurs amas s’espacent selon leurs dates médianes.
-      Chaque galaxie a sa propre inclinaison. Une fois la galaxie ou un de ses systèmes ouvert, la vue de profil suit sa tranche :
+      Chaque galaxie a sa propre inclinaison. Une fois la galaxie ouverte, la vue de profil suit sa tranche :
       les projets les plus récents sont à droite.</p>
+    <p>Dans un système, l’étoile centrale représente le projet. Les trois orbites en dessinent le plan ;
+      elles ne dénombrent ni observations ni projets reliés.</p>
   </details>;
 }
 
@@ -115,6 +117,8 @@ export function GraphAtlas() {
   const [gpu, setGpu] = useState(true), [revision, setRevision] = useState(0);
   const index = visit.index || !gpu;
   const here = visit.id ? catalogue.byId.get(visit.id) : undefined;
+  const system = here?.kind === "project";
+  const returnButton = <button disabled={!here} onClick={back}>← Retour <kbd>Échap</kbd></button>;
   useLayoutEffect(() => {
     const surface = canvas.current, layer = labels.current;
     if (!surface || !layer) return;
@@ -123,8 +127,9 @@ export function GraphAtlas() {
     catch (error) { console.warn("Sillage : index textuel actif.", error instanceof Error ? error.message : "WebGL 2 indisponible."); setGpu(false); }
     function lost(event: Event) {
       event.preventDefault();
-      if (active) {
-        interrupted.current = { hash: location.hash, pose: active.capture() };
+      if (active && viewer.current === active) {
+        // The Index can navigate while the hidden renderer still holds the previous place.
+        interrupted.current = surface?.parentElement?.hidden ? null : { hash: location.hash, pose: active.capture() };
         active.dispose(); active = undefined; viewer.current = null;
       }
       setGpu(false);
@@ -141,8 +146,11 @@ export function GraphAtlas() {
     if (engine && !index) {
       const pose = interrupted.current?.hash === location.hash ? interrupted.current.pose : visit.pose;
       interrupted.current = null;
-      if (pose) engine.restore(pose); else engine.frame(visit.id);
-      engine.select(visit.id);
+      try { engine.visit(visit.id, pose); }
+      catch (error) {
+        console.warn("Sillage : index textuel actif.", error);
+        engine.dispose(); viewer.current = null; setGpu(false);
+      }
     }
     heading.current?.focus({ preventScroll: true });
     window.scrollTo(0, visit.y);
@@ -163,23 +171,37 @@ export function GraphAtlas() {
       <p>{!here ? `${String(catalogue.groups.length)} groupements · ${String(catalogue.clusters.length)} amas · ${String(catalogue.galaxies.length)} galaxies · ${number.format(catalogue.projects.length)} systèmes`
         : "members" in here ? here.kind === "galaxy" ? `${contents(here)} · ${number.format(stellarPopulation(here.count))} étoiles de lumière · Date médiane de création : ${frenchDay(here.medianDate)}` : `${contents(here)} · ${String(here.count)} systèmes`
         : description(here)}</p></div>
-    <section className="graph-stage" aria-label="Carte de Sillage" hidden={index} tabIndex={0} onKeyDown={e => {
+    <section className="graph-stage" aria-label={system ? `Système stellaire : ${here.name}` : "Carte de Sillage"}
+      aria-describedby={system ? "system-description" : undefined} hidden={index} tabIndex={0} onKeyDown={e => {
       if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;
       const engine = viewer.current;
       if (["+", "=", "-"].includes(e.key)) { e.preventDefault(); engine?.magnify(e.key === "-" ? .5 : 2); }
       const directions: Record<string, [number, number]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
-      const delta = directions[e.key]; if (delta) { e.preventDefault(); engine?.pan(...delta); }
+      const delta = directions[e.key];
+      if (delta) {
+        e.preventDefault();
+        if (system && !e.shiftKey) engine?.orbit(...delta); else engine?.pan(...delta);
+      }
     }}>
+      {system && <span id="system-description" className="sr-only">Une étoile entourée de trois orbites représente ce projet.
+        Flèches : tourner autour de l’étoile. Plus et moins : zoomer. Échap : revenir.</span>}
       <canvas ref={canvas} aria-hidden="true" /><div className="graph-labels" ref={labels} aria-label="Repères de la carte" />
       <output data-graph-magnification aria-label="Grossissement" />
     </section>
     {index ? <Index key={visit.id ?? "atlas"} here={here} open={open} search={search} initial={visit.query} spatial={gpu} /> :
-      <div className="graph-tools" role="group" aria-label="Commandes de la carte">
+      <div className="graph-tools" role="group" aria-label={system ? "Commandes du système" : "Commandes de la carte"}>
         <button aria-label="Éloigner le point de vue" onClick={() => { viewer.current?.magnify(.5); }}>−</button>
         <button aria-label="Rapprocher le point de vue" onClick={() => { viewer.current?.magnify(2); }}>+</button>
-        <button onClick={() => { viewer.current?.orient("face"); }}>De face : sujets</button>
-        <button onClick={() => { viewer.current?.orient("profile"); }}>De profil : dates</button>
-        <span>Molette : zoom · Glisser : déplacer · Maj + glisser : orbiter</span>
+        {system ? <>
+          <button onClick={() => { viewer.current?.orient("oblique"); }}>Vue du système</button>
+          <button onClick={() => { viewer.current?.orient("face"); }}>Plan des orbites</button>
+          {returnButton}
+        </> : <>
+          <button onClick={() => { viewer.current?.orient("face"); }}>De face : sujets</button>
+          <button onClick={() => { viewer.current?.orient("profile"); }}>De profil : dates</button>
+        </>}
+        <span>{system ? "Glisser : orbiter · Maj + glisser : déplacer · Molette : zoom" :
+          "Molette : zoom · Glisser : déplacer · Maj + glisser : orbiter"}</span>
       </div>}
     <section className="graph-reading">
       {here && "record" in here ? <ProjectDetail project={here} open={open} /> : <>
@@ -190,7 +212,7 @@ export function GraphAtlas() {
       </>}
       <Legend />
     </section>
-    <footer className="colophon"><button disabled={!here} onClick={back}>← Retour <kbd>Échap</kbd></button>
+    <footer className="colophon">{(!system || index) && returnButton}
       <span>Autres fonds de Sillage : <a className="edition-link" href="?continu#sillage">19 projets</a>
         {" · "}<a className="edition-link" href="?continu&fonds=grand#sillage">{number.format(50_000)} projets</a></span></footer>
   </main>;

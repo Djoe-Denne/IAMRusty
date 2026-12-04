@@ -75,5 +75,5 @@ export function greenheckGalaxy(res: Resources, signal: AbortSignal, repaint: ()
     }
     if (started) bloom.composite();
   }
-  return { vao, draw };
+  return { draw };
 }

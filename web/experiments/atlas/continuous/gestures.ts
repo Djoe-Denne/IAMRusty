@@ -6,7 +6,7 @@ interface Controls {
 }
 interface Touch { x: number; y: number; downX: number; downY: number; dragged: boolean; mark: HTMLButtonElement | null }
 
-export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, enter: (id: string) => void, orbitByDefault: boolean) {
+export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, enter: (id: string) => void, orbitByDefault: () => boolean) {
   const pointers = new Map<number, Touch>();
   const handledMarks = new WeakSet<HTMLButtonElement>();
   let lastTouch: number | null = null;
@@ -21,6 +21,11 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
     const r = canvas.getBoundingClientRect();
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? r.height : 1;
     controls.zoom(e.deltaY * unit, e.clientX - r.left, e.clientY - r.top, mark);
+  }, { ...options, passive: false });
+  // The surface already handles this drag. If the browser also treats it as a
+  // fling, the next tap can stop that fling instead of clicking a native control.
+  stage.addEventListener("touchmove", e => {
+    if (pointers.size && e.cancelable) e.preventDefault();
   }, { ...options, passive: false });
   stage.addEventListener("pointerdown", e => {
     if (e.button !== 0 && e.button !== 2) return;
@@ -48,7 +53,7 @@ export function attachGestures(canvas: HTMLCanvasElement, controls: Controls, en
     } else {
       p.dragged ||= Math.hypot(e.clientX - p.downX, e.clientY - p.downY) > 3;
       if (p.dragged) {
-        if (e.buttons === 2 || orbitByDefault !== e.shiftKey) controls.orbit(dx, dy); else controls.pan(dx, dy);
+        if (e.buttons === 2 || orbitByDefault() !== e.shiftKey) controls.orbit(dx, dy); else controls.pan(dx, dy);
       }
     }
     p.x = e.clientX; p.y = e.clientY;

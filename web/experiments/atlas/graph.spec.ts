@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import published from "./graph/layout.json" with { type: "json" };
 import data from "./graph/oud-hive-atlas-500-projets.json" with { type: "json" };
 import { installFrameProbe } from "./frame-probe";
+import { expectSystemOnly, installSystemProbe, systemOptics } from "./system-probe";
 
 const root = "?continu&fonds=graphe#sillage";
 const deltaId = "oh-hydrophone-delta";
@@ -32,6 +33,22 @@ async function cameraAttr(page: Page, name: "target" | "zoom") {
   const value = await canvas(page).getAttribute(`data-${name}`);
   if (!value) throw new Error(`Missing camera ${name}`);
   return value;
+}
+
+async function galaxyProjectPoint(page: Page) {
+  await expect(main(page).locator('button[data-kind="project"]:visible').first()).toBeVisible();
+  return canvas(page).evaluate(surface => {
+    const box = surface.getBoundingClientRect();
+    for (const button of document.querySelectorAll<HTMLButtonElement>('.graph-labels button[data-kind="project"]')) {
+      if (button.hidden) continue;
+      const anchor = button.hasAttribute("data-pin") ? button : button.previousElementSibling;
+      if (!(anchor instanceof HTMLElement)) continue;
+      const { m41, m42 } = new DOMMatrix(anchor.style.transform), x = box.x + m41, y = box.y + m42;
+      if (x > box.left + 35 && x < box.right - 35 && y > box.top + 35 && y < box.bottom - 35
+        && document.elementFromPoint(x, y) === surface) return { id: button.dataset.mark ?? "", x, y };
+    }
+    throw new Error("No real unobstructed galaxy project light available");
+  });
 }
 
 async function expectDelta(page: Page) {
@@ -78,9 +95,10 @@ test("graph: group overview zooms and pans without opening a visit", async ({ pa
   await expect(main(page)).toHaveAttribute("data-mode", "scene");
 });
 
-// G-2: a native Index search selects the actual imported project, focuses its
-// persisted XY, and both forms of Back restore the free overview camera.
+// G-2: native Index search opens the imported project's system, and both
+// forms of Back restore the free overview camera (XY stays a galaxy oracle).
 test("graph: Index search opens the real project and Back restores the camera", async ({ page }) => {
+  await installSystemProbe(page);
   await page.goto(root);
   await expect(main(page)).toHaveAttribute("data-mode", "scene");
   await main(page).getByRole("button", { name: "Rapprocher le point de vue", exact: true }).click();
@@ -90,9 +108,8 @@ test("graph: Index search opens the real project and Back restores the camera", 
   await expect(main(page).getByRole("button", { name: /Vue spatiale/ })).toBeVisible();
   await searchDelta(page);
   await expect(main(page)).toHaveAttribute("data-mode", "scene");
-  const position = persistedPosition(deltaId);
-  await expect(canvas(page)).toHaveAttribute("data-target", new RegExp(
-    `^\\[${String(position.x).replace(".", "\\.")},${String(position.y).replace(".", "\\.")},`));
+  await expect(canvas(page)).toHaveAttribute("data-zoom", "32");
+  await expectSystemOnly(page);
   await main(page).getByRole("button", { name: /Retour/ }).click();
   await expect(page).toHaveURL(/#sillage$/);
   await expect(main(page)).toHaveAttribute("data-mode", "index");
@@ -111,6 +128,7 @@ test("graph: Index search opens the real project and Back restores the camera", 
 // G-3: the existing named entry, community bookmarks and real semantic
 // neighbours resolve without falling through to the synthetic catalogue.
 test("graph: footer, community and neighbouring project bookmarks resolve", async ({ page }) => {
+  await installSystemProbe(page);
   await page.goto("/?continu#sillage");
   await page.getByRole("link", { name: /500 projets/ }).click();
   await expect(main(page)).toHaveAttribute("data-mode", "scene");
@@ -132,6 +150,12 @@ test("graph: footer, community and neighbouring project bookmarks resolve", asyn
   await expect(main(page).getByRole("heading", { level: 1 })).toHaveText(communityName);
   await page.goto(`${root}/${deltaId}`);
   await expectDelta(page);
+  await main(page).getByRole("button", { name: "Plan des orbites" }).click();
+  await main(page).getByRole("button", { name: "Rapprocher le point de vue" }).click();
+  await expectSystemOnly(page);
+  const systemPixels = () => page.evaluate(() => window.atlasFrameProbe?.frame?.pixels ?? []);
+  const deltaFrame = await systemPixels();
+  expect(deltaFrame.length).toBeGreaterThan(0);
   // A real, high-weight edge in the supplied dataset, not a generated example.
   const neighbourId = "oh-eaux-cotieres-observatoire-03";
   const neighbour = data.projects.find(project => project.id === neighbourId);
@@ -140,8 +164,18 @@ test("graph: footer, community and neighbouring project bookmarks resolve", asyn
   await expect(page).toHaveURL(new RegExp(`#sillage/${neighbourId}$`));
   await expect(main(page).getByRole("heading", { name: neighbour.title, exact: true, level: 1 })).toBeVisible();
   await expect(main(page).getByText(neighbour.description, { exact: true })).toBeVisible();
+  await expectSystemOnly(page);
+  const neighbourFrame = await systemPixels();
+  expect(neighbourFrame).not.toEqual(deltaFrame);
+  await page.goBack();
+  await expectDelta(page);
+  await expectSystemOnly(page);
+  expect(await systemPixels(), "Back restores the same star, orientation and scale").toEqual(deltaFrame);
+  await page.goForward();
   await page.reload();
   await expect(main(page).getByRole("heading", { name: neighbour.title, exact: true, level: 1 })).toBeVisible();
+  await expectSystemOnly(page);
+  expect(await systemPixels(), "A bookmark reproduces this project's stellar surface").toEqual(neighbourFrame);
 });
 
 test("graph: a narrow Index opens the community member list directly and keeps its map label legible", async ({ page }) => {
@@ -232,139 +266,124 @@ test("graph: brightest web intersections sit on the published groups, while a fi
   await expect(page.locator(".graph-index .graph-list li")).toHaveCount(new Set(groups.get(sampled.core.id)?.map(m=>m[1])).size);
 });
 
-test("graph: nearby projects never displace the visible selection from its saved address", async ({ page }) => {
-  await installFrameProbe(page);
-  await page.goto(`${root}/${deltaId}`);
-  const graph = main(page);
-  for (const zoom of [8, 4, 2, 1]) {
-    if (zoom !== 8) await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
-    await expect(graph.getByLabel("Grossissement")).toHaveText(`${String(zoom)}×`);
-    for (const width of [768, 1216]) {
-      await graph.locator(".graph-stage").evaluate((el, w) => {
-        el.style.width = `${String(w)}px`; el.style.height = `${String(w / 2)}px`;
-      }, width);
-      await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.width)).toBe(width);
-      const offset = await page.evaluate(() => {
-        const probe = window.atlasFrameProbe, frame = probe?.frame, rgba = probe?.rgba;
-        if (!frame || !rgba || probe.error) throw new Error("Missing rendered selection");
-        const cx = frame.width / 2, cy = frame.height / 2;
-        // Isolate the amber selection (distant ring or resolved core). A CPU camera
-        // target alone cannot tell whether neighbouring projects cover it.
-        let sx = 0, sy = 0, sum = 0, pixels = 0;
-        for (let y = cy - 12; y < cy + 12; y++) for (let x = cx - 12; x < cx + 12; x++) {
-          const i = ((frame.height - 1 - y) * frame.width + x) * 4;
-          const red = rgba[i] ?? 0, green = rgba[i + 1] ?? 0, blue = rgba[i + 2] ?? 0;
-          if (red <= 184 || green <= 161 || red - green < 9 || red - green > 29 || green - blue < 29 || green - blue > 58) continue;
-          const weight = red - 184;
-          sx += (x + .5 - cx) * weight; sy += (y + .5 - cy) * weight;
-          sum += weight; pixels++;
-        }
-        if (pixels < 4) throw new Error("Selected light not visible");
-        return Math.hypot(sx, sy) / sum;
-      });
-      expect(offset, `${String(zoom)}× at ${String(width)} CSS px, DPR 1`).toBeLessThanOrEqual(1);
-    }
+test("graph system: direct arrival replaces the map with a substantial textured central star", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await installSystemProbe(page);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`${root}/${deltaId}`);
+    await expectDelta(page);
+    await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(0);
+    // Independent soft observations retain both the optical and submission red.
+    const optics = await systemOptics(page);
+    await testInfo.attach(`system-optics-${String(width)}`, { body: JSON.stringify(optics), contentType: "application/json" });
+    expect.soft(await cameraAttr(page, "zoom"), "A new project opens at 32×").toBe("32");
+    expect.soft(optics.diameterRatio, "Photosphere occupies a substantial fraction of the short side").toBeGreaterThan(.20);
+    expect.soft(optics.diameterRatio, "Photosphere leaves room for orbital paths").toBeLessThan(.43);
+    expect.soft(optics.centreErrorRatio, "The real stellar disk is centred").toBeLessThan(.025);
+    expect.soft(optics.centre - optics.background, "Photosphere is visibly luminous").toBeGreaterThan(35);
+    expect.soft(optics.texture, "Photosphere has spatial texture, not a flat disk or smooth avatar").toBeGreaterThan(.3);
+    await expectSystemOnly(page);
   }
 });
 
-test("graph: zoom opens local chronological depth beyond ordinary magnification", async ({ page }) => {
-  const earlier = "oh-eaux-cotieres-protocole-01";
-  const vertex = data.projects.findIndex(p => p.id === earlier);
-  expect(vertex).toBeGreaterThanOrEqual(0);
-  expect(persistedPosition(earlier).community).toBe(persistedPosition(deltaId).community);
-  await installFrameProbe(page);
-  await page.addInitScript(({ index, size }) => {
-    // Isolate one real vertex, keeping the actual program, buffers, camera and draw path.
-    const prototype = WebGL2RenderingContext.prototype;
-    const draw = Object.getOwnPropertyDescriptors(prototype).drawArrays.value;
-    if (!draw) throw new Error("Missing WebGL2 draw method");
-    prototype.drawArrays = function (this: WebGL2RenderingContext, mode: number, first: number, count: number) {
-      if (mode === this.POINTS && count === size) draw.call(this, mode, first + index, 1);
-    };
-    prototype.drawArraysInstanced = () => { /* Leave the galaxy light out of this isolated project sample. */ };
-  }, { index: vertex, size: data.projects.length });
+// Local chronology/XY remains covered at the real galaxy level by the
+// Fonds lisibles stellar-slice test below, not by opening a sibling project.
+test("graph system: orbital plan has multiple visible paths and zoom never reactivates the galaxy", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await installSystemProbe(page);
   await page.goto(`${root}/${deltaId}`);
   const graph = main(page);
-  const initialSerial = await page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
-  await graph.getByRole("button", { name: "De profil : dates" }).click();
-  const farther = graph.getByRole("button", { name: "Éloigner le point de vue" });
-  const closer = graph.getByRole("button", { name: "Rapprocher le point de vue" });
-  const samples: number[] = [];
-  for (const [i, zoom] of [8, 4, 2, 4, 8].entries()) {
-    const serial = i === 0 ? initialSerial : await page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
-    if (i > 0) await (i < 3 ? farther : closer).click();
+  await systemOptics(page);
+  const oblique = await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels ?? []);
+  await expect(graph.getByRole("button", { name: "Vue du système", exact: true })).toBeVisible();
+  await graph.getByRole("button", { name: "Plan des orbites", exact: true }).click();
+  const optics = await systemOptics(page);
+  expect(await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels ?? []), "Face-on orbital plan differs from the default oblique view").not.toEqual(oblique);
+  await testInfo.attach("face-on-orbital-paths", { body: JSON.stringify(optics), contentType: "application/json" });
+  expect(optics.paths.length, "At least two distinct radii have azimuthally extended paths outside the photosphere").toBeGreaterThanOrEqual(2);
+  const face = await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels);
+  const target = await cameraAttr(page, "target");
+  await graph.locator(".graph-stage").press("ArrowRight");
+  await expectSystemOnly(page);
+  expect(await cameraAttr(page, "target"), "Turning with the keyboard keeps the star centred").toBe(target);
+  expect(await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels)).not.toEqual(face);
+  const images: number[][] = [];
+  for (const label of [...Array<string>(5).fill("Éloigner le point de vue"), ...Array<string>(2).fill("Rapprocher le point de vue")]) {
+    const serial = await page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
+    await graph.getByRole("button", { name: label, exact: true }).click();
     await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(serial);
-    await expect(canvas(page)).toHaveAttribute("data-zoom", String(zoom));
-    const { light, seat } = await page.evaluate(id => {
-      const { frame, rgba } = window.atlasFrameProbe ?? {};
-      if (!frame || !rgba) throw new Error("Missing isolated project");
-      let total = 0, offset = 0;
-      for (let i = 0; i < rgba.length; i += 4) {
-        const weight = Math.max(0, (rgba[i + 1] ?? 0) - 30);
-        const x = (i / 4) % frame.width + .5;
-        offset += weight * (x - frame.width / 2);
-        total += weight;
-      }
-      if (!total) throw new Error("Earlier sibling is not visible in profile");
-      const button = document.querySelector<HTMLButtonElement>(`button[data-mark="${id}"]:not([hidden])`);
-      const anchor = button?.hasAttribute("data-pin") ? button : button?.previousElementSibling;
-      const surface = document.querySelector(".graph-stage canvas");
-      if (!(anchor instanceof HTMLElement) || !surface) throw new Error("Missing sibling seat");
-      return { light: offset / total * surface.clientWidth / frame.width,
-        seat: new DOMMatrix(anchor.style.transform).m41 - surface.clientWidth / 2 };
-    }, earlier);
-    // At low zoom the thin layer can separate two dates by a fraction of a
-    // pixel. Check the actual light against its seat as well as the date order.
-    expect(Math.abs(light - seat), "GPU star follows its projected seat").toBeLessThan(1);
-    expect(seat, "Earlier sibling stays to the left").toBeLessThan(0);
-    if (zoom === 8) expect(light, "Resolved sibling is visibly left of the selected project").toBeLessThan(-2);
-    samples.push(-seat / zoom);
+    await expectSystemOnly(page);
+    await expectDelta(page);
+    images.push(await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels ?? []));
   }
-  const [atEight = 0, atFour = 0, atTwo = 0, backFour = 0, backEight = 0] = samples;
-  expect(atFour).toBeGreaterThan(atTwo * 2);
-  expect(atEight).toBeGreaterThan(atFour * 1.4);
-  expect(backFour).toBeCloseTo(atFour, 1);
-  expect(backEight).toBeCloseTo(atEight, 1);
-  await expect(page).toHaveURL(/#sillage\/oh-hydrophone-delta$/);
+  expect(images[0], "Manual zoom changes actual rendered scale/orbit projection").not.toEqual(images[1]);
+  expect(images[1], "Further zoom changes actual rendered output, not only a badge").not.toEqual(images[2]);
+  await graph.getByRole("button", { name: "Vue du système", exact: true }).click();
+  await expectSystemOnly(page);
+  await expect(graph.getByRole("button", { name: "De profil : dates", exact: true })).toHaveCount(0);
+});
+
+test("graph system oracle: scattered stars are not orbits but extended antialiased paths are", async ({ page }) => {
+  // Offline analyser qualification only: no application shader/draw mutation.
+  await page.setContent('<canvas width="512" height="512"></canvas>');
+  for (const withPaths of [false, true]) {
+    await page.evaluate(withPaths => {
+      const surface = document.querySelector("canvas"), context = surface?.getContext("2d");
+      if (!surface || !context) throw new Error("Missing offline optical fixture");
+      context.fillStyle = "rgb(5,5,5)"; context.fillRect(0, 0, 512, 512);
+      let state = 173;
+      const random = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
+      for (let i = 0; i < 900; i++) {
+        const x = random() * 512, y = random() * 512, radius = .6 + random();
+        context.fillStyle = `rgb(${String(50 + Math.floor(random() * 130))},100,120)`;
+        context.beginPath(); context.arc(x, y, radius, 0, Math.PI * 2); context.fill();
+      }
+      context.fillStyle = "rgb(210,190,160)";
+      context.beginPath(); context.arc(256, 256, 64, 0, Math.PI * 2); context.fill();
+      if (withPaths) for (const radius of [118, 174]) {
+        context.strokeStyle = "rgb(95,105,115)"; context.lineWidth = 1.2;
+        context.beginPath(); context.arc(256, 256, radius, 0, Math.PI * 2); context.stroke();
+      }
+      const pixels = context.getImageData(0, 0, 512, 512).data, rgba = new Uint8Array(pixels.length);
+      for (let row = 0; row < 512; row++) rgba.set(pixels.subarray(row * 2048, (row + 1) * 2048), (511 - row) * 2048);
+      window.atlasFrameProbe = { frame: { width: 512, height: 512, serial: 1, pixels: [] }, rgba, error: null };
+    }, withPaths);
+    const sample = await systemOptics(page);
+    expect(sample.raysWithTwoPaths, "The scattered-star fixture fools the old independent-ray peak check").toBeGreaterThanOrEqual(8);
+    if (withPaths) expect(sample.paths.length, "Two actual extended paths survive scattered stars and antialiasing").toBeGreaterThanOrEqual(2);
+    else expect(sample.paths, "No coherent orbital radius exists in the star-only output").toEqual([]);
+  }
 });
 
 test("graph: narrow profile labels preserve distinguishing details and stay readable", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const graph = main(page);
   const labels = graph.locator(".graph-labels button[data-mark]:visible");
-  await page.goto(`${root}/${deltaId}`);
+  await page.goto(`${root}/${galaxyOfDelta}`);
   await graph.getByRole("button", { name: "De profil : dates" }).click();
   await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
-  await expect(graph.getByLabel("Grossissement")).toHaveText("4×");
+  await expect(graph.getByLabel("Grossissement")).toHaveText("3×");
   await expect.poll(() => labels.count()).toBeGreaterThan(1);
   for (const mark of await labels.all()) await expect(mark).toHaveCSS("opacity", "1");
 
-  await page.goto(`${root}/oh-eaux-cotieres-etude-01`);
+  await page.goto(`${root}/${persistedPosition("oh-eaux-cotieres-etude-01").community}`);
   const baie = graph.getByRole("button", { name: "Écoutes du littoral · Baie de Somme — Étude", exact: true });
   await expect(baie).toHaveText("Baie de Somme — Étude");
-  await page.goto(`${root}/oh-eaux-cotieres-etude-03`);
+  await page.goto(`${root}/${persistedPosition("oh-eaux-cotieres-etude-03").community}`);
   const rade = graph.getByRole("button", { name: "Écoutes du littoral · Rade de Brest — Étude", exact: true });
   await expect(rade).toHaveText("Écoutes · Rade de Brest — Étude");
 });
 
 test("graph: galaxy light replaces drawn edges while actual project links remain in the record", async ({ page }) => {
   await installFrameProbe(page);
-  await page.addInitScript(({ x, y }) => {
+  await page.addInitScript(() => {
     const prototype = WebGL2RenderingContext.prototype, methods = Object.getOwnPropertyDescriptors(prototype);
     const arrays = methods.drawArrays.value, instanced = methods.drawArraysInstanced.value;
     if (!arrays || !instanced) throw new Error("Missing WebGL2 drawing methods");
     const isLine = (gl: WebGL2RenderingContext, mode: number) => mode === gl.LINES || mode === gl.LINE_STRIP || mode === gl.LINE_LOOP;
     prototype.drawArrays = function (this: WebGL2RenderingContext, mode: number, first: number, count: number) {
-      if (this.canvas instanceof HTMLCanvasElement && isLine(this, mode)) {
-        const program: unknown = this.getParameter(this.CURRENT_PROGRAM);
-        const center = program instanceof WebGLProgram ? this.getUniformLocation(program, "uCenter") : null;
-        const site: unknown = center && program instanceof WebGLProgram ? this.getUniform(program, center) : null;
-        const tally = program instanceof WebGLProgram ? this.getUniformLocation(program, "uTally") : null;
-        const orbit = mode === this.LINE_LOOP && tally && site instanceof Float32Array
-          && Math.abs((site[0] ?? Infinity) - x) < .000001 && Math.abs((site[1] ?? Infinity) - y) < .000001;
-        if (orbit) this.canvas.dataset.testOrbit = "project";
-        else this.canvas.dataset.testEdges = "drawn";
-      }
+      if (this.canvas instanceof HTMLCanvasElement && isLine(this, mode)) this.canvas.dataset.testEdges = "drawn";
       arrays.call(this, mode, first, count);
     };
     prototype.drawArraysInstanced = function (this: WebGL2RenderingContext, mode: number, start: number, count: number, instances: number) {
@@ -374,7 +393,7 @@ test("graph: galaxy light replaces drawn edges while actual project links remain
         this.canvas.dataset.testGalaxies = String(instances);
       instanced.call(this, mode, start, count, instances);
     };
-  }, persistedPosition(deltaId));
+  });
   await page.goto(root);
   const graph = main(page);
   const serial = () => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0);
@@ -386,7 +405,6 @@ test("graph: galaxy light replaces drawn edges while actual project links remain
   await expect.poll(serial).toBeGreaterThan(beforeFour);
   await expect(canvas(page)).toHaveAttribute("data-test-galaxies", "16");
   await expect(canvas(page)).not.toHaveAttribute("data-test-edges", "drawn");
-  await expect(canvas(page)).not.toHaveAttribute("data-test-orbit", "project");
   await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
   const beforeOne = await serial();
   await graph.getByRole("button", { name: "Éloigner le point de vue" }).click();
@@ -405,21 +423,18 @@ test("graph: galaxy light replaces drawn edges while actual project links remain
   expect(violetPixels).toBeGreaterThan(1_500);
   await page.goto(`${root}/${deltaId}`);
   await expect(graph.locator(".graph-detail .graph-list a")).toHaveCount(9);
-  await expect(canvas(page)).toHaveAttribute("data-test-orbit", "project");
-  await expect(canvas(page)).not.toHaveAttribute("data-test-edges", "drawn");
+  // Dedicated system optics/program exclusivity is checked independently.
 });
 
 test("graph: the same star responds to hover, keyboard focus and a single activation", async ({ page }) => {
-  const system = "oh-acoustique-ouverte-etude-02", address = persistedPosition(system), delta = persistedPosition(deltaId);
-  await page.goto(`${root}/${deltaId}`);
+  await installSystemProbe(page);
+  await page.goto(`${root}/${galaxyOfDelta}`);
+  const { id: system, x, y } = await galaxyProjectPoint(page);
   const graph = main(page), marker = graph.locator(`button[data-mark="${system}"]`), light = graph.locator(".graph-reticle");
   await expect(marker).toBeVisible();
   await page.mouse.move(1, 1);
   await expect(light).toBeHidden();
-  const initial = await cameraAttr(page, "target"), box = await canvas(page).boundingBox();
-  if (!box) throw new Error("Missing map bounds");
-  const scale = Math.min(box.width, box.height) * .39 * Number(await cameraAttr(page, "zoom"));
-  const x = box.x + box.width / 2 + (address.x - delta.x) * scale, y = box.y + box.height / 2 - (address.y - delta.y) * scale;
+  const initial = await cameraAttr(page, "target"), zoom = await cameraAttr(page, "zoom");
   expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, { x, y })).toBe("CANVAS");
   await page.mouse.move(x, y);
   await expect(light).toBeVisible();
@@ -428,7 +443,7 @@ test("graph: the same star responds to hover, keyboard focus and a single activa
   const litBox = await light.boundingBox();
   if (!litBox) throw new Error("Hover indicium has no extent");
   expect(Math.hypot(litBox.x + litBox.width / 2 - x, litBox.y + litBox.height / 2 - y)).toBeLessThan(1);
-  await expect(page).toHaveURL(new RegExp(`${deltaId}$`));
+  await expect(page).toHaveURL(new RegExp(`${galaxyOfDelta}$`));
   expect(await cameraAttr(page, "target")).toBe(initial);
   await page.mouse.move(1, 1);
   await expect(light).toBeHidden();
@@ -436,57 +451,73 @@ test("graph: the same star responds to hover, keyboard focus and a single activa
   await marker.focus();
   await expect(light).toBeVisible();
   await expect(light).toHaveAttribute("data-mark", system);
-  await expect(page).toHaveURL(new RegExp(`${deltaId}$`));
+  await expect(page).toHaveURL(new RegExp(`${galaxyOfDelta}$`));
   await marker.press("Enter");
   await expect(page).toHaveURL(new RegExp(`${system}$`));
+  await expectSystemOnly(page);
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`${galaxyOfDelta}$`));
+  await expect(canvas(page)).toHaveAttribute("data-target", initial);
+  await expect(canvas(page)).toHaveAttribute("data-zoom", zoom);
+  await expect(marker).toBeVisible();
+  await page.mouse.click(x, y);
+  await expect(page).toHaveURL(new RegExp(`${system}$`));
+  await expectSystemOnly(page);
   await graph.getByRole("button", { name: /Retour/ }).click();
-  await expectDelta(page);
+  await expect(page).toHaveURL(new RegExp(`${galaxyOfDelta}$`));
+  await expect(canvas(page)).toHaveAttribute("data-target", initial);
 });
 
-test("graph: each deliverable type has the resolved stellar profile of the original Sillage", async ({ page }) => {
-  await installFrameProbe(page);
-  // Isolate the project's normal draw from the dust and its neighbours. Keep
-  // the shipped vertex buffer, selected point shader and camera projection.
+test("graph: real galaxy project colours retain the source categories without deliverable glyphs", async ({ page }) => {
   await page.addInitScript(() => {
     const gl = WebGL2RenderingContext.prototype, draw = Object.getOwnPropertyDescriptors(gl).drawArrays.value;
     if (!draw) throw new Error("Missing project draw method");
     gl.drawArrays = function (mode: number, start: number, count: number) {
-      if (mode === this.POINTS && count === 1) draw.call(this, mode, start, count);
+      const program: unknown = this.getParameter(this.CURRENT_PROGRAM);
+      if (mode === this.POINTS && count === 500 && program instanceof WebGLProgram) {
+        const index = this.getAttribLocation(program, "colour");
+        if (index >= 0) {
+          const buffer: unknown = this.getVertexAttrib(index, this.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
+          const stride = Number(this.getVertexAttrib(index, this.VERTEX_ATTRIB_ARRAY_STRIDE)) || 12;
+          const offset = this.getVertexAttribOffset(index, this.VERTEX_ATTRIB_ARRAY_POINTER);
+          const previous: unknown = this.getParameter(this.ARRAY_BUFFER_BINDING);
+          if (buffer instanceof WebGLBuffer) {
+            this.bindBuffer(this.ARRAY_BUFFER, buffer);
+            const bytes = new Float32Array((499 * stride + 12) / 4);
+            this.getBufferSubData(this.ARRAY_BUFFER, offset, bytes);
+            window.atlasSourceColours = Array.from({ length: 500 }, (_, i) => Array.from(bytes.slice(i * stride / 4, i * stride / 4 + 3)));
+            this.bindBuffer(this.ARRAY_BUFFER, previous instanceof WebGLBuffer ? previous : null);
+          }
+        }
+      }
+      draw.call(this, mode, start, count);
     };
-    gl.drawArraysInstanced = () => { /* isolate the selected system */ };
   });
-  const sample = () => page.evaluate(() => {
-    const { frame, rgba } = window.atlasFrameProbe ?? {};
-    if (!frame || !rgba) throw new Error("Missing isolated star");
-    const x = Math.floor(frame.width / 2), y = Math.floor(frame.height / 2);
-    const brightness = (dx: number) => {
-      const index = ((frame.height - 1 - y) * frame.width + x + dx) * 4;
-      return Math.max(rgba[index] ?? 0, rgba[index + 1] ?? 0, rgba[index + 2] ?? 0);
-    };
-    const background = brightness(52), core = brightness(0), corona = brightness(10);
-    const relative = (dx: number) => (brightness(dx) - background) / (core - background);
-    return { core, corona, inner: relative(4), outer: relative(10) };
-  });
-  await page.goto("?continu#sillage/terre/eaux/delta");
-  await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(0);
-  const reference = await sample();
-  expect(reference.inner).toBeGreaterThan(.5);
-  expect(reference.outer).toBeLessThan(.35);
-  for (const kind of data.classifications) {
-    const system = data.projects.find(p => p.classificationId === kind.id);
-    if (!system) throw new Error(`Missing system for ${kind.label}`);
-    await page.goto(`${root}/${system.id}`);
-    await expect(main(page).locator(`button[data-mark="${system.id}"][aria-pressed="true"]`)).toBeVisible();
-    const { core, corona, inner, outer } = await sample();
-    expect(core, `${kind.label}: bright centre`).toBeGreaterThan(140);
-    expect(corona, `${kind.label}: soft light outside the nucleus`).toBeGreaterThan(28);
-    expect(corona, `${kind.label}: no flat glyph`).toBeLessThan(core * .55);
-    expect(Math.abs(inner - reference.inner), `${kind.label}: broad warm core`).toBeLessThan(.14);
-    expect(Math.abs(outer - reference.outer), `${kind.label}: corona without a solid rim`).toBeLessThan(.14);
+  await page.goto(`${root}/${galaxyOfDelta}`);
+  await expect.poll(() => page.evaluate(() => window.atlasSourceColours?.length ?? 0)).toBe(500);
+  const colours = await page.evaluate(() => window.atlasSourceColours ?? []);
+  const legend = await main(page).locator(".graph-legend li b").evaluateAll(nodes => nodes.map(node => {
+    const colour = getComputedStyle(node).color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+    if (!colour) throw new Error("Missing native source-colour legend");
+    return colour.map(n => n / 255);
+  }));
+  expect(legend).toHaveLength(data.categories.length);
+  for (const [i, record] of data.projects.entries()) {
+    const category = data.categories.findIndex(c => c.id === record.categoryId);
+    const expected = legend[category];
+    expect(expected, `${record.id}: real source category`).toBeDefined();
+    colours[i]?.forEach((channel, c) => { expect(channel, `${record.id}: GPU tint agrees with source category legend`).toBeCloseTo(expected?.[c] ?? NaN, 4); });
+    expect(colours[i]).toHaveLength(3);
   }
+  expect(new Set(legend.map(colour => colour.join(","))).size, "Categories remain visually distinguishable").toBe(data.categories.length);
 });
 
+declare global {
+  interface Window { atlasSourceColours?: number[][] }
+}
+
 test("graph: restoring the WebGL context retains the frame and releases only live objects", async ({ page }) => {
+  await installSystemProbe(page);
   await page.goto(`${root}/${deltaId}`);
   const graph = main(page), surface = canvas(page);
   await graph.getByRole("button", { name: "Rapprocher le point de vue" }).click();
@@ -515,8 +546,10 @@ test("graph: restoring the WebGL context retains the frame and releases only liv
     await extension.evaluate(ext => { ext.restoreContext(); });
     await extension.dispose();
     await expect(graph).toHaveAttribute("data-mode", "scene");
-    await expect(graph.locator(".graph-reticle")).toHaveCount(1);
-    await expect(graph.locator('button[data-kind="project"]:visible').first()).toBeVisible();
+    await expectSystemOnly(page);
+    await expectDelta(page);
+    const optics = await systemOptics(page);
+    expect(optics.centre - optics.background, "Restored system is actually drawn").toBeGreaterThan(35);
     const expectedSize = await surface.evaluate(c => `${String(c.clientWidth)},${String(c.clientHeight)}`);
     await expect(surface).toHaveAttribute("data-first-projection", expectedSize);
     const error = await surface.evaluate(c => c instanceof HTMLCanvasElement && c.getContext("webgl2")?.getError());
@@ -526,9 +559,30 @@ test("graph: restoring the WebGL context retains the frame and releases only liv
   }
 });
 
+test("graph: restoring from the Index does not apply the last system camera to another place", async ({ page }) => {
+  await page.goto(`${root}/${deltaId}`);
+  const graph = main(page);
+  await graph.getByRole("button", { name: "Index", exact: true }).click();
+  await graph.getByRole("link", { name: /^Galaxie :/ }).click();
+  await expect(page).toHaveURL(new RegExp(`#sillage/${galaxyOfDelta}$`));
+  const extension = await canvas(page).evaluateHandle(c => {
+    const ext = c instanceof HTMLCanvasElement && c.getContext("webgl2")?.getExtension("WEBGL_lose_context");
+    if (!ext) throw new Error("Cannot exercise WebGL context loss");
+    return ext;
+  });
+  await extension.evaluate(ext => { ext.loseContext(); });
+  await expect(graph.getByRole("button", { name: "Index textuel" })).toBeDisabled();
+  await extension.evaluate(ext => { ext.restoreContext(); });
+  await extension.dispose();
+  await graph.getByRole("button", { name: "Vue spatiale" }).click();
+  await expect(graph.getByLabel("Grossissement")).toHaveText("6×");
+  await expect(graph.getByRole("button", { name: "De profil : dates" })).toBeVisible();
+});
+
 test.describe("graph on a touch screen", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
   test("the single-child group has a named next stop; dragging a star and tapping it create one visit", async ({ page }) => {
+    await installSystemProbe(page);
     await page.goto(root);
     const graph = main(page);
     const groups = graph.locator('button[data-kind="group"]:not([data-pin]):visible');
@@ -542,24 +596,33 @@ test.describe("graph on a touch screen", () => {
     await expect(page).toHaveURL(new RegExp(`#sillage/${child ?? ""}$`));
     await expect(graph.locator(".graph-address [aria-current]")).toHaveText("Amas de galaxies");
 
-    await page.goto(`${root}/${deltaId}`);
-    const system = "oh-acoustique-ouverte-etude-02", star = persistedPosition(system), delta = persistedPosition(deltaId);
-    const surface = canvas(page), box = await surface.boundingBox();
-    if (!box) throw new Error("Missing touch surface");
-    const scale = Math.min(box.width, box.height) * .39 * Number(await cameraAttr(page, "zoom"));
-    const x = box.x + box.width / 2 + (star.x - delta.x) * scale, y = box.y + box.height / 2 - (star.y - delta.y) * scale;
+    await page.goto(`${root}/${galaxyOfDelta}`);
+    const { id: system, x, y } = await galaxyProjectPoint(page);
+    const surface = canvas(page);
     expect(await page.evaluate(p => document.elementFromPoint(p.x, p.y)?.tagName, { x, y })).toBe("CANVAS");
     const before = await cameraAttr(page, "target"), cdp = await page.context().newCDPSession(page);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x - 24, y: y + 18 }] });
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    async function drag(fromX: number, fromY: number) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: fromX, y: fromY }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: fromX - 24, y: fromY + 18 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+    await drag(x, y);
     await expect(surface).not.toHaveAttribute("data-target", before);
     const dragged = await cameraAttr(page, "target");
-    await expectDelta(page);
+    await expect(page).toHaveURL(new RegExp(`#sillage/${galaxyOfDelta}$`));
     await page.touchscreen.tap(x - 24, y + 18);
     await expect(page).toHaveURL(new RegExp(`#sillage/${system}$`));
+    await graph.getByRole("button", { name: "Plan des orbites" }).tap();
+    await expectSystemOnly(page);
+    const plane = await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels);
+    const systemTarget = await cameraAttr(page, "target"), box = await surface.boundingBox();
+    if (!box) throw new Error("Missing system canvas");
+    await drag(box.x + box.width / 2, box.y + box.height / 2);
+    await expectSystemOnly(page);
+    expect(await cameraAttr(page, "target")).toBe(systemTarget);
+    expect(await page.evaluate(() => window.atlasFrameProbe?.frame?.pixels)).not.toEqual(plane);
     await graph.getByRole("button", { name: /Retour/ }).tap();
-    await expectDelta(page);
+    await expect(page).toHaveURL(new RegExp(`#sillage/${galaxyOfDelta}$`));
     await expect(surface).toHaveAttribute("data-target", dragged);
     await cdp.detach();
   });
@@ -829,17 +892,13 @@ for (const [size, expected] of [[9, 450_000], [13, 650_000], [26, 1_000_000], [4
     await testInfo.attach("natural-galaxy-drawArrays-POINTS", { body: JSON.stringify({ size, expected, observed }),
       contentType: "application/json" });
     expect.soft(observed?.count, "Largest actual centered-galaxy POINTS submission, excluding the smaller cloud draw").toBe(expected);
-    const member = fixture.members[0];
-    if (!member) throw new Error("Empty galaxy fixture");
-    await page.goto(`${root}/${member.id}`);
-    await expect(main(page).getByRole("heading", { name: member.title, exact: true, level: 1 })).toBeVisible();
     const targets = await main(page).locator("button[data-mark]").evaluateAll(nodes =>
       nodes.map(node => node.getAttribute("data-mark") ?? ""));
     const knownTargets = new Set([...data.projects.map(p => p.id), ...Object.keys(published.galaxyClusters),
       ...Object.values(published.galaxyClusters), ...Object.values(published.communityGroups)]);
-    expect(targets.filter(id => data.projects.some(p => p.id === id)).length, "Opening a real project retains project targets").toBeGreaterThan(0);
+    expect(targets.filter(id => data.projects.some(p => p.id === id)).length, "The real galaxy retains its source project targets").toBeGreaterThan(0);
     expect(targets.filter(id => !knownTargets.has(id)), "Decorative particles never become project targets").toEqual([]);
-    await expect(page).toHaveURL(new RegExp(`#sillage/${member.id}$`));
+    await expect(page).toHaveURL(new RegExp(`#sillage/${fixture.id}$`));
   });
 }
 
@@ -1237,11 +1296,10 @@ test("graph: relief galaxy frames are physical, diverse and stable across camera
     await page.reload();
     expect((await physicalDraw(page, size, "stars")).disk).toEqual(stars.disk);
     expect((await physicalDraw(page, size, "cloud")).disk).toEqual(stars.disk);
-    const member = fixture.members[0];
-    if (!member) throw new Error("Missing native project fixture");
-    await page.goto(`${root}/${member.id}`);
+    await page.goto(`${root}/${fixture.id}`);
+    await main(page).getByRole("button", { name: "De face : sujets", exact: true }).click();
     const direct = await physicalDraw(page, size, "stars");
-    direct.right.forEach((n, i) => { expect(n, "Direct project visit retains global topic face").toBeCloseTo(i === 0 ? 1 : 0, 5); });
+    direct.right.forEach((n, i) => { expect(n, "Galaxy map retains global topic face").toBeCloseTo(i === 0 ? 1 : 0, 5); });
     direct.up.forEach((n, i) => { expect(n).toBeCloseTo(i === 1 ? 1 : 0, 5); });
     await main(page).getByRole("button", { name: "De profil : dates", exact: true }).click();
     await expect.poll(async () => {
@@ -1249,7 +1307,7 @@ test("graph: relief galaxy frames are physical, diverse and stable across camera
       return Math.hypot(...right.map((n, i) => n - (normal[i] ?? NaN)));
     }).toBeLessThan(1e-6);
     (await physicalDraw(page, size, "stars")).up.forEach((n, i) => { expect(n).toBeCloseTo(x[i] ?? NaN, 5); });
-    await expect(page).toHaveURL(new RegExp(`#sillage/${member.id}$`));
+    await expect(page).toHaveURL(new RegExp(`#sillage/${fixture.id}$`));
   }
   await testInfo.attach("physical-galaxy-frames", { body: JSON.stringify(evidence), contentType: "application/json" });
   expect(normals).toHaveLength(5);

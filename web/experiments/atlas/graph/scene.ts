@@ -1,4 +1,5 @@
 import type { Depth } from "./depth";
+import type { V3 } from "../space";
 
 export interface GraphPoint {
   id: string;
@@ -69,3 +70,8 @@ export const categoryColors: readonly string[] = [
   "#80bb91", "#83bbcf", "#c5a176", "#e7c56e", "#b8c878",
   "#e599a6", "#bb9cd6", "#8ba6e2", "#db9974", "#86c6bc",
 ];
+
+export function categoryRgb(category: number): V3 {
+  const hex = Number.parseInt((categoryColors[category] ?? "#a9b8bc").slice(1), 16);
+  return [(hex >> 16) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
+}

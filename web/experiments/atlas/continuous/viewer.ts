@@ -47,7 +47,7 @@ export class WorldViewer {
     this.magnification = canvas.parentElement?.querySelector<HTMLElement>("[data-magnification]") ?? null;
     this.res = new Resources(gl);
     this.resize = new ResizeObserver(this.measure); this.resize.observe(canvas);
-    this.detach = attachGestures(canvas, this, enter, plate === "sillage");
+    this.detach = attachGestures(canvas, this, enter, () => plate === "sillage");
     document.addEventListener("visibilitychange", this.visibility);
     this.measure();
   }

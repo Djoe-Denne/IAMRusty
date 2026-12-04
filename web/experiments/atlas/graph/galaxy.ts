@@ -1,13 +1,10 @@
-import { systemOrbit, type LightSite, type SkyView } from "../continuous/cosmos";
+import type { SkyView } from "../continuous/cosmos";
 import { fragmentHeader, type Resources } from "../gpu";
 import type { V3 } from "../space";
 import { worldDepth, type Depth } from "./depth";
-import { diskPhase, type GalaxySlice } from "./galaxy-slice";
+import type { GalaxySlice } from "./galaxy-slice";
 import { greenheckGalaxy } from "./greenheck-galaxy";
 import { galaxyLuminosity, stellarPopulation } from "./population";
-import type { Place } from "./scene";
-
-export const systemRadius = .081;
 
 export const graphProjection = `#version 300 es
 precision highp float;
@@ -62,7 +59,6 @@ export const diskOpening = (zoom: number) => smooth(3.55, 6.4, zoom);
 export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], span: (id: string) => readonly number[],
   signal: AbortSignal, repaint: () => void) {
   const gl = resources.gl, material = greenheckGalaxy(resources, signal, repaint);
-  const orbitAt = systemOrbit(resources, material.vao);
   const shader = resources.ink(envelopeVertex, envelopeFragment), vao = resources.vao();
   const sites = slices.map(({ galaxy: node, frame, phase, compactSize, radiusAt }) => ({
     node, frame, radiusAt, compactSize, sky: [node.x, node.y, 0] as V3, skyRadius: compactSize, diskPhase: phase,
@@ -77,25 +73,17 @@ export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], 
     gl.vertexAttribPointer(location, size, gl.FLOAT, false, 52, offset * 4);
     gl.vertexAttribDivisor(location, 1);
   }
-  function draw(view: SkyView, zoom: number, weights: Depth, scope: readonly [number, number], scopeLevel: number, homeFit: number, place?: Place) {
+  function draw(view: SkyView, zoom: number, weights: Depth, scope: readonly [number, number], scopeLevel: number, home?: string) {
     if (zoom <= 1.25) return;
     const opening = smooth(1.25, 2, zoom), close = diskOpening(zoom);
-    const home = place?.kind === "project" ? place.community : place?.kind === "galaxy" ? place.id : null;
     for (const site of sites) {
       site.sky[2] = worldDepth(site.node.depth, weights);
       const local = site.node.id === home;
       site.skyRadius = local ? site.radiusAt(close) : site.compactSize;
       const outside = scopeLevel < 2 && (site.branch < scope[0] || site.branch > scope[1]);
-      const systemContext = local && place?.kind === "project" ? 1 - .77 * close : 1;
-      site.light = outside ? 0 : opening * (home && !local ? 1 - close : systemContext);
+      site.light = outside ? 0 : opening * (home && !local ? 1 - close : 1);
     }
-    material.draw(view, sites, home, zoom >= 5.4);
-    if (place?.kind === "project" && close > .002) {
-      const star: LightSite = { node: place, sky: [place.x, place.y, worldDepth(place.depth, weights, homeFit)],
-        skyRadius: systemRadius, diskPhase: diskPhase(place.id) };
-      // This catalogue contains projects and metrics, not observation tallies.
-      orbitAt(view, star, close, 0, sites.find(site => site.node.id === home)?.frame.matrix);
-    }
+    material.draw(view, sites, home ?? null, zoom >= 5.4);
   }
   return { shader, vao, count: sites.length, draw };
 }

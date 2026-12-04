@@ -1,18 +1,20 @@
 import { attachGestures } from "../continuous/gestures";
-import { stellarDiameter, stellarProfile } from "../continuous/cosmos";
+import { stellarProfile } from "../continuous/cosmos";
 import { Resources, type Ink as Shader } from "../gpu";
 import type { Camera } from "../space";
 import { depthWeights, worldDepth } from "./depth";
-import { diskOpening, galaxyInk, graphProjection, systemRadius } from "./galaxy";
+import { diskOpening, galaxyInk, graphProjection } from "./galaxy";
 import { compactRadius, galaxySlice } from "./galaxy-slice";
 import { branchView, cameraAxes, overview, scalePerShortSide } from "./framing";
 import { cosmicWeb } from "./cosmic-web";
 import { StarIndicator } from "./indicator";
-import { branchSpans, categoryColors, type GraphPoint, type GraphPose, type GraphScene, type Place, type SystemPoint } from "./scene";
+import { branchSpans, categoryRgb, type GraphPoint, type GraphPose, type GraphScene, type Place, type SystemPoint } from "./scene";
+import { inDiskFrame, stellarSystem, systemView, systemZoom } from "./stellar-system";
 
 type V3 = readonly [number, number, number];
 interface Mark { button: HTMLButtonElement; anchor: HTMLSpanElement; leader: HTMLSpanElement }
 interface Ink { shader: Shader; vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
+interface MapLayers { points: Ink; web: ReturnType<typeof cosmicWeb>; galaxies: ReturnType<typeof galaxyInk> }
 interface Box { x: number; y: number; w: number; h: number }
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 const fade = (lo: number, hi: number, n: number) => {
@@ -37,57 +39,46 @@ function compactProjectNames(projects: readonly GraphPoint[]) {
   }));
 }
 
-const vertex = graphProjection + stellarDiameter + `
+const vertex = graphProjection + `
 layout(location=1) in vec3 colour;
 layout(location=3) in float strength;
 uniform float profileFocus, localCommunity, localStars, homeDepthGain;
-uniform float dpr, selectedIndex;
+uniform float dpr;
 out vec3 tint;
-out float power, focus, coreRatio, markRatio, ringRatio, contextFade, local;
+out float power, markRatio, contextFade, local;
 void main() {
   float home=1.-step(.5,abs(localDepth.z-localCommunity));
   gl_Position=vec4(graphPixel(3.,mix(1.,homeDepthGain,home))*2./viewport,0.,1.);
-  float highlight=1.-step(.25,abs(float(gl_VertexID)-selectedIndex));
   float markSize=mix(8.,17.,smoothstep(3.,6.,zoom));
-  float restSize=max(markSize,min(86.,zoom*1.15));
-  float resolvedSize=stellarDiameter(2.*${String(systemRadius)}*scale);
-  float coreSize=mix(restSize,max(restSize,resolvedSize),highlight*smoothstep(3.55,6.4,zoom));
-  float diameter=max(coreSize,markSize+highlight*6.);
+  float diameter=max(markSize,min(86.,zoom*1.15));
   gl_PointSize=dpr*diameter;
-  coreRatio=coreSize/diameter; markRatio=markSize/diameter; ringRatio=(markSize+6.)/diameter;
-  tint=colour; power=strength; focus=highlight;
+  markRatio=markSize/diameter;
+  tint=colour; power=strength;
   contextFade=1.-profileFocus*(1.-home);
   local=localStars*home;
 }`;
 const pointsFragment = `#version 300 es
 precision highp float;
 in vec3 tint;
-in float power, focus, coreRatio, markRatio, ringRatio, contextFade, local;
+in float power, markRatio, contextFade, local;
 uniform float zoom;
-uniform bool selectionOverlay;
 out vec4 outColor;
 ${stellarProfile}
 void main() {
-  if(focus>.5 && !selectionOverlay) discard;
   vec2 raw=gl_PointCoord*2.-1.;
-  vec2 p=raw/coreRatio;
-  float d=dot(p,p), r=length(raw)/markRatio;
+  float d=dot(raw,raw), r=length(raw)/markRatio;
   float sides=smoothstep(.22,.6,abs(raw.x+.32*raw.y)/markRatio);
   float arc=smoothstep(.72,.80,r)*(1.-smoothstep(.85,.94,r))*sides;
-  float open=focus*smoothstep(3.55,6.4,zoom);
-  float detail=smoothstep(3.,5.2,zoom)*(1.-open);
-  float opacity=max(max(focus,local),smoothstep(2.6,5.4,zoom))*contextFade;
+  float detail=smoothstep(3.,5.2,zoom);
+  float opacity=max(local,smoothstep(2.6,5.4,zoom))*contextFade;
   vec3 star=stellarColor(mix(vec3(1.,.69,.32),tint,.50),d);
   star=mix(star,tint,arc*detail);
   float energy=stellarEnergy(d)*(.81+.19*power)+.48*detail*arc;
-  float ring=(focus-open)*smoothstep(.74,.82,length(raw)/ringRatio)*(1.-smoothstep(.90,.98,length(raw)/ringRatio));
-  float alpha=max(clamp(energy,0.,1.)*opacity,ring);
-  // Give the two short arcs a dark edge against bright galaxy dust. There
-  // is no rim around the decorative particles or the resolved stellar core.
+  float alpha=clamp(energy,0.,1.)*opacity;
+  // Give the two short arcs a dark edge against bright galaxy dust.
   float rim=smoothstep(.52,.67,r)*(1.-smoothstep(.95,1.,r))*sides;
   float coverage=alpha+(1.-alpha)*rim*detail*opacity*.83;
-  vec3 colour=mix(star,vec3(1.,.92,.7),ring);
-  outColor=vec4(mix(vec3(.05,.03,.075),colour,alpha/max(.00001,coverage)),coverage);
+  outColor=vec4(mix(vec3(.05,.03,.075),star,alpha/max(.00001,coverage)),coverage);
 }`;
 
 const rank = { group: 0, cluster: 1, galaxy: 2, project: 3 } as const;
@@ -96,13 +87,12 @@ function visibility(zoom: number): Record<Place["kind"], number> {
   return { group: 1 - amas, cluster: amas * (1 - galaxies), galaxy: galaxies * (1 - stars), project: stars };
 }
 
-/** One orthographic map; navigation and history belong to the caller. */
+/** The map and project close-up share a camera and canvas; history belongs to the caller. */
 export class GraphViewer {
   private readonly gl: WebGL2RenderingContext;
   private readonly resources: Resources;
-  private readonly points: Ink;
-  private readonly galaxies: ReturnType<typeof galaxyInk>;
-  private readonly web: ReturnType<typeof cosmicWeb>;
+  private map: MapLayers | null = null;
+  private system: ReturnType<typeof stellarSystem> | null = null;
   private readonly indicator: StarIndicator;
   private readonly marks = new Map<string, Mark>();
   private readonly pool: Mark[] = [];
@@ -127,7 +117,8 @@ export class GraphViewer {
   private depthScale = depthWeights(1);
   private targetDepth = 0;
   private selected: string | null = null;
-  private selectedIndex = -1;
+  private projectVisit: SystemPoint | null = null;
+  private approach: { id: string; u: number; v: number; start: number | null } | null = null;
   private localCommunity = -1;
   private width = 0;
   private height = 0;
@@ -143,10 +134,7 @@ export class GraphViewer {
     this.slices = scene.galaxies.map(galaxySlice);
     this.compactNames = compactProjectNames(scene.projects);
     this.resources = new Resources(gl);
-    this.points = this.ink(pointsFragment);
     this.span = branchSpans(scene);
-    this.galaxies = galaxyInk(this.resources, this.slices, this.span, this.events.signal, () => { this.invalidate(); });
-    this.web = cosmicWeb(this.resources, [...scene.groups, ...scene.clusters], this.span, this.events.signal, () => { this.invalidate(); });
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     labels.classList.add("graph-labels");
@@ -155,26 +143,30 @@ export class GraphViewer {
     const communityIndices = new Map(scene.galaxies.map((p, index) => [p.id, index]));
     for (const [id, index] of communityIndices) this.neighbourhoods.set(id, index);
     for (const p of scene.projects) this.neighbourhoods.set(p.id, communityIndices.get(p.community) ?? -1);
+    const openFromMap = (id: string) => {
+      if (this.projectVisit) return;
+      const point = this.byId.get(id);
+      if (point?.kind === "project" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const { x, y } = this.project(point);
+        if (x >= 0 && x <= this.width && y >= 0 && y <= this.height)
+          this.approach = { id, u: x / this.width, v: y / this.height, start: null };
+      }
+      open(id);
+    };
     labels.addEventListener("click", event => {
       const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-mark]") : null;
-      if (button && labels.contains(button) && button.dataset.mark) open(button.dataset.mark);
+      if (button && labels.contains(button) && button.dataset.mark) openFromMap(button.dataset.mark);
     }, { signal: this.events.signal });
-    this.uploadPoints();
     this.indicator = new StarIndicator(canvas, labels, (x, y) => this.pick(x, y), id => {
-      const point = this.byId.get(id);
+      const point = this.projectVisit ? undefined : this.byId.get(id);
       return point ? { point, ...this.project(point) } : null;
     }, id => this.marks.get(id)?.button, this.events.signal);
     this.detach = attachGestures(canvas, {
       pan: (dx, dy) => { this.pan(dx, dy); },
-      orbit: (dx, dy) => {
-        this.pose.view = "free";
-        this.pose.yaw -= dx * .006;
-        this.pose.pitch = clamp(this.pose.pitch + dy * .006, -1.4, 1.4);
-        this.invalidate();
-      },
+      orbit: (dx, dy) => { this.orbit(dx, dy); },
       zoom: (delta, x, y) => { this.zoomAt(Math.exp(-delta * .0014), x, y); },
       pick: (x, y) => this.pick(x, y),
-    }, open, false);
+    }, openFromMap, () => this.projectVisit !== null);
     this.observer = new ResizeObserver(this.resize);
     this.observer.observe(canvas);
     this.fonts = document.fonts;
@@ -183,47 +175,65 @@ export class GraphViewer {
   }
 
   capture(): GraphPose { return { ...this.pose }; }
-  restore(pose: GraphPose): void {
-    const { view, ...camera } = pose;
-    if (!Object.values(camera).every(Number.isFinite)) return;
-    this.pose = { ...camera, view, zoom: clamp(pose.zoom, 1, 64), pitch: clamp(pose.pitch, -1.4, 1.4) };
+  visit(id: string | null, saved: GraphPose | null): void {
+    const place = id ? this.byId.get(id) : undefined;
+    if (id && !place) return;
+    const leavingSystem = this.projectVisit !== null;
+    this.selected = id;
+    this.projectVisit = place?.kind === "project" ? place : null;
+    this.localCommunity = id ? this.neighbourhoods.get(id) ?? -1 : -1;
+    this.scopeLevel = place ? rank[place.kind] : rank.project;
+    if (place && place.kind !== "project") this.scope = this.span(place.id);
+    if (this.projectVisit) {
+      const normal = this.slices[this.localCommunity]?.frame.normal ?? [0, 0, 1];
+      this.system ??= stellarSystem(this.resources);
+      this.system.select(this.projectVisit, normal, this.strength(this.projectVisit));
+    } else this.map ??= this.createMap();
+    this.labels.hidden = this.projectVisit !== null;
+    if (saved || this.approach?.id !== id) this.approach = null;
+    if (saved) this.pose = { ...saved };
+    else {
+      if (leavingSystem || this.projectVisit) this.pose.view = "auto";
+      this.frame(place);
+    }
     this.invalidate();
   }
-  frame(id: string | null): void {
-    const point = id ? this.byId.get(id) : undefined;
-    if (id && !point) return;
-    const zoom = !point ? 1 : point.kind === "project" ? Math.max(8, this.pose.zoom) : point.kind === "group" ? 2 :
+  private frame(point: Place | undefined): void {
+    const zoom = !point ? 1 : point.kind === "project" ? systemZoom : point.kind === "group" ? 2 :
       point.kind === "cluster" ? 3.7 : clamp(1 / Math.max(.04, point.radius * 1.3), 6, 24);
     if (this.pose.view === "auto") {
-      let view = point ? { yaw: 0, pitch: 0 } : overview;
+      let view = point?.kind === "project" ? systemView : point ? { yaw: 0, pitch: 0 } : overview;
       if (point?.kind === "group" || point?.kind === "cluster") {
         const regions = point.kind === "group" ? this.scene.clusters : this.scene.galaxies;
         view = branchView(point, regions.filter(child => child.parent === point.id), zoom);
       }
-      this.pose.yaw = view.yaw; this.pose.pitch = view.pitch;
-    } else if (this.pose.view === "profile") this.alignProfile(id);
+      this.pose.yaw = view.yaw; this.pose.pitch = view.pitch; this.pose.bearing = 0;
+    } else if (this.pose.view === "profile") this.alignProfile(point?.id ?? null);
     const [z, communityOffset, projectOffset] = point?.depth ?? [0, 0, 0];
     this.pose = { ...this.pose, x: point?.x ?? 0, y: point?.y ?? 0, z, communityOffset, projectOffset, zoom };
-    this.invalidate();
   }
-  select(id: string | null): void {
-    this.selected = id;
-    this.selectedIndex = this.scene.projects.findIndex(p => p.id === id);
-    this.localCommunity = id ? this.neighbourhoods.get(id) ?? -1 : -1;
-    const place = id ? this.byId.get(id) : undefined;
-    this.scopeLevel = place ? rank[place.kind] : rank.project;
-    if (place && place.kind !== "project") this.scope = this.span(place.id);
-    this.invalidate();
-  }
-  orient(view: "face" | "profile"): void {
+  orient(view: "face" | "profile" | "oblique"): void {
+    this.approach = null;
     this.pose.view = view === "profile" ? "profile" : "free";
     if (view === "profile") this.alignProfile(this.selected);
-    else { this.pose.yaw = 0; this.pose.pitch = 0; this.pose.bearing = 0; }
+    else {
+      this.pose.yaw = view === "oblique" ? systemView.yaw : 0;
+      this.pose.pitch = view === "oblique" ? systemView.pitch : 0;
+      this.pose.bearing = 0;
+    }
     this.invalidate();
   }
   magnify(factor: number): void { this.zoomAt(factor); }
+  orbit(dx: number, dy: number): void {
+    this.approach = null;
+    this.pose.view = "free";
+    this.pose.yaw -= dx * .006;
+    this.pose.pitch = clamp(this.pose.pitch + dy * .006, -1.4, 1.4);
+    this.invalidate();
+  }
   pan(dx: number, dy: number): void {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.approach = null;
     const { right, up } = this.axes, scale = this.scale();
     this.pose.x += (-right[0] * dx + up[0] * dy) / scale;
     this.pose.y += (-right[1] * dx + up[1] * dy) / scale;
@@ -264,6 +274,7 @@ export class GraphViewer {
   }
   private zoomAt(factor: number, x = this.width / 2, y = this.height / 2): void {
     if (!Number.isFinite(factor) || factor <= 0) return;
+    this.approach = null;
     const before = this.scale();
     this.pose.zoom = clamp(this.pose.zoom * factor, 1, 64);
     const shift = 1 / before - 1 / this.scale(), { right, up } = this.axes;
@@ -274,6 +285,7 @@ export class GraphViewer {
     this.invalidate();
   }
   private pick(x: number, y: number): string | null {
+    if (this.projectVisit) return null;
     let best = Infinity, id: string | null = null;
     for (const spot of this.visiblePlaces()) {
       if (spot.alpha < .5) continue;
@@ -325,6 +337,8 @@ export class GraphViewer {
     this.visible = null;
     this.indicator.clearPointer();
     this.axes = cameraAxes(this.pose.yaw, this.pose.pitch, this.pose.bearing);
+    const frame = this.slices[this.localCommunity]?.frame;
+    if (this.projectVisit && frame) this.axes = inDiskFrame(this.axes, frame);
     this.depthScale = depthWeights(this.pose.zoom);
     this.homeFit = this.slices[this.localCommunity]?.at(diskOpening(this.pose.zoom)) ?? 1;
     this.targetDepth = worldDepth([this.pose.z, this.pose.communityOffset, this.pose.projectOffset], this.depthScale, this.homeFit);
@@ -335,36 +349,55 @@ export class GraphViewer {
     if (this.width && this.height && !this.disposed && !this.pending && !this.gl.isContextLost())
       this.pending = requestAnimationFrame(this.render);
   }
-  private render = () => {
+  private render = (time: number) => {
     this.pending = 0;
     if (this.disposed || this.gl.isContextLost()) return;
+    if (this.canvas.parentElement?.hidden) { this.approach = null; return; }
     const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    if (this.projectVisit) {
+      this.drawSystem(this.projectVisit, time);
+      return;
+    }
+    const map = this.map;
+    if (!map) return;
     gl.clearColor(.071, .047, .109, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.web.texture);
-    this.bindProjection(this.web.field.shader, this.web.field.vao);
+    gl.bindTexture(gl.TEXTURE_2D, map.web.texture);
+    this.bindProjection(map.web.field.shader, map.web.field.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (this.pose.zoom < 4.35) {
-      this.bindProjection(this.web.knots.shader, this.web.knots.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.web.knots.count);
+      this.bindProjection(map.web.knots.shader, map.web.knots.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, map.web.knots.count);
     }
     gl.blendFunc(gl.ONE, gl.ONE);
     if (this.pose.zoom > 1.25 && this.pose.zoom < 5) {
-      this.bindProjection(this.galaxies.shader, this.galaxies.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.galaxies.count);
+      this.bindProjection(map.galaxies.shader, map.galaxies.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, map.galaxies.count);
     }
-    this.galaxies.draw({ cam: this.opticalCamera(), width: this.width, height: this.height, time: 0,
-      dpr: this.dpr, selected: this.selected }, this.pose.zoom, this.depthScale, this.scope, this.scopeLevel, this.homeFit,
-      this.selected ? this.byId.get(this.selected) : undefined);
+    map.galaxies.draw({ cam: this.opticalCamera(), width: this.width, height: this.height, time: 0,
+      dpr: this.dpr, selected: this.selected }, this.pose.zoom, this.depthScale, this.scope, this.scopeLevel,
+      this.scene.galaxies[this.localCommunity]?.id);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    this.drawPoints();
-    // A dense neighbourhood must not paint over the selected project's ring.
-    if (this.selectedIndex >= 0) this.drawPoints(true);
+    this.drawPoints(map.points);
     this.layoutLabels();
     this.indicator.refresh();
   };
+  private drawSystem(project: SystemPoint, time: number): void {
+    let { x, y } = this.project(project);
+    let radius = Math.min(this.width, this.height) * .145 * this.pose.zoom / systemZoom;
+    if (this.approach) {
+      this.approach.start ??= time;
+      const t = fade(0, 380, time - this.approach.start);
+      x += (this.approach.u * this.width - x) * (1 - t);
+      y += (this.approach.v * this.height - y) * (1 - t);
+      radius = 4 * (radius / 4) ** t;
+      if (t < 1) this.pending = requestAnimationFrame(this.render);
+      else this.approach = null;
+    }
+    this.system?.draw(this.width, this.height, x, y, radius, this.axes);
+  }
   private opticalCamera(): Camera {
     return { target: [this.pose.x, this.pose.y, this.targetDepth], ...this.axes,
       orthographic: true, clipDepth: 8, distance: 1, aspect: this.width / this.height, focal: this.scale() * 2 / this.height };
@@ -388,18 +421,15 @@ export class GraphViewer {
     gl.uniform2f(u("scope"), ...this.scope);
     gl.uniform1f(u("scopeLevel"), this.scopeLevel);
   }
-  private drawPoints(selectedOnly = false): void {
-    const gl = this.gl, { shader, vao, count } = this.points;
+  private drawPoints({ shader, vao, count }: Ink): void {
+    const gl = this.gl;
     this.bindProjection(shader, vao);
-    const u = (name: string) => shader.at(name);
-    gl.uniform1f(u("dpr"), this.dpr);
-    gl.uniform1f(u("selectedIndex"), this.selectedIndex);
-    gl.uniform1i(u("selectionOverlay"), Number(selectedOnly));
-    gl.drawArrays(gl.POINTS, selectedOnly ? this.selectedIndex : 0, selectedOnly ? 1 : count);
+    gl.uniform1f(shader.at("dpr"), this.dpr);
+    gl.drawArrays(gl.POINTS, 0, count);
   }
   private layoutLabels(): void {
     const active = document.activeElement instanceof HTMLButtonElement ? document.activeElement.dataset.mark : undefined;
-    const priority = (p: { point: Place }) => p.point.id === active || (p.point.kind === "project" && p.point.id === this.selected);
+    const priority = (p: { point: Place }) => p.point.id === active;
     const localFirst = this.profileFocus() > .3;
     const inCommunity = (p: { point: GraphPoint }) => this.neighbourhoods.get(p.point.id) === this.localCommunity;
     const candidates = this.visiblePlaces();
@@ -507,12 +537,10 @@ export class GraphViewer {
     return mark;
   }
   private values(p: SystemPoint): number[] {
-    const hex = categoryColors[p.category] ?? "#a9b8bc";
-    const rgb = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
     const [z, communityOffset, projectOffset] = p.depth;
     const community = this.neighbourhoods.get(p.id) ?? -1;
     const compactOffset = projectOffset * (this.slices[community]?.compact ?? 1);
-    return [p.x, p.y, z, ...rgb, this.strength(p), communityOffset, compactOffset, community, ...this.span(p.community)];
+    return [p.x, p.y, z, ...categoryRgb(p.category), this.strength(p), communityOffset, compactOffset, community, ...this.span(p.community)];
   }
   private sideWeight() {
     const normal = this.slices[this.localCommunity]?.frame.normal;
@@ -521,9 +549,13 @@ export class GraphViewer {
   private profileFocus() {
     return .82 * this.sideWeight() * fade(2, 5, this.pose.zoom);
   }
-  private uploadPoints(): void {
-    const data = this.scene.projects.flatMap(p => this.values(p));
-    this.upload(this.points, data);
+  private createMap(): MapLayers {
+    const points = this.ink(pointsFragment);
+    this.upload(points, this.scene.projects.flatMap(p => this.values(p)));
+    const repaint = () => { if (!this.projectVisit) this.invalidate(); };
+    const galaxies = galaxyInk(this.resources, this.slices, this.span, this.events.signal, repaint);
+    const knots = [...this.scene.groups, ...this.scene.clusters];
+    return { points, galaxies, web: cosmicWeb(this.resources, knots, this.span, this.events.signal, repaint) };
   }
   private strength(p: SystemPoint): number {
     return clamp(Math.log1p(Math.max(0, p.stars)) / Math.log1p(starBrightnessCap), 0, 1);
