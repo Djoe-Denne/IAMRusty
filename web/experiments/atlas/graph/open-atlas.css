@@ -1,0 +1,180 @@
+.graph-atlas[data-open-atlas],
+.graph-atlas[data-open-atlas][data-mode="scene"] {
+  position: fixed;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  background: #070b11;
+  --paper: #101721;
+  --ink: #edf0f3;
+  --soft: #a4afbe;
+  --rule: #a6b8d129;
+  --accent: #c8dff8;
+  --serif: system-ui, sans-serif;
+  --edge: clamp(14px, 2.5vw, 36px);
+}
+[data-open-atlas] [hidden] { display: none !important; }
+[data-open-atlas] .graph-stage {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: #070b11;
+}
+[data-open-atlas] .mast {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 4;
+  min-height: 66px;
+  height: auto;
+  padding: 10px var(--edge);
+  border: 0;
+  background: linear-gradient(180deg, #060910ec, #06091000);
+  pointer-events: none;
+}
+[data-open-atlas] .imprint {
+  font: 560 22px/1 system-ui, sans-serif;
+  letter-spacing: -.055em;
+}
+[data-open-atlas] .imprint::before { content: none; }
+.atlas-actions { display: flex; align-items: center; gap: clamp(1px, 1vw, 13px); pointer-events: auto; }
+[data-open-atlas] .atlas-actions button {
+  min-height: 38px;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #d7dce5;
+  font: 500 13px/1.2 system-ui, sans-serif;
+}
+[data-open-atlas] .atlas-actions .index-toggle { color: #fff; }
+[data-open-atlas] .atlas-actions button:hover,
+[data-open-atlas] .atlas-actions button[aria-expanded="true"] { border-color: var(--rule); background: #111922db; color: #fff; }
+[data-open-atlas] .graph-heading {
+  position: absolute;
+  top: 65px;
+  left: var(--edge);
+  z-index: 2;
+  width: min(60vw, 690px);
+  padding: 0;
+  text-shadow: 0 1px 5px #020508, 0 1px 14px #020508;
+  pointer-events: none;
+}
+[data-open-atlas] .graph-heading[data-root] {
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+[data-open-atlas] .graph-heading h1 {
+  max-width: 100%;
+  margin: 6px 0 0;
+  color: #eff2f8;
+  font: 480 clamp(17px, 2.15vw, 30px)/1.16 system-ui, sans-serif;
+  letter-spacing: -.04em;
+}
+[data-open-atlas] .graph-address { color: #b7bfcc; font-size: 11px; }
+[data-open-atlas] .graph-address a { pointer-events: auto; text-decoration-color: #bac3d858; }
+[data-open-atlas] .graph-stage output {
+  bottom: 28px;
+  right: var(--edge);
+  border: 0;
+  background: none;
+  color: #abb6c8;
+  text-shadow: 0 1px 6px #000;
+}
+[data-open-atlas] .graph-tools {
+  position: absolute;
+  z-index: 2;
+  bottom: 20px;
+  left: var(--edge);
+  max-width: calc(100% - var(--edge) * 2 - 38px);
+  gap: 2px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: #10151de8;
+  padding: 3px;
+}
+[data-open-atlas] .graph-tools button {
+  min-height: 31px;
+  border: 0;
+  border-radius: 2px;
+  padding: 4px 9px;
+  font: 500 12px/1.2 system-ui, sans-serif;
+}
+[data-open-atlas] .graph-tools button:hover { background: #263547; }
+[data-open-atlas] .graph-tools > span, [data-open-atlas] .graph-tools kbd { display: none; }
+[data-open-atlas] .graph-stage .graph-mark {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  padding: 3px 4px;
+  color: #e6ecf5;
+  font: 500 12px/1.25 system-ui, sans-serif;
+  text-shadow: 0 1px 3px #000, 0 1px 8px #000, 0 -1px 2px #000;
+}
+[data-open-atlas] .graph-stage .graph-mark:not([data-kind="project"]) { font-size: 13px; font-weight: 550; }
+[data-open-atlas] .graph-stage .graph-mark:is(:hover, [data-lit], [aria-pressed="true"], :focus-visible) {
+  border-color: #b3c9e564;
+  background: #0c131dcf;
+  color: #f5f8ff;
+}
+[data-open-atlas] .graph-stage .graph-mark[data-pin] { padding: 0; border: 0; }
+[data-open-atlas] .graph-stage .graph-anchor:not([data-kind="project"]) {
+  width: 5px;
+  height: 5px;
+  margin: -2px;
+  border-color: #e3edff;
+  background: #e3edff;
+  box-shadow: 0 0 11px 1px #acd1efad;
+}
+[data-open-atlas] .graph-stage .graph-leader { background: #bdcbe0; }
+[data-open-atlas] .graph-reading,
+[data-open-atlas][data-mode="scene"] .graph-reading,
+[data-open-atlas] .atlas-settings,
+[data-open-atlas] .graph-index {
+  position: absolute;
+  z-index: 5;
+  inset: 68px var(--edge) auto auto;
+  width: min(390px, calc(100vw - var(--edge) * 2));
+  max-height: calc(100dvh - 150px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  background: #101721fa;
+  box-shadow: 0 12px 42px #0008;
+  padding: 0;
+}
+[data-open-atlas] .atlas-settings { z-index: 6; }
+.atlas-drawer-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 15px;
+  min-height: 48px;
+  border-bottom: 1px solid var(--rule);
+}
+.atlas-drawer-header p { color: var(--ink); margin: 0; font-size: 14px; font-weight: 610; }
+.atlas-drawer-header button { min-width: 32px; min-height: 32px; color: var(--soft); font-size: 20px; }
+.atlas-drawer-header button:hover { color: #fff; background: #223044; }
+.atlas-settings-body { padding: 14px 16px; }
+.atlas-settings-body details summary { cursor: pointer; color: var(--soft); font-size: 13px; }
+.atlas-settings-body .discovery-controls { display: grid; padding: 10px 0 0; border: 0; }
+[data-open-atlas] .graph-index { padding: 13px 15px; }
+[data-open-atlas] .graph-index .graph-list { columns: 1; }
+[data-open-atlas] .observatory-destinations h2,
+[data-open-atlas] .graph-detail h2 { font: 620 17px/1.3 system-ui, sans-serif; letter-spacing: -.02em; }
+@media (max-width: 560px) {
+  [data-open-atlas] .mast { gap: 4px; min-height: 55px; }
+  [data-open-atlas] .imprint { font-size: 19px; }
+  [data-open-atlas] .atlas-actions button { padding-inline: 5px; font-size: 12px; }
+  [data-open-atlas] .graph-heading { top: 54px; width: calc(100% - var(--edge) * 2); }
+  [data-open-atlas] .graph-address { overflow: auto; white-space: nowrap; scrollbar-width: none; pointer-events: auto; }
+  [data-open-atlas] .graph-tools { bottom: 14px; }
+  [data-open-atlas] .graph-tools button { padding-inline: 5px; }
+  [data-open-atlas] .graph-stage output { bottom: 20px; }
+  [data-open-atlas] .graph-reading,
+  [data-open-atlas][data-mode="scene"] .graph-reading,
+  [data-open-atlas] .atlas-settings,
+  [data-open-atlas] .graph-index { inset-block-start: 60px; max-height: calc(100dvh - 126px); }
+}

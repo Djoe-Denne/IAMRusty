@@ -1,7 +1,8 @@
 import type { SkyView } from "../continuous/cosmos";
 import { fragmentHeader, type Resources } from "../gpu";
 import type { V3 } from "../space";
-import { worldDepth, type Depth } from "./depth";
+import { worldDepth, type Depth, type GalaxyLight } from "./depth";
+import { mapViewGLSL } from "./framing";
 import type { GalaxySlice } from "./galaxy-slice";
 import { greenheckGalaxy } from "./greenheck-galaxy";
 import { galaxyLuminosity, stellarPopulation } from "./population";
@@ -11,13 +12,13 @@ precision highp float;
 layout(location=0) in vec3 position;
 layout(location=5) in vec3 localDepth;
 layout(location=6) in vec2 branch;
-uniform vec3 target, right, up;
-uniform vec2 viewport, depthScale, scope;
-uniform float scopeLevel, scale, zoom;
+uniform vec2 depthScale, scope;
+uniform float scopeLevel, zoom;
+${mapViewGLSL}
 vec2 graphPixel(float level, float projectGain) {
   if(level>scopeLevel && (branch.y<scope.x || branch.x>scope.y)) return vec2(1e8);
   vec3 q=vec3(position.xy,position.z+localDepth.x*depthScale.x+localDepth.y*depthScale.y*projectGain)-target;
-  return vec2(dot(q,right),dot(q,up))*scale;
+  return mapPixel(q);
 }
 vec2 graphPixel(float level) { return graphPixel(level,1.); }`;
 
@@ -63,7 +64,12 @@ export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], 
   const sites = slices.map(({ galaxy: node, frame, phase, compactSize, radiusAt }) => ({
     node, frame, radiusAt, compactSize, sky: [node.x, node.y, 0] as V3, skyRadius: compactSize, diskPhase: phase,
     starCount: stellarPopulation(node.count), luminosity: galaxyLuminosity(node.count), branch: span(node.id)[0] ?? 0, light: 0,
+    received: node.members.reduce((sum, project) => sum + project.stars, 0),
   }));
+  const received = sites.map(site => Math.log1p(site.received));
+  const minReceived = Math.min(...received);
+  const receivedRange = Math.max(.001, Math.max(...received) - minReceived);
+  const maxPopulation = Math.max(1, ...sites.map(site => site.node.count));
   const data = sites.flatMap(({ node, skyRadius, frame, luminosity }) => [
     node.x, node.y, ...node.depth, 0, skyRadius, luminosity, ...frame.normal, ...span(node.id),
   ]);
@@ -73,15 +79,21 @@ export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], 
     gl.vertexAttribPointer(location, size, gl.FLOAT, false, 52, offset * 4);
     gl.vertexAttribDivisor(location, 1);
   }
-  function draw(view: SkyView, zoom: number, weights: Depth, scope: readonly [number, number], scopeLevel: number, home?: string) {
-    if (zoom <= 1.25) return;
-    const opening = smooth(1.25, 2, zoom), close = diskOpening(zoom);
+  function draw(view: SkyView, zoom: number, weights: Depth, scope: readonly [number, number], scopeLevel: number,
+    home?: string, observatory = false, light: GalaxyLight = "population", gasDominant = false) {
+    if (!observatory && zoom <= 1.25) return;
+    const opening = observatory ? .35 + .65 * smooth(1., 2.1, zoom) : smooth(1.25, 2, zoom);
+    const close = diskOpening(zoom);
     for (const site of sites) {
       site.sky[2] = worldDepth(site.node.depth, weights);
       const local = site.node.id === home;
-      site.skyRadius = local ? site.radiusAt(close) : site.compactSize;
+      const populationRadius = .062 * (.50 + .50 * Math.sqrt(site.node.count / maxPopulation));
+      site.skyRadius = local ? site.radiusAt(close) : observatory ? populationRadius : site.compactSize;
       const outside = scopeLevel < 2 && (site.branch < scope[0] || site.branch > scope[1]);
-      site.light = outside ? 0 : opening * (home && !local ? 1 - close : 1);
+      site.light = outside ? 0 : opening * (home && !local ? 1 - close : 1) * (gasDominant ? .34 : observatory ? .59 : 1);
+      site.luminosity = observatory && light === "etoiles"
+        ? .40 + 1.05 * (Math.log1p(site.received) - minReceived) / receivedRange
+        : galaxyLuminosity(site.node.count);
     }
     material.draw(view, sites, home ?? null, zoom >= 5.4);
   }

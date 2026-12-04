@@ -1,5 +1,12 @@
 /** World Z of the supporting plane, galaxy offset, and the project's vertical date offset. */
 export type Depth = readonly [number, number, number];
+export type DepthMetric = "creation" | "activite" | "participants";
+export type GalaxyLight = "population" | "etoiles";
+export const depthOptions = [
+  { id: "creation", label: "Date de création", near: "Les plus récents" },
+  { id: "activite", label: "Dernière activité", near: "Actifs le plus récemment" },
+  { id: "participants", label: "Participants actifs sur 30 j", near: "Plus de participants actifs" },
+] as const satisfies readonly { id: DepthMetric; label: string; near: string }[];
 const sixYears = 6 * 365.25 * 86_400_000;
 export const maxProjectWeight = .68;
 

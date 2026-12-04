@@ -5,6 +5,22 @@ import type { GraphRegion } from "./scene";
 
 export const scalePerShortSide = .39;
 export const overview = { yaw: -.54, pitch: .17 };
+export const reliefView = { yaw: -.43, pitch: .45 };
+
+// Keep the GPU field, marks and CSS labels on the same camera.
+export const mapViewGLSL = `
+uniform vec3 target, right, up, back;
+uniform vec2 viewport;
+uniform float scale, perspective;
+float mapScale(vec3 offset) {
+  if(perspective<=0.) return scale;
+  return scale*perspective/max(.01,perspective-dot(offset,back));
+}
+vec2 mapPixel(vec3 offset) {
+  if(perspective>0. && perspective-dot(offset,back)<=.01) return vec2(1e8);
+  return vec2(dot(offset,right),dot(offset,up))*mapScale(offset);
+}
+`;
 
 export function cameraAxes(yaw: number, pitch: number, bearing: number) {
   const c = Math.cos(bearing), s = Math.sin(bearing);

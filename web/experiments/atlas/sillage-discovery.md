@@ -43,6 +43,49 @@ opens your departure region on an initial visit to the universe; a project
 bookmark always takes precedence. Remove `essai=sillage` for the established
 edition. Port 4190 and its historical editions were kept for comparison.
 
+## Observatoire snapshot
+
+The `codex/sillage-observatory` branch preserves a separate full-screen
+experiment. Open the [full-screen atlas](http://127.0.0.1:4193/?continu=&fonds=graphe&essai=observatoire&interface=ouverte&navigation=combinee&toile=c&profondeur=participants&nuages=continus&charge=2000&maillage=fin#sillage)
+after starting the local preview. The map shows only its labels and essential
+controls at rest. Search, destinations, project details, and settings open in
+panels.
+
+- `interface=ouverte` selects the full-screen layout and the finer detail pass
+  for continuous clouds. The volume uses the graph's world positions, with
+  local support along documented relationships. Fine dust changes the
+  appearance within that volume.
+- `charge=2000` adds three deterministic nearby samples per synthetic source
+  project. The samples are labelled as simulations and add no semantic edges.
+- `maillage=fin` reorganizes the same projects into six groupings and 18
+  categories. Project IDs, face-on positions, and the 16 galaxies are preserved.
+- `profondeur=creation|activite|participants` selects the depth criterion.
+  `eclat=population|etoiles` selects the galaxy luminosity criterion.
+  `nuages=noyaux|continus` switches between projected kernels and the continuous
+  volume.
+
+From `web`, install the locked dependencies with `npm ci --ignore-scripts`.
+Then run the following commands from `web/experiments/atlas`:
+
+```powershell
+node ../../node_modules/typescript-native/bin/tsc --noEmit -p tsconfig.json
+node ../../node_modules/vite/bin/vite.js build --outDir dist
+python portable.py dist
+node ../../node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4193 --strictPort
+```
+
+In another terminal at `web/experiments/atlas`, run the focused browser suite
+against that preview:
+
+```powershell
+$env:ATLAS_BROWSER_CHANNEL = "msedge"
+$env:ATLAS_BROWSER_URL = "http://127.0.0.1:4193"
+node ../../node_modules/@playwright/test/cli.js test discovery.spec.ts observatory.spec.ts
+```
+
+The portable HTML, screenshots, and browser output are generated locally. The
+counts and visual comparisons describe the synthetic fixture.
+
 ## Working reference and tasks
 
 The [historical named edition](http://127.0.0.1:4190/sillage-distances.html?continu&fonds=graphe#sillage/oh-velo-quotidien-outil-03)

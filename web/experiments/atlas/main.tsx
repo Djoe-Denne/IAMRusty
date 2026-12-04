@@ -373,7 +373,9 @@ function Studio() {
 }
 
 const root = document.getElementById("atlas");
-if (root) {
+if (location.protocol === "file:" && !location.search) {
+  location.replace("?continu&fonds=graphe&essai=observatoire&navigation=guidee#sillage/amas-oh-contenants-etude-03");
+} else if (root) {
   const app = createRoot(root);
   if (new URLSearchParams(location.search).get("fonds") === "graphe") {
     app.render(<p role="status">Ouverture de la carte des 500 projets…</p>);

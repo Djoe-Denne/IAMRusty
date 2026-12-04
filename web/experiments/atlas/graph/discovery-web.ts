@@ -1,7 +1,9 @@
-import { fragmentHeader, noise, type Ink, type Resources } from "../gpu";
+import { fragmentHeader, noise, screenVertex, type Ink, type Resources } from "../gpu";
 import { seed, type V3 } from "../space";
 import type { Depth } from "./depth";
 import { galaxySlice } from "./galaxy-slice";
+import { mapViewGLSL } from "./framing";
+import { continuousGas } from "./continuous-gas";
 import { categoryRgb, type GraphScene, type SystemPoint } from "./scene";
 
 export type WebVariant = "a" | "b" | "c";
@@ -12,7 +14,7 @@ export interface WebPassageGeometry {
   width: number;
 }
 
-interface WebView {
+export interface WebView {
   width: number;
   height: number;
   scale: number;
@@ -20,20 +22,47 @@ interface WebView {
   target: Readonly<V3>;
   right: Readonly<V3>;
   up: Readonly<V3>;
+  back: Readonly<V3>;
+  perspective: number;
   depthWeights: Depth;
   home?: string;
   homeFit: number;
   noiseSeed: number;
+  observatory: boolean;
+  continuous: boolean;
+  crisp: boolean;
 }
+
+const skyFragment = fragmentHeader + noise + `
+in vec2 uv;
+uniform vec2 viewport;
+uniform vec3 target, right, up;
+float stars(vec2 pixel, float cell, float chance, float layer) {
+  vec2 q = pixel / cell;
+  vec2 id = floor(q);
+  vec3 key = vec3(id, layer);
+  vec2 centre = vec2(hash3(key + 3.1), hash3(key + 9.7)) * .72 + .14;
+  float radius = length((fract(q) - centre) * cell);
+  float luminance = hash3(key + 17.4);
+  return step(chance, luminance) * (1. - smoothstep(.1, 1.35, radius))
+    * mix(.26, .9, pow(luminance, 13.));
+}
+void main() {
+  vec2 p = uv * viewport * .5;
+  vec2 parallax = vec2(dot(target, right), dot(target, up)) * 84.;
+  vec3 base = mix(vec3(.015,.031,.047), vec3(.025,.069,.083),
+    (1. - smoothstep(.05, 1.55, length((uv + vec2(.15,.16)) * vec2(.66,1.)))) * .6);
+  float starDensity = noise3(vec3(p / 126., 3.2));
+  float distant = stars(p + parallax, 6.5, mix(.95,.86,starDensity), 4.);
+  float near = stars(p + parallax * 2.1, 22., .87, 7.);
+  ink = vec4(base + distant * vec3(.29,.48,.56) + near * vec3(.64,.73,.77), 1.);
+}`;
 
 const projection = `#version 300 es
 precision highp float;
-uniform vec3 target, right, up;
-uniform vec2 viewport;
-uniform float scale;
+${mapViewGLSL}
 vec2 pixel(vec3 world) {
-  vec3 q = world - target;
-  return vec2(dot(q, right), dot(q, up)) * scale;
+  return mapPixel(world - target);
 }
 vec2 corner() {
   return vec2((gl_VertexID == 1 || gl_VertexID == 2 || gl_VertexID == 4) ? 1. : -1.,
@@ -51,6 +80,7 @@ layout(location=5) in vec3 style; // reference area, strength, collective band
 layout(location=6) in vec3 category;
 uniform vec2 depthWeights;
 uniform float home, homeFit, zoom;
+uniform float observatory;
 out vec2 local;
 out vec3 worldOffset;
 flat out vec3 tint;
@@ -58,10 +88,11 @@ flat out float peak;
 void main() {
   local = corner() * 2.8;
   worldOffset = position;
-  tint = mix(vec3(.54, .58, .77), category, .36);
+  tint = mix(mix(vec3(.54, .58, .77), category, .36),
+    mix(vec3(.28,.65,.70), category, .57), observatory);
   float collective = 1. - smoothstep(3., 9., zoom);
   float fine = mix(.48, 1., smoothstep(1., 3.8, zoom));
-  float strength = style.y * mix(fine, collective, style.z);
+  float strength = style.y * mix(fine, collective, style.z) * mix(1., 1.48, observatory);
   if (strength <= 0.) {
     peak = 0.;
     gl_Position = vec4(2., 2., 0., 1.);
@@ -84,9 +115,10 @@ void main() {
   float a = sqrt(dot(right, covRight) + pixelVariance);
   float b = dot(up, covRight) / a;
   float c = sqrt(max(pixelVariance, dot(up, covariance * up) + pixelVariance - b * b));
-  vec2 offset = vec2(a * local.x, b * local.x + c * local.y);
+  float extent = mix(1., mix(1.09, 1.37, 1. - smoothstep(1.3, 5., zoom)), observatory);
+  vec2 offset = vec2(a * local.x, b * local.x + c * local.y) * extent;
   worldOffset = center + right * offset.x + up * offset.y;
-  gl_Position = vec4((pixel(center) + offset * scale) * 2. / viewport, 0., 1.);
+  gl_Position = vec4((pixel(center) + offset * mapScale(center - target)) * 2. / viewport, 0., 1.);
   peak = strength * clamp(style.x / (a * c), .28, 1.35);
 }`;
 
@@ -96,10 +128,19 @@ in vec3 worldOffset;
 flat in vec3 tint;
 flat in float peak;
 uniform float noiseSeed;
+uniform float observatory;
 void main() {
   float radius2 = dot(local, local);
   if (radius2 >= 7.84) discard;
-  float grain = mix(.87, 1.08, noise3(worldOffset * 28. + noiseSeed * vec3(37.1, 73.3, 101.7)));
+  vec3 p = worldOffset + noiseSeed * vec3(1.37, 2.63, 3.71);
+  float grain = mix(.87, 1.08, noise3(p * 28.));
+  if (observatory > .5) {
+    float folds = noise3(p * 46.);
+    float wisps = noise3(p * 144. + folds * 1.8);
+    float dust = noise3(p * 325. + wisps * 1.1);
+    float ridge = pow(1. - abs(2. * wisps - 1.), 4.);
+    grain = (.25 + .98 * smoothstep(.25, .75, folds)) * (.44 + .65 * ridge + .29 * dust);
+  }
   float density = exp(-.5 * radius2) * (1. - smoothstep(4.84, 7.84, radius2)) * peak * grain;
   ink = vec4(tint * density, 0.);
 }`;
@@ -108,6 +149,7 @@ const ribbonVertex = projection + `
 layout(location=0) in vec3 startPoint;
 layout(location=1) in vec3 endPoint;
 layout(location=2) in float worldWidth;
+uniform float observatory;
 out vec2 local;
 out vec3 world;
 flat out vec3 shape;
@@ -129,8 +171,8 @@ void main() {
   vec3 normal = cross(direction, lateral);
   vec3 screenAcross = across.x * right + across.y * up;
   vec2 projectedWidth = vec2(dot(lateral, screenAcross), .34 * dot(normal, screenAcross));
-  float halfWidth = .5 * worldWidth * length(projectedWidth) * scale;
-  float reach = halfWidth * 1.18 + .75;
+  float halfWidth = .5 * worldWidth * length(projectedWidth) * mapScale((startPoint + endPoint) * .5 - target);
+  float reach = halfWidth * mix(1.18, 2.45, observatory) + .75;
 
   local = vec2(t, quad.y);
   world = mix(startPoint, endPoint, t);
@@ -141,6 +183,7 @@ void main() {
 
 const ribbonFragment = fragmentHeader + noise + `
 uniform float noiseSeed;
+uniform float observatory;
 in vec2 local;
 in vec3 world;
 flat in vec3 shape;
@@ -148,11 +191,20 @@ void main() {
   float taper = smoothstep(0., .14, local.x) * (1. - smoothstep(.86, 1., local.x));
   float variation = noise3(world * 9. + noiseSeed * vec3(37.1, 73.3, 101.7));
   float halfWidth = shape.x * mix(.25, 1., taper) * mix(.86, 1.10, variation);
-  float across = abs(local.y) * shape.y / max(.8, halfWidth);
+  float lateral = local.y * shape.y / max(.8, halfWidth);
+  if (observatory > .5) {
+    float bend = sin(local.x * 6.283) * .74 + (variation - .5) * .56;
+    lateral = (lateral - bend * taper) * 1.44;
+  }
+  float across = abs(lateral);
   float edge = exp(-2.2 * across * across) * (1. - smoothstep(.60, 1.09, across));
   float subpixel = min(1., halfWidth / .8);
   float alpha = .31 * shape.z * taper * edge * subpixel * mix(.84, 1., variation);
-  ink = vec4(.58, .81, .83, alpha);
+  if (observatory > .5) {
+    float threads = pow(1. - abs(2. * noise3(world * 61. + vec3(lateral * 2.7)) - 1.), 2.4);
+    alpha *= mix(.24, .93, threads);
+  }
+  ink = vec4(mix(vec3(.58,.81,.83), vec3(.55,.89,.84), observatory), alpha);
 }`;
 
 // Fixed world-space floors keep isolated points round and resolve both bands
@@ -222,8 +274,11 @@ function bindView(shader: Ink, view: WebView) {
   gl.uniform3f(shader.at("target"), ...view.target);
   gl.uniform3f(shader.at("right"), ...view.right);
   gl.uniform3f(shader.at("up"), ...view.up);
+  gl.uniform3f(shader.at("back"), ...view.back);
+  gl.uniform1f(shader.at("perspective"), view.perspective);
   gl.uniform2f(shader.at("viewport"), view.width, view.height);
   gl.uniform1f(shader.at("scale"), view.scale);
+  gl.uniform1f(shader.at("observatory"), Number(view.observatory));
 }
 
 function passagesInk(resources: Resources) {
@@ -257,7 +312,7 @@ function passagesInk(resources: Resources) {
   };
 }
 
-export function discoveryWeb(resources: Resources, scene: GraphScene) {
+export function discoveryWeb(resources: Resources, scene: GraphScene, signal: AbortSignal) {
   const gl = resources.gl, density = resources.ink(densityVertex, densityFragment);
   const galaxies = new Map(scene.galaxies.map((galaxy, index) =>
     [galaxy.id, { index, fit: galaxySlice(galaxy).compact, members: galaxy.members }] as const));
@@ -282,22 +337,36 @@ export function discoveryWeb(resources: Resources, scene: GraphScene) {
   resources.buffer(gl.ARRAY_BUFFER, data);
   bindInstances(gl, densityAttributes, densityStride);
   let ribbons: ReturnType<typeof passagesInk> | undefined;
+  let sky: { shader: Ink; vao: WebGLVertexArrayObject } | undefined;
+  let volume: ReturnType<typeof continuousGas> | undefined;
 
   return {
     preparePassages() { ribbons ??= passagesInk(resources); },
+    prepareVolume() {
+      volume ??= continuousGas(resources, scene, new Map([...galaxies].map(([id, galaxy]) => [id, galaxy.fit])), signal);
+    },
     draw(view: WebView, passages: readonly WebPassageGeometry[]) {
       try {
-        // RGB emission sums across projects and bands; the framebuffer's
-        // existing alpha is preserved. Ribbons use ordinary over blending.
-        gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
-        bindView(density, view);
-        gl.uniform2f(density.at("depthWeights"), view.depthWeights[1], view.depthWeights[2]);
-        gl.uniform1f(density.at("home"), (view.home ? galaxies.get(view.home)?.index : undefined) ?? -2);
-        gl.uniform1f(density.at("homeFit"), view.homeFit);
-        gl.uniform1f(density.at("noiseSeed"), seed(String(view.noiseSeed)) / 0x100000000);
-        gl.uniform1f(density.at("zoom"), view.zoom);
-        gl.bindVertexArray(vao);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        if (view.observatory) {
+          sky ??= { shader: resources.ink(screenVertex, skyFragment), vao: resources.vao() };
+          gl.blendFunc(gl.ONE, gl.ZERO);
+          bindView(sky.shader, view);
+          gl.bindVertexArray(sky.vao);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+        if (view.continuous && volume) volume(view);
+        else {
+          // RGB emission sums across projects and bands; preserve framebuffer alpha.
+          gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+          bindView(density, view);
+          gl.uniform2f(density.at("depthWeights"), view.depthWeights[1], view.depthWeights[2]);
+          gl.uniform1f(density.at("home"), (view.home ? galaxies.get(view.home)?.index : undefined) ?? -2);
+          gl.uniform1f(density.at("homeFit"), view.homeFit);
+          gl.uniform1f(density.at("noiseSeed"), seed(String(view.noiseSeed)) / 0x100000000);
+          gl.uniform1f(density.at("zoom"), view.zoom);
+          gl.bindVertexArray(vao);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        }
         if (ribbons && passages.length) {
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
           ribbons(view, passages);

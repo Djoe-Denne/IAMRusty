@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { catalogue, fold, frenchDay, metricNames, type Community, type Project } from "./catalogue";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { catalogue, expandedCatalogue, fold, frenchDay, metricNames, sceneAtDepth, type Community, type Project } from "./catalogue";
 import { fragment, useGraphJourney } from "./journey";
 import { starCountPerProject, stellarPopulation } from "./population";
 import { categoryColors, type GraphPose } from "./scene";
@@ -7,10 +7,15 @@ import { GraphViewer } from "./viewer";
 import { CategoryIndex } from "./discovery-index";
 import { passagesAt, recommendations, type PassageRank } from "./discovery-data";
 import { DiscoveryControls, DiscoveryExamples, PassageList, PersonalPanel, RegionComposition } from "./discovery-panels";
-import { personalDeparture, useDiscoveryPreferences } from "./discovery-preferences";
+import { personalDeparture, profiles, useDiscoveryPreferences } from "./discovery-preferences";
 import type { WebVariant } from "./discovery-web";
+import { depthOptions, type DepthMetric, type GalaxyLight } from "./depth";
+import { ObservatoryDepth, ObservatoryDestinations, ObservatoryPassages } from "./observatory";
+import { correspondingRegion, fineMesh } from "./territory-mesh";
 import "./graph.css";
 import "./marks.css";
+import "./observatory.css";
+import "./open-atlas.css";
 
 const number = new Intl.NumberFormat("fr-FR");
 const weight = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 3 });
@@ -136,11 +141,17 @@ function GuidedChoices({ here, open, destinations }: { here: Here; open: Open; d
 
 function discoveryQuery() {
   const params = new URLSearchParams(location.search);
-  const enabled = params.get("essai") === "sillage";
+  const observatory = params.get("essai") === "observatoire";
+  const openAtlas = observatory && params.get("interface") === "ouverte";
+  const enabled = observatory || params.get("essai") === "sillage";
   const web = params.get("toile");
+  const light: GalaxyLight = observatory && params.get("eclat") === "etoiles" ? "etoiles" : "population";
   return {
-    enabled, guided: enabled && params.get("navigation") === "guidee",
-    web: enabled && (web === "b" || web === "c") ? web : "a" as WebVariant,
+    enabled, observatory, openAtlas, guided: enabled && params.get("navigation") === "guidee",
+    web: enabled && (web === "a" || web === "b" || web === "c") ? web : (observatory ? "c" : "a") as WebVariant,
+    depth: (observatory ? depthOptions.find(option => option.id === params.get("profondeur"))?.id : undefined) ?? "creation",
+    light,
+    continuous: observatory && (params.get("nuages") === "continus" || (openAtlas && !params.has("nuages"))),
     category: enabled && params.get("lecture") === "categories",
     startPersonal: enabled && params.get("depart") === "personnel",
   };
@@ -152,13 +163,21 @@ export function GraphAtlas() {
   const labels = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null), search = useRef<HTMLInputElement>(null);
   const passageDetail = useRef<HTMLHeadingElement>(null), focusPassage = useRef(false);
   const destinations = useRef<HTMLHeadingElement>(null);
+  const exploreButton = useRef<HTMLButtonElement>(null), settingsButton = useRef<HTMLButtonElement>(null);
+  const panelClose = useRef<HTMLButtonElement>(null), searchButton = useRef<HTMLButtonElement>(null);
+  const returnToSearch = useRef(false);
   const interrupted = useRef<{ hash: string; pose: GraphPose } | null>(null);
   const personalStarted = useRef(false);
   const { visit, open, back, returnToGalaxy, toggleIndex } = useGraphJourney(viewer, search);
   const [gpu, setGpu] = useState(true), [revision, setRevision] = useState(0);
   const [guided, setGuided] = useState(experiment.guided), [web, setWeb] = useState<WebVariant>(experiment.web);
+  const [depth, setDepth] = useState<DepthMetric>(experiment.depth);
+  const [light, setLight] = useState<GalaxyLight>(experiment.light);
+  const [continuous, setContinuous] = useState(experiment.continuous);
   const [seed, setSeed] = useState(0), [order, setOrder] = useState<PassageRank>("coverage");
   const [category, setCategory] = useState(experiment.category);
+  const [panel, setPanel] = useState<"explorer" | "passages" | "personnel">("explorer");
+  const [drawer, setDrawer] = useState<"explore" | "settings" | null>(null);
   const [selectedPassage, selectPassage] = useState<{ place: string | null; id: string } | null>(null);
   const personal = useDiscoveryPreferences(experiment.enabled);
   const index = visit.index || !gpu;
@@ -179,18 +198,28 @@ export function GraphAtlas() {
   }, [personal.current]);
   const passages = useMemo(() => web === "c" ? passagesAt(here, order) : [], [here, order, web]);
   const activePassage = selectedPassage?.place === visit.id ? selectedPassage.id : null;
+  const visiblePassages = useMemo(() => experiment.observatory
+    ? passages.filter(passage => panel === "passages" && passage.id === activePassage &&
+      (!experiment.openAtlas || drawer === "explore"))
+    : passages, [activePassage, drawer, experiment.observatory, experiment.openAtlas, panel, passages]);
   const returnButton = <button disabled={!here} onClick={back}>← Retour <kbd>Échap</kbd></button>;
+  const closeDrawer = useCallback(() => {
+    if (drawer === "explore") exploreButton.current?.focus();
+    if (drawer === "settings") settingsButton.current?.focus();
+    setDrawer(null);
+  }, [drawer]);
   useLayoutEffect(() => {
     const surface = canvas.current, layer = labels.current;
     if (!surface || !layer) return;
     let active: GraphViewer | undefined;
-    try { active = new GraphViewer(surface, layer, catalogue.scene, open); viewer.current = active; setGpu(true); }
+    try { active = new GraphViewer(surface, layer, sceneAtDepth(depth), open, depth); viewer.current = active; setGpu(true); }
     catch (error) { console.warn("Sillage : index textuel actif.", error instanceof Error ? error.message : "WebGL 2 indisponible."); setGpu(false); }
     function lost(event: Event) {
       event.preventDefault();
       if (active && viewer.current === active) {
         // The Index can navigate while the hidden renderer still holds the previous place.
-        interrupted.current = surface?.parentElement?.hidden ? null : { hash: location.hash, pose: active.capture() };
+        interrupted.current = surface?.parentElement?.hidden || surface?.parentElement?.inert
+          ? null : { hash: location.hash, pose: active.capture() };
         active.dispose(); active = undefined; viewer.current = null;
       }
       setGpu(false);
@@ -199,18 +228,21 @@ export function GraphAtlas() {
     surface.addEventListener("webglcontextlost", lost); surface.addEventListener("webglcontextrestored", restored);
     return () => {
       surface.removeEventListener("webglcontextlost", lost); surface.removeEventListener("webglcontextrestored", restored);
+      if (active && viewer.current === active && !surface.parentElement?.hidden && !surface.parentElement?.inert)
+        interrupted.current = { hash: location.hash, pose: active.capture() };
       active?.dispose(); viewer.current = null;
     };
-  }, [open, revision]);
-  useLayoutEffect(() => { viewer.current?.setGuided(guided); }, [guided, revision]);
-  useLayoutEffect(() => { if (experiment.enabled) viewer.current?.setFollowed(followed); }, [experiment.enabled, followed, revision]);
+  }, [depth, open, revision]);
+  useLayoutEffect(() => { viewer.current?.setGuided(guided); }, [depth, guided, revision]);
+  useLayoutEffect(() => { viewer.current?.setGalaxyLight(light); }, [depth, light, revision]);
+  useLayoutEffect(() => { if (experiment.enabled) viewer.current?.setFollowed(followed); }, [depth, experiment.enabled, followed, revision]);
   useLayoutEffect(() => {
-    try { viewer.current?.setWeb(web, passages, seed, experiment.enabled); }
+    try { viewer.current?.setWeb(web, visiblePassages, seed, experiment.enabled, experiment.observatory, continuous, experiment.openAtlas); }
     catch (error) {
       console.warn("Sillage : index textuel actif.", error);
       viewer.current?.dispose(); viewer.current = null; setGpu(false);
     }
-  }, [experiment.enabled, passages, revision, seed, web]);
+  }, [continuous, depth, experiment.enabled, experiment.observatory, experiment.openAtlas, revision, seed, visiblePassages, web]);
   useLayoutEffect(() => {
     if (focusPassage.current && passageDetail.current) {
       focusPassage.current = false;
@@ -228,15 +260,27 @@ export function GraphAtlas() {
         engine.dispose(); viewer.current = null; setGpu(false);
       }
     }
-    heading.current?.focus({ preventScroll: true });
+  }, [visit, index, revision, depth]);
+  useLayoutEffect(() => {
+    if (experiment.openAtlas && index) search.current?.focus({ preventScroll: true });
+    else if (returnToSearch.current) {
+      returnToSearch.current = false;
+      searchButton.current?.focus({ preventScroll: true });
+    } else heading.current?.focus({ preventScroll: true });
     window.scrollTo(0, visit.y);
-  }, [visit, index, revision]);
+  }, [experiment.openAtlas, visit, index, revision]);
+  useLayoutEffect(() => { if (drawer) panelClose.current?.focus({ preventScroll: true }); }, [drawer]);
   useEffect(() => {
     function escape(e: KeyboardEvent) {
-      if (e.key === "Escape" && !e.defaultPrevented && visit.id) { e.preventDefault(); back(); }
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (experiment.openAtlas && drawer) { e.preventDefault(); closeDrawer(); }
+      else if (experiment.openAtlas && index && gpu) {
+        e.preventDefault(); returnToSearch.current = true; toggleIndex();
+      }
+      else if (visit.id) { e.preventDefault(); back(); }
     }
     window.addEventListener("keydown", escape); return () => { window.removeEventListener("keydown", escape); };
-  }, [back, visit.id]);
+  }, [back, closeDrawer, drawer, experiment.openAtlas, gpu, index, toggleIndex, visit.id]);
   useEffect(() => {
     if (personalStarted.current || !experiment.startPersonal) return;
     personalStarted.current = true;
@@ -250,40 +294,101 @@ export function GraphAtlas() {
     url.searchParams.set("toile", web);
     url.searchParams.set("lecture", category ? "categories" : "proximites");
     url.searchParams.set("univers", personal.profile);
+    if (experiment.observatory) {
+      url.searchParams.set("profondeur", depth);
+      url.searchParams.set("eclat", light);
+      url.searchParams.set("nuages", continuous ? "continus" : "noyaux");
+    }
     if (url.href !== location.href) history.replaceState(history.state, "", url);
-  }, [category, experiment.enabled, guided, personal.profile, visit, web]);
+  }, [category, continuous, depth, experiment.enabled, experiment.observatory, guided, light, personal.profile, visit, web]);
+  const controls = <DiscoveryControls guided={guided} web={web} seed={seed} profile={personal.profile} readByCategory={category}
+    onGuided={setGuided} onWeb={variant => {
+      setWeb(variant);
+      if (variant !== "c" && panel === "passages") setPanel("explorer");
+    }} onSeed={setSeed} onProfile={personal.setProfile}
+    onReading={byCategory => { setCategory(byCategory); if (!index) { setDrawer(null); toggleIndex(); } }} />;
+  const count = here && "members" in here ? here.count : catalogue.projects.length;
+  const compareCatalogue = (size: "500" | "2000") => {
+    const url = new URL(location.href);
+    url.searchParams.set("charge", size);
+    url.searchParams.set("nuages", continuous ? "continus" : "noyaux");
+    url.searchParams.set("navigation", guided ? "guidee" : "combinee");
+    return url.search + url.hash;
+  };
+  const compareMesh = (fine: boolean) => {
+    const url = new URL(location.href);
+    url.searchParams.set("maillage", fine ? "fin" : "large");
+    url.searchParams.set("nuages", continuous ? "continus" : "noyaux");
+    if (fine !== fineMesh && here && (here.kind === "group" || here.kind === "cluster")) {
+      url.hash = fragment(correspondingRegion(here.id, fine));
+    }
+    return url.search + url.hash;
+  };
+  const material = <div className="observatory-material">
+    {web !== "a" && <label>Nuages<select value={continuous ? "continus" : "noyaux"} onChange={event => {
+      setContinuous(event.target.value === "continus");
+    }}><option value="noyaux">Noyaux diffus</option><option value="continus">Volume continu</option></select></label>}
+    <nav aria-label="Taille du fonds d’essai">
+      <a aria-current={!expandedCatalogue ? "true" : undefined} href={compareCatalogue("500")}>500 projets</a>
+      <a aria-current={expandedCatalogue ? "true" : undefined} href={compareCatalogue("2000")}>{number.format(2000)} projets simulés</a>
+    </nav>
+    <nav aria-label="Maillage des territoires">
+      <a aria-current={!fineMesh ? "true" : undefined} href={compareMesh(false)}>3 groupements</a>
+      <a aria-current={fineMesh ? "true" : undefined} href={compareMesh(true)}>6 groupements</a>
+    </nav>
+  </div>;
+  const depthControls = <ObservatoryDepth metric={depth} light={light} onMetric={setDepth} onLight={setLight} />;
+  const openDestination: Open = (id, mode) => { if (experiment.openAtlas) setDrawer(null); open(id, mode); };
   return <main className="studio graph-atlas" data-plate="sillage" data-catalogue="graphe" data-mode={index ? "index" : "scene"}
+    data-observatory={experiment.observatory ? "" : undefined}
+    data-open-atlas={experiment.openAtlas ? "" : undefined}
     data-experiment={experiment.enabled ? "sillage" : undefined} data-navigation={experiment.enabled ? guided ? "guidee" : "combinee" : undefined}
     data-toile={experiment.enabled ? web : undefined}>
-    <header className="mast"><span className="imprint">oodhive / laboratoire</span>
-      <span className="edition">Atlas des passages · Sillage</span>
-      <button className="index-toggle" aria-pressed={index} disabled={!gpu} onClick={toggleIndex}>
-        {index ? gpu ? "Vue spatiale" : "Index textuel" : "Index"}</button></header>
-    <div className="graph-heading">{here ? <Address here={here} open={open} index={index} /> : <p className="kicker">Univers / Oud Hive</p>}
+    <header className="mast"><span className="imprint">{experiment.openAtlas ? "Sillage" : experiment.observatory ? "oodhive" : "oodhive / laboratoire"}</span>
+      {!experiment.openAtlas && <span className="edition">{experiment.observatory ? "Sillage" : "Atlas des passages · Sillage"}</span>}
+      <div className={experiment.openAtlas ? "atlas-actions" : undefined}>
+        {experiment.openAtlas && !index && <button ref={exploreButton} aria-expanded={drawer === "explore"}
+          onClick={() => { setDrawer(drawer === "explore" ? null : "explore"); }}>
+          {system ? "Fiche du projet" : "Explorer"}</button>}
+        <button ref={searchButton} className="index-toggle" aria-pressed={index} disabled={!gpu}
+          onClick={() => { setDrawer(null); returnToSearch.current = index; toggleIndex(); }}>
+          {index ? gpu ? "Vue spatiale" : "Index textuel" : experiment.openAtlas ? "Rechercher" :
+            experiment.observatory ? "Rechercher un projet" : "Index"}</button>
+        {experiment.openAtlas && <button ref={settingsButton} className="atlas-settings-trigger" aria-expanded={drawer === "settings"}
+          aria-label="Réglages de la carte" onClick={() => { setDrawer(drawer === "settings" ? null : "settings"); }}>
+          Réglages</button>}
+      </div></header>
+    <div className="graph-heading" data-root={!here ? "" : undefined}>{here ? <Address here={here} open={open} index={index} /> :
+      !experiment.observatory && <p className="kicker">Univers / Oud Hive</p>}
       <h1 ref={heading} tabIndex={-1}>{here?.name ?? "Carte des proximités"}</h1>
-      {experiment.enabled && <p className="discovery-visit">Visite : {here ? levels[here.kind] : "Univers"}. Le grossissement indique le cadrage.</p>}
-      {experiment.enabled && !index && !system && <button className="discovery-skip" onClick={() => { destinations.current?.focus(); }}>
+      {experiment.enabled && !experiment.observatory &&
+        <p className="discovery-visit">Visite : {here ? levels[here.kind] : "Univers"}. Le grossissement indique le cadrage.</p>}
+      {experiment.enabled && !experiment.observatory && !index && !system && <button className="discovery-skip" onClick={() => { destinations.current?.focus(); }}>
         Voir les destinations nommées
       </button>}
-      <p>{!here ? `${String(catalogue.groups.length)} groupements · ${String(catalogue.clusters.length)} amas · ${String(catalogue.galaxies.length)} galaxies · ${number.format(catalogue.projects.length)} systèmes`
+      {!experiment.openAtlas && <p>{experiment.observatory && !system ?
+        `${number.format(count)} projets${expandedCatalogue && !here ? " · Simulation" : ""}${fineMesh && !here
+          ? ` · ${number.format(catalogue.groups.length)} groupements · ${number.format(catalogue.categories.length)} catégories` : ""}` :
+        !here ? `${String(catalogue.groups.length)} groupements · ${String(catalogue.clusters.length)} amas · ${String(catalogue.galaxies.length)} galaxies · ${number.format(catalogue.projects.length)} systèmes`
         : "members" in here ? here.kind === "galaxy" ? `${contents(here)} · ${number.format(stellarPopulation(here.count))} étoiles de lumière · Date médiane de création : ${frenchDay(here.medianDate)}` : `${contents(here)} · ${String(here.count)} systèmes`
-        : description(here)}</p></div>
+        : description(here)}</p>}</div>
     <section className="graph-stage" aria-label={system ? `Système stellaire : ${here.name}` : "Carte de Sillage"}
-      aria-describedby={system ? "system-description" : undefined} hidden={index} tabIndex={0} data-manual={guided ? "false" : "true"} onKeyDown={e => {
-      if (!free || e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;
+      aria-describedby={system ? "system-description" : undefined} hidden={index && !experiment.openAtlas}
+      inert={experiment.openAtlas && index} tabIndex={0} data-manual={guided ? "false" : "true"} onKeyDown={e => {
+      if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;
       const engine = viewer.current;
-      if (["+", "=", "-"].includes(e.key)) { e.preventDefault(); engine?.magnify(e.key === "-" ? .5 : 2); }
+      if (free && ["+", "=", "-"].includes(e.key)) { e.preventDefault(); engine?.magnify(e.key === "-" ? .5 : 2); }
       const directions: Record<string, [number, number]> = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] };
       const delta = directions[e.key];
-      if (delta) {
+      if (delta && (free || experiment.observatory)) {
         e.preventDefault();
-        if (system && !e.shiftKey) engine?.orbit(...delta); else engine?.pan(...delta);
+        if ((system || experiment.observatory) && (!e.shiftKey || !free)) engine?.orbit(...delta); else engine?.pan(...delta);
       }
     }}>
       {system && <span id="system-description" className="sr-only">Une étoile entourée de trois orbites représente ce projet.
         Flèches : tourner autour de l’étoile. Plus et moins : zoomer. Échap : revenir.</span>}
       <canvas ref={canvas} aria-hidden="true" /><div className="graph-labels" ref={labels} aria-label="Repères de la carte" />
-      {web === "c" && !system && passages.map((passage, i) => <button key={passage.id} type="button" className="discovery-map-passage"
+      {!experiment.observatory && web === "c" && !system && passages.map((passage, i) => <button key={passage.id} type="button" className="discovery-map-passage"
         data-web-passage={passage.id} hidden aria-label={`Passage ${String(i + 1)} : ${passage.left.name} vers ${passage.right.name}`}
         onClick={() => { focusPassage.current = true; selectPassage({ place: visit.id, id: passage.id }); }}>{i + 1}</button>)}
       <output data-graph-magnification aria-label="Grossissement" />
@@ -298,18 +403,58 @@ export function GraphAtlas() {
           {returnButton}
           {experiment.enabled && <button onClick={returnToGalaxy}>Revenir à la galaxie</button>}
         </> : <>
-          <button onClick={() => { viewer.current?.orient("face"); }}>De face : sujets</button>
-          <button onClick={() => { viewer.current?.orient("profile"); }}>De profil : dates</button>
+          {experiment.observatory && <>
+            <button onClick={() => { viewer.current?.orient("relief"); }}>{experiment.openAtlas ? "Relief" : "Relief 3D"}</button>
+            {(!experiment.openAtlas || guided) && <>
+              <button aria-label="Tourner la carte à gauche" onClick={() => { viewer.current?.orbit(-50, 0); }}>↶</button>
+              <button aria-label="Tourner la carte à droite" onClick={() => { viewer.current?.orbit(50, 0); }}>↷</button>
+            </>}
+          </>}
+          <button aria-label="De face : sujets" onClick={() => { viewer.current?.orient("face"); }}>
+            {experiment.observatory ? "Sujets" : "De face : sujets"}</button>
+          <button aria-label={experiment.observatory ? "Voir le relief de profil" : "De profil : dates"}
+            onClick={() => { viewer.current?.orient("profile"); }}>
+            {experiment.observatory ? "Profil" : "De profil : dates"}</button>
+          {experiment.observatory && here && returnButton}
         </>}
-        <span>{guided ? system ? "Plus et moins : cadrer le système · Molette : faire défiler la page" :
+        <span>{experiment.observatory && !system ? guided ? "Flèches : tourner la carte" : "Glisser : orbiter · Maj + glisser : déplacer · Molette : zoom" :
+          guided ? system ? "Plus et moins : cadrer le système · Molette : faire défiler la page" :
           "Ouvrez un repère nommé, ou utilisez l’Index et le fil d’Ariane." : system ? "Glisser : orbiter · Maj + glisser : déplacer · Molette : zoom" :
           "Molette : zoom · Glisser : déplacer · Maj + glisser : orbiter"}</span>
       </div>}
-    {experiment.enabled && <DiscoveryControls guided={guided} web={web} seed={seed} profile={personal.profile} readByCategory={category}
-      onGuided={setGuided} onWeb={setWeb} onSeed={setSeed} onProfile={personal.setProfile}
-      onReading={byCategory => { setCategory(byCategory); if (!index) toggleIndex(); }} />}
-    <section className="graph-reading">
-      {experiment.enabled && <>
+    {experiment.enabled && !experiment.observatory && controls}
+    <section className="graph-reading" hidden={experiment.openAtlas && drawer !== "explore"}
+      aria-label={experiment.openAtlas ? system ? "Fiche et projets reliés" : "Explorer Sillage" : undefined}>
+      {experiment.openAtlas && drawer === "explore" && <div className="atlas-drawer-header">
+        <p>{system ? "Projet" : "Explorer"}</p><button ref={panelClose} aria-label="Fermer le panneau" onClick={closeDrawer}>×</button>
+      </div>}
+      {experiment.observatory && (!index || !gpu) && !system && <div className="observatory-rail">
+        <div className="observatory-rail-switch" role="group" aria-label="Explorer la carte">
+          <button aria-pressed={panel === "explorer"} onClick={() => { setPanel("explorer"); }}>Explorer</button>
+          {web === "c" && <button aria-pressed={panel === "passages"} onClick={() => { setPanel("passages"); }}>
+            Passages <small>{passages.length}</small></button>}
+          <button aria-pressed={panel === "personnel"} onClick={() => { setPanel("personnel"); }}>Mon univers</button>
+        </div>
+        {(panel === "explorer" || (panel === "passages" && web !== "c")) && <>
+          {!experiment.openAtlas && <>{material}{depthControls}</>}
+          <ObservatoryDestinations here={here} open={openDestination} metric={depth} />
+          {here && <details className="observatory-composition"><summary>Composition de la région</summary>
+            <RegionComposition region={here} /></details>}
+        </>}
+        {panel === "passages" && web === "c" && <ObservatoryPassages entries={passages} here={here?.id}
+          active={activePassage} onActive={id => { selectPassage(id ? { place: visit.id, id } : null); }} open={openDestination} />}
+        {panel === "personnel" && <>
+          <label className="observatory-profile">Profil
+            <select value={personal.profile} onChange={event => {
+              const profile = profiles.find(option => option.id === event.target.value);
+              if (profile) personal.setProfile(profile.id);
+            }}>{profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select>
+          </label>
+          <PersonalPanel personal={personal} here={here} open={openDestination} />
+        </>}
+      </div>}
+      {experiment.observatory && system && <PersonalPanel personal={personal} here={here} open={open} />}
+      {experiment.enabled && !experiment.observatory && <>
         {!index && !system && <GuidedChoices here={here} open={open} destinations={destinations} />}
         <PersonalPanel personal={personal} here={here} open={open} />
         {system ? <DiscoveryExamples project={here} open={open} /> : <>
@@ -322,16 +467,23 @@ export function GraphAtlas() {
               "Les nappes joignent les projets reliés de deux régions."} />}
         </>}
       </>}
-      {here && "record" in here ? <ProjectDetail project={here} open={open} discovery={experiment.enabled} /> : <>
+      {here && "record" in here ? <ProjectDetail project={here} open={openDestination} discovery={experiment.enabled} /> : !experiment.observatory && <>
         <p>Suivez les nœuds lumineux de la toile jusqu’aux galaxies. Le fin halo d’une étoile s’éclaire au survol ou au clavier ; activez-la pour ouvrir son projet.
           L’Index permet aussi de rejoindre un projet par son titre.</p>
         <p className="graph-aside">{String(catalogue.categories.length)} catégories · {String(catalogue.families.size)} familles éditoriales
           {" · "}{String(catalogue.classes.length)} types de livrables · {number.format(catalogue.bridges)} liens entre catégories</p>
       </>}
-      <Legend />
+      {!experiment.observatory && <Legend />}
     </section>
-    <footer className="colophon">{(!system || index) && returnButton}
+    {experiment.openAtlas && drawer === "settings" && <section className="atlas-settings" aria-label="Réglages">
+      <div className="atlas-drawer-header"><p>Réglages</p><button ref={panelClose} aria-label="Fermer le panneau" onClick={closeDrawer}>×</button></div>
+      <div className="atlas-settings-body">{material}{depthControls}
+        <details><summary>Options de la carte</summary>{controls}</details>
+      </div>
+    </section>}
+    {experiment.observatory && !experiment.openAtlas && <details className="observatory-settings"><summary>Options de la carte</summary>{controls}</details>}
+    {!experiment.openAtlas && <footer className="colophon">{(!system || index) && (!experiment.observatory || index) && returnButton}
       <span>Autres fonds de Sillage : <a className="edition-link" href="?continu#sillage">19 projets</a>
-        {" · "}<a className="edition-link" href="?continu&fonds=grand#sillage">{number.format(50_000)} projets</a></span></footer>
+        {" · "}<a className="edition-link" href="?continu&fonds=grand#sillage">{number.format(50_000)} projets</a></span></footer>}
   </main>;
 }
