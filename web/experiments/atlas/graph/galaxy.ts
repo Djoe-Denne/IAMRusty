@@ -2,10 +2,10 @@ import { systemOrbit, type LightSite, type SkyView } from "../continuous/cosmos"
 import { fragmentHeader, type Resources } from "../gpu";
 import type { V3 } from "../space";
 import { worldDepth, type Depth } from "./depth";
-import { diskPhase, galaxyRadius } from "./galaxy-slice";
+import { diskPhase, type GalaxySlice } from "./galaxy-slice";
 import { greenheckGalaxy } from "./greenheck-galaxy";
 import { galaxyLuminosity, stellarPopulation } from "./population";
-import type { GraphRegion, Place } from "./scene";
+import type { Place } from "./scene";
 
 export const systemRadius = .081;
 
@@ -26,18 +26,18 @@ vec2 graphPixel(float level) { return graphPixel(level,1.); }`;
 
 // Integrate a small unresolved nucleus until individual sprites cover pixels.
 const envelopeVertex = graphProjection + `
-layout(location=1) in vec3 style;
+layout(location=1) in vec2 style;
+layout(location=2) in vec3 normal;
 out vec2 vLocal, vAxis;
 out float vFlatten, vPixels, vAlpha;
 void main() {
   vec2 corner=vec2((gl_VertexID==1 || gl_VertexID==2 || gl_VertexID==4) ? 1. : -1.,
     (gl_VertexID==2 || gl_VertexID==4 || gl_VertexID==5) ? 1. : -1.);
   vLocal=corner*3.4; vPixels=2.*style.x*scale;
-  vec3 major=vec3(cos(style.y*.74),sin(style.y*.74),0.);
-  vec2 axis=vec2(dot(major,right),dot(major,up));
+  vec2 axis=vec2(-dot(normal,up),dot(normal,right));
   vAxis=length(axis)>.01 ? normalize(axis) : vec2(1.,0.);
-  vFlatten=max(.26,abs(cross(right,up).z));
-  vAlpha=style.z*smoothstep(1.25,2.,zoom)*(1.-smoothstep(4.,24.,vPixels));
+  vFlatten=max(.26,abs(dot(cross(right,up),normal)));
+  vAlpha=style.y*smoothstep(1.25,2.,zoom)*(1.-smoothstep(4.,24.,vPixels));
   gl_Position=vec4((graphPixel(2.)+vLocal*style.x*scale)*2./viewport,0.,1.);
   if(vAlpha<=.001) gl_Position=vec4(2.,2.,2.,1.);
 }`;
@@ -59,22 +59,22 @@ function smooth(from: number, to: number, value: number) {
 }
 export const diskOpening = (zoom: number) => smooth(3.55, 6.4, zoom);
 
-export function galaxyInk(resources: Resources, galaxies: readonly GraphRegion[], span: (id: string) => readonly number[],
+export function galaxyInk(resources: Resources, slices: readonly GalaxySlice[], span: (id: string) => readonly number[],
   signal: AbortSignal, repaint: () => void) {
   const gl = resources.gl, material = greenheckGalaxy(resources, signal, repaint);
   const orbitAt = systemOrbit(resources, material.vao);
   const shader = resources.ink(envelopeVertex, envelopeFragment), vao = resources.vao();
-  const sites = galaxies.map(node => ({
-    node, sky: [node.x, node.y, 0] as V3, skyRadius: galaxyRadius(node), diskPhase: diskPhase(node.id),
+  const sites = slices.map(({ galaxy: node, frame, phase, radiusAt }) => ({
+    node, frame, radiusAt, sky: [node.x, node.y, 0] as V3, skyRadius: radiusAt(0), diskPhase: phase,
     starCount: stellarPopulation(node.count), luminosity: galaxyLuminosity(node.count), branch: span(node.id)[0] ?? 0, light: 0,
   }));
-  const data = sites.flatMap(({ node, skyRadius, diskPhase, luminosity }) => [
-    node.x, node.y, ...node.depth, 0, skyRadius, diskPhase, luminosity, ...span(node.id),
+  const data = sites.flatMap(({ node, skyRadius, frame, luminosity }) => [
+    node.x, node.y, ...node.depth, 0, skyRadius, luminosity, ...frame.normal, ...span(node.id),
   ]);
   resources.buffer(gl.ARRAY_BUFFER, new Float32Array(data));
-  for (const [location, size, offset] of [[0, 3, 0], [5, 3, 3], [1, 3, 6], [6, 2, 9]] as const) {
+  for (const [location, size, offset] of [[0, 3, 0], [5, 3, 3], [1, 2, 6], [2, 3, 8], [6, 2, 11]] as const) {
     gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 44, offset * 4);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 52, offset * 4);
     gl.vertexAttribDivisor(location, 1);
   }
   function draw(view: SkyView, zoom: number, weights: Depth, scope: readonly [number, number], scopeLevel: number, homeFit: number, place?: Place) {
@@ -84,7 +84,7 @@ export function galaxyInk(resources: Resources, galaxies: readonly GraphRegion[]
     for (const site of sites) {
       site.sky[2] = worldDepth(site.node.depth, weights);
       const local = site.node.id === home;
-      site.skyRadius = galaxyRadius(site.node, local ? close : 0);
+      site.skyRadius = site.radiusAt(local ? close : 0);
       const outside = scopeLevel < 2 && (site.branch < scope[0] || site.branch > scope[1]);
       const systemContext = local && place?.kind === "project" ? 1 - .77 * close : 1;
       site.light = outside ? 0 : opening * (home && !local ? 1 - close : systemContext);
@@ -94,7 +94,7 @@ export function galaxyInk(resources: Resources, galaxies: readonly GraphRegion[]
       const star: LightSite = { node: place, sky: [place.x, place.y, worldDepth(place.depth, weights, homeFit)],
         skyRadius: systemRadius, diskPhase: diskPhase(place.id) };
       // This catalogue contains projects and metrics, not observation tallies.
-      orbitAt(view, star, close, 0);
+      orbitAt(view, star, close, 0, sites.find(site => site.node.id === home)?.frame.matrix);
     }
   }
   return { shader, vao, count: sites.length, draw };

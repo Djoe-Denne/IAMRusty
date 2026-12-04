@@ -1,4 +1,4 @@
-/** Absolute group plane, community offset, and project offset, in six-year units. */
+/** World Z of the supporting plane, galaxy offset, and the project's vertical date offset. */
 export type Depth = readonly [number, number, number];
 const sixYears = 6 * 365.25 * 86_400_000;
 export const maxProjectWeight = .68;
@@ -14,11 +14,17 @@ export function calendarDepth(date: number, parent: number) {
   return (date - parent) / sixYears;
 }
 
-/** Leave the group plane fixed while progressively unfolding its children. */
+/** The full span belongs to this set of siblings. Equal dates remain together. */
+export function siblingDepth(dates: readonly number[], parentDate: number, reach: number) {
+  const extent = dates.reduce((largest, time) => Math.max(largest, Math.abs(time - parentDate)), 0);
+  return (time: number) => extent ? Math.sign(time - parentDate) * reach * Math.sqrt(Math.abs(time - parentDate) / extent) : 0;
+}
+
+/** Group and cluster planes stay fixed; galaxies and their thin stellar layers unfold separately. */
 export function depthWeights(zoom: number): Depth {
   // Keep a third of the thin stellar layer visible before close inspection.
   const projectReveal = (1 + 2 * smooth(2, 6, zoom)) / 3;
-  return [1, .2 + .6 * smooth(1, 3.5, zoom), maxProjectWeight * projectReveal];
+  return [1, .65 + .35 * smooth(1, 3.5, zoom), maxProjectWeight * projectReveal];
 }
 
 export const worldDepth = (depth: Depth, weights: Depth, projectFit = 1) =>

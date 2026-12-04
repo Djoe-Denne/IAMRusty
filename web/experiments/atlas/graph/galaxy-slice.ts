@@ -1,23 +1,26 @@
 import { stellarDepthLimit } from "../continuous/disk-profile";
 import { seed } from "../space";
 import { maxProjectWeight } from "./depth";
+import { diskAddress, diskFrame } from "./disk-frame";
 import type { GalaxyRegion, GraphRegion } from "./scene";
 
 export const diskPhase = (id: string) => seed(id) / 4294967296 * Math.PI * 2;
 
-/** The same physical radius is used for the optical disk and its dated systems. */
-export function galaxyRadius(galaxy: GraphRegion, opening = 0) {
-  const compact = .042 + .42 * Math.min(.20, galaxy.radius);
-  const resolved = Math.max(compact, Math.min(.56, galaxy.radius));
-  return compact + opening * (resolved - compact);
+export function compactRadius(galaxy: GraphRegion) {
+  return .042 + .42 * Math.min(.20, galaxy.radius);
 }
 
 export function galaxySlice(galaxy: GalaxyRegion) {
-  const openRadius = galaxyRadius(galaxy, 1), phase = diskPhase(galaxy.id);
-  const seats = galaxy.members.filter(p => p.depth[2] !== 0).map(p => ({
-    limit: stellarDepthLimit(p.x - galaxy.x, p.y - galaxy.y, phase, Math.sign(p.depth[2]), openRadius),
-    height: Math.abs(p.depth[2]) * maxProjectWeight,
-  }));
+  const frame = diskFrame(galaxy.id), phase = diskPhase(galaxy.id), compactSize = compactRadius(galaxy);
+  let openRadius = compactSize;
+  const seats = galaxy.members.flatMap(p => {
+    const [u, v] = diskAddress(frame, p.x - galaxy.x, p.y - galaxy.y);
+    openRadius = Math.max(openRadius, Math.hypot(u, v));
+    if (p.depth[2] === 0) return [];
+    return [{ limit: stellarDepthLimit(u, v, phase, Math.sign(p.depth[2]), frame.slope),
+      height: Math.abs(p.depth[2]) * frame.normal[2] * maxProjectWeight }];
+  });
+  const radiusAt = (opening: number) => compactSize + opening * (openRadius - compactSize);
   // Use one positive scale for all dates. Clamping individual stars to the
   // faces of the disk would merge distinct dates and erase their ordering.
   function fit(radius: number) {
@@ -25,10 +28,16 @@ export function galaxySlice(galaxy: GalaxyRegion) {
     for (const seat of seats) scale = Math.min(scale, seat.limit(radius) / seat.height);
     return scale;
   }
-  const compact = fit(galaxyRadius(galaxy)), resolved = fit(openRadius);
-  return { compact, at(opening: number) {
+  const compact = fit(compactSize), resolved = fit(openRadius);
+  let lastOpening = 0, lastFit = compact;
+  return { galaxy, frame, phase, radiusAt, compact, at(opening: number) {
     if (opening === 0) return compact;
     if (opening === 1) return resolved;
-    return fit(galaxyRadius(galaxy, opening));
+    if (opening !== lastOpening) {
+      lastFit = fit(radiusAt(opening));
+      lastOpening = opening;
+    }
+    return lastFit;
   } };
 }
+export type GalaxySlice = ReturnType<typeof galaxySlice>;

@@ -6,6 +6,7 @@ import { fragmentHeader } from "../gpu";
 
 const particle = worldVertex + diskProfileGLSL + `
 uniform vec3 uCenter;
+uniform mat3 uDiskFrame;
 uniform float uRadius, uPhase, uPixelRadius, uLuminosity;
 const float tau=6.28318;
 
@@ -29,7 +30,7 @@ void spiral(float id, float radialPower, float thickness, out float r, out float
   float height=diskWarp(rr,angle,uPhase)+(2.*randomAt(id+5.)-1.)*diskHeight(rr,stellarRim)*thickness;
   float azimuth=angle+diskRotation(uPhase);
   vec3 local=vec3(cos(azimuth)*signedRadius,sin(azimuth)*signedRadius,height);
-  gl_Position=projectWorld(uCenter+local*uRadius);
+  gl_Position=projectWorld(uCenter+uDiskFrame*local*uRadius);
   sparsity=min(1.,.5*(abs(radiusOffset)/1.135+abs(angleOffset)/.91));
 }
 `;

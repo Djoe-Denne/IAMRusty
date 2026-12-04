@@ -132,6 +132,7 @@ void main() {
 
 const orbitVertex = worldVertex + disk + `
 uniform float uTally;
+uniform mat3 uHostFrame;
 out vec3 vColor;
 out float vBright;
 void main() {
@@ -141,7 +142,7 @@ void main() {
   float radius=.77+.075*floor(i/24.);
   if(uTally<.5) { a=uPhase+i/192.*6.283185; radius=.77; }
   vec3 p=vec3(cos(a)*radius,.055+.10*sin(a),sin(a)*radius*.79);
-  gl_Position=projectWorld(uCenter+diskFrame()*p*uRadius);
+  gl_Position=projectWorld(uCenter+uHostFrame*(diskFrame()*p)*uRadius);
   gl_PointSize=2.7*uDpr;
   vColor=mix(vec3(.70,.40,.16),vec3(1.,.84,.53),uTally);
   vBright=uAlpha*mix(.24,.88,uTally);
@@ -250,10 +251,12 @@ export function seat(ink: Ink, site: LightSite, radius: number, selected: string
 
 export function systemOrbit(res: Resources, vao: WebGLVertexArrayObject) {
   const gl = res.gl, orbit = res.ink(orbitVertex, orbitFragment);
-  return (view: SkyView, system: LightSite, detail: number, observations: number) => {
+  const identity = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  return (view: SkyView, system: LightSite, detail: number, observations: number, hostFrame = identity) => {
     gl.bindVertexArray(vao);
     orbit.use(view.cam, view.time, detail, 0, view.dpr);
     seat(orbit, system, system.skyRadius, view.selected);
+    gl.uniformMatrix3fv(orbit.at("uHostFrame"), false, hostFrame);
     gl.uniform1f(orbit.at("uTally"), 0);
     gl.drawArrays(gl.LINE_LOOP, 0, 192);
     if (observations > 0) {

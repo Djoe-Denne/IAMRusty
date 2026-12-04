@@ -81,8 +81,9 @@ function Legend() {
     <ul>{catalogue.categories.map((c, i) => <li key={c.id}><b style={{ color: categoryColors[i] }} aria-hidden>●</b> {c.label}</li>)}</ul>
     <p>Les galaxies rassemblent les projets proches par leurs sujets, méthodes et angles de travail. La distance sur le plan
       est une approximation de ces proximités. Les liens pondérés se retrouvent dans les fiches des projets.</p>
-    <p>De profil, les dates de création se déploient autour de la médiane de chaque galaxie.
-      En approchant, les écarts se déploient à l’intérieur des groupes. Au sein d’un même groupe, les dates récentes sont à droite.</p>
+    <p>De face, on retrouve la carte des sujets. De profil, les groupements et leurs amas s’espacent selon leurs dates médianes.
+      Chaque galaxie a sa propre inclinaison. Une fois la galaxie ou un de ses systèmes ouvert, la vue de profil suit sa tranche :
+      les projets les plus récents sont à droite.</p>
   </details>;
 }
 
@@ -160,7 +161,7 @@ export function GraphAtlas() {
     <div className="graph-heading">{here ? <Address here={here} open={open} index={index} /> : <p className="kicker">Univers / Oud Hive</p>}
       <h1 ref={heading} tabIndex={-1}>{here?.name ?? "Carte des proximités"}</h1>
       <p>{!here ? `${String(catalogue.groups.length)} groupements · ${String(catalogue.clusters.length)} amas · ${String(catalogue.galaxies.length)} galaxies · ${number.format(catalogue.projects.length)} systèmes`
-        : "members" in here ? here.kind === "galaxy" ? `${contents(here)} · ${number.format(stellarPopulation(here.count))} étoiles de lumière · Date médiane de création : ${frenchDay(here.medianDay)}` : `${contents(here)} · ${String(here.count)} systèmes`
+        : "members" in here ? here.kind === "galaxy" ? `${contents(here)} · ${number.format(stellarPopulation(here.count))} étoiles de lumière · Date médiane de création : ${frenchDay(here.medianDate)}` : `${contents(here)} · ${String(here.count)} systèmes`
         : description(here)}</p></div>
     <section className="graph-stage" aria-label="Carte de Sillage" hidden={index} tabIndex={0} onKeyDown={e => {
       if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;

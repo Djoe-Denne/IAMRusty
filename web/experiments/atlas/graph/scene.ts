@@ -60,6 +60,8 @@ export interface GraphPose {
   zoom: number;
   yaw: number;
   pitch: number;
+  bearing: number;
+  view: "auto" | "free" | "profile";
 }
 
 // Category tint is independent of the stellar profile and interaction light.

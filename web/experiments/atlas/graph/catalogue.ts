@@ -1,6 +1,7 @@
 import source from "./oud-hive-atlas-500-projets.json";
 import published from "./layout.json";
-import { calendarDepth, median, type Depth } from "./depth";
+import { calendarDepth, median, siblingDepth } from "./depth";
+import { diskAddress, diskFrame } from "./disk-frame";
 import type { GraphRegion, GraphPoint, GraphScene, SystemPoint } from "./scene";
 
 type RecordOfProject = (typeof source.projects)[number];
@@ -12,10 +13,9 @@ export interface Project extends SystemPoint {
 export interface Community extends GraphRegion {
   children: Community[];
   members: Project[];
-  medianDay: string;
+  medianDate: number;
 }
 interface Address { x: number; y: number; community: string }
-type UndatedProject = Omit<Project, "depth">;
 
 export const metricNames = [
   ["participants", "Participants"], ["activeParticipants30d", "Participants actifs sur 30 j"],
@@ -26,8 +26,8 @@ export const metricNames = [
 const byTitle = (a: GraphPoint, b: GraphPoint) => a.name.localeCompare(b.name, "fr") || a.id.localeCompare(b.id);
 export const fold = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const calendar = new Intl.DateTimeFormat("fr-FR", { dateStyle: "long", timeZone: "UTC" });
-export const frenchDay = (day: string) => calendar.format(Date.parse(`${day}T00:00:00Z`));
-const creationDate = (p: UndatedProject) => Date.parse(p.record.createdOn);
+export const frenchDay = (day: string | number) => calendar.format(typeof day === "number" ? day : Date.parse(day));
+const creationDate = (p: Project) => Date.parse(p.record.createdOn);
 
 function mostFrequent<T extends string | number>(items: readonly T[]) {
   const counts = new Map<T, number>();
@@ -37,7 +37,7 @@ function mostFrequent<T extends string | number>(items: readonly T[]) {
 const galaxyParents: Readonly<Record<string, string>> = published.galaxyClusters;
 const groupParents: Readonly<Record<string, string>> = published.communityGroups;
 
-function communityPoint(id: string, members: Project[], depth: Depth, middle: number): Community {
+function communityPoint(id: string, members: Project[]): Community {
   const count = members.length;
   const x = members.reduce((sum, p) => sum + p.x, 0) / count, y = members.reduce((sum, p) => sum + p.y, 0) / count;
   let radius = 0;
@@ -46,28 +46,36 @@ function communityPoint(id: string, members: Project[], depth: Depth, middle: nu
   const name = mostFrequent(members.map(p => p.family)).slice(0, 2).join(" · ");
   const parent = galaxyParents[id];
   if (!parent) throw new Error(`Galaxie sans amas : ${id}`);
-  return { id, kind: "galaxy", parent, children: [], name, x, y, depth,
-    radius, count, members: members.sort(byTitle), medianDay: new Date(middle).toISOString().slice(0, 10) };
+  return { id, kind: "galaxy", parent, children: [], name, x, y, depth: [0, 0, 0],
+    radius, count, members: members.sort(byTitle), medianDate: median(members.map(creationDate)) };
 }
 
-function dateCommunities(grouped: ReadonlyMap<string, UndatedProject[]>) {
-  const datesByGroup = new Map<string, number[]>();
-  const rows = [...grouped].map(([id, members]) => {
-    const parent = groupParents[id];
-    if (!parent) throw new Error(`Amas sans groupe : ${id}`);
-    const middle = median(members.map(creationDate));
-    const siblings = datesByGroup.get(parent);
-    if (siblings) siblings.push(middle); else datesByGroup.set(parent, [middle]);
-    return { id, members, parent, middle };
-  });
-  const groupDates = new Map([...datesByGroup].map(([id, dates]) => [id, median(dates)]));
-  const epoch = median([...groupDates.values()]);
-  return rows.map(({ id, members, parent, middle }) => {
-    const groupDate = groupDates.get(parent) ?? middle;
-    const plane = calendarDepth(groupDate, epoch), offset = calendarDepth(middle, groupDate);
-    const dated = members.map((p): Project => ({ ...p, depth: [plane, offset, calendarDepth(creationDate(p), middle)] }));
-    return communityPoint(id, dated, [plane, offset, 0], middle);
-  });
+function placeGalaxies(cluster: Community) {
+  const offset = siblingDepth(cluster.children.map(g => g.medianDate), cluster.medianDate, .32);
+  for (const galaxy of cluster.children) {
+    const z = cluster.depth[0], separation = offset(galaxy.medianDate);
+    galaxy.depth = [z, separation, 0];
+    const frame = diskFrame(galaxy.id);
+    for (const p of galaxy.members) {
+      const [, v] = diskAddress(frame, p.x - galaxy.x, p.y - galaxy.y);
+      // Move only in world Z: face-on XY stays exactly as published. A unit
+      // of local date height requires 1 / cos(inclination) units vertically.
+      p.depth = [z + frame.across[2] * v, separation, calendarDepth(creationDate(p), galaxy.medianDate) / frame.normal[2]];
+    }
+  }
+}
+
+function placeDepths(groups: Community[]) {
+  const dates = groups.map(g => g.medianDate), groupDepth = siblingDepth(dates, median(dates), .88);
+  for (const group of groups) {
+    const z = groupDepth(group.medianDate);
+    group.depth = [z, 0, 0];
+    const offset = siblingDepth(group.children.map(c => c.medianDate), group.medianDate, .52);
+    for (const cluster of group.children) {
+      cluster.depth = [z + offset(cluster.medianDate), 0, 0];
+      placeGalaxies(cluster);
+    }
+  }
 }
 
 function aggregateRegions(children: Community[], kind: "group" | "cluster"): Community[] {
@@ -90,9 +98,9 @@ function aggregateRegions(children: Community[], kind: "group" | "cluster"): Com
     if (parent === undefined) throw new Error(`Amas sans groupement : ${id}`);
     const name = mostFrequent(members.map(p => kind === "cluster" ? p.family :
       source.categories[p.category]?.label ?? p.family)).slice(0, 2).join(" · ");
-    const medianDay = new Date(median(galaxies.map(c => Date.parse(c.medianDay)))).toISOString().slice(0, 10);
+    const medianDate = median(galaxies.map(c => c.medianDate));
     return { id, kind, parent, name, x, y, radius, count: members.length, members, children: regions.sort(byTitle),
-      depth: [first.depth[0], kind === "group" ? 0 : median(regions.map(c => c.depth[1])), 0], medianDay };
+      depth: [0, 0, 0], medianDate };
   }).sort(byTitle);
 }
 
@@ -102,7 +110,7 @@ function loadCatalogue() {
   const categoryIds = new Map(categories.map((c, i) => [c.id, i]));
   const classIds = new Map(classes.map((c, i) => [c.id, i]));
   const families = new Map(source.themes.map(t => [t.id, t]));
-  const grouped = new Map<string, UndatedProject[]>();
+  const grouped = new Map<string, Project[]>();
   if (published.datasetId !== source.datasetId || Object.keys(addresses).length !== source.projects.length)
     throw new Error("Le placement ne correspond pas à ce fonds.");
   for (const record of source.projects) {
@@ -111,12 +119,14 @@ function loadCatalogue() {
     if (!seat || !Number.isFinite(seat.x) || !Number.isFinite(seat.y) || category === undefined ||
         classification === undefined || !family || family.categoryId !== record.categoryId)
       throw new Error(`Projet sans adresse ou taxonomie valide : ${record.id}`);
-    const p: UndatedProject = { id: record.id, name: record.title, kind: "project", record, ...seat, category, classification, stars: record.metrics.stars, family: family.label };
+    const p: Project = { id: record.id, name: record.title, kind: "project", record, ...seat, category, classification,
+      stars: record.metrics.stars, family: family.label, depth: [0, 0, 0] };
     const group = grouped.get(seat.community);
     if (group) group.push(p); else grouped.set(seat.community, [p]);
   }
-  const galaxies = dateCommunities(grouped).sort(byTitle);
+  const galaxies = [...grouped].map(([id, members]) => communityPoint(id, members)).sort(byTitle);
   const clusters = aggregateRegions(galaxies, "cluster"), groups = aggregateRegions(clusters, "group");
+  placeDepths(groups);
   const datedProjects = new Map(galaxies.flatMap(group => group.members.map(p => [p.id, p] as const)));
   const projects = source.projects.map(({ id }) => {
     const project = datedProjects.get(id);

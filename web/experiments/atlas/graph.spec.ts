@@ -190,6 +190,7 @@ test("graph: brightest web intersections sit on the published groups, while a fi
   await installFrameProbe(page);
   await page.goto(root);
   await expect.poll(() => page.evaluate(() => window.atlasFrameProbe?.frame?.serial ?? 0)).toBeGreaterThan(0);
+  await main(page).getByRole("button", { name: "De face : sujets", exact: true }).click();
   const groups = groupBy(Object.entries(published.galaxyClusters), ([galaxy]) =>
     (published.communityGroups as Readonly<Record<string, string>>)[galaxy]);
   // Measured on 9bba1e7, before the intermediate partition was introduced:
@@ -566,7 +567,8 @@ test.describe("graph on a touch screen", () => {
 
 declare global {
   interface Window {
-    atlasStellarSlice?: { zoom: number; x: number; y: number; z: number; radius: number; phase: number; targetY: number; targetZ: number };
+    atlasStellarSlice?: { zoom: number; x: number; y: number; z: number; radius: number; phase: number;
+      target: number[]; right: number[]; up: number[]; disk: number[] };
   }
 }
 
@@ -597,11 +599,13 @@ test("graph: Fonds lisibles dates stay inside their luminous stellar slice while
             return location === null ? null : this.getUniform(program, location);
           };
           const center = uniform("uCenter"), radius = uniform("uRadius"), phase = uniform("uPhase"), target = uniform("uTarget");
+          const right = uniform("uRight"), up = uniform("uUp"), disk = uniform("uDiskFrame");
           if (center instanceof Float32Array && Math.abs((center[0] ?? Infinity) - x) < 1e-5
             && Math.abs((center[1] ?? Infinity) - y) < 1e-5 && typeof radius === "number" && typeof phase === "number"
-            && target instanceof Float32Array) {
+            && target instanceof Float32Array && right instanceof Float32Array && up instanceof Float32Array) {
             window.atlasStellarSlice = { zoom: Number(this.canvas.dataset.zoom), x: center[0] ?? NaN, y: center[1] ?? NaN,
-              z: center[2] ?? NaN, radius, phase, targetY: target[1] ?? NaN, targetZ: target[2] ?? NaN };
+              z: center[2] ?? NaN, radius, phase, target: Array.from(target), right: Array.from(right),
+              up: Array.from(up), disk: disk instanceof Float32Array ? Array.from(disk) : [] };
           }
         }
       }
@@ -639,20 +643,34 @@ test("graph: Fonds lisibles dates stay inside their luminous stellar slice while
         if (!(anchor instanceof HTMLElement)) throw new Error(`Missing anchor: ${row.id}`);
         const transform = new DOMMatrix(anchor.style.transform);
         const sx = transform.m41, sy = transform.m42;
-        const z = material.targetZ + (sx - width / 2) / scale;
-        const dx = (row.x - material.x) / material.radius, dy = (row.y - material.y) / material.radius;
-        const angle = Math.atan2(dy, dx) - material.phase * .74;
+        if (material.disk.length !== 9) throw new Error("Missing physical uDiskFrame for the local stellar slice");
+        const [ax = NaN, ay = NaN] = material.disk;
+        const nx = material.disk[6] ?? NaN, ny = material.disk[7] ?? NaN, nz = material.disk[8] ?? NaN;
+        const dot = (a: number[], b: number[]) => a.reduce((sum, n, i) => sum + n * (b[i] ?? NaN), 0);
+        const center = [material.x, material.y, material.z];
+        const targetOffset = material.target.map((n, i) => n - (center[i] ?? NaN));
+        const h = (sx - width / 2) / scale + dot(targetOffset, material.right);
+        const dx = row.x - material.x, dy = row.y - material.y;
+        const u = dx * ax + dy * ay;
+        const sinInclination = Math.hypot(nx, ny);
+        const v = ((-ay * dx + ax * dy) + sinInclination * h) / nz;
+        const angle = Math.atan2(v, u) - material.phase * .74;
         // Published XY can extend past the compact disk at distant zoom.
         // The shared profile evaluates those depths at its outer radius.
-        const r = Math.min(1.3, Math.hypot(dx, dy));
+        const r = Math.min(1.3, Math.hypot(u, v) / material.radius);
         // Measure the stellar layer's half-thickness, independently of point
         // size, bloom, the scene extent or the chronology fit being tested.
         const warp = material.radius * .036 * r * Math.sin(2 * angle + 3 * r + material.phase);
         const halfThickness = material.radius * (.055 + .12 * Math.exp(-5 * r));
-        const displacement = z - material.z;
+        const displacement = h;
+        // Up is the observed line of nodes: no reconstruction from an assumed
+        // global Y camera, and no collision-shifted label boxes.
+        const worldZ = (h - nx * dx - ny * dy) / nz;
+        const relative = [row.x - (material.target[0] ?? NaN), row.y - (material.target[1] ?? NaN),
+          material.z + worldZ - (material.target[2] ?? NaN)];
         return { id: row.id, date: row.date, displacement, halfThickness, warp,
           overflowPx: (Math.abs(displacement - warp) - halfThickness) * scale,
-          yErrorPx: Math.abs(sy - (height / 2 - (row.y - material.targetY) * scale)) };
+          yErrorPx: Math.abs(sy - (height / 2 - dot(relative, material.up) * scale)) };
       });
       return { zoom, radius: material.radius, scale, seats };
     }, members.map(p => ({ id: p.id, date: p.createdOn, ...persistedPosition(p.id) })));
@@ -664,7 +682,7 @@ test("graph: Fonds lisibles dates stay inside their luminous stellar slice while
     const worst = sample.seats.reduce((a, b) => a.overflowPx > b.overflowPx ? a : b);
     expect.soft(worst.overflowPx,
       `${String(sample.zoom)}× ${worst.id}: seat must be inside local warped luminous thickness (CSS px overflow)`).toBeLessThanOrEqual(.75);
-    expect(Math.max(...sample.seats.map(p => p.yErrorPx)), "Profile retains the persisted XY height").toBeLessThanOrEqual(.75);
+    expect(Math.max(...sample.seats.map(p => p.yErrorPx)), "Profile retains the persisted XY projected on the line of nodes").toBeLessThanOrEqual(.75);
     for (const [i, current] of sample.seats.entries()) {
       const previous = sample.seats[i - 1];
       if (previous) expect(current.displacement + .002 / sample.scale, `${previous.id} precedes ${current.id}`).toBeGreaterThanOrEqual(previous.displacement);
@@ -684,7 +702,8 @@ test("graph: Fonds lisibles dates stay inside their luminous stellar slice while
 declare global {
   interface Window {
     atlasDecorativeDraw?: { count: number; light: number; calls: number[];
-      sampleSource?: "default-composite" | "default-direct"; pixelRadius?: number };
+      sampleSource?: "default-composite" | "default-direct"; pixelRadius?: number;
+      localBasis?: { right: number[]; up: number[]; back: number[] } };
   }
 }
 
@@ -747,6 +766,18 @@ async function installDecorativeDrawProbe(page: Page, size: number, referenceExp
       const phaseLocation = this.getUniformLocation(program, "uPhase");
       const targetLocation = this.getUniformLocation(program, "uTarget");
       const pixelRadiusLocation = this.getUniformLocation(program, "uPixelRadius");
+      const diskLocation = this.getUniformLocation(program, "uDiskFrame");
+      const disk: unknown = diskLocation && this.getUniform(program, diskLocation);
+      if (referenceExposure) {
+        const physical = disk instanceof Float32Array ? Array.from(disk) : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        const local = (name: string) => {
+          const location = this.getUniformLocation(program, name);
+          const value: unknown = location === null ? null : this.getUniform(program, location);
+          if (!(value instanceof Float32Array)) throw new Error(`Missing actual camera basis ${name}`);
+          return [0, 3, 6].map(offset => value.reduce((sum, n, i) => sum + n * (physical[offset + i] ?? NaN), 0));
+        };
+        observed.localBasis = { right: local("uRight"), up: local("uUp"), back: local("uBack") };
+      }
       const radius: unknown = radiusLocation && this.getUniform(program, radiusLocation);
       const phase: unknown = phaseLocation && this.getUniform(program, phaseLocation);
       const target: unknown = targetLocation && this.getUniform(program, targetLocation);
@@ -822,6 +853,24 @@ test("graph: Greenheck capped 43-member light exceeds capped 26-member light at 
       await installDecorativeDrawProbe(reference, size, true);
       await reference.goto(`${process.env.ATLAS_REFERENCE_BASELINE ?? "/"}${root}/${decorativeFixture(size).id}`);
       await expect(canvas(reference)).toHaveAttribute("data-zoom", "6");
+      await main(reference).getByRole("button", { name: "De profil : dates", exact: true }).click();
+      await expect.poll(() => reference.evaluate(() => window.atlasDecorativeDraw?.localBasis?.right[2] ?? 0)).toBeCloseTo(1, 5);
+      const box = await canvas(reference).boundingBox();
+      if (!box) throw new Error("Missing physical reference orbit surface");
+      const x = box.x + box.width * .35, y = box.y + box.height * .6;
+      expect(await reference.evaluate(p => document.elementFromPoint(p.x, p.y)?.tagName, { x, y })).toBe("CANVAS");
+      await reference.evaluate(() => { if (window.atlasDecorativeDraw) window.atlasDecorativeDraw.light = 0; });
+      await reference.keyboard.down("Shift");
+      try {
+        await reference.mouse.move(x, y);
+        await reference.mouse.down();
+        await reference.mouse.move(x + 210, y, { steps: 7 });
+      } finally {
+        await reference.mouse.up();
+        await reference.keyboard.up("Shift");
+      }
+      await reference.evaluate(() => new Promise<void>(resolve => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); }));
+      await expect.poll(() => reference.evaluate(() => window.atlasDecorativeDraw?.localBasis?.right[2] ?? 1)).toBeLessThan(.95);
       await expect.poll(() => reference.evaluate(() => window.atlasDecorativeDraw?.light ?? 0)).toBeGreaterThan(0);
       exposures.push({ size, ...await reference.evaluate(() => window.atlasDecorativeDraw) });
     } finally {
@@ -830,6 +879,246 @@ test("graph: Greenheck capped 43-member light exceeds capped 26-member light at 
   }
   await testInfo.attach("equal-density-rendered-exposure", { body: JSON.stringify(exposures), contentType: "application/json" });
   for (const exposure of exposures) expect.soft(exposure.count, "Both reference exposures are capped at one million actual stars").toBe(1_000_000);
+  const first = exposures[0]?.localBasis, second = exposures[1]?.localBasis;
+  expect(first, "First exposure records the actual disk-relative view").toBeDefined();
+  expect(second, "Second exposure records the actual disk-relative view").toBeDefined();
+  for (const axis of ["right", "up", "back"] as const) {
+    expect(first?.[axis]).toHaveLength(3);
+    expect(second?.[axis]).toHaveLength(3);
+    first?.[axis].forEach((n, i) => {
+      expect(n, `Equal physical reference view: ${axis}[${String(i)}]`).toBeCloseTo(second?.[axis][i] ?? NaN, 5);
+    });
+  }
   expect(exposures[1]?.light ?? 0, "Membership still increases rendered luminance above the count cap")
     .toBeGreaterThan((exposures[0]?.light ?? Infinity) * 1.01);
+});
+
+type PhysicalDraw = { center: number[]; disk: number[]; right: number[]; up: number[]; count: number; zoom: number };
+declare global {
+  interface Window {
+    atlasRelief?: { camera?: { right: number[]; up: number[] }; xy?: number[][];
+      draws: Record<string, PhysicalDraw> };
+  }
+}
+
+// Read actual submitted geometry/uniforms, never the scene builder's output.
+// The observer does not replace draws, advance time or reduce point counts.
+async function installReliefProbe(page: Page) {
+  await page.addInitScript(() => {
+    window.atlasRelief = { draws: {} };
+    const prototype = WebGL2RenderingContext.prototype;
+    const draw = Object.getOwnPropertyDescriptors(prototype).drawArrays.value;
+    if (!draw) throw new Error("Missing native drawArrays");
+    prototype.drawArrays = function (mode: number, first: number, count: number) {
+      const observed = window.atlasRelief, program: unknown = this.getParameter(this.CURRENT_PROGRAM);
+      if (observed && program instanceof WebGLProgram) {
+        const array = (name: string): number[] => {
+          const at = this.getUniformLocation(program, name);
+          const value: unknown = at === null ? null : this.getUniform(program, at);
+          return value instanceof Float32Array ? Array.from(value) : [];
+        };
+        const right = array("uRight"), up = array("uUp"), center = array("uCenter");
+        const graphRight = array("right"), graphUp = array("up");
+        if (graphRight.length === 3) observed.camera = { right: graphRight, up: graphUp };
+        if (mode === this.POINTS && center.length === 3) {
+          const kind = this.getUniformLocation(program, "uCloudMap") === null ? "stars" : "cloud";
+          observed.draws[`${(center[0] ?? NaN).toFixed(5)},${(center[1] ?? NaN).toFixed(5)}:${kind}`] =
+            { center, disk: array("uDiskFrame"), right, up, count,
+              zoom: this.canvas instanceof HTMLCanvasElement ? Number(this.canvas.dataset.zoom) : NaN };
+        }
+        if (mode === this.POINTS && count === 500 && !observed.xy && graphRight.length === 3) {
+          const index = this.getAttribLocation(program, "position");
+          if (index >= 0) {
+            const buffer: unknown = this.getVertexAttrib(index, this.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
+            const stride = Number(this.getVertexAttrib(index, this.VERTEX_ATTRIB_ARRAY_STRIDE)) || 12;
+            const offset = this.getVertexAttribOffset(index, this.VERTEX_ATTRIB_ARRAY_POINTER);
+            const previous: unknown = this.getParameter(this.ARRAY_BUFFER_BINDING);
+            if (buffer instanceof WebGLBuffer) {
+              this.bindBuffer(this.ARRAY_BUFFER, buffer);
+              const bytes = new Float32Array((499 * stride + 12) / 4);
+              this.getBufferSubData(this.ARRAY_BUFFER, offset, bytes);
+              observed.xy = Array.from({ length: 500 }, (_, i) => [bytes[i * stride / 4] ?? NaN, bytes[i * stride / 4 + 1] ?? NaN]);
+              this.bindBuffer(this.ARRAY_BUFFER, previous instanceof WebGLBuffer ? previous : null);
+            }
+          }
+        }
+      }
+      draw.call(this, mode, first, count);
+    };
+  });
+}
+
+async function physicalDraw(page: Page, size: number, kind: "stars" | "cloud") {
+  const { x, y } = decorativeFixture(size), key = `${x.toFixed(5)},${y.toFixed(5)}:${kind}`;
+  await expect.poll(() => page.evaluate(key => window.atlasRelief?.draws[key]?.count ?? 0, key)).toBeGreaterThan(0);
+  const draw = await page.evaluate(key => window.atlasRelief?.draws[key], key);
+  if (!draw) throw new Error(`Missing actual ${kind} draw for ${String(size)} members`);
+  return draw;
+}
+
+async function profileSeats(page: Page, ids: string[]) {
+  await main(page).getByRole("button", { name: "De profil : dates", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.atlasRelief?.camera?.right[2] ?? 0)).toBeCloseTo(1, 5);
+  const up = await page.evaluate(() => window.atlasRelief?.camera?.up ?? []);
+  expect(up, "Every open macro region uses the global profile up axis").toHaveLength(3);
+  up.forEach((n, i) => { expect(n).toBeCloseTo(i === 1 ? 1 : 0, 5); });
+  return canvas(page).evaluate((surface, ids) => {
+    if (!(surface instanceof HTMLCanvasElement)) throw new Error("Missing macro canvas");
+    const scale = Math.min(surface.clientWidth, surface.clientHeight) * .39 * Number(surface.dataset.zoom);
+    return ids.map(id => {
+      const button = document.querySelector<HTMLButtonElement>(`.graph-labels button[data-mark="${id}"]`);
+      if (!button || button.hidden) throw new Error(`Missing actual macro seat: ${id}`);
+      const anchor = button.hasAttribute("data-pin") ? button : button.previousElementSibling;
+      if (!(anchor instanceof HTMLElement)) throw new Error(`Missing macro anchor: ${id}`);
+      const { m41: x, m42: y } = new DOMMatrix(anchor.style.transform);
+      return { id, depth: (x - surface.clientWidth / 2) / scale,
+        inside: x >= 0 && x <= surface.clientWidth && y >= 0 && y <= surface.clientHeight };
+    });
+  }, ids);
+}
+
+function fixtureMedian(values: readonly number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (!sorted.length) throw new Error("Missing dated acceptance fixture");
+  return ((sorted[Math.floor((sorted.length - 1) / 2)] ?? NaN) + (sorted[Math.floor(sorted.length / 2)] ?? NaN)) / 2;
+}
+
+// README's historical date contract gives each galaxy one vote, regardless
+// of its membership count. Derive dates from records, not production depths.
+function fixtureRegionDates() {
+  const galaxies = groupBy(data.projects, p => persistedPosition(p.id).community);
+  const galaxyDates = new Map([...galaxies].map(([id, members]) =>
+    [id, fixtureMedian(members.map(p => Date.parse(p.createdOn)))] as const));
+  const dates = new Map(galaxyDates);
+  for (const membership of [published.communityGroups, published.galaxyClusters]) {
+    for (const [region, entries] of groupBy(Object.entries(membership), ([, region]) => region)) {
+      dates.set(region, fixtureMedian(entries.map(([galaxy]) => {
+        const date = galaxyDates.get(galaxy);
+        if (date === undefined) throw new Error(`Missing galaxy date: ${galaxy}`);
+        return date;
+      })));
+    }
+  }
+  return dates;
+}
+
+// Relief contract: every macro branch participates, including both groups
+// with multiple clusters and all six clusters' galaxy children.
+test("graph: relief separates all groups, sibling clusters and galaxies in global profile", async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  await installReliefProbe(page);
+  await page.goto(root);
+  const groupIds = [...new Set(Object.values(published.communityGroups))];
+  const observations = [{ level: "groups", minimum: 1, seats: await profileSeats(page, groupIds) }];
+  const clusterGroups = groupBy(Object.entries(published.galaxyClusters), ([galaxy]) =>
+    (published.communityGroups as Readonly<Record<string, string>>)[galaxy] ?? "");
+  for (const [group, galaxies] of clusterGroups) {
+    const siblings = [...new Set(galaxies.map(([, cluster]) => cluster))];
+    if (siblings.length < 2) continue;
+    await page.goto(`${root}/${group}`);
+    observations.push({ level: group, minimum: .45, seats: await profileSeats(page, siblings) });
+  }
+  const clusters = groupBy(Object.entries(published.galaxyClusters), ([, cluster]) => cluster);
+  expect(clusters.size, "All six published clusters are exercised").toBe(6);
+  for (const [cluster, children] of clusters) {
+    expect(children.length, `${cluster}: genuine galaxy siblings`).toBeGreaterThan(1);
+    await page.goto(`${root}/${cluster}`);
+    observations.push({ level: cluster, minimum: .20, seats: await profileSeats(page, children.map(([galaxy]) => galaxy)) });
+  }
+  await testInfo.attach("global-profile-macro-seats", { body: JSON.stringify(observations), contentType: "application/json" });
+  expect(observations).toHaveLength(9);
+  const dates = fixtureRegionDates();
+  for (const { level, minimum, seats } of observations) {
+    const depths = seats.map(p => p.depth);
+    expect.soft(Math.max(...depths) - Math.min(...depths), `${level}: substantial world depth`).toBeGreaterThanOrEqual(minimum);
+    expect.soft(seats.every(p => p.inside), `${level}: every branch remains navigable within the framed canvas`).toBe(true);
+    for (const seat of seats) expect(dates.has(seat.id), `Known dated fixture: ${seat.id}`).toBe(true);
+    const ordered = [...seats].sort((a, b) => (dates.get(a.id) ?? NaN) - (dates.get(b.id) ?? NaN));
+    for (let i = 1; i < ordered.length; i++)
+      expect.soft(ordered[i]?.depth, `${level}: median dates run left to right`).toBeGreaterThanOrEqual((ordered[i - 1]?.depth ?? NaN) - 1e-5);
+  }
+});
+
+test("graph: relief keeps all 500 topic XY addresses and starts the macro camera obliquely", async ({ page }, testInfo) => {
+  await installReliefProbe(page);
+  await page.goto(root);
+  await expect.poll(() => page.evaluate(() => window.atlasRelief?.xy?.length ?? 0)).toBe(500);
+  const initial = await page.evaluate(() => window.atlasRelief?.camera);
+  await testInfo.attach("initial-world-camera", { body: JSON.stringify(initial), contentType: "application/json" });
+  expect.soft(Math.hypot(initial?.right[2] ?? 0, initial?.up[2] ?? 0), "Default macro is visibly oblique, not global XY").toBeGreaterThan(.1);
+  expect.soft(Math.hypot(initial?.right[2] ?? 0, initial?.up[2] ?? 0), "Default macro is mild, not edge-on").toBeLessThan(.8);
+  await main(page).getByRole("button", { name: "De face : sujets", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const right = window.atlasRelief?.camera?.right ?? [];
+    return Math.hypot((right[0] ?? NaN) - 1, right[1] ?? NaN, right[2] ?? NaN);
+  })).toBeLessThan(1e-6);
+  const faceUp = await page.evaluate(() => window.atlasRelief?.camera?.up ?? []);
+  faceUp.forEach((n, i) => { expect(n).toBeCloseTo(i === 1 ? 1 : 0, 6); });
+  const xy = await page.evaluate(() => window.atlasRelief?.xy ?? []);
+  const key = (point: number[]) => point.map(n => n.toFixed(5)).join(",");
+  expect(xy.map(key).sort(), "Actual submitted project positions retain the entire published XY address set")
+    .toEqual(data.projects.map(p => { const { x, y } = persistedPosition(p.id); return key([Math.fround(x), Math.fround(y)]); }).sort());
+});
+
+test("graph: relief galaxy frames are physical, diverse and stable across camera zoom and reload", async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await installReliefProbe(page);
+  const normals: number[][] = [], evidence = [];
+  for (const size of [9, 13, 26, 42, 43]) {
+    const fixture = decorativeFixture(size);
+    await page.goto(`${root}/${fixture.id}`);
+    const stars = await physicalDraw(page, size, "stars"), cloud = await physicalDraw(page, size, "cloud");
+    evidence.push({ size, stars, cloud });
+    expect.soft(stars.count, "Physical geometry samples keep the natural decorative POINTS count").toBe(Math.min(1_000_000, size * 50_000));
+    expect.soft(stars.disk, `${fixture.id}: stars bind physical column-major uDiskFrame`).toHaveLength(9);
+    expect.soft(cloud.disk, `${fixture.id}: clouds share the stellar frame`).toEqual(stars.disk);
+    if (stars.disk.length !== 9) continue; // Missing frame already fails; retain all baseline evidence.
+    const axes = [stars.disk.slice(0, 3), stars.disk.slice(3, 6), stars.disk.slice(6, 9)];
+    for (const [i, axis] of axes.entries()) {
+      expect.soft(Math.hypot(...axis), `${fixture.id}: unit axis ${String(i)}`).toBeCloseTo(1, 5);
+      for (const other of axes.slice(i + 1))
+        expect.soft(axis.reduce((sum, n, j) => sum + n * (other[j] ?? NaN), 0)).toBeCloseTo(0, 5);
+    }
+    const [x = [], y = [], normal = []] = axes;
+    expect.soft(x[2], "Line of nodes lies in global XY").toBeCloseTo(0, 5);
+    const cross = [(x[1] ?? NaN) * (y[2] ?? NaN) - (x[2] ?? NaN) * (y[1] ?? NaN),
+      (x[2] ?? NaN) * (y[0] ?? NaN) - (x[0] ?? NaN) * (y[2] ?? NaN),
+      (x[0] ?? NaN) * (y[1] ?? NaN) - (x[1] ?? NaN) * (y[0] ?? NaN)];
+    cross.forEach((n, i) => { expect.soft(n, "Right-handed physical frame").toBeCloseTo(normal[i] ?? NaN, 5); });
+    expect.soft(Math.hypot(normal[0] ?? 0, normal[1] ?? 0), "Each sampled galaxy is genuinely inclined").toBeGreaterThan(.15);
+    expect.soft(normal[2], "Local profile remains invertible").toBeGreaterThan(0);
+    normals.push(normal);
+    await main(page).getByRole("button", { name: "De profil : dates", exact: true }).click();
+    expect((await physicalDraw(page, size, "stars")).right).toHaveLength(3);
+    await expect.poll(async () => {
+      const { right } = await physicalDraw(page, size, "stars");
+      return Math.hypot(...right.map((n, i) => n - (normal[i] ?? NaN)));
+    }).toBeLessThan(1e-6);
+    (await physicalDraw(page, size, "stars")).up.forEach((n, i) => { expect(n).toBeCloseTo(x[i] ?? NaN, 5); });
+    await main(page).getByRole("button", { name: "Rapprocher le point de vue", exact: true }).click();
+    const zoom = Number(await cameraAttr(page, "zoom"));
+    await expect.poll(async () => (await physicalDraw(page, size, "stars")).zoom).toBe(zoom);
+    expect((await physicalDraw(page, size, "stars")).disk).toEqual(stars.disk);
+    await page.reload();
+    expect((await physicalDraw(page, size, "stars")).disk).toEqual(stars.disk);
+    expect((await physicalDraw(page, size, "cloud")).disk).toEqual(stars.disk);
+    const member = fixture.members[0];
+    if (!member) throw new Error("Missing native project fixture");
+    await page.goto(`${root}/${member.id}`);
+    const direct = await physicalDraw(page, size, "stars");
+    direct.right.forEach((n, i) => { expect(n, "Direct project visit retains global topic face").toBeCloseTo(i === 0 ? 1 : 0, 5); });
+    direct.up.forEach((n, i) => { expect(n).toBeCloseTo(i === 1 ? 1 : 0, 5); });
+    await main(page).getByRole("button", { name: "De profil : dates", exact: true }).click();
+    await expect.poll(async () => {
+      const { right } = await physicalDraw(page, size, "stars");
+      return Math.hypot(...right.map((n, i) => n - (normal[i] ?? NaN)));
+    }).toBeLessThan(1e-6);
+    (await physicalDraw(page, size, "stars")).up.forEach((n, i) => { expect(n).toBeCloseTo(x[i] ?? NaN, 5); });
+    await expect(page).toHaveURL(new RegExp(`#sillage/${member.id}$`));
+  }
+  await testInfo.attach("physical-galaxy-frames", { body: JSON.stringify(evidence), contentType: "application/json" });
+  expect(normals).toHaveLength(5);
+  const distances = normals.flatMap(a => normals.map(b => Math.hypot(...a.map((n, i) => n - (b[i] ?? NaN)))));
+  expect(Math.max(...distances), "Different IDs produce substantial normal diversity, not in-plane rotation").toBeGreaterThan(.4);
+  expect(new Set(normals.map(n => n.map(v => v.toFixed(3)).join(","))).size).toBe(5);
 });
