@@ -1,0 +1,4 @@
+# Build-time tools only; browsers use the published layout.json.
+igraph==0.11.9
+networkx==3.4.2
+numpy==2.2.2
