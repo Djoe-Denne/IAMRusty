@@ -24,8 +24,14 @@ fn require<T, E>(result: Result<T, E>, phase: &str) -> T {
 fn signed_fixture(algorithm: Algorithm, claims: &Value) -> String {
     let (encoding, decoding) = match algorithm {
         Algorithm::HS256 => (
-            EncodingKey::from_secret(HS_SECRET),
-            DecodingKey::from_secret(HS_SECRET),
+            require(
+                EncodingKey::from_secret(HS_SECRET),
+                "HS fixture signing key",
+            ),
+            require(
+                DecodingKey::from_secret(HS_SECRET),
+                "HS fixture verification key",
+            ),
         ),
         Algorithm::RS256 => (
             require(

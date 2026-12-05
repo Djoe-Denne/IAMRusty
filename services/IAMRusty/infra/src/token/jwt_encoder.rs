@@ -306,7 +306,9 @@ impl JwtTokenService {
     fn get_hmac_encoding_key(&self) -> Result<EncodingKey, DomainError> {
         match &self.algorithm_config {
             JwtAlgorithm::RS256(_) => Err(DomainError::InvalidToken),
-            JwtAlgorithm::HS256(secret) => Ok(EncodingKey::from_secret(secret.as_bytes())),
+            JwtAlgorithm::HS256(secret) => {
+                EncodingKey::from_secret(secret.as_bytes()).map_err(|_| DomainError::InvalidToken)
+            }
         }
     }
 
@@ -318,7 +320,9 @@ impl JwtTokenService {
                     DomainError::InvalidToken
                 })
             }
-            JwtAlgorithm::HS256(secret) => Ok(DecodingKey::from_secret(secret.as_bytes())),
+            JwtAlgorithm::HS256(secret) => {
+                DecodingKey::from_secret(secret.as_bytes()).map_err(|_| DomainError::InvalidToken)
+            }
         }
     }
 
@@ -678,7 +682,7 @@ mod platform_hs256 {
     use iam_domain::port::service::JwtTokenEncoder;
 
     #[tokio::test]
-    async fn hs256_roundtrip_and_empty_jwks() {
+    async fn hs256_roundtrip_rejects_empty_keys_and_exposes_no_jwks() {
         let service = JwtTokenService::with_hmac("rustycog-test-hs256-secret".into(), 900);
         let claims = TokenClaims {
             sub: Uuid::new_v4().to_string(),
@@ -696,6 +700,17 @@ mod platform_hs256 {
         let decoded = service.decode(&token).expect("HS256 decode");
         assert_eq!(decoded.sub, claims.sub);
         assert_eq!(decoded.auth_epoch, None);
+
+        let empty_key = JwtTokenService::with_hmac(String::new(), 900);
+        assert!(matches!(
+            empty_key.encode(&claims).await,
+            Err(DomainError::InvalidToken)
+        ));
+        assert!(matches!(
+            empty_key.decode(&token),
+            Err(DomainError::InvalidToken)
+        ));
+
         assert!(
             service.jwks().keys.is_empty(),
             "HMAC secrets must not be published in JWKS"

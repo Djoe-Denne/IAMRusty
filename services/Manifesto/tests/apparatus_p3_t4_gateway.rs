@@ -50,7 +50,8 @@ fn create_platform_grant_snapshot_jwt_for_actor(actor_id: Uuid) -> String {
     encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(GRANT_SNAPSHOT_TEST_HS256_SECRET.as_bytes()),
+        &EncodingKey::from_secret(GRANT_SNAPSHOT_TEST_HS256_SECRET.as_bytes())
+            .expect("grant snapshot test signing key"),
     )
     .expect("platform grant snapshot JWT")
 }
