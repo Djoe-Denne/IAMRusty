@@ -17,6 +17,13 @@ function Layout() {
 }
 
 export const router = createBrowserRouter([
+  ...(import.meta.env.DEV ? [{
+    path: "/ui-reference",
+    lazy: async () => {
+      const { UiReferencePage } = await import("../features/ui-reference/UiReferencePage");
+      return { Component: UiReferencePage };
+    },
+  }] : []),
   {
     path: "/",
     element: (
