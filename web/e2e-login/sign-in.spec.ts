@@ -44,6 +44,8 @@ test("UI-login-direct: direct visit and reload expose the labeled sign-in form",
 
 test("UI-login-keyboard: the public sign-in link opens the form with Enter", async ({ page }) => {
   await page.goto("/");
+  await expect(page).toHaveTitle("oodhive");
+  await expect(page.getByRole("heading", { name: "oodhive is coming" })).toBeVisible();
   const link = page.getByRole("link", { name: "Se connecter", exact: true });
   await expect(link).toBeVisible();
   await tabTo(page, link);
@@ -107,7 +109,7 @@ test("UI-login-appearances: one selection styles the page and its controls", asy
   await expect(main).toHaveCSS("background-color", "rgb(25, 21, 30)");
 
   await page.getByRole("link", { name: /Retour à l’accueil/ }).click();
-  await expect(page.getByRole("heading", { name: "AIForAll is coming" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "oodhive is coming" })).toBeVisible();
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(25, 21, 30)");
   await expect(page.getByRole("link", { name: "Se connecter", exact: true }))
     .toHaveCSS("color", "rgb(255, 161, 135)");

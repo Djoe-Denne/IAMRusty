@@ -5,7 +5,7 @@ import { UiAppearanceProvider } from "./shared/ui/UiAppearanceProvider";
 
 const root = document.getElementById("root");
 if (!root) {
-  throw new Error("Missing AIForAll mount point");
+  throw new Error("Missing oodhive mount point");
 }
 
 createRoot(root).render(
