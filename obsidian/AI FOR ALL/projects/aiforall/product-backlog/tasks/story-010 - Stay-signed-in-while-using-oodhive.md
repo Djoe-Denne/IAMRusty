@@ -4,11 +4,12 @@ title: Stay signed in while using oodhive
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T19:21:41Z'
-updated_date: '2026-12-01T18:37:15Z'
+updated_date: '2026-12-05T13:56:02Z'
 labels: []
 dependencies: []
 documentation:
   - docs/functional/identite.md
+  - docs/guides/repository-security.md
 ordinal: 10000
 ---
 
@@ -33,3 +34,9 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 - [ ] #3 E3 - After the person closes the browser without signing out and returns in the same browser, resume their session without a sign-in prompt if it is still valid or renewable. Otherwise require sign-in before protected activity.
 - [ ] #4 E4 - A copy of the cookies or tokens from an oodhive session is not enough on its own to access the account or renew the session from another browser.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+STORY-010.01 tracks the browser-session security contract required before Web sign-in work on STORY-002 and STORY-007. The server owns session state and admission; the Web application consumes verified session state. E4 requires independently verified browser binding in addition to secure cookie attributes.
+<!-- SECTION:NOTES:END -->
