@@ -698,7 +698,8 @@ async fn test_get_user_security_jwt_claims_validation() {
     let (algorithm, encoding_key) = match jwt_algorithm_config {
         JwtAlgorithm::HS256(secret) => (
             jsonwebtoken::Algorithm::HS256,
-            jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+            jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())
+                .expect("Failed to create HS256 encoding key"),
         ),
         JwtAlgorithm::RS256(key_pair) => (
             jsonwebtoken::Algorithm::RS256,

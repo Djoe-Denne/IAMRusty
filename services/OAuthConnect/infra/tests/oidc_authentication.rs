@@ -99,23 +99,27 @@ async fn preflight_rs256_keys_jwks_metadata_and_hash_fixture_are_independently_v
             .is_err(),
         "second RSA key is distinct"
     );
+    let hs_encoding_key = must(
+        jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        "HS fixture signing key",
+    );
     let hs = must(
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             &f.claims_at(Utc::now()),
-            &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+            &hs_encoding_key,
         ),
         "cryptographically valid HS mutant preflight",
     );
     let mut hs_validation = Validation::new(Algorithm::HS256);
     hs_validation.set_issuer(&[f.issuer()]);
     hs_validation.set_audience(&[CLIENT_ID]);
+    let hs_decoding_key = must(
+        jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
+        "HS fixture verification key",
+    );
     let verified_hs = must(
-        jsonwebtoken::decode::<Value>(
-            &hs,
-            &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
-            &hs_validation,
-        ),
+        jsonwebtoken::decode::<Value>(&hs, &hs_decoding_key, &hs_validation),
         "HS fixture signature must be correct so algorithm policy is the only rejection cause",
     );
     assert_eq!(verified_hs.claims["sub"], SUBJECT);
@@ -940,14 +944,14 @@ async fn g2_other_signer_and_unapproved_algorithms_do_not_validate_identity() {
             "adjacent signed crypto control",
         ),
     );
+    let hs_encoding_key = must(
+        jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        "HS fixture signing key",
+    );
     let tokens = [
         sign(key_b(), KID, &claims),
         must(
-            jsonwebtoken::encode(
-                &hs,
-                &claims,
-                &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
-            ),
+            jsonwebtoken::encode(&hs, &claims, &hs_encoding_key),
             "HS mutant",
         ),
         must(
