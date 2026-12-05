@@ -1,0 +1,31 @@
+---
+id: STORY-002.01
+title: Deliver Web sign-in with email and password
+status: Accepted intent
+assignee: []
+created_date: '2026-12-05T14:04:48Z'
+labels:
+  - web iam
+dependencies:
+  - STORY-010.01
+documentation:
+  - docs/guides/frontend-delivery.md
+  - docs/contracts/iam-password-totp.md
+parent_task_id: STORY-002
+priority: high
+type: feature
+ordinal: 35000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Deliver STORY-002 v1 E1–E3 and the existing password TOTP requirement (STORY-004 E3) in the shared Web sign-in page. High value, medium effort after the browser-session contract. Reuse IAM password/TOTP authentication, the Web component reference, and the existing test fixtures. Change only the browser-facing authentication boundary and exact shell/edge paths needed for the journey; preserve the existing JSON clients. The shared session is owned and verified by IAM.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 W1 - A returning person can sign in from the public Web application or directly at /login; success returns to the authorized internal origin or, for a direct visit, the home page.
+- [ ] #2 W2 - Unknown email and wrong password have the same visible rejection. IAM issues no authenticated browser session for an invalid credential or an incomplete, invalid, or reused required second factor.
+- [ ] #3 W3 - The authenticated browser can read its own protected IAM account representation through the supported edge. Missing binding, expiration, and applicable revocation prevent access. Browser UI tests cover keyboard, focus, and reflow independently of the real IAM proof.
+<!-- AC:END -->
