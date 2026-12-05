@@ -20,11 +20,15 @@ OPTIONAL_ROUTES = {
 }
 
 
-def routes(config):
+def http_connection_manager(config):
     listener, = config["static_resources"]["listeners"]
     chain, = listener["filter_chains"]
     manager, = chain["filters"]
-    host, = manager["typed_config"]["route_config"]["virtual_hosts"]
+    return manager["typed_config"]
+
+
+def routes(config):
+    host, = http_connection_manager(config)["route_config"]["virtual_hosts"]
     return host["routes"]
 
 
@@ -57,6 +61,10 @@ class OptionalAdmissionTests(unittest.TestCase):
         allowed_posts = ("challenge", "password", "github/start", "complete", "mfa", "renew", "logout")
         for config in (yaml.safe_load(mesh.read_text(encoding="utf-8")),
                        yaml.safe_load(kind["data"]["envoy.yaml"])):
+            manager = http_connection_manager(config)
+            self.assertIs(manager["use_remote_address"], True)
+            self.assertEqual(manager["xff_num_trusted_hops"], 0)
+            self.assertIs(manager["skip_xff_append"], False)
             ordered = routes(config)
             post, = [route for route in ordered if route.get("name") == "iam_browser_post"]
             account, = [route for route in ordered if route.get("name") == "iam_browser_account"]

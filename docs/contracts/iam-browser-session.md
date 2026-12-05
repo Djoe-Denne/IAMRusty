@@ -249,6 +249,15 @@ Qualify both direct `/login` and callback landing reload through HTTPS/Envoy.
 Update applicable repository Compose/Kind delivery instructions/configuration;
 an operator's copied configuration is not automatically updated by a React build.
 
+For the repository Compose mesh, the `web` service and Envoy's static route
+serve the UI. Set IAM's `IAM_JWT__PUBLIC_BASE_URL` to the exact browser-facing
+HTTPS origin and configure the GitHub login redirect on that origin at
+`/iam/api/auth/github/callback`. Use the corresponding configured platform issuer
+and trust the existing edge certificate and client-certificate policy. The Kind
+mesh overlay delegates the IAM browser API; its standard OAuth qualification
+does not deploy the Web artifact. A hosted Web qualification must serve the
+release artifact at the same HTTPS origin as IAM's browser endpoints.
+
 `return_to` is accepted only at START/password entry, normalized to a relative
 same-origin application route and stored in the bound flow. Reject schemes,
 authority-relative URLs, backslashes, controls, encoded bypasses and API/asset/

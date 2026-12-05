@@ -47,7 +47,6 @@ data:
                     use_remote_address: true
                     xff_num_trusted_hops: 0
                     skip_xff_append: false
-                    skip_xff_append: false
                     route_config:
                       name: local_route
                       virtual_hosts:
