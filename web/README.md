@@ -27,6 +27,14 @@ ESLint uses the TypeScript 6 compiler API through the `typescript` alias.
 The deployment image compiles the browser assets and the independent Rust
 static server in separate Docker stages. It runs only the server and `dist/`.
 
+## UI component reference
+
+With the Vite development server running, open
+[`/ui-reference`](http://127.0.0.1:5173/ui-reference) to compare the four
+appearances on the same interactive controls. The reference uses local
+examples and needs no backend. See the [design decision](../docs/design/ui-reference.md)
+for the catalog and its extension rules.
+
 ## Import boundaries
 
 - `src/app/` wires up routes and the global theme. It can import features

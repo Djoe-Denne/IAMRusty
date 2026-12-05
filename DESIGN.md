@@ -12,8 +12,11 @@ define this record or approve decisions.
 - Use Material UI for the Web implementation. Use the shared theme for
   approved tokens and defaults. Purpose, not library defaults, defines our
   visual identity.
-- The launch landing is a technical baseline. No initial brand direction,
-  palette, typography, or foundational screen has been approved here.
+- The launch landing remains a technical baseline.
+- Maintain one [Web component reference](docs/design/ui-reference.md) with
+  four approved appearances: Carnet commun, Forge ouverte, Agora, and Original.
+  Every shared component in the reference must support all four appearances
+  with the same interaction and accessibility.
 
 ## Adding a decision
 
