@@ -591,12 +591,12 @@ impl SessionTokenSigner for DedicatedSessionSigner {
                 encode(&Header::new(Algorithm::EdDSA), claims, encoding)
                     .map_err(|e| IdentityError::SigningMaterial(e.to_string()))
             }
-            SessionAlg::DedicatedHs256 { secret } => encode(
-                &Header::new(Algorithm::HS256),
-                claims,
-                &EncodingKey::from_secret(secret),
-            )
-            .map_err(|e| IdentityError::SigningMaterial(e.to_string())),
+            SessionAlg::DedicatedHs256 { secret } => {
+                let encoding = EncodingKey::from_secret(secret)
+                    .map_err(|e| IdentityError::SigningMaterial(e.to_string()))?;
+                encode(&Header::new(Algorithm::HS256), claims, &encoding)
+                    .map_err(|e| IdentityError::SigningMaterial(e.to_string()))
+            }
         }
     }
 
@@ -604,7 +604,8 @@ impl SessionTokenSigner for DedicatedSessionSigner {
         match &self.alg {
             SessionAlg::EdDsa { decoding, .. } => decode_session(token, decoding, Algorithm::EdDSA),
             SessionAlg::DedicatedHs256 { secret } => {
-                let decoding = DecodingKey::from_secret(secret);
+                let decoding =
+                    DecodingKey::from_secret(secret).map_err(|_| IdentityError::InvalidSession)?;
                 decode_session(token, &decoding, Algorithm::HS256)
             }
         }

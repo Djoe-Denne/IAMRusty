@@ -129,12 +129,10 @@ fn sign_grant_snapshot_jwt(
         iat: now.timestamp(),
         jti: Uuid::new_v4().to_string(),
     };
-    encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|error| GrantFetchError::Transport(error.to_string()))
+    let encoding_key = EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|error| GrantFetchError::Transport(error.to_string()))?;
+    encode(&Header::new(Algorithm::HS256), &claims, &encoding_key)
+        .map_err(|error| GrantFetchError::Transport(error.to_string()))
 }
 
 #[async_trait]

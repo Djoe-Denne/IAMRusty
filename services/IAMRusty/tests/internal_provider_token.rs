@@ -50,7 +50,7 @@ fn create_valid_jwt_token(user_id: Uuid, secret: &str) -> String {
     };
 
     let header = Header::new(Algorithm::HS256);
-    let encoding_key = EncodingKey::from_secret(secret.as_bytes());
+    let encoding_key = EncodingKey::from_secret(secret.as_bytes()).expect("test HS256 signing key");
 
     encode(&header, &claims, &encoding_key).expect("Failed to encode JWT token")
 }
@@ -69,7 +69,7 @@ fn create_expired_jwt_token(user_id: Uuid, secret: &str) -> String {
     };
 
     let header = Header::new(Algorithm::HS256);
-    let encoding_key = EncodingKey::from_secret(secret.as_bytes());
+    let encoding_key = EncodingKey::from_secret(secret.as_bytes()).expect("test HS256 signing key");
 
     encode(&header, &claims, &encoding_key).expect("Failed to encode JWT token")
 }
@@ -91,7 +91,8 @@ fn create_invalid_signature_jwt_token(user_id: Uuid) -> String {
 
     let header = Header::new(Algorithm::HS256);
     let wrong_secret = "wrong_secret_for_invalid_signature";
-    let encoding_key = EncodingKey::from_secret(wrong_secret.as_bytes());
+    let encoding_key =
+        EncodingKey::from_secret(wrong_secret.as_bytes()).expect("wrong test HS256 signing key");
 
     encode(&header, &claims, &encoding_key).expect("Failed to encode JWT token")
 }
