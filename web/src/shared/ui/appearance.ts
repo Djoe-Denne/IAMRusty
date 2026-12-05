@@ -12,6 +12,7 @@ type AppearanceDefinition = {
   outline: string;
   accent: string;
   onAccent: string;
+  error: string;
   focus: string;
   radius: number;
   controlRadius: string;
@@ -22,16 +23,7 @@ type AppearanceDefinition = {
 const sans = '"Segoe UI", system-ui, sans-serif';
 const mono = 'Consolas, "Courier New", monospace';
 
-const appearances: readonly AppearanceDefinition[] = [
-  {
-    id: "carnet",
-    name: "Carnet commun",
-    description: "Ivoire, encre verte et commandes arrondies.",
-    mode: "light",
-    background: "#f9f6ec", surface: "#fffdf6", ink: "#1a302c", muted: "#465c52",
-    outline: "#647c72", accent: "#185841", onAccent: "#fffdf6", focus: "#775210",
-    radius: 16, controlRadius: "999px", displayFont: 'Georgia, "Times New Roman", serif',
-  },
+const otherAppearances: readonly AppearanceDefinition[] = [
   {
     id: "forge",
     name: "Forge ouverte",
@@ -39,6 +31,7 @@ const appearances: readonly AppearanceDefinition[] = [
     mode: "dark",
     background: "#101619", surface: "#222c31", ink: "#eff8f5", muted: "#b1c6c1",
     outline: "#708d87", accent: "#83ebc7", onAccent: "#091b15", focus: "#f2cd84",
+    error: "#ff9792",
     radius: 0, controlRadius: "0", displayFont: mono, controlFont: mono,
   },
   {
@@ -48,6 +41,7 @@ const appearances: readonly AppearanceDefinition[] = [
     mode: "light",
     background: "#f7effa", surface: "#fff9fc", ink: "#33233d", muted: "#644d6a",
     outline: "#855a7a", accent: "#8b2864", onAccent: "#fff9fc", focus: "#895010",
+    error: "#982d53",
     radius: 12, controlRadius: "14px 5px 14px 5px", displayFont: '"Trebuchet MS", "Segoe UI", sans-serif',
   },
   {
@@ -57,6 +51,7 @@ const appearances: readonly AppearanceDefinition[] = [
     mode: "dark",
     background: "#19151e", surface: "#261e2b", ink: "#f8eaea", muted: "#d0bbca",
     outline: "#92728d", accent: "#ffa187", onAccent: "#201721", focus: "#f3dfb2",
+    error: "#ffa5b4",
     radius: 2, controlRadius: "0", displayFont: '"Trebuchet MS", "Segoe UI", sans-serif',
   },
 ];
@@ -70,6 +65,7 @@ function appearanceTheme(look: AppearanceDefinition) {
       background: { default: look.background, paper: look.surface },
       text: { primary: look.ink, secondary: look.muted },
       primary: { main: look.accent, contrastText: look.onAccent },
+      error: { main: look.error },
       divider: look.outline,
     },
     shape: { borderRadius: look.radius },
@@ -96,6 +92,9 @@ function appearanceTheme(look: AppearanceDefinition) {
           notchedOutline: { borderColor: look.outline },
         },
       },
+      MuiInputLabel: {
+        styleOverrides: { root: { fontFamily: controlFont } },
+      },
       MuiCheckbox: {
         styleOverrides: { root: { minWidth: 44, minHeight: 44, "&.Mui-focusVisible": focusRing } },
       },
@@ -106,9 +105,26 @@ function appearanceTheme(look: AppearanceDefinition) {
   });
 }
 
-export const uiAppearances = appearances.map((look) => ({
-  id: look.id,
-  name: look.name,
-  description: look.description,
-  theme: appearanceTheme(look),
-}));
+function createAppearance(look: AppearanceDefinition) {
+  return {
+    id: look.id,
+    name: look.name,
+    description: look.description,
+    theme: appearanceTheme(look),
+  };
+}
+
+export type UiAppearance = ReturnType<typeof createAppearance>;
+
+export const carnetCommunAppearance = createAppearance({
+  id: "carnet",
+  name: "Carnet commun",
+  description: "Ivoire, encre verte et commandes arrondies.",
+  mode: "light",
+  background: "#f9f6ec", surface: "#fffdf6", ink: "#1a302c", muted: "#465c52",
+  outline: "#647c72", accent: "#185841", onAccent: "#fffdf6", focus: "#775210",
+  error: "#8b312d",
+  radius: 16, controlRadius: "999px", displayFont: 'Georgia, "Times New Roman", serif',
+});
+
+export const uiAppearances = [carnetCommunAppearance, ...otherAppearances.map(createAppearance)];

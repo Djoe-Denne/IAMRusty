@@ -1,0 +1,296 @@
+//! Native contract client: standard JOSE proofs, not browser capability evidence.
+use anyhow::{ensure, Context as _};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode};
+use serde_json::{json, Value};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SESSION: &str = "__Host-oodhive_session";
+const FLOW: &str = "__Host-oodhive_login";
+const OAUTH_BROWSER: &str = "__Host-iam-oauth-browser";
+
+pub struct BrowserSession {
+    client: Client,
+    base: String,
+    origin: String,
+    public_jwk: Value,
+    signing_key: EncodingKey,
+    flow_cookie: Option<String>,
+    session_cookie: Option<String>,
+    oauth_cookie: Option<String>,
+}
+
+impl BrowserSession {
+    pub fn new(client: Client, base: &str) -> anyhow::Result<Self> {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+        let public = pair.public_key_raw();
+        ensure!(
+            public.len() == 65 && public[0] == 4,
+            "expected uncompressed P-256 point"
+        );
+        let public_jwk = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&public[1..33]),
+            "y": URL_SAFE_NO_PAD.encode(&public[33..65]),
+        });
+        let signing_key = EncodingKey::from_ec_pem(pair.serialize_pem().as_bytes())
+            .map_err(|_| anyhow::anyhow!("could not initialize fixture proof signer"))?;
+        let origin = base
+            .strip_suffix("/iam")
+            .context("expected prefixed IAM base")?
+            .to_owned();
+        Ok(Self {
+            client,
+            base: base.to_owned(),
+            origin,
+            public_jwk,
+            signing_key,
+            flow_cookie: None,
+            session_cookie: None,
+            oauth_cookie: None,
+        })
+    }
+
+    pub fn request(&self, method: Method, operation: &str) -> RequestBuilder {
+        let mut request = self
+            .client
+            .request(method, format!("{}/api/browser/{operation}", self.base))
+            .header(header::ORIGIN, &self.origin)
+            .header("Sec-Fetch-Site", "same-origin");
+        let cookies: Vec<&str> = [self.flow_cookie.as_deref(), self.session_cookie.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !cookies.is_empty() {
+            request = request.header(header::COOKIE, cookies.join("; "));
+        }
+        request
+    }
+
+    pub fn bootstrap(&self, origin: &str, site: &str) -> RequestBuilder {
+        self.client
+            .post(format!("{}/api/browser/challenge", self.base))
+            .header(header::ORIGIN, origin)
+            .header("Sec-Fetch-Site", site)
+            .json(&json!({"operation": "password", "public_jwk": self.public_jwk}))
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn github_callback(&self, query: &[(&str, &str)]) -> anyhow::Result<RequestBuilder> {
+        let flow = self
+            .flow_cookie
+            .as_deref()
+            .context("missing pending flow cookie")?;
+        let oauth = self
+            .oauth_cookie
+            .as_deref()
+            .context("missing OAuth browser cookie")?;
+        Ok(self
+            .client
+            .get(format!("{}/api/auth/github/callback", self.base))
+            .header(header::COOKIE, format!("{flow}; {oauth}"))
+            .query(query))
+    }
+
+    pub async fn signed(
+        &mut self,
+        method: Method,
+        operation: &str,
+    ) -> anyhow::Result<RequestBuilder> {
+        let operation_name = if operation == "github/start" {
+            "github_start"
+        } else {
+            operation
+        };
+        let mut body = json!({"operation": operation_name});
+        let starts_flow = matches!(operation_name, "password" | "github_start");
+        if starts_flow {
+            body["public_jwk"] = self.public_jwk.clone();
+        }
+        let response = self
+            .request(Method::POST, "challenge")
+            .json(&body)
+            .send()
+            .await?;
+        check_status(&response, StatusCode::OK, "bound challenge")?;
+        no_store(&response)?;
+        if starts_flow {
+            no_authenticated_cookie(&response)?;
+        }
+        self.remember_cookies(&response)?;
+        let challenge = safe_json(response).await?;
+        ensure!(
+            challenge
+                .as_object()
+                .is_some_and(|object| object.len() == 4),
+            "challenge must expose only nonce, key id, server time and lifetime"
+        );
+        ensure!(
+            challenge["expires_in"] == 60
+                && challenge["server_time"].is_number()
+                && challenge["key_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+            "challenge must describe a bounded server-time context"
+        );
+        let nonce = challenge["nonce"]
+            .as_str()
+            .context("challenge nonce absent")?;
+        ensure!(
+            URL_SAFE_NO_PAD
+                .decode(nonce)
+                .is_ok_and(|bytes| bytes.len() == 32),
+            "challenge nonce must be 32 random bytes"
+        );
+        let mut header = Header::new(Algorithm::ES256);
+        header.typ = Some("dpop+jwt".into());
+        header.jwk = Some(
+            serde_json::from_value(self.public_jwk.clone())
+                .map_err(|_| anyhow::anyhow!("invalid fixture public JWK"))?,
+        );
+        let proof = jsonwebtoken::encode(
+            &header,
+            &json!({
+                "htm": method.as_str(),
+                "htu": format!("{}/api/browser/{operation}", self.base),
+                "iat": SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+                "jti": uuid::Uuid::new_v4().simple().to_string(),
+                "nonce": nonce,
+            }),
+            &self.signing_key,
+        )
+        .map_err(|_| anyhow::anyhow!("fixture proof signing failed"))?;
+        Ok(self.request(method, operation).header("DPoP", proof))
+    }
+
+    pub fn remember_cookies(&mut self, response: &Response) -> anyhow::Result<()> {
+        for value in response.headers().get_all(header::SET_COOKIE) {
+            let value = value
+                .to_str()
+                .map_err(|_| anyhow::anyhow!("invalid cookie encoding"))?;
+            let pair = value.split(';').next().context("cookie pair absent")?;
+            let Some((name, reference)) = pair.split_once('=') else {
+                continue;
+            };
+            if !matches!(name, SESSION | FLOW | OAUTH_BROWSER) {
+                continue;
+            }
+            let attributes: Vec<_> = value.split(';').skip(1).map(str::trim).collect();
+            let max_age = attributes.iter().find_map(|attribute| {
+                attribute
+                    .strip_prefix("Max-Age=")
+                    .and_then(|age| age.parse::<i64>().ok())
+            });
+            let slot = match name {
+                SESSION => &mut self.session_cookie,
+                FLOW => &mut self.flow_cookie,
+                _ => &mut self.oauth_cookie,
+            };
+            ensure!(
+                attributes.contains(&"Secure")
+                    && attributes.contains(&"HttpOnly")
+                    && attributes.contains(&"SameSite=Lax")
+                    && attributes.contains(&"Path=/")
+                    && !attributes
+                        .iter()
+                        .any(|attribute| attribute.to_ascii_lowercase().starts_with("domain=")),
+                "browser references must use the exact host-only secure scope"
+            );
+            if max_age == Some(0) {
+                ensure!(
+                    reference.is_empty(),
+                    "expired cookie must clear its reference"
+                );
+                *slot = None;
+                continue;
+            }
+            let limit = if name == SESSION { 43_200 } else { 600 };
+            ensure!(
+                max_age.is_some_and(|age| age > 0 && age <= limit),
+                "browser reference lifetime must be bounded"
+            );
+            ensure!(
+                URL_SAFE_NO_PAD
+                    .decode(reference)
+                    .is_ok_and(|bytes| bytes.len() == 32),
+                "opaque reference must decode to 32 bytes"
+            );
+            *slot = Some(pair.to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn has_session(&self) -> bool {
+        self.session_cookie.is_some()
+    }
+
+    pub fn copy_session_from(&mut self, other: &Self) {
+        self.session_cookie.clone_from(&other.session_cookie);
+    }
+}
+
+pub fn check_status(response: &Response, expected: StatusCode, stage: &str) -> anyhow::Result<()> {
+    ensure!(
+        response.status() == expected,
+        "{stage}: expected HTTP {expected}, got {}",
+        response.status()
+    );
+    Ok(())
+}
+
+pub fn no_store(response: &Response) -> anyhow::Result<()> {
+    ensure!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.split(',').any(|part| part.trim() == "no-store")),
+        "every browser API response must forbid caching"
+    );
+    Ok(())
+}
+
+pub fn no_authenticated_cookie(response: &Response) -> anyhow::Result<()> {
+    for value in response.headers().get_all(header::SET_COOKIE) {
+        let value = value
+            .to_str()
+            .map_err(|_| anyhow::anyhow!("invalid cookie encoding"))?;
+        ensure!(
+            !value.starts_with(&format!("{SESSION}="))
+                || value
+                    .split(';')
+                    .skip(1)
+                    .any(|attribute| attribute.trim() == "Max-Age=0"),
+            "refusal/bootstrap must not establish an authenticated cookie"
+        );
+    }
+    Ok(())
+}
+
+pub async fn safe_json(response: Response) -> anyhow::Result<Value> {
+    response
+        .json()
+        .await
+        .map_err(|_| anyhow::anyhow!("browser response must be JSON"))
+}
+
+pub async fn error(response: Response, status: StatusCode, code: &str) -> anyhow::Result<Value> {
+    check_status(&response, status, "browser denial")?;
+    no_store(&response)?;
+    no_authenticated_cookie(&response)?;
+    let body = safe_json(response).await?;
+    ensure!(
+        body.as_object().is_some_and(|object| object.len() == 1)
+            && body["error"]
+                .as_object()
+                .is_some_and(|object| object.len() == 2)
+            && body["error"]["code"] == code
+            && body["error"]["message"].is_string(),
+        "browser denial must use only the stable safe error envelope"
+    );
+    Ok(body)
+}

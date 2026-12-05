@@ -14,7 +14,7 @@ use iam_domain::port::{
     },
     service::AuthTokenService,
 };
-use iam_domain::service::oauth_service::OAuthService;
+use iam_domain::service::oauth_service::{LinkedOAuthAccount, OAuthService};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
@@ -82,6 +82,15 @@ pub trait OAuthUseCase: Send + Sync {
         redirect_uri: String,
         consumed: ConsumedOAuthTransaction,
     ) -> Result<OAuthResponse, OAuthError>;
+
+    /// Resolve an already-consumed callback without minting credentials.
+    async fn prepare_linked_login(
+        &self,
+        _code: &str,
+        _consumed: &ConsumedOAuthTransaction,
+    ) -> Result<LinkedOAuthAccount, OAuthError> {
+        Err(OAuthTransactionError::Storage.into())
+    }
 
     async fn prepare_signup(
         &self,
@@ -207,6 +216,28 @@ where
             .map_err(Into::into)
     }
 
+    async fn prepare_linked_login(
+        &self,
+        code: &str,
+        consumed: &ConsumedOAuthTransaction,
+    ) -> Result<LinkedOAuthAccount, OAuthError> {
+        let account = self
+            .oauth
+            .process_callback(consumed.provider(), code, consumed.redirect_uri(), consumed)
+            .await?;
+        let identity = self
+            .identity_repo
+            .find_by_issuer_subject(&self.platform_issuer, &account.user.id.to_string())
+            .await?;
+        if !identity.is_some_and(|identity| {
+            identity.user_id == account.user.id
+                && identity.kind == iam_domain::entity::identity::IdentityKind::Platform
+        }) {
+            return Err(DomainError::UserNotFound.into());
+        }
+        Ok(account)
+    }
+
     async fn oauth_login(
         &self,
         provider: Provider,
@@ -214,21 +245,14 @@ where
         redirect_uri: String,
         consumed: ConsumedOAuthTransaction,
     ) -> Result<OAuthResponse, OAuthError> {
-        let (user, email) = self
-            .oauth
-            .process_callback(&provider, &code, &redirect_uri, &consumed)
-            .await?;
-
-        let identity = self
-            .identity_repo
-            .find_by_issuer_subject(&self.platform_issuer, &user.id.to_string())
-            .await?;
-        if !identity.is_some_and(|identity| {
-            identity.user_id == user.id
-                && identity.kind == iam_domain::entity::identity::IdentityKind::Platform
-        }) {
-            return Err(DomainError::UserNotFound.into());
+        if consumed.browser_flow_hash().is_some()
+            || consumed.provider() != &provider
+            || consumed.redirect_uri() != redirect_uri
+        {
+            return Err(OAuthTransactionError::InvalidTransaction.into());
         }
+        let LinkedOAuthAccount { user, email, .. } =
+            self.prepare_linked_login(&code, &consumed).await?;
 
         // User is complete - generate proper access and refresh tokens
         let access_token = self

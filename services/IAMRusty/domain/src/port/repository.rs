@@ -427,6 +427,8 @@ pub trait AuthenticationSessionWriter: Send + Sync {
         expected_password_hash: &str,
     ) -> Result<bool, crate::error::DomainError>;
 
+    /// Issue only if the current account has no active local authenticator.
+    /// Password sessions that satisfy that factor use the TOTP writer instead.
     async fn issue(
         &self,
         token: RefreshToken,

@@ -438,7 +438,8 @@ where
         PlatformIssuer::new(config.jwt.platform_issuer()).map_err(anyhow::Error::msg)?;
     let rate_limiter = Arc::new(
         AuthRateLimiter::new(config.security.rate_limit.clone(), config.security.mode)
-            .map_err(anyhow::Error::msg)?,
+            .map_err(anyhow::Error::msg)?
+            .with_mesh_gateway_san(&config.auth.mesh.trusted_gateway_san),
     );
     let browser_policy = OAuthBrowserPolicy::new(config.security.mode, &config.jwt.public_base_url)
         .map_err(anyhow::Error::msg)?;
@@ -632,7 +633,7 @@ where
         &db_pool,
         IamUsecasesDeps {
             oauth_transaction_writer,
-            totp_store,
+            totp_store: totp_store.clone(),
             repos,
             event_publisher: event_publisher.clone(),
             clients: oauth_clients,
@@ -647,25 +648,13 @@ where
         use_case: usecases.oauth.clone(),
         browser: browser_policy,
     });
-    let profile_email_verification = Arc::new(
-        ProfileEmailVerification::new(
-            Arc::new(PostgresProfileEmailVerification::new(db_write.clone())),
-            config.profile_email_verification.landing_url.as_deref(),
-        )
-        .map_err(anyhow::Error::msg)?,
-    );
-    let session_liveness = Arc::new(SeaOrmSessionLivenessChecker::new(
-        db_write.clone(),
-        platform_issuer.as_str().to_owned(),
-    ));
-    let http_security = IamHttpSecurityContext::new(
-        platform_issuer,
-        rate_limiter,
-        oauth,
-        profile_email_verification,
+    let (http_security, session_liveness) = setup_browser_http_security(
+        &config,
+        &db_write,
+        (platform_issuer, rate_limiter, oauth),
         usecases.login_auth.clone(),
-        session_liveness.clone(),
-    );
+        totp_store,
+    )?;
     let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
         Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
     let http_security = attach_session_checkpoint(http_security, &config, &session_liveness)?;
@@ -698,6 +687,54 @@ where
         security: http_security,
         oauth_cleanup,
     }))
+}
+
+fn setup_browser_http_security(
+    config: &AppConfig,
+    writer: &Arc<sea_orm::DatabaseConnection>,
+    identity: (PlatformIssuer, Arc<AuthRateLimiter>, Arc<OAuthRouteContext>),
+    login: Arc<dyn LoginUseCase>,
+    totp: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
+) -> Result<(IamHttpSecurityContext, Arc<SeaOrmSessionLivenessChecker>)> {
+    let (issuer, limiter, oauth) = identity;
+    let profile = Arc::new(
+        ProfileEmailVerification::new(
+            Arc::new(PostgresProfileEmailVerification::new(writer.clone())),
+            config.profile_email_verification.landing_url.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?,
+    );
+    let liveness = Arc::new(SeaOrmSessionLivenessChecker::new(
+        writer.clone(),
+        issuer.as_str().to_owned(),
+    ));
+    let origin = iam_http_server::browser_session::BrowserHttpContext::canonical_origin(
+        &config.jwt.public_base_url,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let store = Arc::new(
+        iam_infra::repository::browser_session::PostgresBrowserSessionStore::new(
+            writer.clone(),
+            issuer.as_str().to_owned(),
+            origin,
+            totp,
+        ),
+    );
+    let browser = iam_http_server::browser_session::BrowserHttpContext::new(
+        Arc::new(
+            iam_application::usecase::browser_session::BrowserSessionUseCase::new(
+                store,
+                login.clone(),
+            ),
+        ),
+        &config.jwt.public_base_url,
+        limiter.clone(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    let security =
+        IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login, liveness.clone())
+            .with_browser_sessions(browser);
+    Ok((security, liveness))
 }
 
 async fn setup_iam_http_app_state(

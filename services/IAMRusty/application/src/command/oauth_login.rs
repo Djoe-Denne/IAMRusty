@@ -61,6 +61,10 @@ impl CommandErrorMapper for OAuthLoginErrorMapper {
                 OAuthError::DomainError(domain_error) => {
                     use iam_domain::error::DomainError;
                     match domain_error {
+                        DomainError::TotpRequired => CommandError::business(
+                            "totp_required",
+                            "An authenticator code is required",
+                        ),
                         DomainError::UserNotFound => CommandError::business(
                             OAuthLoginErrorCode::AuthenticationFailed.as_str(),
                             "User not found",

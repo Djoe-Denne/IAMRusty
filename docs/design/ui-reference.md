@@ -11,6 +11,9 @@ visual approaches. Reuse that idea in the Web application: one implementation
 of each shared control and one Material UI theme per appearance. The
 [theme definitions](../../web/src/shared/ui/appearance.ts) are the source of
 truth for the palette, typography, control shape, and focus treatment.
+The Web application composes a page using the versions of its components
+that belong to the single selected appearance. Shared controls and the page
+itself follow that selection together.
 
 - **Carnet commun** uses ivory, green ink, and rounded controls.
 - **Forge ouverte** uses graphite, mint, and square, monospace controls.

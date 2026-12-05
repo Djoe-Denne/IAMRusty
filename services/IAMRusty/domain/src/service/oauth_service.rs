@@ -15,6 +15,13 @@ use uuid::Uuid;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Provider authentication matched to an existing account. It confers no session.
+pub struct LinkedOAuthAccount {
+    pub user: User,
+    pub email: Option<String>,
+    pub provider_subject: String,
+}
+
 /// Authentication service for `OAuth2` providers
 pub struct OAuthService<U, T, UE>
 where
@@ -106,7 +113,7 @@ where
         code: &str,
         redirect_uri: &str,
         consumed: &crate::entity::oauth_transaction::ConsumedOAuthTransaction,
-    ) -> Result<(User, Option<String>), DomainError> {
+    ) -> Result<LinkedOAuthAccount, DomainError> {
         if consumed.provider() != provider
             || consumed.redirect_uri() != redirect_uri
             || consumed.operation() != &crate::entity::oauth_transaction::OAuthOperation::Login
@@ -129,7 +136,11 @@ where
             .into_iter()
             .find(|email| email.is_primary)
             .map(|email| email.email);
-        Ok((user, email))
+        Ok(LinkedOAuthAccount {
+            user,
+            email,
+            provider_subject: authentication.profile.id,
+        })
     }
 
     /// Authenticate the consumed Signup intent once.

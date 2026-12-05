@@ -1,0 +1,585 @@
+//! Mock writer-fence unit cases, not real PostgreSQL concurrency qualification.
+use super::*;
+use sea_orm::{MockDatabase, MockExecResult};
+use std::collections::BTreeMap;
+
+fn account() -> users::Model {
+    let now = Utc::now().naive_utc();
+    users::Model {
+        id: Uuid::new_v4(),
+        username: Some("browserfixture".into()),
+        avatar_url: None,
+        password_hash: Some("synthetic-password-snapshot".into()),
+        auth_epoch: "3".into(),
+        password_failure_count: 2,
+        password_sign_in_disabled: false,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn snapshot(user: &users::Model) -> PreparedPasswordAuthentication {
+    PreparedPasswordAuthentication {
+        user_id: user.id,
+        auth_epoch: 3,
+        verified_email_id: Uuid::new_v4(),
+        password_hash: "synthetic-password-snapshot".into(),
+    }
+}
+
+fn pending() -> BTreeMap<String, Value> {
+    let now = Utc::now();
+    BTreeMap::from([
+        ("reference_hash".into(), "f".repeat(64).into()),
+        ("issuer".into(), "https://iam.example.invalid".into()),
+        ("kind".into(), "pending".into()),
+        ("public_jwk".into(), "{}".into()),
+        ("user_id".into(), Option::<Uuid>::None.into()),
+        ("auth_epoch".into(), Option::<String>::None.into()),
+        ("expires_at".into(), (now + Duration::minutes(10)).into()),
+        (
+            "idle_expires_at".into(),
+            (now + Duration::minutes(10)).into(),
+        ),
+        ("terminated".into(), false.into()),
+    ])
+}
+
+fn grant() -> BrowserGrant {
+    BrowserGrant {
+        reference_hash: "f".repeat(64),
+        operation: BrowserOperation::Password,
+        user_id: None,
+    }
+}
+
+fn exec() -> MockExecResult {
+    MockExecResult {
+        last_insert_id: 0,
+        rows_affected: 1,
+    }
+}
+
+fn store(db: Arc<DatabaseConnection>) -> PostgresBrowserSessionStore {
+    let totp = Arc::new(SeaOrmTotpStore::new(db.clone(), None).expect("no key file"));
+    PostgresBrowserSessionStore::new(
+        db,
+        "https://iam.example.invalid".into(),
+        "https://iam.example.invalid".into(),
+        totp,
+    )
+}
+
+#[tokio::test]
+async fn browser_session_stale_password_epoch_rolls_back_without_issuance() {
+    let user = account();
+    let mut snapshot = snapshot(&user);
+    snapshot.auth_epoch = 2;
+    let db = Arc::new(
+        MockDatabase::new(DbBackend::Postgres)
+            .append_exec_results([exec()])
+            .append_query_results([vec![user]])
+            .append_query_results([vec![pending()]])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    assert!(matches!(
+        store.finish_password(&grant(), &snapshot, "/").await,
+        Err(BrowserSessionError::InvalidCredentials)
+    ));
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(log.contains("FOR UPDATE") && log.contains("ROLLBACK"));
+    assert!(!log.contains("INSERT INTO") && !log.contains("COMMIT"));
+}
+
+fn verified_email(snapshot: &PreparedPasswordAuthentication) -> user_emails::Model {
+    user_emails::Model {
+        id: snapshot.verified_email_id,
+        user_id: snapshot.user_id,
+        email: "browser@example.invalid".into(),
+        is_primary: true,
+        is_verified: true,
+        created_at: Utc::now().naive_utc(),
+        updated_at: Utc::now().naive_utc(),
+    }
+}
+
+#[tokio::test]
+async fn browser_session_enabled_factor_persists_pending_but_never_an_authenticated_row() {
+    let user = account();
+    let snapshot = snapshot(&user);
+    let factor = totp_credentials::Model {
+        user_id: user.id,
+        enrollment_id: Uuid::new_v4(),
+        sealed_seed: b"synthetic-sealed-seed".to_vec(),
+        expires_at: Utc::now() + Duration::minutes(10),
+        last_used_step: Some(12),
+        login_window_started_at: None,
+        login_attempts: 0,
+    };
+    let db = Arc::new(
+        MockDatabase::new(DbBackend::Postgres)
+            .append_exec_results([exec(), exec()])
+            .append_query_results([vec![user]])
+            .append_query_results([vec![pending()]])
+            .append_query_results([vec![verified_email(&snapshot)]])
+            .append_query_results([vec![factor]])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    assert!(matches!(
+        store.finish_password(&grant(), &snapshot, "/status").await,
+        Ok(BrowserPasswordOutcome::PendingFactor)
+    ));
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(log.contains("kind='factor'") && log.contains("COMMIT"));
+    assert!(!log.contains("INSERT INTO") && !log.contains("refresh_tokens"));
+}
+
+#[tokio::test]
+async fn browser_session_factor_off_commits_browser_row_without_legacy_credentials() {
+    let user = account();
+    let snapshot = snapshot(&user);
+    let db = Arc::new(
+        MockDatabase::new(DbBackend::Postgres)
+            .append_exec_results([exec(), exec(), exec(), exec()])
+            .append_query_results([vec![user]])
+            .append_query_results([vec![pending()]])
+            .append_query_results([vec![verified_email(&snapshot)]])
+            .append_query_results([Vec::<totp_credentials::Model>::new()])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let outcome = store.finish_password(&grant(), &snapshot, "/status").await;
+    assert!(matches!(outcome,
+        Ok(BrowserPasswordOutcome::Authenticated { ref reference, user_id, .. })
+        if valid_reference(reference) && user_id == snapshot.user_id));
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(log.contains("'session'") && log.contains("kind='consumed'") && log.contains("COMMIT"));
+    assert!(!log.contains("refresh_tokens") && !log.contains("access_token"));
+}
+
+fn public_key() -> String {
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let point = pair.public_key_raw();
+    serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+        "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn browser_session_same_key_retry_never_revives_or_extends_the_flow() {
+    let key = public_key();
+    for kind in ["pending", "factor", "consumed"] {
+        let mut row = pending();
+        row.insert("public_jwk".into(), key.clone().into());
+        row.insert("kind".into(), kind.into());
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_exec_results([exec()])
+                .append_query_results([vec![row]])
+                .into_connection(),
+        );
+        let store = store(db.clone());
+        let tx = store.transaction().await.unwrap();
+        let reference = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let result = store
+            .start_flow(
+                &tx,
+                Some(&reference),
+                Some(&key),
+                BrowserOperation::Password,
+            )
+            .await;
+        if kind == "pending" {
+            assert!(matches!(result, Ok((_, None))));
+        } else {
+            assert!(matches!(result, Err(BrowserSessionError::FlowUnavailable)));
+        }
+        drop(tx);
+        drop(store);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+        assert!(!log.contains("INSERT INTO") && !log.contains("UPDATE iam_browser_states"));
+        assert!(log.contains("ROLLBACK") && !log.contains("COMMIT"));
+    }
+}
+
+fn factor_state(snapshot: &PreparedPasswordAuthentication) -> BTreeMap<String, Value> {
+    let mut row = pending();
+    row.insert("kind".into(), "factor".into());
+    row.insert("user_id".into(), snapshot.user_id.into());
+    row.insert("auth_epoch".into(), snapshot.auth_epoch.to_string().into());
+    row
+}
+
+fn factor_pending(snapshot: &PreparedPasswordAuthentication) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("user_id".into(), snapshot.user_id.into()),
+        ("auth_epoch".into(), snapshot.auth_epoch.to_string().into()),
+        (
+            "password_hash".into(),
+            snapshot.password_hash.clone().into(),
+        ),
+        (
+            "verified_email_id".into(),
+            snapshot.verified_email_id.into(),
+        ),
+        ("return_to".into(), "/status".into()),
+    ])
+}
+
+fn factor_grant(snapshot: &PreparedPasswordAuthentication) -> BrowserGrant {
+    BrowserGrant {
+        reference_hash: "f".repeat(64),
+        operation: BrowserOperation::Mfa,
+        user_id: Some(snapshot.user_id),
+    }
+}
+
+fn credential(user_id: Uuid, used: i64) -> totp_credentials::Model {
+    totp_credentials::Model {
+        user_id,
+        enrollment_id: Uuid::new_v4(),
+        sealed_seed: vec![],
+        expires_at: Utc::now() + Duration::minutes(10),
+        last_used_step: Some(used),
+        login_window_started_at: None,
+        login_attempts: 0,
+    }
+}
+
+fn factor_db(
+    user: &users::Model,
+    snapshot: &PreparedPasswordAuthentication,
+    credential: &totp_credentials::Model,
+) -> MockDatabase {
+    factor_base_db(user, snapshot)
+        .append_query_results([vec![verified_email(snapshot)]])
+        .append_query_results([vec![credential.clone()]])
+}
+
+fn factor_base_db(user: &users::Model, snapshot: &PreparedPasswordAuthentication) -> MockDatabase {
+    MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([vec![factor_state(snapshot)]])
+        .append_query_results([vec![user.clone()]])
+        .append_query_results([vec![factor_state(snapshot)]])
+        .append_query_results([vec![factor_pending(snapshot)]])
+}
+
+#[tokio::test]
+async fn browser_session_mfa_consumes_the_step_and_session_in_one_commit() {
+    let user = account();
+    let snapshot = snapshot(&user);
+    let step = Utc::now().timestamp().div_euclid(30);
+    let credential = credential(user.id, step - 1);
+    let mut consumed = credential.clone();
+    consumed.last_used_step = Some(step);
+    let db = Arc::new(
+        factor_db(&user, &snapshot, &credential)
+            .append_query_results([vec![consumed]])
+            .append_exec_results([exec(), exec(), exec(), exec()])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let proof = VerifiedTotpStep {
+        enrollment_id: credential.enrollment_id,
+        step,
+    };
+    let result = store
+        .finish_mfa(&factor_grant(&snapshot), &snapshot, proof)
+        .await;
+    assert!(
+        matches!(result, Ok(BrowserPasswordOutcome::Authenticated { ref reference, ref return_to, .. })
+        if valid_reference(reference) && return_to == "/status")
+    );
+    drop(store);
+    let log =
+        format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log()).replace("\\\"", "\"");
+    let consumed = log.find("UPDATE \"totp_credentials\"").unwrap();
+    let issued = log.find("INSERT INTO iam_browser_states").unwrap();
+    assert!(consumed < issued && log.contains("COMMIT"));
+    assert!(log.contains("kind='consumed'") && !log.contains("refresh_tokens"));
+}
+
+#[tokio::test]
+async fn browser_session_mfa_storage_failure_rolls_back_step_and_issuance() {
+    let user = account();
+    let snapshot = snapshot(&user);
+    let step = Utc::now().timestamp().div_euclid(30);
+    let credential = credential(user.id, step - 1);
+    let mut consumed = credential.clone();
+    consumed.last_used_step = Some(step);
+    let db = Arc::new(
+        factor_db(&user, &snapshot, &credential)
+            .append_query_results([vec![consumed]])
+            .append_exec_results([exec()])
+            .append_exec_errors([DbErr::Custom("synthetic writer failure".into())])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let proof = VerifiedTotpStep {
+        enrollment_id: credential.enrollment_id,
+        step,
+    };
+    assert!(matches!(
+        store
+            .finish_mfa(&factor_grant(&snapshot), &snapshot, proof)
+            .await,
+        Err(BrowserSessionError::Unavailable)
+    ));
+    drop(store);
+    let log =
+        format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log()).replace("\\\"", "\"");
+    assert!(log.contains("UPDATE \"totp_credentials\"") && log.contains("ROLLBACK"));
+    assert!(!log.contains("COMMIT") && !log.contains("refresh_tokens"));
+}
+
+#[tokio::test]
+async fn browser_session_mfa_replayed_wrong_enrollment_or_expired_steps_cannot_issue() {
+    for mode in ["replay", "enrollment", "expired"] {
+        let user = account();
+        let snapshot = snapshot(&user);
+        let step = Utc::now().timestamp().div_euclid(30);
+        let credential = credential(user.id, if mode == "replay" { step } else { step - 3 });
+        let proof = VerifiedTotpStep {
+            enrollment_id: if mode == "enrollment" {
+                Uuid::new_v4()
+            } else {
+                credential.enrollment_id
+            },
+            step: if mode == "expired" { step - 2 } else { step },
+        };
+        let db = Arc::new(
+            factor_db(&user, &snapshot, &credential)
+                .append_exec_results([exec()])
+                .into_connection(),
+        );
+        let store = store(db.clone());
+        assert!(matches!(
+            store
+                .finish_mfa(&factor_grant(&snapshot), &snapshot, proof)
+                .await,
+            Err(BrowserSessionError::InvalidCode)
+        ));
+        drop(store);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log())
+            .replace("\\\"", "\"");
+        assert!(!log.contains("UPDATE \"totp_credentials\"") && !log.contains("INSERT INTO"));
+        assert!(log.contains("ROLLBACK") && !log.contains("COMMIT"));
+    }
+}
+
+#[tokio::test]
+async fn browser_session_mfa_rechecks_password_and_epoch_before_step_consumption() {
+    for mode in ["password", "epoch"] {
+        let mut user = account();
+        let snapshot = snapshot(&user);
+        if mode == "password" {
+            user.password_hash = Some("changed-synthetic-hash".into());
+        } else {
+            user.auth_epoch = "4".into();
+        }
+        let step = Utc::now().timestamp().div_euclid(30);
+        let credential = credential(user.id, step - 1);
+        let db = Arc::new(
+            factor_db(&user, &snapshot, &credential)
+                .append_exec_results([exec()])
+                .into_connection(),
+        );
+        let store = store(db.clone());
+        let proof = VerifiedTotpStep {
+            enrollment_id: credential.enrollment_id,
+            step,
+        };
+        assert!(matches!(
+            store
+                .finish_mfa(&factor_grant(&snapshot), &snapshot, proof)
+                .await,
+            Err(BrowserSessionError::FlowUnavailable)
+        ));
+        drop(store);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+        assert!(!log.contains("UPDATE ") && !log.contains("INSERT INTO"));
+        assert!(log.contains("ROLLBACK") && !log.contains("COMMIT"));
+    }
+}
+
+#[tokio::test]
+async fn browser_session_mfa_rechecks_verified_address_before_step_consumption() {
+    let user = account();
+    let snapshot = snapshot(&user);
+    let mut address = verified_email(&snapshot);
+    address.is_verified = false;
+    let db = Arc::new(
+        factor_base_db(&user, &snapshot)
+            .append_query_results([vec![address]])
+            .append_exec_results([exec()])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let proof = VerifiedTotpStep {
+        enrollment_id: Uuid::new_v4(),
+        step: Utc::now().timestamp().div_euclid(30),
+    };
+    assert!(matches!(
+        store
+            .finish_mfa(&factor_grant(&snapshot), &snapshot, proof)
+            .await,
+        Err(BrowserSessionError::FlowUnavailable)
+    ));
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(!log.contains("UPDATE ") && !log.contains("INSERT INTO"));
+    assert!(log.contains("ROLLBACK") && !log.contains("COMMIT"));
+}
+
+fn session_state(user: &users::Model) -> BTreeMap<String, Value> {
+    let mut row = pending();
+    row.insert("kind".into(), "session".into());
+    row.insert("user_id".into(), user.id.into());
+    row.insert("auth_epoch".into(), user.auth_epoch.clone().into());
+    row.insert(
+        "expires_at".into(),
+        (Utc::now() + Duration::hours(12)).into(),
+    );
+    row.insert(
+        "idle_expires_at".into(),
+        (Utc::now() + Duration::minutes(30)).into(),
+    );
+    row
+}
+
+fn session_db(user: &users::Model, row: BTreeMap<String, Value>) -> MockDatabase {
+    MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([vec![row.clone()]])
+        .append_query_results([vec![user.clone()]])
+        .append_query_results([vec![row]])
+}
+
+#[tokio::test]
+async fn browser_session_renewal_caps_idle_and_preserves_absolute_key_and_epoch() {
+    let user = account();
+    let db = Arc::new(
+        session_db(&user, session_state(&user))
+            .append_exec_results([exec(), exec()])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let grant = BrowserGrant {
+        reference_hash: "f".repeat(64),
+        operation: BrowserOperation::Renew,
+        user_id: Some(user.id),
+    };
+    assert!(store.renew(&grant).await.is_ok());
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(
+        log.contains("LEAST(expires_at")
+            && log.contains("idle_expires_at>$3")
+            && log.contains("COMMIT")
+    );
+    assert!(
+        !log.contains("SET expires_at")
+            && !log.contains("SET public_jwk")
+            && !log.contains("SET auth_epoch")
+    );
+}
+
+#[tokio::test]
+async fn browser_session_logout_commits_termination_before_success() {
+    let user = account();
+    let db = Arc::new(
+        session_db(&user, session_state(&user))
+            .append_exec_results([exec(), exec()])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let grant = BrowserGrant {
+        reference_hash: "f".repeat(64),
+        operation: BrowserOperation::Logout,
+        user_id: Some(user.id),
+    };
+    assert!(store.logout(&grant).await.is_ok());
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(log.find("SET terminated=TRUE").unwrap() < log.find("COMMIT").unwrap());
+    assert!(!log.contains("SET idle_expires_at"));
+}
+
+#[tokio::test]
+async fn browser_session_failed_logout_returns_unavailable_without_a_commit() {
+    let user = account();
+    let db = Arc::new(
+        session_db(&user, session_state(&user))
+            .append_exec_results([exec()])
+            .append_exec_errors([DbErr::Custom("synthetic termination failure".into())])
+            .into_connection(),
+    );
+    let store = store(db.clone());
+    let grant = BrowserGrant {
+        reference_hash: "f".repeat(64),
+        operation: BrowserOperation::Logout,
+        user_id: Some(user.id),
+    };
+    assert!(matches!(
+        store.logout(&grant).await,
+        Err(BrowserSessionError::Unavailable)
+    ));
+    drop(store);
+    let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+    assert!(log.contains("ROLLBACK") && !log.contains("COMMIT"));
+}
+
+#[tokio::test]
+async fn browser_session_prepared_reads_and_renewals_cannot_restore_logged_out_or_expired_state() {
+    for operation in [BrowserOperation::Account, BrowserOperation::Renew] {
+        for mode in ["terminated", "idle", "absolute", "epoch"] {
+            let user = account();
+            let mut row = session_state(&user);
+            match mode {
+                "terminated" => {
+                    row.insert("terminated".into(), true.into());
+                }
+                "idle" => {
+                    row.insert("idle_expires_at".into(), Utc::now().into());
+                }
+                "absolute" => {
+                    row.insert("expires_at".into(), Utc::now().into());
+                }
+                _ => {
+                    row.insert("auth_epoch".into(), "2".into());
+                }
+            }
+            let db = Arc::new(
+                session_db(&user, row)
+                    .append_exec_results([exec()])
+                    .into_connection(),
+            );
+            let store = store(db.clone());
+            let grant = BrowserGrant {
+                reference_hash: "f".repeat(64),
+                operation,
+                user_id: Some(user.id),
+            };
+            let result = if operation == BrowserOperation::Account {
+                store.admit_account(&grant).await
+            } else {
+                store.renew(&grant).await
+            };
+            assert!(matches!(
+                result,
+                Err(BrowserSessionError::SessionUnavailable)
+            ));
+            drop(store);
+            let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+            assert!(!log.contains("UPDATE ") && !log.contains("COMMIT"));
+            assert!(log.contains("ROLLBACK"));
+        }
+    }
+}

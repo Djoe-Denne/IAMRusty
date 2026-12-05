@@ -83,8 +83,29 @@ impl IdpConnectMockService {
         self.mock_authorize_observed(slug, |_| {}).await
     }
 
+    pub async fn mock_authorize_browser_github(&self) -> &Self {
+        self.mock_authorize_with(
+            "github",
+            Some("https://github.example.invalid/login/oauth/authorize"),
+            |_| {},
+        )
+        .await
+    }
+
     /// Observe durable BEGIN from a test-local closure before returning authorize.
     pub async fn mock_authorize_observed<F>(&self, slug: &str, observe: F) -> &Self
+    where
+        F: Fn(&AuthorizeAuthenticationRequest) + Send + Sync + 'static,
+    {
+        self.mock_authorize_with(slug, None, observe).await
+    }
+
+    async fn mock_authorize_with<F>(
+        &self,
+        slug: &str,
+        authorization_endpoint: Option<&'static str>,
+        observe: F,
+    ) -> &Self
     where
         F: Fn(&AuthorizeAuthenticationRequest) + Send + Sync + 'static,
     {
@@ -107,6 +128,7 @@ impl IdpConnectMockService {
                 observe(&body);
                 authorize_response(
                     &slug,
+                    authorization_endpoint,
                     &AuthorizeRequest {
                         redirect_uri: body.redirect_uri,
                         state: body.state,
@@ -292,7 +314,7 @@ fn authorize_ok(slug: &str, request: &Request) -> ResponseTemplate {
     let Ok(body) = serde_json::from_slice::<AuthorizeRequest>(&request.body) else {
         return ResponseTemplate::new(401);
     };
-    authorize_response(slug, &body)
+    authorize_response(slug, None, &body)
 }
 
 fn canonical_nonce(nonce: &str) -> bool {
@@ -301,7 +323,11 @@ fn canonical_nonce(nonce: &str) -> bool {
         .is_ok_and(|bytes| bytes.len() == 32 && URL_SAFE_NO_PAD.encode(bytes) == nonce)
 }
 
-fn authorize_response(slug: &str, body: &AuthorizeRequest) -> ResponseTemplate {
+fn authorize_response(
+    slug: &str,
+    authorization_endpoint: Option<&str>,
+    body: &AuthorizeRequest,
+) -> ResponseTemplate {
     let Ok(challenge) = body.pkce_challenge() else {
         return ResponseTemplate::new(400);
     };
@@ -318,7 +344,7 @@ fn authorize_response(slug: &str, body: &AuthorizeRequest) -> ResponseTemplate {
             "user",
         )
     };
-    let Ok(mut url) = Url::parse(base) else {
+    let Ok(mut url) = Url::parse(authorization_endpoint.unwrap_or(base)) else {
         return ResponseTemplate::new(500);
     };
     url.query_pairs_mut()

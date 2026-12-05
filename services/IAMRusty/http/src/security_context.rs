@@ -26,6 +26,7 @@ pub struct IamHttpSecurityContext {
     session_checkpoint: Option<Arc<SessionCheckpoint>>,
     session_fallback: Option<Arc<SessionFallback>>,
     reset_delivery: Option<Arc<crate::handlers::reset_delivery::ResetDeliveryCapability>>,
+    browser: Option<Arc<crate::browser_session::BrowserHttpContext>>,
 }
 
 impl IamHttpSecurityContext {
@@ -48,6 +49,7 @@ impl IamHttpSecurityContext {
             session_checkpoint: None,
             session_fallback: None,
             reset_delivery: None,
+            browser: None,
         }
     }
 
@@ -89,6 +91,19 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn platform_issuer(&self) -> PlatformIssuer {
         self.platform_issuer.clone()
+    }
+
+    #[must_use]
+    pub fn with_browser_sessions(
+        mut self,
+        context: crate::browser_session::BrowserHttpContext,
+    ) -> Self {
+        self.browser = Some(Arc::new(context));
+        self
+    }
+
+    pub(crate) fn browser(&self) -> Option<Arc<crate::browser_session::BrowserHttpContext>> {
+        self.browser.clone()
     }
 
     pub(crate) fn rate_limiter(&self) -> Arc<AuthRateLimiter> {

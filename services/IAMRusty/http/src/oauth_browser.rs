@@ -191,6 +191,12 @@ pub enum CallbackIntent {
     Relink,
 }
 
+pub struct OAuthStartTarget {
+    pub provider: Provider,
+    pub redirect_uri: String,
+    pub pkce_required: bool,
+}
+
 impl OAuthRouteContext {
     pub(crate) fn confirmation_browser_hash(
         &self,
@@ -210,20 +216,20 @@ impl OAuthRouteContext {
         state: &OAuthState,
         signed: &str,
         nonce: &BrowserNonce,
-        provider: Provider,
-        redirect_uri: String,
-        pkce_required: bool,
+        target: OAuthStartTarget,
+        browser_flow_hash: Option<[u8; 32]>,
     ) -> Result<BegunOAuthTransaction, AuthError> {
         self.use_case
             .begin_oauth_transaction(BeginOAuthTransaction {
                 nonce_hash: Sha256::digest(state.nonce.as_bytes()).into(),
                 state_hash: Sha256::digest(signed.as_bytes()).into(),
                 browser_nonce_hash: nonce.hash(),
-                provider,
+                browser_flow_hash,
+                provider: target.provider,
                 operation: state.operation.clone(),
-                redirect_uri,
+                redirect_uri: target.redirect_uri,
                 expires_at: state.exp,
-                pkce_required,
+                pkce_required: target.pkce_required,
             })
             .await
             .map_err(|error| transaction_error("start", &error))
@@ -377,6 +383,7 @@ mod tests {
                     nonce_hash: tx.nonce_hash,
                     state_hash: tx.state_hash,
                     browser_nonce_hash: tx.browser_nonce_hash,
+                    browser_flow_hash: tx.browser_flow_hash,
                     provider: tx.provider.clone(),
                     operation: tx.operation.clone(),
                     redirect_uri: tx.redirect_uri.clone(),
@@ -501,9 +508,12 @@ mod tests {
                 state,
                 &signed,
                 nonce,
-                Provider::parse_slug("github").unwrap(),
-                "https://platform/iam/api/auth/github/callback".into(),
-                false,
+                OAuthStartTarget {
+                    provider: Provider::parse_slug("github").unwrap(),
+                    redirect_uri: "https://platform/iam/api/auth/github/callback".into(),
+                    pkce_required: false,
+                },
+                None,
             )
             .await
             .unwrap();
@@ -797,9 +807,12 @@ mod tests {
                 &state,
                 &signed,
                 &nonce,
-                provider.clone(),
-                redirect.clone(),
-                false,
+                OAuthStartTarget {
+                    provider: provider.clone(),
+                    redirect_uri: redirect.clone(),
+                    pkce_required: false,
+                },
+                None,
             )
             .await
             .unwrap();

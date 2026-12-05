@@ -47,6 +47,7 @@ data:
                     use_remote_address: true
                     xff_num_trusted_hops: 0
                     skip_xff_append: false
+                    skip_xff_append: false
                     route_config:
                       name: local_route
                       virtual_hosts:
@@ -187,6 +188,25 @@ data:
                                 headers: *anonymous_read
                               route: {cluster: manifesto}
                               typed_per_filter_config: *anonymous_optional_authz
+                            # IAM validates cookie, browser proof, origin and account state.
+                            - name: iam_browser_post
+                              match:
+                                safe_regex:
+                                  google_re2: {}
+                                  regex: '^/iam/api/browser/(challenge|password|github/start|complete|mfa|renew|logout)$'
+                                headers:
+                                  - {name: ':method', string_match: {exact: POST}}
+                              route: {cluster: iam}
+                              typed_per_filter_config: *anonymous_optional_authz
+                              request_headers_to_remove: [authorization]
+                            - name: iam_browser_account
+                              match:
+                                path: /iam/api/browser/account
+                                headers:
+                                  - {name: ':method', string_match: {exact: GET}}
+                              route: {cluster: iam}
+                              typed_per_filter_config: *anonymous_optional_authz
+                              request_headers_to_remove: [authorization]
                             - match:
                                 prefix: "/iam/"
                               route:

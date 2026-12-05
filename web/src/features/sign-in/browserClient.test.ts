@@ -1,0 +1,227 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { browserAccount, browserLogout, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
+
+const mocks = vi.hoisted(() => ({ binding: vi.fn(), create: vi.fn(), discard: vi.fn(), proof: vi.fn() }));
+vi.mock("./browserKey", () => ({
+  browserBinding: mocks.binding,
+  newBrowserBinding: mocks.create,
+  forgetBrowserBinding: mocks.discard,
+  BindingUnavailable: class extends Error {},
+}));
+vi.mock("dpop", () => ({ generateProof: mocks.proof }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+const user = { id: "6f31cf47-09e7-4321-9998-f97423cb57bc", username: "example", email: "example@example.invalid", avatar_url: null };
+
+describe("browser sign-in response boundaries", () => {
+  it.each(["/", "/status", "/status/"])("accepts only actual return routes: %s", (path) => {
+    expect(normalizeReturnTo(path)).toBe(path);
+    expect(parseSignInResult(200, { state: "authenticated", user, return_to: path }))
+      .toEqual({ kind: "authenticated", userId: user.id, returnTo: path });
+  });
+
+  it.each(["https://evil.invalid", "//evil.invalid", "/\\evil", "/%73tatus", "/status?x=1", "/login", "/iam/api/browser/account", "/status\n"])(
+    "never follows an unsafe server return: %j", (path) => {
+      expect(normalizeReturnTo(path)).toBe("/");
+      expect(() => parseSignInResult(200, { state: "authenticated", user, return_to: path })).toThrow();
+    },
+  );
+
+  it("distinguishes a pending factor from authenticated success", () => {
+    expect(parseSignInResult(202, { state: "mfa_required", method: "totp" })).toEqual({ kind: "verification" });
+    expect(() => parseSignInResult(200, { state: "mfa_required", method: "totp" })).toThrow();
+    expect(() => parseSignInResult(202, { state: "authenticated", user, return_to: "/" })).toThrow();
+    expect(() => parseSignInResult(200, { state: "authenticated", return_to: "/" })).toThrow();
+  });
+
+  it("accepts an already-linked provider account whose primary email is absent", () => {
+    expect(parseSignInResult(200, {
+      state: "authenticated", user: { ...user, email: null }, return_to: "/",
+    })).toEqual({ kind: "authenticated", userId: user.id, returnTo: "/" });
+  });
+
+  it.each([undefined, 123, {}, []])("rejects malformed or missing primary email (%j)", (email) => {
+    expect(() => parseSignInResult(200, {
+      state: "authenticated", user: { ...user, email }, return_to: "/",
+    })).toThrow();
+  });
+
+  it("checks the exact nonce lifetime and public key identifier", () => {
+    const challenge = { nonce: "a".repeat(43), key_id: "b".repeat(43), server_time: 1_798_000_000, expires_in: 60 };
+    expect(parseChallenge(challenge).keyId).toBe(challenge.key_id);
+    for (const invalid of [{ ...challenge, nonce: "bad" }, { ...challenge, key_id: "" }, { ...challenge, expires_in: 61 }, {}]) {
+      expect(() => parseChallenge(invalid)).toThrow();
+    }
+  });
+
+  it("rejects script, insecure and credential-bearing provider destinations", () => {
+    expect(parseProviderUrl({ authorization_url: "https://github.com/login/oauth/authorize?client_id=synthetic" }))
+      .toBe("https://github.com/login/oauth/authorize?client_id=synthetic");
+    for (const authorization_url of ["javascript:alert(1)", "http://github.com/login", "https://user:pass@github.com/login", "//github.com/login"]) {
+      expect(() => parseProviderUrl({ authorization_url })).toThrow();
+    }
+  });
+});
+
+describe("browser proof operation wiring (synthetic binding)", () => {
+  const keyId = "b".repeat(43);
+  const publicJwk = { kty: "EC", crv: "P-256", x: "synthetic", y: "synthetic" };
+  const pair = { privateKey: "synthetic-private-key", publicKey: "synthetic-public-key" };
+  const challenge = { nonce: "a".repeat(43), key_id: keyId, server_time: 1_798_000_000, expires_in: 60 };
+
+  function setup() {
+    vi.stubGlobal("window", { location: { origin: "https://oodhive.example" } });
+    mocks.binding.mockResolvedValue({ keyId, publicJwk, pair });
+    mocks.create.mockResolvedValue({ keyId, publicJwk, pair });
+    mocks.proof.mockResolvedValue("synthetic-proof");
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+
+  it("binds a fresh proof to the exact operation, URI, method and server nonce without bearer transport", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(challenge))
+      .mockResolvedValueOnce(Response.json({ state: "mfa_required", method: "totp" }, { status: 202 }));
+    await expect(browserSignIn("password", { email: "example@example.invalid", password: "synthetic" }, new AbortController().signal))
+      .resolves.toEqual({ kind: "verification" });
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    expect(mocks.binding).not.toHaveBeenCalled();
+    expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
+      pair, "https://oodhive.example/iam/api/browser/password", "POST", challenge.nonce,
+    );
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual([
+      "/iam/api/browser/challenge", "/iam/api/browser/password",
+    ]);
+    const options = fetch.mock.calls[1]?.[1];
+    expect(options).toMatchObject({
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+      headers: { DPoP: "synthetic-proof", "Content-Type": "application/json" },
+    });
+    expect(new Headers(options?.headers).has("Authorization")).toBe(false);
+  });
+
+  it("refuses a server key mismatch without signing or sending credentials", async () => {
+    const fetch = setup().mockResolvedValue(Response.json({ ...challenge, key_id: "c".repeat(43) }));
+    await expect(browserSignIn("password", { email: "example@example.invalid", password: "synthetic" }, new AbortController().signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.proof).not.toHaveBeenCalled();
+    expect(mocks.binding).not.toHaveBeenCalled();
+  });
+
+  it("restores rather than creates a key for completion and never sends return navigation to it", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(challenge))
+      .mockResolvedValueOnce(Response.json({ state: "authenticated", user, return_to: "/status" }));
+    await expect(browserSignIn("complete", {}, new AbortController().signal))
+      .resolves.toEqual({ kind: "authenticated", userId: user.id, returnTo: "/status" });
+    expect(mocks.binding).toHaveBeenCalledExactlyOnceWith(keyId, expect.any(AbortSignal));
+    expect(mocks.create).not.toHaveBeenCalled();
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    if (typeof body !== "string") throw new Error("Missing JSON request");
+    expect(JSON.parse(body)).toEqual({ operation: "complete" });
+  });
+
+  it("cancellation during fresh key creation prevents any challenge or visible result", async () => {
+    const fetch = setup();
+    const controller = new AbortController();
+    mocks.create.mockImplementation(() => { controller.abort(); return Promise.resolve({ keyId, publicJwk, pair }); });
+    await expect(browserSignIn("password", {}, controller.signal)).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("requests continuation's authoritative key ID before restoring the matching retained signer", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json({ ...challenge, key_id: "c".repeat(43) }))
+      .mockResolvedValueOnce(Response.json({ state: "mfa_required", method: "totp" }, { status: 202 }));
+    mocks.binding.mockImplementation((selected: string) => {
+      expect(fetch).toHaveBeenCalledTimes(1);
+      return Promise.resolve({ keyId: selected, publicJwk, pair });
+    });
+    await expect(browserSignIn("complete", {}, new AbortController().signal))
+      .resolves.toEqual({ kind: "verification" });
+    expect(mocks.binding).toHaveBeenCalledExactlyOnceWith("c".repeat(43), expect.any(AbortSignal));
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the authoritative continuation key cannot be restored", async () => {
+    const fetch = setup().mockResolvedValueOnce(Response.json(challenge));
+    mocks.binding.mockRejectedValue(new Error("Synthetic missing key"));
+    await expect(browserSignIn("mfa", { code: "000000" }, new AbortController().signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.proof).not.toHaveBeenCalled();
+  });
+
+  it("does not retry or fall back after an operation fails", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(challenge))
+      .mockResolvedValueOnce(Response.json({ error: { code: "session_unavailable", message: "Unavailable" } }, { status: 401 }));
+    await expect(browserSignIn("complete", {}, new AbortController().signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.proof).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses a fresh account challenge and an exact proof-bound GET with no body or bearer", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(challenge))
+      .mockResolvedValueOnce(Response.json({ ...user, email: null }));
+    await expect(browserAccount(new AbortController().signal))
+      .resolves.toEqual({ ...user, email: null, bindingKeyId: keyId });
+    expect(mocks.binding).toHaveBeenCalledExactlyOnceWith(keyId, expect.any(AbortSignal));
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
+      pair, "https://oodhive.example/iam/api/browser/account", "GET", challenge.nonce,
+    );
+    const challengeBody = fetch.mock.calls[0]?.[1]?.body;
+    if (typeof challengeBody !== "string") throw new Error("Missing JSON challenge");
+    expect(JSON.parse(challengeBody)).toEqual({ operation: "account" });
+    expect(fetch.mock.calls[1]?.[0]).toBe("/iam/api/browser/account");
+    const options = fetch.mock.calls[1]?.[1];
+    expect(options).toMatchObject({
+      method: "GET", credentials: "same-origin", cache: "no-store",
+      headers: { DPoP: "synthetic-proof" },
+    });
+    expect(options).not.toHaveProperty("body");
+    expect(new Headers(options?.headers).has("Authorization")).toBe(false);
+  });
+
+  it("does not submit logout for a replacement session", async () => {
+    const fetch = setup().mockResolvedValueOnce(Response.json(challenge));
+    await expect(browserLogout("c".repeat(43), new AbortController().signal))
+      .rejects.toMatchObject({ code: "session_changed" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.binding).not.toHaveBeenCalled();
+    expect(mocks.discard).not.toHaveBeenCalled();
+  });
+
+  it("stops reading an oversized response before the stream completes", async () => {
+    const canceled = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10_000));
+        controller.enqueue(new Uint8Array(7_000));
+      },
+      cancel: canceled,
+    });
+    const fetch = setup().mockResolvedValueOnce(new Response(stream, {
+      headers: { "Content-Type": "application/json" },
+    }));
+    await expect(browserAccount(new AbortController().signal))
+      .rejects.toMatchObject({ code: "invalid_response" });
+    expect(canceled).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ ...user, email: 123 }, { ...user, id: "invalid" }, { state: "authenticated", user }])(
+    "rejects invalid protected-account identity (%j)", async (account) => {
+      setup()
+        .mockResolvedValueOnce(Response.json(challenge))
+        .mockResolvedValueOnce(Response.json(account));
+      await expect(browserAccount(new AbortController().signal)).rejects.toThrow();
+    },
+  );
+});

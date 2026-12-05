@@ -106,6 +106,9 @@ impl ErrorMapper<DomainError> for IAMErrorMapper {
             DomainError::BusinessRuleViolation(message) => ServiceError::business(message),
             DomainError::InvalidToken => ServiceError::authentication("Invalid token"),
             DomainError::TokenExpired => ServiceError::authentication("Token expired"),
+            DomainError::TotpRequired => {
+                ServiceError::authentication("Authenticator code required")
+            }
             DomainError::AuthorizationError(message) => ServiceError::authorization(message),
             DomainError::OAuth2Error(message) => {
                 ServiceError::infrastructure(format!("OAuth2 error: {message}"))

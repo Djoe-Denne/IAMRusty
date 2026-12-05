@@ -26,6 +26,16 @@ provenance:
 
 # IAMRusty — décisions vivantes
 
+## Web sign-in proposal — 2026-12-05
+
+ADR-0415 (`docs/adr/0415-iam-browser-session-proof-binding.md`) is
+**Proposed / Partial**, with observable cases in
+`docs/contracts/iam-browser-session.md`. It selects an IAM-owned browser
+adapter, fresh proof-of-possession on session use/renewal, one real protected
+account read and server-side required provider-factor enforcement. It does not
+ratify a decision, introduce another authentication service or claim browser,
+GitHub-MFA or deployed-edge qualification. The repository ADR is the canon.
+
 ## État courant : supersession partielle
 
 [[projects/iamrusty/decisions/0413-oauthconnect-multi-instances]] est **Accepted / Partial** : service OAuthConnect multi-instances et opérations authorize/complete v2, puis raccord IAM local325unités+80IT. Elle modifie partiellement le contrat/topologie/onboarding0407/0408/0411, pas leur responsabilité HTTP ni les UUID/liens IAM. Les anciens services restent dans les sources ; aucun cutover n'est annoncé. ADR0412 est désormais **Accepted / Implemented** pour le périmètre qualifié, sans transformer des E2E non exécutés en PASS.

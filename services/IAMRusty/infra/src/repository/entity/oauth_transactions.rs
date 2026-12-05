@@ -8,6 +8,7 @@ pub struct Model {
     pub nonce_hash: Vec<u8>,
     pub state_hash: Vec<u8>,
     pub browser_nonce_hash: Vec<u8>,
+    pub browser_flow_hash: Option<Vec<u8>>,
     pub provider: String,
     pub operation: String,
     pub target_user_id: Option<Uuid>,

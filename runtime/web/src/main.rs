@@ -10,6 +10,13 @@ use tower_http::{
     set_header::SetResponseHeaderLayer,
 };
 
+// Apply this to every entry document: the router can reach sign-in without a reload.
+const WEB_CSP: &str = concat!(
+    "default-src 'self'; script-src 'self'; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+);
+
 fn routes(dist: &Path) -> Router {
     let shell = Router::new()
         .route("/", get_service(ServeFile::new(dist.join("index.html"))))
@@ -21,9 +28,25 @@ fn routes(dist: &Path) -> Router {
             "/status/",
             get_service(ServeFile::new(dist.join("index.html"))),
         )
+        .route(
+            "/login",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
+            "/login/complete",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(WEB_CSP),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
         ));
 
     let assets = Router::new()
@@ -79,6 +102,8 @@ mod tests {
         for (path, status, cache) in [
             ("/", StatusCode::OK, Some("no-cache")),
             ("/status", StatusCode::OK, Some("no-cache")),
+            ("/login", StatusCode::OK, Some("no-cache")),
+            ("/login/complete", StatusCode::OK, Some("no-cache")),
             (
                 "/assets/app-fingerprint.js",
                 StatusCode::OK,
@@ -86,6 +111,7 @@ mod tests {
             ),
             ("/assets/missing.js", StatusCode::NOT_FOUND, None),
             ("/iam/api/me", StatusCode::NOT_FOUND, None),
+            ("/login/unrelated", StatusCode::NOT_FOUND, None),
             ("/unknown", StatusCode::NOT_FOUND, None),
         ] {
             let request = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -99,6 +125,20 @@ mod tests {
                 cache,
                 "{path}",
             );
+            if cache == Some("no-cache") {
+                let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap();
+                assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
+                assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+            } else {
+                assert!(
+                    !response
+                        .headers()
+                        .contains_key(header::CONTENT_SECURITY_POLICY)
+                );
+                assert!(!response.headers().contains_key(header::REFERRER_POLICY));
+            }
         }
     }
 }

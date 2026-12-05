@@ -17,6 +17,9 @@ Conventions :
 
 Contrats :
 
+- [`iam-browser-session.md`](iam-browser-session.md)
+  — Proposed / Unimplemented: shared IAM-owned browser sign-in, fresh key-possession proofs, exact protected account admission and termination; companion to ADR-0415.
+
 - [`password-recovery-session-liveness.md`](password-recovery-session-liveness.md)
   — Accepted / Partial: immediate revocation of prior platform access and renewal after successful password recovery.
 

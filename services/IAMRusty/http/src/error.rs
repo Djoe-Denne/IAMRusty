@@ -845,6 +845,12 @@ impl AuthError {
     #[must_use]
     pub fn oauth_login_failed(operation: &str, command_error: &CommandError) -> Self {
         match command_error {
+            CommandError::Business { code, .. } if code == "totp_required" => Self::OAuth {
+                operation: operation.to_string(),
+                error_code: code.clone(),
+                message: "An authenticator code is required".to_string(),
+                status: StatusCode::FORBIDDEN,
+            },
             CommandError::Business { code, .. } if code == "authentication_failed" => Self::OAuth {
                 operation: operation.to_string(),
                 error_code: code.clone(),

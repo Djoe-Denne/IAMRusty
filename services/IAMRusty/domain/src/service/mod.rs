@@ -1,5 +1,6 @@
 pub mod auth_service;
 pub mod oauth_service;
+pub mod password_authentication;
 pub mod provider_link_service;
 pub mod refresh_token_service;
 pub mod registration_service;

@@ -1,3 +1,4 @@
+pub mod browser_session;
 pub mod factory;
 pub mod link_provider;
 pub mod login;

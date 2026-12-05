@@ -34,7 +34,7 @@ class OptionalAdmissionTests(unittest.TestCase):
         web, = [route for route in routes(yaml.safe_load(source.read_text(encoding="utf-8")))
                 if route.get("name") == "web_static"]
         self.assertEqual(web["route"], {"cluster": "web"})
-        self.assertCountEqual(web["request_headers_to_remove"], ("authorization", "cookie"))
+        self.assertCountEqual(web["request_headers_to_remove"], ("authorization", "cookie", "dpop"))
         self.assertTrue(web["typed_per_filter_config"]["envoy.filters.http.ext_authz"]["disabled"])
         header, = web["match"]["headers"]
         self.assertEqual(header["name"], ":method")
@@ -44,10 +44,40 @@ class OptionalAdmissionTests(unittest.TestCase):
         for method in ("POST", "PUT", "DELETE", "OPTIONS"):
             self.assertIsNone(methods.fullmatch(method))
         paths = re.compile(web["match"]["safe_regex"]["regex"])
-        for path in ("/", "/status", "/status/", "/assets/entry.js"):
+        for path in ("/", "/status", "/status/", "/login", "/login/complete", "/assets/entry.js"):
             self.assertIsNotNone(paths.fullmatch(path), path)
-        for path in ("/iam/api/me", "/manifesto/api/projects", "/assets-api", "/_web/health"):
+        for path in ("/login/", "/login/unrelated", "/iam/api/me", "/manifesto/api/projects", "/assets-api", "/_web/health"):
             self.assertIsNone(paths.fullmatch(path), path)
+
+    def test_browser_admission_delegates_only_exact_pairs_to_iam(self):
+        mesh = ROOT / "ops/deploy/mesh/envoy.yaml"
+        overlay = ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml"
+        kind, = [obj for obj in yaml.safe_load_all(overlay.read_text(encoding="utf-8"))
+                 if obj and obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == "envoy-mesh-config"]
+        allowed_posts = ("challenge", "password", "github/start", "complete", "mfa", "renew", "logout")
+        for config in (yaml.safe_load(mesh.read_text(encoding="utf-8")),
+                       yaml.safe_load(kind["data"]["envoy.yaml"])):
+            ordered = routes(config)
+            post, = [route for route in ordered if route.get("name") == "iam_browser_post"]
+            account, = [route for route in ordered if route.get("name") == "iam_browser_account"]
+            iam, = [route for route in ordered if route["match"].get("prefix") == "/iam/"]
+            self.assertNotIn("typed_per_filter_config", iam)
+            for route, method in ((post, "POST"), (account, "GET")):
+                self.assertEqual(route["route"], {"cluster": "iam"})
+                self.assertLess(ordered.index(route), ordered.index(iam))
+                self.assertEqual(route["match"]["headers"], [
+                    {"name": ":method", "string_match": {"exact": method}},
+                ])
+                self.assertTrue(route["typed_per_filter_config"]["envoy.filters.http.ext_authz"]["disabled"])
+                self.assertEqual(route["request_headers_to_remove"], ["authorization"])
+            self.assertEqual(account["match"]["path"], "/iam/api/browser/account")
+            pattern = re.compile(post["match"]["safe_regex"]["regex"])
+            for operation in allowed_posts:
+                path = f"/iam/api/browser/{operation}"
+                self.assertIsNotNone(pattern.fullmatch(path), path)
+                self.assertIsNone(pattern.fullmatch(f"{path}/"))
+            for path in ("/iam/api/browser/account", "/iam/api/browser/unknown", "/iam/api/me"):
+                self.assertIsNone(pattern.fullmatch(path), path)
 
     def test_both_envoys_exempt_only_anonymous_optional_reads(self):
         mesh = ROOT / "ops/deploy/mesh/envoy.yaml"

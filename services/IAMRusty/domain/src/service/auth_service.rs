@@ -515,39 +515,16 @@ where
     /// Returns [`AuthError`] if credentials are invalid, the email is not verified,
     /// the user cannot be loaded, password verification fails, or token generation fails.
     pub async fn login(&self, request: LoginRequest) -> Result<LoginResponse, AuthError> {
-        // Find user by email
-        let user_email = self
-            .user_email_repository
-            .find_by_email(&request.email)
-            .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
-            .ok_or(AuthError::InvalidCredentials)?; // Don't leak user existence
-
+        let (user, user_email) = self
+            .verify_password_candidate(&request.email, &request.password)
+            .await?;
         let writer = self.session_writer()?;
-        let user = writer
-            .find_password_user(user_email.user_id)
-            .await?
-            .ok_or(AuthError::InvalidCredentials)?;
-
         let password_hash = user
             .password_hash
             .as_deref()
             .ok_or(AuthError::InvalidCredentials)?;
 
-        if !Self::verify_login_password(
-            &self.password_service,
-            writer,
-            user.id,
-            &request.password,
-            password_hash,
-        )
-        .await?
-        {
-            return Err(AuthError::InvalidCredentials);
-        }
-
-        // Check if user has completed registration (has username) BEFORE checking email verification
-        // This is because incomplete users cannot have verified emails
+        // Check registration before email verification, preserving the legacy continuation.
         if user.username.is_none() {
             if !writer
                 .can_continue_password_registration(user.id, password_hash)
@@ -555,30 +532,99 @@ where
             {
                 return Err(AuthError::InvalidCredentials);
             }
-            // Generate registration token (RSA-signed JWT)
             let registration_token = self
                 .registration_token_service
                 .generate_registration_token(user.id, request.email.clone(), user.auth_epoch)
                 .await
                 .map_err(AuthError::RepositoryError)?;
-
             return Ok(LoginResponse::RegistrationIncomplete {
                 registration_token,
                 message: "Account exists but registration is incomplete. Please complete registration with a username.".to_string(),
             });
         }
-
-        // Only check email verification for complete users
         if !user_email.is_verified {
             return Err(AuthError::EmailNotVerified);
         }
-
-        let store = self.totp_store().map_err(AuthError::Totp)?;
-        let proof = store
+        let proof = self
+            .totp_store()
+            .map_err(AuthError::Totp)?
             .verify_login(user.id, password_hash, request.totp_code.as_deref())
             .await
             .map_err(password_factor_error)?;
         self.complete_login(user, request.email, proof).await
+    }
+
+    async fn verify_password_candidate(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<(User, UserEmail), AuthError> {
+        let user_email = self
+            .user_email_repository
+            .find_by_email(email)
+            .await
+            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
+            .ok_or(AuthError::InvalidCredentials)?;
+        let writer = self.session_writer()?;
+        let user = writer
+            .find_password_user(user_email.user_id)
+            .await?
+            .ok_or(AuthError::InvalidCredentials)?;
+        let password_hash = user
+            .password_hash
+            .as_deref()
+            .ok_or(AuthError::InvalidCredentials)?;
+        if !Self::verify_login_password(
+            &self.password_service,
+            writer,
+            user.id,
+            password,
+            password_hash,
+        )
+        .await?
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
+        Ok((user, user_email))
+    }
+
+    /// Verify a completed password account without issuing any credentials.
+    ///
+    /// # Errors
+    /// Returns a generic credential failure for ineligible accounts, or a
+    /// dependency failure. The returned snapshot never grants account admission.
+    pub async fn prepare_browser_password(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<super::password_authentication::PreparedPasswordAuthentication, AuthError> {
+        let (user, user_email) = self.verify_password_candidate(email, password).await?;
+        if user.username.is_none() || !user_email.is_verified {
+            return Err(AuthError::InvalidCredentials);
+        }
+        Ok(
+            super::password_authentication::PreparedPasswordAuthentication {
+                user_id: user.id,
+                auth_epoch: user.auth_epoch,
+                verified_email_id: user_email.id,
+                password_hash: user.password_hash.ok_or(AuthError::InvalidCredentials)?,
+            },
+        )
+    }
+
+    /// Prepare a factor proof without consuming it or issuing credentials.
+    ///
+    /// # Errors
+    /// Uses the existing required/invalid/throttled/unavailable factor semantics.
+    /// A final writer transaction must revalidate and consume this proof.
+    pub async fn prepare_browser_password_factor(
+        &self,
+        snapshot: &super::password_authentication::PreparedPasswordAuthentication,
+        code: Option<&str>,
+    ) -> Result<PasswordFactorProof, TotpError> {
+        self.totp_store()?
+            .verify_login(snapshot.user_id, &snapshot.password_hash, code)
+            .await
     }
 
     async fn complete_login(
@@ -610,16 +656,7 @@ where
             .await
             .map_err(password_factor_error)?;
 
-        let event: Box<dyn rustycog::events::event::DomainEvent + 'static> =
-            DomainEvent::UserLoggedIn(UserLoggedInEvent::new(
-                user.id,
-                email.clone(),
-                "email_password".to_string(),
-            ))
-            .into();
-        if let Err(e) = self.event_publisher.publish(event.as_ref()).await {
-            tracing::warn!("Failed to publish UserLoggedIn event: {}", e);
-        }
+        self.publish_password_login(user.id, email.clone()).await;
 
         Ok(LoginResponse::Success {
             user: UserProfile {
@@ -632,6 +669,20 @@ where
             expires_in: Self::expires_in_secs(access_token.expires_at),
             refresh_token: refresh_token.token,
         })
+    }
+
+    /// Publish the existing event only after the password session is committed.
+    pub async fn publish_password_login(&self, user_id: Uuid, email: String) {
+        let event: Box<dyn rustycog::events::event::DomainEvent + 'static> =
+            DomainEvent::UserLoggedIn(UserLoggedInEvent::new(
+                user_id,
+                email,
+                "email_password".into(),
+            ))
+            .into();
+        if self.event_publisher.publish(event.as_ref()).await.is_err() {
+            tracing::warn!("Failed to publish UserLoggedIn event");
+        }
     }
 
     /// Start an inactive enrollment for the authenticated platform account.

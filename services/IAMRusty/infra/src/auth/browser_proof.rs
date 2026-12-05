@@ -1,0 +1,238 @@
+//! Closed ADR-0415 JOSE profile, separate from platform access-token validation.
+//!
+//! Signature validation is not authorization. The caller must load context from
+//! the writer, bind it to the selected immutable flow/session key and reference,
+//! atomically consume the nonce once, and recheck all final admission fences.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use chrono::{DateTime, Duration, Utc};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+/// Generic and redacted: never attach proof, nonce, JWK or library errors.
+#[derive(Debug, Error)]
+#[error("Browser proof unavailable")]
+pub struct BrowserProofError;
+
+/// Public key only. Strict deserialization also rejects duplicate/private fields.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "PublicKeyInput")]
+pub struct BrowserPublicKey {
+    // Field order is the RFC 7638 canonical thumbprint order.
+    crv: String,
+    kty: String,
+    x: String,
+    y: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicKeyInput {
+    crv: String,
+    kty: String,
+    x: String,
+    y: String,
+    ext: Option<bool>,
+    key_ops: Option<Vec<String>>,
+    alg: Option<String>,
+    #[serde(rename = "use")]
+    usage: Option<String>,
+}
+
+impl TryFrom<PublicKeyInput> for BrowserPublicKey {
+    type Error = BrowserProofError;
+
+    fn try_from(input: PublicKeyInput) -> Result<Self, Self::Error> {
+        if input.alg.as_deref().is_some_and(|alg| alg != "ES256")
+            || input.usage.as_deref().is_some_and(|usage| usage != "sig")
+            || input
+                .key_ops
+                .as_ref()
+                .is_some_and(|ops| ops.len() != 1 || ops[0] != "verify")
+        {
+            return Err(BrowserProofError);
+        }
+        // Exportability is public-key metadata, never remote key attestation.
+        let _public_exportability = input.ext;
+        let key = Self {
+            crv: input.crv,
+            kty: input.kty,
+            x: input.x,
+            y: input.y,
+        };
+        key.validate()?;
+        Ok(key)
+    }
+}
+
+impl BrowserPublicKey {
+    /// Normalize a public P-256 JWK, including public WebCrypto metadata.
+    ///
+    /// # Errors
+    /// Rejects oversized, noncanonical, private or unsupported key material.
+    pub fn parse(json: &str) -> Result<Self, BrowserProofError> {
+        if json.len() > 2048 {
+            return Err(BrowserProofError);
+        }
+        let key: Self = serde_json::from_str(json).map_err(|_| BrowserProofError)?;
+        key.validate()?;
+        Ok(key)
+    }
+
+    fn validate(&self) -> Result<(), BrowserProofError> {
+        if self.kty != "EC" || self.crv != "P-256" {
+            return Err(BrowserProofError);
+        }
+        for coordinate in [&self.x, &self.y] {
+            if canonical_decode(coordinate)?.len() != 32 {
+                return Err(BrowserProofError);
+            }
+        }
+        Ok(())
+    }
+
+    /// A public identifier only, never an authentication capability.
+    ///
+    /// # Errors
+    /// Returns a redacted error if serialization fails.
+    pub fn thumbprint(&self) -> Result<String, BrowserProofError> {
+        let canonical = serde_json::to_vec(self).map_err(|_| BrowserProofError)?;
+        Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(canonical)))
+    }
+
+    /// Public-only persistence representation.
+    ///
+    /// # Errors
+    /// Returns a redacted error if serialization fails.
+    pub fn to_json(&self) -> Result<String, BrowserProofError> {
+        serde_json::to_string(self).map_err(|_| BrowserProofError)
+    }
+}
+
+/// Immutable nonce context loaded from the authoritative writer, not JWT claims.
+pub struct BrowserProofContext<'a> {
+    pub method: &'a str,
+    pub uri: &'a str,
+    pub nonce_hash: &'a [u8; 32],
+    pub issued_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub now: DateTime<Utc>,
+}
+
+/// Possession only. No user identity or authorization can be extracted from it.
+pub struct VerifiedBrowserProof {
+    nonce_hash: [u8; 32],
+}
+
+impl VerifiedBrowserProof {
+    /// The caller must atomically consume this hash in the bound nonce row.
+    #[must_use]
+    pub const fn nonce_hash(&self) -> &[u8; 32] {
+        &self.nonce_hash
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProofHeader {
+    typ: String,
+    alg: String,
+    jwk: Box<serde_json::value::RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProofClaims {
+    htm: String,
+    htu: String,
+    iat: u64,
+    jti: String,
+    nonce: String,
+}
+
+fn canonical_decode(encoded: &str) -> Result<Vec<u8>, BrowserProofError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| BrowserProofError)?;
+    if URL_SAFE_NO_PAD.encode(&bytes) != encoded {
+        return Err(BrowserProofError);
+    }
+    Ok(bytes)
+}
+
+fn check_compact_header(proof: &str, expected: &BrowserPublicKey) -> Result<(), BrowserProofError> {
+    if proof.len() > 8192 {
+        return Err(BrowserProofError);
+    }
+    let mut segments = proof.split('.');
+    let header = canonical_decode(segments.next().ok_or(BrowserProofError)?)?;
+    let header: ProofHeader = serde_json::from_slice(&header).map_err(|_| BrowserProofError)?;
+    let public_key = BrowserPublicKey::parse(header.jwk.get())?;
+    let payload = canonical_decode(segments.next().ok_or(BrowserProofError)?)?;
+    let signature = canonical_decode(segments.next().ok_or(BrowserProofError)?)?;
+    if segments.next().is_some()
+        || payload.is_empty()
+        || signature.len() != 64
+        || header.typ != "dpop+jwt"
+        || header.alg != "ES256"
+        || public_key != *expected
+    {
+        return Err(BrowserProofError);
+    }
+    Ok(())
+}
+
+/// Verify possession and nonce freshness without consuming or authorizing.
+///
+/// # Errors
+/// Rejects malformed/altered/context-mismatched proofs with one redacted error.
+/// Client `iat` is shape-checked only: writer nonce time is the freshness oracle.
+pub fn verify_browser_proof(
+    proof: &str,
+    key: &BrowserPublicKey,
+    context: &BrowserProofContext<'_>,
+) -> Result<VerifiedBrowserProof, BrowserProofError> {
+    key.validate()?;
+    check_compact_header(proof, key)?;
+    if context.now < context.issued_at
+        || context.now >= context.expires_at
+        || context.expires_at <= context.issued_at
+        || context.expires_at - context.issued_at > Duration::seconds(60)
+    {
+        return Err(BrowserProofError);
+    }
+    let decoding_key =
+        DecodingKey::from_ec_components(&key.x, &key.y).map_err(|_| BrowserProofError)?;
+    let mut validation = Validation::new(Algorithm::ES256);
+    validation.required_spec_claims.clear();
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
+    validation.validate_aud = false;
+    let claims = decode::<ProofClaims>(proof, &decoding_key, &validation)
+        .map_err(|_| BrowserProofError)?
+        .claims;
+    let _client_time = claims.iat;
+    if claims.htm != context.method
+        || claims.htu != context.uri
+        || claims.jti.len() < 16
+        || claims.jti.len() > 128
+        || !claims
+            .jti
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || canonical_decode(&claims.nonce)?.len() != 32
+    {
+        return Err(BrowserProofError);
+    }
+    let nonce_hash: [u8; 32] = Sha256::digest(claims.nonce.as_bytes()).into();
+    if nonce_hash != *context.nonce_hash {
+        return Err(BrowserProofError);
+    }
+    Ok(VerifiedBrowserProof { nonce_hash })
+}
+
+#[cfg(test)]
+#[path = "browser_proof_tests.rs"]
+mod tests;

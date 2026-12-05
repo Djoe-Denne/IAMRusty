@@ -1,8 +1,9 @@
 //! STORY-004 follow-up: defensive writer and HTTP boundary regressions.
 
+use super::totp_app_oracle::{clock, PERIOD};
 use super::{
-    begin_enrollment, clock, code, confirm, invalid_code, login, password_session, session_count,
-    successful_login, ENROLLMENT, PASSWORD, PERIOD,
+    begin_enrollment, code, confirm, invalid_code, login, password_session, session_count,
+    successful_login, ENROLLMENT, PASSWORD,
 };
 use crate::{common, fixture_cleanup, fixtures::DbFixtures};
 use anyhow::{ensure, Context as _};

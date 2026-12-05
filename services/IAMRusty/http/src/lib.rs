@@ -20,6 +20,7 @@ use crate::handlers::session_liveness::session_liveness;
 use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
 
+pub mod browser_session;
 pub mod error;
 pub mod handlers;
 pub mod idp_registry;
@@ -76,6 +77,7 @@ pub fn create_router(
     signer: Option<Arc<SignerRouteContext>>,
     security: &IamHttpSecurityContext,
 ) -> Router {
+    let browser = browser_session::router(state.clone(), security.browser());
     let builder = public_auth_routes(RouteBuilder::new(state).health_check())
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(
@@ -145,16 +147,19 @@ pub fn create_router(
 
     let mut router = builder
         .into_router()
+        .merge(browser)
         .route(
             "/mesh/echo-headers",
             axum::routing::get(mesh_echo_headers).post(mesh_echo_headers),
         )
         .layer(middleware::from_fn(rate_limit_auth))
+        .layer(middleware::from_fn(browser_session::response_policy))
         .layer(Extension(idp));
     if let Some(signer) = signer {
         router = router.layer(Extension(signer));
     }
     router
+        .layer(Extension(security.browser()))
         .layer(Extension(security.platform_issuer()))
         .layer(Extension(security.rate_limiter()))
         .layer(Extension(security.oauth()))
@@ -253,9 +258,11 @@ pub async fn create_app_routes(
     signer: Option<Arc<SignerRouteContext>>,
     security: Arc<IamHttpSecurityContext>,
 ) -> anyhow::Result<()> {
-    rustycog::http::serve_router(
-        create_prefixed_router(state, probe, idp, signer, &security),
-        config,
-    )
-    .await
+    let app = create_prefixed_router(state, probe, idp, signer, &security);
+    let app = if config.tls_enabled && (config.port == 0 || config.port == config.tls_port) {
+        browser_session::for_tls_listener(app)
+    } else {
+        app
+    };
+    rustycog::http::serve_router(app, config).await
 }

@@ -75,7 +75,7 @@ $iamBinaries = @(
     'auth_username_flow_part2', 'auth_password_reset', 'user', 'password_reset_cooldown',
     'relink_provider', 'verified_idp_https', 'organization_account_guard',
     'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
-    'profile_email_verification'
+    'profile_email_verification', 'browser_session'
 )
 foreach ($name in $iamBinaries) {
     if ((Resolve-ItTestBinary -Suites @('iam') -Binary $name) -cne $name) { throw 'Valid exact IAM selection rejected' }

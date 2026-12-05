@@ -15,8 +15,9 @@ define this record or approve decisions.
 - The launch landing remains a technical baseline.
 - Maintain one [Web component reference](docs/design/ui-reference.md) with
   four approved appearances: Carnet commun, Forge ouverte, Agora, and Original.
-  Every shared component in the reference must support all four appearances
-  with the same interaction and accessibility.
+  Every shared component has a version in each appearance, with the same
+  interaction and accessibility. The single active appearance determines the
+  whole page composition, including its shared components and page-level styles.
 
 ## Adding a decision
 

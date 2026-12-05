@@ -60,6 +60,8 @@ pub struct BeginOAuthTransaction {
     pub nonce_hash: [u8; 32],
     pub state_hash: [u8; 32],
     pub browser_nonce_hash: [u8; 32],
+    /// Set only by START after verifying the bound browser sign-in flow.
+    pub browser_flow_hash: Option<[u8; 32]>,
     pub provider: Provider,
     pub operation: OAuthOperation,
     pub redirect_uri: String,
@@ -100,6 +102,7 @@ pub struct OAuthTransaction {
     pub nonce_hash: [u8; 32],
     pub state_hash: [u8; 32],
     pub browser_nonce_hash: [u8; 32],
+    pub browser_flow_hash: Option<[u8; 32]>,
     pub provider: Provider,
     pub operation: OAuthOperation,
     pub redirect_uri: String,
@@ -136,6 +139,13 @@ impl ConsumedOAuthTransaction {
     pub const fn operation(&self) -> &OAuthOperation {
         &self.transaction.operation
     }
+
+    /// Browser delivery mode is bound by the committed START record.
+    #[must_use]
+    pub const fn browser_flow_hash(&self) -> Option<[u8; 32]> {
+        self.transaction.browser_flow_hash
+    }
+
     #[must_use]
     pub const fn target_user_id(&self) -> Option<Uuid> {
         self.operation().target_user_id()
@@ -222,6 +232,7 @@ impl OAuthTransaction {
         if input.expires_at <= now
             || input.expires_at > now.saturating_add(600)
             || input.redirect_uri.is_empty()
+            || (input.browser_flow_hash.is_some() && input.operation != OAuthOperation::Login)
         {
             return Err(OAuthTransactionError::InvalidTransaction);
         }
@@ -241,6 +252,7 @@ impl OAuthTransaction {
             nonce_hash: input.nonce_hash,
             state_hash: input.state_hash,
             browser_nonce_hash: input.browser_nonce_hash,
+            browser_flow_hash: input.browser_flow_hash,
             provider: input.provider,
             operation: input.operation,
             redirect_uri: input.redirect_uri,
@@ -267,6 +279,7 @@ impl OAuthTransaction {
         hash_equal
             && self.provider == input.provider
             && self.operation == input.operation
+            && (self.browser_flow_hash.is_none() || self.operation == OAuthOperation::Login)
             && self.redirect_uri == input.redirect_uri
             && self.expires_at == input.expires_at
             && self.expires_at > Utc::now().timestamp()
@@ -321,6 +334,7 @@ mod tests {
                 nonce_hash: tx.nonce_hash,
                 state_hash: tx.state_hash,
                 browser_nonce_hash: tx.browser_nonce_hash,
+                browser_flow_hash: tx.browser_flow_hash,
                 provider: tx.provider.clone(),
                 operation: tx.operation.clone(),
                 redirect_uri: tx.redirect_uri.clone(),
@@ -355,6 +369,7 @@ mod tests {
             nonce_hash: [1; 32],
             state_hash: [2; 32],
             browser_nonce_hash: [3; 32],
+            browser_flow_hash: None,
             provider: "github".parse().unwrap(),
             operation: OAuthOperation::Login,
             redirect_uri: "https://iam.example/callback".into(),
@@ -411,6 +426,28 @@ mod tests {
         assert!(ConsumedOAuthTransaction::consume(&writer, callback)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn consumed_login_retains_only_the_flow_binding_from_start() {
+        let writer = Writer::default();
+        let mut input = begin();
+        input.browser_flow_hash = Some([11; 32]);
+        let callback = consume(&input);
+        OAuthTransaction::begin(&writer, input).await.unwrap();
+
+        let consumed = ConsumedOAuthTransaction::consume(&writer, callback)
+            .await
+            .unwrap();
+        assert_eq!(consumed.browser_flow_hash(), Some([11; 32]));
+
+        let mut signup = begin();
+        signup.operation = OAuthOperation::Signup;
+        signup.browser_flow_hash = Some([11; 32]);
+        assert!(matches!(
+            OAuthTransaction::begin(&writer, signup).await,
+            Err(OAuthTransactionError::InvalidTransaction)
+        ));
     }
 
     #[tokio::test]

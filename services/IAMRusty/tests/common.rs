@@ -2,6 +2,10 @@
 pub use rustycog::testing::TestFixture;
 pub use rustycog::testing::*;
 
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
+pub use browser_tls::{setup_test_server_browser_tls, setup_test_server_browser_tls_with_events};
+
 // Migration crate import - use the correct crate name
 use iammigration::{Migrator, MigratorTrait};
 
@@ -841,6 +845,12 @@ async fn roll_back_fixture_migrations(
                 WHERE table_schema = 'public' AND table_name = 'refresh_tokens' AND column_name = 'auth_epoch')
             THEN
                 UPDATE public.refresh_tokens SET auth_epoch = '0' WHERE auth_epoch <> '0';
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'password_failure_count')
+            THEN
+                UPDATE public.users SET password_failure_count = 0, password_sign_in_disabled = FALSE
+                    WHERE password_failure_count <> 0 OR password_sign_in_disabled;
             END IF;
         END; $$",
     )

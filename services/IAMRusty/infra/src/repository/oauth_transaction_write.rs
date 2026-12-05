@@ -69,11 +69,12 @@ impl OAuthTransactionWriteRepository for SeaOrmOAuthTransactionWriteRepository {
             return Err(OAuthTransactionError::InvalidTransaction);
         }
         self.writer.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
-            "INSERT INTO oauth_transactions (id,nonce_hash,state_hash,browser_nonce_hash,provider,operation,target_user_id,redirect_uri,pkce_verifier,authentication_nonce,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            "INSERT INTO oauth_transactions (id,nonce_hash,state_hash,browser_nonce_hash,provider,operation,target_user_id,redirect_uri,pkce_verifier,authentication_nonce,expires_at,browser_flow_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
             vec![tx.id.into(), tx.nonce_hash.to_vec().into(), tx.state_hash.to_vec().into(),
                 tx.browser_nonce_hash.to_vec().into(), tx.provider.as_str().into(),
                 tx.operation.as_str().into(), tx.operation.target_user_id().into(),
-                tx.redirect_uri.clone().into(), tx.pkce_verifier.clone().into(), tx.authentication_nonce.clone().into(), unix_seconds_timestamptz(tx.expires_at)?.into()]))
+                tx.redirect_uri.clone().into(), tx.pkce_verifier.clone().into(), tx.authentication_nonce.clone().into(), unix_seconds_timestamptz(tx.expires_at)?.into(),
+                tx.browser_flow_hash.map(|hash| hash.to_vec()).into()]))
             .await.map_err(storage_error)?;
         Ok(())
     }
@@ -86,7 +87,7 @@ impl OAuthTransactionWriteRepository for SeaOrmOAuthTransactionWriteRepository {
         // Lock the matching row before removing the secrets. All bindings and
         // replay/expiry predicates are on the writer, not a replica snapshot.
         let row = tx.query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres,
-            "SELECT id,nonce_hash,state_hash,browser_nonce_hash,pkce_verifier,authentication_nonce FROM oauth_transactions WHERE nonce_hash=$1 AND state_hash=$2 AND browser_nonce_hash=$3 AND provider=$4 AND operation=$5 AND target_user_id IS NOT DISTINCT FROM $6::uuid AND redirect_uri=$7 AND expires_at=$8 AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE",
+            "SELECT id,nonce_hash,state_hash,browser_nonce_hash,pkce_verifier,authentication_nonce,browser_flow_hash FROM oauth_transactions WHERE nonce_hash=$1 AND state_hash=$2 AND browser_nonce_hash=$3 AND provider=$4 AND operation=$5 AND target_user_id IS NOT DISTINCT FROM $6::uuid AND redirect_uri=$7 AND expires_at=$8 AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE",
             vec![input.nonce_hash.to_vec().into(), input.state_hash.to_vec().into(), input.browser_nonce_hash.to_vec().into(),
                 input.provider.as_str().into(), input.operation.as_str().into(), input.operation.target_user_id().into(),
                 input.redirect_uri.clone().into(), unix_seconds_timestamptz(input.expires_at)?.into()]))
@@ -100,14 +101,21 @@ impl OAuthTransactionWriteRepository for SeaOrmOAuthTransactionWriteRepository {
         let authentication_nonce: Option<String> = row
             .try_get("", "authentication_nonce")
             .map_err(storage_error)?;
+        let browser_flow_hash: Option<Vec<u8>> = row
+            .try_get("", "browser_flow_hash")
+            .map_err(storage_error)?;
         tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
-            "UPDATE oauth_transactions SET consumed_at=clock_timestamp(),pkce_verifier=NULL,authentication_nonce=NULL WHERE id=$1", vec![id.into()]))
+            "UPDATE oauth_transactions SET consumed_at=clock_timestamp(),pkce_verifier=NULL,authentication_nonce=NULL,browser_flow_hash=NULL WHERE id=$1", vec![id.into()]))
             .await.map_err(storage_error)?;
         let transaction = OAuthTransaction {
             id,
             nonce_hash: hash_bytes(&row, "nonce_hash")?,
             state_hash: hash_bytes(&row, "state_hash")?,
             browser_nonce_hash: hash_bytes(&row, "browser_nonce_hash")?,
+            browser_flow_hash: browser_flow_hash
+                .map(TryInto::try_into)
+                .transpose()
+                .map_err(|_| OAuthTransactionError::Storage)?,
             provider: input.provider.clone(),
             operation: input.operation.clone(),
             redirect_uri: input.redirect_uri.clone(),
@@ -234,6 +242,7 @@ mod tests {
             nonce_hash: vec![1; 32],
             state_hash: vec![2; 32],
             browser_nonce_hash: vec![3; 32],
+            browser_flow_hash: Some(vec![4; 32]),
             provider: "github".into(),
             operation: "login".into(),
             target_user_id: None,
@@ -269,6 +278,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(result.pkce_verifier.as_deref(), Some("unit-pkce-verifier"));
+        assert_eq!(result.browser_flow_hash, Some([4; 32]));
         assert!(
             result.authentication_nonce.as_deref() == Some(AUTHENTICATION_NONCE),
             "G-2: committed consume must return the original durable nonce"

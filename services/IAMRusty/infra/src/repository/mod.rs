@@ -2,6 +2,7 @@
 
 // pub mod user; // Legacy - replaced by user_read and user_write
 pub mod authentication_session;
+pub mod browser_session;
 pub mod entity;
 pub mod oauth_transaction_write;
 pub mod token;

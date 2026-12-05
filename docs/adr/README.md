@@ -180,7 +180,7 @@ end. Its scoped results are in the [campaign report](../missions/20261113-covera
 
 Jalon **IAM-IdP** : le template P0–P6 Apparatus ne s’applique pas. IAM reste l’IdP *plateforme* ([0400](0400-iamrusty-identite-hexagonale.md)) ; les Connect sont des *federated authenticators*. **0009** est Apparatus (gate pré-prod) — **interdit** de le réutiliser pour IAM. **Ne pas** réécrire 0100–0502.
 
-Next available services/runtime number: **0415+**. The 0412 browser transaction
+Next available services/runtime number: **0416+**. The 0412 browser transaction
 was qualified locally, not for production or HA. See 0413 below for the
 current OAuthConnect and IAM rollout boundaries.
 
@@ -196,6 +196,7 @@ Wiki (pointeurs, pas canon) : `obsidian/AI FOR ALL/projects/iamrusty/decisions/`
 | [0412](0412-oauth-transaction-persistante-liee-navigateur.md) | Transaction writer liée au navigateur ; [preuve locale qualifiée2026-10-29](../contracts/20261029-auth-security-qualified-state.md), Chrome P1–P3/N1–N3 et17IT ; historiques Partial conservés, hors production/HA | Accepted | Implemented |
 | [0413](0413-oauthconnect-multi-instances-profils.md) | One OAuthConnect service; [multi-instance contract](../contracts/oauthconnect-multi-instances.md). Standalone GitHubConnect and GitLabConnect were [removed from the repository](../contracts/legacy-connect-retirement.md) on 2026-11-15; live cutover and identity equivalence are not established. | Accepted | Partial |
 | [0414](0414-oauth-provider-intents.md) | Separate provider Login, Signup, and Link without replacing OAuthConnect or browser-bound transactions | Proposed | Unimplemented |
+| [0415](0415-iam-browser-session-proof-binding.md) | IAM-owned proof-bound browser sessions, narrow protected account adapter, and required provider factor gate; [observable contract](../contracts/iam-browser-session.md) | Proposed | Partial |
 
 **0413 was accepted on 2026-11-06** after the user chose « Valider v2 et nonce
 (Recommandé) » and « Email primaire seul ». The v2 authorize/complete API,

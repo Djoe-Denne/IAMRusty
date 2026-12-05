@@ -279,6 +279,7 @@ fn transaction() -> OAuthTransaction {
         nonce_hash: hash,
         state_hash: hash,
         browser_nonce_hash: hash,
+        browser_flow_hash: None,
         provider: Provider::parse_slug("github").expect("provider slug"),
         operation: OAuthOperation::Login,
         redirect_uri: "http://127.0.0.1:8081/iam/api/auth/github/callback".into(),
