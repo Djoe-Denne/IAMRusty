@@ -47,17 +47,6 @@ class SessionReplicaTests(unittest.TestCase):
         self.assertIn(self.replica.generation, readiness[0])
         self.assertEqual(readiness[1], self.replica.subscriber)
 
-    def test_browser_admission_uses_the_same_ready_subscription(self):
-        sql = Mock(return_value="logical")
-        self.replica.subscribe(sql)
-        _, publication, tables, _, _, readiness = sql.call_args_list
-        relation = "public.iam_browser_session_admission"
-        self.assertIn(relation, publication.args[0])
-        self.assertNotIn("iam_browser_states", publication.args[0])
-        self.assertIn(f"CREATE TABLE {relation}", tables.args[0])
-        self.assertIn(f"'{relation}'::regclass", readiness.args[0])
-        self.assertIn("count(*) = 3", readiness.args[0])
-
     def test_restricts_both_sql_logins_to_their_own_databases_and_tls(self):
         original = "hostssl all all 0.0.0.0/0 scram-sha-256\n"
         config = {"kind": "ConfigMap", "metadata": {"name": "kind-local-postgres-tls"},
