@@ -59,6 +59,23 @@ pub fn clock() -> anyhow::Result<Duration> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?)
 }
 
+/// Leave headroom for HTTP/password work without assuming the service accepts a prior step.
+pub async fn usable_step(after: Option<u64>) -> anyhow::Result<u64> {
+    tokio::time::timeout(Duration::from_secs(PERIOD + 5), async {
+        loop {
+            let now = clock()?;
+            let step = now.as_secs() / PERIOD;
+            if now.as_secs() % PERIOD <= 15 && after.is_none_or(|last| step > last) {
+                return Ok(step);
+            }
+            let next = Duration::from_secs((step + 1) * PERIOD);
+            tokio::time::sleep(next.saturating_sub(now)).await;
+        }
+    })
+    .await
+    .context("could not obtain a fresh app step")?
+}
+
 pub fn code(seed: &[u8; 20], step: u64) -> String {
     format!("{:06}", number(seed, step) % 1_000_000)
 }

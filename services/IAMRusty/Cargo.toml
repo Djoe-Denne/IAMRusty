@@ -59,6 +59,7 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+browser-session-proof = { path = "../../crates/browser-session-proof", features = ["postgres-replay"] }
 iam-setup = { path = "setup", features = ["test-fallback-probe"] }
 axum-server = { workspace = true }
 rsa = { workspace = true }

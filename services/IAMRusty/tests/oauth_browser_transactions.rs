@@ -866,6 +866,23 @@ async fn business_snapshot(db: &sea_orm::DatabaseConnection) -> String {
         .try_get("", "snapshot").expect("snapshot JSON")
 }
 
+fn assert_snapshot_unchanged(actual: &str, expected: &str) {
+    #[derive(PartialEq, Eq)]
+    struct RedactedSnapshot<'a>(&'a str);
+
+    impl std::fmt::Debug for RedactedSnapshot<'_> {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("[redacted business snapshot]")
+        }
+    }
+
+    assert_eq!(
+        RedactedSnapshot(actual),
+        RedactedSnapshot(expected),
+        "business rows must remain unchanged"
+    );
+}
+
 async fn assert_consumed_and_purged(db: &sea_orm::DatabaseConnection, state: &str) {
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
     let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
@@ -1242,6 +1259,65 @@ async fn assert_linked_login_preserves_addresses_and_links(
             .await;
         }
     })).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn linked_legacy_github_requires_an_enrolled_local_authenticator() {
+    let (fixture, base, _) = Box::pin(setup_test_server()).await.expect("IAM harness");
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let owner = fixtures::DbFixtures::user()
+                .arthur()
+                .commit(db.clone())
+                .await
+                .expect("linked owner");
+            let config = iam_configuration::load_config_fresh::<iam_configuration::AppConfig>()
+                .expect("test authority configuration");
+            SeaOrmIdentityRepository::new(db.clone())
+                .ensure_platform_identity(owner.id(), &config.jwt.platform_issuer())
+                .await
+                .expect("canonical platform identity");
+            let profile = fixtures::idp_connect::resources::github_arthur();
+            fixtures::DbFixtures::provider_token()
+                .arthur_github(owner.id())
+                .provider_user_id(profile.id.clone())
+                .commit(db.clone())
+                .await
+                .expect("exact linked external ID");
+            // Legacy login must require the factor even on a listener without its decryption key.
+            db.execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "INSERT INTO totp_credentials (user_id,enrollment_id,sealed_seed,expires_at,last_used_step)
+                 VALUES ($1,$2,$3,now()+interval '10 minutes',0)",
+                [owner.id().into(), uuid::Uuid::new_v4().into(), vec![0_u8; 48].into()],
+            ))
+            .await
+            .expect("active authenticator fixture");
+            let idp = IdpConnectFixtures::service().await;
+            idp.reset().await;
+            let delivered = mock_delivered_authentication(
+                &idp,
+                fixtures::idp_connect::resources::success_tokens(),
+                profile,
+            )
+            .await;
+            let client = browser_client();
+            let before = business_snapshot(&db).await;
+            let (state, cookie) = browser_flow::login(&client, &base, "github", &idp).await;
+            let refused = callback(&client, &base, "github/callback", &state, Some(&cookie)).await;
+            assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
+            let body: Value = refused.json().await.expect("legacy OAuth error");
+            assert_eq!(body["error"]["error_code"], "totp_required");
+            assert!(body.get("access_token").is_none() && body.get("refresh_token").is_none());
+            assert_consumed_and_purged(&db, &state).await;
+            assert_snapshot_unchanged(&business_snapshot(&db).await, &before);
+        }),
+    )
+    .await;
 }
 
 /// G7/G8: opaque subject IDs belong to the configured provider namespace;

@@ -184,14 +184,22 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
     ) -> Result<(), DomainError> {
         let tx = self.writer.begin().await.map_err(storage_error)?;
         let user = lock_user(&tx, token.user_id).await.map_err(storage_error)?;
-        // The Argon2 proof was obtained before entering this transaction. A reset
-        // winning the lock changes the hash and invalidates that proof.
+        // Recheck the account snapshot and local factor under the same lock
+        // used for recovery and authenticator enrollment.
         if user.password_hash != expected_password_hash
             || read_epoch(&user.auth_epoch).map_err(storage_error)? != token.auth_epoch
             || !token.is_valid
             || token.expires_at <= chrono::Utc::now()
         {
             return Err(DomainError::InvalidToken);
+        }
+        if super::totp::active(token.user_id)
+            .one(&tx)
+            .await
+            .map_err(storage_error)?
+            .is_some()
+        {
+            return Err(DomainError::TotpRequired);
         }
         refresh_tokens::ActiveModel {
             id: Set(token.id),
@@ -582,6 +590,7 @@ mod tests {
         let db = Arc::new(
             MockDatabase::new(DbBackend::Postgres)
                 .append_query_results([vec![owner(id, "verified-password-hash")]])
+                .append_query_results([Vec::<super::super::entity::totp_credentials::Model>::new()])
                 .append_query_errors([DbErr::Custom(
                     "unit-refresh-secret deliberately echoed by database".into(),
                 )])
@@ -594,6 +603,38 @@ mod tests {
             .unwrap_err();
         assert!(!error.to_string().contains("unit-refresh-secret"));
         assert!(matches!(error, DomainError::RepositoryError(_)));
+    }
+
+    #[tokio::test]
+    async fn active_authenticator_prevents_unfactored_session_issuance() {
+        let id = Uuid::new_v4();
+        let factor = super::super::entity::totp_credentials::Model {
+            user_id: id,
+            enrollment_id: Uuid::new_v4(),
+            sealed_seed: Vec::new(),
+            expires_at: chrono::Utc::now(),
+            last_used_step: Some(0),
+            login_window_started_at: None,
+            login_attempts: 0,
+        };
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results([vec![owner(id, "verified-password-hash")]])
+                .append_query_results([vec![factor]])
+                .into_connection(),
+        );
+        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
+        assert!(matches!(
+            writer
+                .issue(refresh(id), Some("verified-password-hash".into()))
+                .await,
+            Err(DomainError::TotpRequired)
+        ));
+        drop(writer);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+        assert!(log.find("FOR UPDATE").unwrap() < log.find("totp_credentials").unwrap());
+        assert!(!log.contains("INSERT INTO"));
+        assert!(log.contains("ROLLBACK"));
     }
 
     #[tokio::test]

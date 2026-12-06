@@ -1,0 +1,32 @@
+---
+id: STORY-007.03
+title: Deliver Web sign-in with linked GitHub
+status: Accepted intent
+assignee: []
+created_date: '2026-12-05T14:05:12Z'
+labels:
+  - web iam oauth
+dependencies:
+  - STORY-010.01
+  - STORY-002.01
+documentation:
+  - docs/guides/github-sign-in-and-delegation.md
+  - docs/guides/frontend-delivery.md
+parent_task_id: STORY-007
+priority: high
+type: feature
+ordinal: 36000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Deliver STORY-007 v1 E1–E6 for GitHub on the same Web sign-in page. High value, medium to large effort after the shared browser-session contract and password UI. Reuse the OAuth browser transaction and STORY-007.02 linked-account resolution; do not match by email, create an account, or establish new links in this flow. IAM owns assurance decisions and session issuance. The original password and provider journeys share the same deployed login page and safe return behavior.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 G1 - An already-linked GitHub identity signs in to the same oodhive account regardless of provider email. Unlinked, refused or cancelled attempts do not create an account, link or authenticated session.
+- [ ] #2 G2 - IAM verifies the required factor before issuing a session. An OAuth profile or configured GitHub factor is not evidence that adequate MFA occurred in this authentication. Use the existing oodhive factor when required and no adequate provider proof exists.
+- [ ] #3 G3 - After successful completion, the browser reaches the authorized originating page or direct-entry home. The deployed protected-account proof and safe denial cases use the same browser session as password sign-in.
+<!-- AC:END -->

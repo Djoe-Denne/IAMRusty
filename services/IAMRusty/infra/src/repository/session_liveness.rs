@@ -1,12 +1,20 @@
 //! Authoritative primary-store session-liveness adapter for IAM.
 
 use async_trait::async_trait;
-use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker};
+use iam_domain::port::session_fallback::{
+    BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
+};
 use rustycog::http::{
     SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError, SessionLivenessOutcome,
     SessionLivenessQuery,
 };
-use sea_orm::sqlx::{self, pool::PoolConnection, Connection, PgPool, Postgres};
+use sea_orm::sqlx::{
+    self,
+    pool::PoolConnection,
+    postgres::{PgArguments, PgRow},
+    query::Query,
+    Connection, FromRow as _, PgPool, Postgres, Row as _,
+};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Statement, TransactionTrait,
 };
@@ -144,6 +152,18 @@ type WriterIdentity = (bool, String, i32, String, String);
 const WRITER_IDENTITY: &str = "SELECT pg_is_in_recovery(), host(inet_server_addr()), \
     inet_server_port(), current_database()::text, \
     extract(epoch FROM pg_postmaster_start_time())::text";
+const BROWSER_LOOKUP: &str = "
+    SELECT pg_is_in_recovery(), host(inet_server_addr()), inet_server_port(),
+           current_database()::text, extract(epoch FROM pg_postmaster_start_time())::text,
+           s.issuer, s.user_id, s.auth_epoch, s.public_jwk, s.expires_at, s.idle_expires_at
+    FROM (SELECT 1) anchor
+    LEFT JOIN public.iam_browser_session_admission s
+      ON s.reference_hash = $1 AND s.issuer = $2 AND s.expires_at > statement_timestamp()
+         AND ($3::boolean OR (
+             NOT s.terminated AND s.idle_expires_at > statement_timestamp()
+             AND EXISTS (SELECT 1 FROM public.iam_session_liveness_epochs e
+                         WHERE e.subject = s.user_id AND e.auth_epoch = s.auth_epoch)
+         ))";
 
 impl PostgresReservedSessionChecker {
     /// Bind the reserved lane to the ordinary writer's observed primary instance.
@@ -209,6 +229,64 @@ impl ReservedSessionChecker for PostgresReservedSessionChecker {
         query: &SessionLivenessQuery,
         deadline: Instant,
     ) -> ReservedCompletion {
+        let statement = sqlx::query(
+            "SELECT pg_is_in_recovery(), host(inet_server_addr()), inet_server_port(),
+                    current_database()::text, extract(epoch FROM pg_postmaster_start_time())::text,
+                    account.auth_epoch
+             FROM (SELECT 1) anchor LEFT JOIN public.users account ON account.id = $1",
+        )
+        .bind(query.subject);
+        self.run_read(statement, deadline).await.and_then(|row| {
+            let epoch = row.try_get("auth_epoch").map_err(reserved_decode_error)?;
+            epoch_outcome(query, epoch)
+        })
+    }
+
+    async fn lookup_browser_reserved(
+        &self,
+        issuer: &str,
+        digest: &str,
+        confirming_logout: bool,
+        deadline: Instant,
+    ) -> ReservedCompletion<BrowserSessionView> {
+        let statement = sqlx::query(BROWSER_LOOKUP)
+            .bind(digest)
+            .bind(issuer)
+            .bind(confirming_logout);
+        self.run_read(statement, deadline)
+            .await
+            .and_then(|row| browser_view(&row))
+    }
+}
+
+fn reserved_decode_error(_: sqlx::Error) -> SessionLivenessError {
+    SessionLivenessError::unavailable("invalid reserved session read")
+}
+
+fn browser_view(row: &PgRow) -> Result<BrowserSessionView, SessionLivenessError> {
+    let user_id: Option<Uuid> = row.try_get("user_id").map_err(reserved_decode_error)?;
+    let user_id = user_id.ok_or(SessionLivenessError::Revoked)?;
+    let epoch = row.try_get("auth_epoch").map_err(reserved_decode_error)?;
+    let auth_epoch = read_epoch(epoch)
+        .map_err(|_| SessionLivenessError::unavailable("stored epoch is invalid"))?;
+    Ok(BrowserSessionView {
+        user_id,
+        auth_epoch,
+        issuer: row.try_get("issuer").map_err(reserved_decode_error)?,
+        public_jwk: row.try_get("public_jwk").map_err(reserved_decode_error)?,
+        expires_at: row.try_get("expires_at").map_err(reserved_decode_error)?,
+        idle_expires_at: row
+            .try_get("idle_expires_at")
+            .map_err(reserved_decode_error)?,
+    })
+}
+
+impl PostgresReservedSessionChecker {
+    async fn run_read(
+        &self,
+        statement: Query<'_, Postgres, PgArguments>,
+        deadline: Instant,
+    ) -> ReservedCompletion<PgRow> {
         let Some(work_end) = deadline.checked_sub(self.cleanup_reserve) else {
             return ReservedCompletion::NotDispatched;
         };
@@ -227,22 +305,21 @@ impl ReservedSessionChecker for PostgresReservedSessionChecker {
             connection: Some(connection),
             quarantine: &self.quarantined,
         };
-        let result = self.read(query, &mut checkout, work_end, deadline).await;
+        let result = self
+            .read(statement, &mut checkout, work_end, deadline)
+            .await;
         if !matches!(&result, ReservedCompletion::Unconfirmed) {
             drop(checkout.connection.take());
         }
         result
     }
-}
-
-impl PostgresReservedSessionChecker {
     async fn read(
         &self,
-        query: &SessionLivenessQuery,
+        statement: Query<'_, Postgres, PgArguments>,
         checkout: &mut ReservedCheckout<'_>,
         work_end: Instant,
         deadline: Instant,
-    ) -> ReservedCompletion {
+    ) -> ReservedCompletion<PgRow> {
         let now = Instant::now();
         let remaining = work_end.saturating_duration_since(now);
         // Give timeout setup and delivery of a database error separate
@@ -271,29 +348,26 @@ impl PostgresReservedSessionChecker {
                 "reserved statement deadline",
             ))
         } else {
-            match timeout_at(
-                work_end.into(),
-                sqlx::query_as::<_, (bool, String, i32, String, String, Option<String>)>(
-                    "SELECT pg_is_in_recovery(), host(inet_server_addr()), inet_server_port(), \
-                     current_database()::text, extract(epoch FROM pg_postmaster_start_time())::text, \
-                     account.auth_epoch \
-                     FROM (SELECT 1) anchor LEFT JOIN public.users account ON account.id = $1",
-                )
-                .bind(query.subject)
-                .fetch_one(&mut *connection),
-            )
-            .await
-            {
-                Ok(Ok((standby, host, port, name, started, epoch))) => {
-                    if self.writer == (standby, host, port, name, started) {
-                        epoch_outcome(query, epoch.as_deref())
-                    } else {
-                        Err(SessionLivenessError::unavailable("reserved writer identity changed"))
-                    }
-                }
+            match timeout_at(work_end.into(), statement.fetch_one(&mut *connection)).await {
+                Ok(Ok(row)) => WriterIdentity::from_row(&row)
+                    .map_err(reserved_decode_error)
+                    .and_then(|identity| {
+                        if self.writer == identity {
+                            Ok(row)
+                        } else {
+                            Err(SessionLivenessError::unavailable(
+                                "reserved writer identity changed",
+                            ))
+                        }
+                    }),
                 Ok(Err(sqlx::Error::Database(error))) => {
-                    tracing::debug!(sqlstate = error.code().as_deref().unwrap_or("unknown"), "reserved epoch read declined by PostgreSQL");
-                    Err(SessionLivenessError::unavailable("reserved epoch read failed"))
+                    tracing::debug!(
+                        sqlstate = error.code().as_deref().unwrap_or("unknown"),
+                        "reserved session read declined by PostgreSQL"
+                    );
+                    Err(SessionLivenessError::unavailable(
+                        "reserved session read failed",
+                    ))
                 }
                 _ => return ReservedCompletion::Unconfirmed,
             }

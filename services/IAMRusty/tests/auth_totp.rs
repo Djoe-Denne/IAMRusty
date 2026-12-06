@@ -14,8 +14,7 @@ use iam_domain::entity::token::RefreshToken;
 use reqwest::{header, Client, Response, StatusCode};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{json, Value};
-use std::time::Duration;
-use totp_app_oracle::{clock, code, seed_from_uri, PERIOD};
+use totp_app_oracle::{code, seed_from_uri, usable_step};
 use uuid::Uuid;
 
 const ENROLLMENT: &str = "/api/me/totp/enrollment";
@@ -421,23 +420,6 @@ fn invalid_code(seed: &[u8; 20], step: u64) -> String {
         .map(|n| format!("{n:06}"))
         .find(|candidate| !nearby.contains(candidate))
         .expect("more invalid candidates than nearby app codes")
-}
-
-/// Leave headroom for HTTP/password work without assuming the service accepts a prior step.
-async fn usable_step(after: Option<u64>) -> anyhow::Result<u64> {
-    tokio::time::timeout(Duration::from_secs(PERIOD + 5), async {
-        loop {
-            let now = clock()?;
-            let step = now.as_secs() / PERIOD;
-            if now.as_secs() % PERIOD <= 15 && after.is_none_or(|last| step > last) {
-                return Ok(step);
-            }
-            let next = Duration::from_secs((step + 1) * PERIOD);
-            tokio::time::sleep(next.saturating_sub(now)).await;
-        }
-    })
-    .await
-    .context("could not obtain a fresh app step")?
 }
 
 #[path = "support/totp_regressions.rs"]

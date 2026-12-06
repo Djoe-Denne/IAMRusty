@@ -17,6 +17,12 @@ Conventions :
 
 Contrats :
 
+- [`iam-browser-session.md`](iam-browser-session.md)
+  — Proposed / Partial: IAM-owned browser sign-in, key-possession proofs, protected account access, renewal and termination; companion to ADR 0415.
+
+- [`browser-session-edge-admission.md`](browser-session-edge-admission.md)
+  — Proposed / Unimplemented: replicated browser admission, shared replay protection, bounded fallback and platform access credential retirement.
+
 - [`password-recovery-session-liveness.md`](password-recovery-session-liveness.md)
   — Accepted / Partial: immediate revocation of prior platform access and renewal after successful password recovery.
 

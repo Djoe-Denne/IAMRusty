@@ -1,0 +1,117 @@
+//! Browser delivery for the existing GitHub callback; OAuth never issues a session here.
+
+use super::{
+    browser_body, cookies, finalized, guard::BrowserHttpContext, object_body, unavailable,
+    BrowserOperation, BrowserRejection, BrowserSessionError, BrowserSessionUseCase, EmptyBody,
+};
+use crate::{
+    handlers::auth::{public_oauth_start, OAuthCallbackQuery},
+    oauth_browser::OAuthRouteContext,
+};
+use axum::{
+    body::Bytes,
+    extract::{Request, State},
+    http::{request::Parts, HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+    Extension, Json,
+};
+use iam_configuration::{IdpConfig, IdpRedirectFlow};
+use iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction;
+use rustycog::http::AppState;
+use serde::Deserialize;
+use serde_json::json;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartBody {
+    return_to: Option<String>,
+}
+
+pub(super) async fn start(
+    State(state): State<AppState>,
+    Extension(idp): Extension<Arc<IdpConfig>>,
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    if request.method() != Method::POST {
+        return Err(BrowserRejection(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "invalid_request",
+        ));
+    }
+    let service = &context.as_ref().ok_or_else(unavailable)?.service;
+    let (headers, bytes) = browser_body(request).await?;
+    let body: StartBody = object_body(&bytes)?;
+    let (reference, proof) = super::request_proof(&headers, BrowserOperation::GithubStart)?;
+    let flow_hash = service
+        .start_github(&reference, proof, body.return_to.as_deref())
+        .await?;
+    let (cookie_headers, authorization_url) = public_oauth_start(
+        state,
+        &idp,
+        &oauth,
+        "github",
+        &headers,
+        IdpRedirectFlow::Callback,
+        Some(flow_hash),
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    if authorization_url.scheme() != "https" {
+        return Err(unavailable());
+    }
+    Ok((
+        cookie_headers,
+        Json(json!({"authorization_url": authorization_url.as_str()})),
+    )
+        .into_response())
+}
+
+pub(super) async fn complete(
+    service: &BrowserSessionUseCase,
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<Response, BrowserRejection> {
+    object_body::<EmptyBody>(body)?;
+    let (reference, proof) = super::request_proof(headers, BrowserOperation::Complete)?;
+    let result = service
+        .complete_github(&state.command_service, &reference, proof)
+        .await?;
+    finalized(result)
+}
+
+pub async fn callback(
+    request: &Parts,
+    oauth: &OAuthRouteContext,
+    consumed: &ConsumedOAuthTransaction,
+    flow_hash: [u8; 32],
+    query: &OAuthCallbackQuery,
+) -> Result<Response, BrowserRejection> {
+    let context = request
+        .extensions
+        .get::<Option<Arc<BrowserHttpContext>>>()
+        .and_then(Option::as_ref)
+        .ok_or_else(unavailable)?;
+    if !context.accepts_transport(&request.extensions) {
+        return Err(unavailable());
+    }
+    let headers = &request.headers;
+    cookies::validate(headers)?;
+    let reference = cookies::read(headers, cookies::ReferenceKind::Pending)?
+        .ok_or(BrowserSessionError::FlowUnavailable)?;
+    context
+        .service
+        .github_callback(
+            &reference,
+            flow_hash,
+            oauth.use_case.as_ref(),
+            consumed,
+            query.code.as_deref(),
+            query.error.as_deref(),
+        )
+        .await?;
+    Ok(Redirect::to("/login/complete").into_response())
+}

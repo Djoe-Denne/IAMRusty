@@ -1,10 +1,10 @@
 ---
 id: STORY-010.01
 title: Define the secure browser-session contract for Web sign-in
-status: Ready
+status: In Progress
 assignee: []
 created_date: '2026-12-05T13:55:49Z'
-updated_date: '2026-12-05T13:56:19Z'
+updated_date: '2026-12-05T14:02:04Z'
 labels:
   - web iam security
 dependencies: []
@@ -35,3 +35,9 @@ Use the [repository security guide](https://github.com/Djoe-Denne/IAMRusty/blob/
 - [ ] #3 C3 - Define expiry, renewal and termination, including refusal to renew or regain protected access after revocation under the applicable IAM policy. Preserve the STORY-010 E4 guarantee: even with a session cookie or token but without the original browser binding, another browser is denied protected access and renewal. Document supported browsers and safe behavior when the binding cannot be verified.
 - [ ] #4 C4 - The contract names test cases for a real protected API round trip through HTTPS/Envoy, direct login, required MFA, logout and recovery revocation, expired sessions, missing browser binding, and cross-origin mutation refusal. Preserve existing non-browser JSON API behavior; a frontend fixture alone does not qualify the boundary.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The owner authorized implementing the Web UI and its existing Rust service integration in one pull request. The browser-session design is in progress; dependent sign-in tasks remain gated on its observable contract.
+<!-- SECTION:NOTES:END -->

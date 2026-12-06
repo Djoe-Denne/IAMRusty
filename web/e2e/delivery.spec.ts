@@ -1,9 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-test("the public landing page renders the launch message", async ({ page }) => {
+test("the public landing page can open sign-in without reloading the document", async ({ page }) => {
   const response = await page.goto("/");
   expect(response?.status()).toBe(200);
-  await expect(page.getByRole("heading", { name: "AIForAll is coming" })).toBeVisible();
+  await expect(page).toHaveTitle("oodhive");
+  await expect(page.getByRole("heading", { name: "oodhive is coming" })).toBeVisible();
+  const documentStart = await page.evaluate(() => performance.timeOrigin);
+  await page.getByRole("link", { name: "Se connecter" }).click();
+  await expect(page.getByRole("heading", { name: "Connexion", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
 });
 
 test("direct navigation and reload reach the API through the same origin", async ({ page }) => {
@@ -11,9 +16,23 @@ test("direct navigation and reload reach the API through the same origin", async
   expect(response?.status()).toBe(200);
   expect(response?.headers()["cache-control"]).toContain("no-cache");
   await expect(page.getByRole("heading", { name: "Service status" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "oodhive", exact: true })).toBeVisible();
   await expect(page.getByRole("status")).toHaveText("IAM API reachable");
   await page.reload();
   await expect(page.getByRole("status")).toHaveText("IAM API reachable");
+});
+
+test("the exact sign-in URLs serve the application shell", async ({ request }) => {
+  for (const path of ["/login", "/login/complete"]) {
+    const response = await request.get(path);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toContain("text/html");
+    expect(response.headers()["cache-control"]).toContain("no-cache");
+    expect(response.headers()["content-security-policy"]?.split("; ")).toContain("script-src 'self'");
+    expect(response.headers()["referrer-policy"]).toBe("no-referrer");
+  }
+  const unrelated = await request.get("/login/unrelated");
+  expect(unrelated.status()).toBe(404);
 });
 
 test("asset misses and API errors do not return the application shell", async ({ request }) => {

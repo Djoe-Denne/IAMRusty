@@ -10,12 +10,14 @@
     "build": "vite build",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
-    "test:ui-reference": "playwright test --config playwright.ui-reference.config.ts"
+    "test:ui-reference": "playwright test --config playwright.ui-reference.config.ts",
+    "test:login": "playwright test --config playwright.login.config.ts"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/material": "^9.6.0",
+    "dpop": "2.1.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "^8.5.3"

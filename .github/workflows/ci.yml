@@ -128,6 +128,8 @@ jobs:
       - name: Stop the isolated smoke stack
         if: always()
         run: docker compose -f ops/tests/web/compose.yaml down
+      - name: Check the login interface in Chromium
+        run: npm --prefix web run test:login
 
   dependency-review:
     name: Review introduced dependencies

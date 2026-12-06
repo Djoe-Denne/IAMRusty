@@ -1,4 +1,4 @@
-use super::{session_liveness_routes, SERVICE_PREFIX};
+use super::{replicated_browser_routes, session_liveness_routes, SERVICE_PREFIX};
 use crate::{
     configure_internal_service_token, PlatformIssuer, SessionFallback, SessionFallbackLimits,
 };
@@ -6,11 +6,14 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::{Extension, Router};
-use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker};
+use iam_domain::port::session_fallback::{
+    BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
+};
 use rustycog::command::{CommandRegistry, GenericCommandService};
+use rustycog::config::{AuthConfig, JwtAuthConfig, MeshAuthConfig};
 use rustycog::http::{
-    AppState, RouteBuilder, SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError,
-    SessionLivenessOutcome, SessionLivenessQuery, UserIdExtractor,
+    AppState, PeerClientCertificate, RouteBuilder, SessionLivenessChecker, SessionLivenessDecision,
+    SessionLivenessError, SessionLivenessOutcome, SessionLivenessQuery, UserIdExtractor,
 };
 use rustycog::permission::InMemoryPermissionChecker;
 use serde_json::{json, Value};
@@ -33,6 +36,7 @@ use uuid::Uuid;
 const ISSUER: &str = "https://platform.example/iam";
 const ORDINARY_PATH: &str = "/iam/internal/auth/session-liveness";
 const RESERVED_PATH: &str = "/iam/internal/auth/session-liveness/fallback";
+const BROWSER_RESERVED_PATH: &str = "/iam/internal/auth/browser-session/fallback";
 const ORDINARY_HEADER: &str = "x-iam-internal-token";
 const RESERVED_HEADER: &str = "x-iam-session-fallback-token";
 // Reuse the HTTP library unit fixtures' process-wide OnceLock value.
@@ -75,9 +79,15 @@ fn registered_routes(
 ) -> Router {
     configure_internal_service_token(ORDINARY_TOKEN);
     let issuer = PlatformIssuer::new(ISSUER.to_owned()).expect("build fixture issuer");
+    let fallback = fallback.map(Arc::new);
+    let builder = session_liveness_routes(RouteBuilder::new(app_state()), fallback.clone());
+    let builder = match fallback {
+        Some(lane) => replicated_browser_routes(builder, Some(lane)),
+        None => builder,
+    };
     Router::new().nest(
         SERVICE_PREFIX,
-        session_liveness_routes(RouteBuilder::new(app_state()), fallback.map(Arc::new))
+        builder
             .into_router()
             .layer(Extension(issuer))
             .layer(Extension(ordinary)),
@@ -204,6 +214,29 @@ impl ReservedSessionChecker for RecordingChecker {
             ReservedCompletion::Drained(result)
         }
     }
+
+    async fn lookup_browser_reserved(
+        &self,
+        issuer: &str,
+        digest: &str,
+        confirming_logout: bool,
+        _deadline: Instant,
+    ) -> ReservedCompletion<BrowserSessionView> {
+        assert_eq!(issuer, ISSUER);
+        assert_eq!(digest, "ab".repeat(32));
+        assert!(!confirming_logout);
+        let subject = Uuid::from_u128(42);
+        self.entries.lock().unwrap().push(subject);
+        let now = chrono::Utc::now();
+        ReservedCompletion::Drained(Ok(BrowserSessionView {
+            issuer: issuer.to_owned(),
+            user_id: subject,
+            auth_epoch: 7,
+            public_jwk: "{}".to_owned(),
+            expires_at: now + chrono::TimeDelta::hours(12),
+            idle_expires_at: now + chrono::TimeDelta::minutes(30),
+        }))
+    }
 }
 
 struct Fixture {
@@ -266,6 +299,172 @@ impl Fixture {
 
     fn advance(&self, elapsed: Duration) {
         *self.clock.lock().unwrap() += elapsed;
+    }
+}
+
+#[tokio::test]
+async fn browser_fallback_requires_the_private_lane_and_shares_its_dispatch_limit() {
+    let fixture = Fixture::new(1, Vec::new());
+    let query = json!({"digest": "ab".repeat(32)});
+    let call = |token, body: &Value, with_peer| {
+        let mut request = request(
+            BROWSER_RESERVED_PATH,
+            &[(RESERVED_HEADER, token)],
+            body.to_string(),
+        );
+        if with_peer {
+            // This handler test starts at the listener's verified-peer extension.
+            request
+                .extensions_mut()
+                .insert(PeerClientCertificate { der: Vec::new() });
+        }
+        request
+    };
+    for (request, expected) in [
+        (call(RESERVED_TOKEN, &query, false), StatusCode::FORBIDDEN),
+        (call(ORDINARY_TOKEN, &query, true), StatusCode::FORBIDDEN),
+        (
+            call(RESERVED_TOKEN, &json!({"digest": "bad"}), true),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(status(fixture.router.clone(), request).await, expected);
+    }
+    assert_eq!(fixture.reserved.entry_count(), 0);
+
+    let response = fixture
+        .router
+        .clone()
+        .oneshot(call(RESERVED_TOKEN, &query, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let view: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(view["user_id"], Uuid::from_u128(42).to_string());
+    assert_eq!(view["auth_epoch"], 7);
+    assert_eq!(view.as_object().unwrap().len(), 6);
+
+    let legacy = request(
+        RESERVED_PATH,
+        &[(RESERVED_HEADER, RESERVED_TOKEN)],
+        current_query(Uuid::new_v4()).to_string(),
+    );
+    assert_eq!(
+        status(fixture.router, legacy).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(fixture.reserved.entry_count(), 1);
+    assert_eq!(fixture.ordinary.entry_count(), 0);
+}
+
+#[tokio::test]
+async fn replicated_account_requires_the_exact_gateway_principal_and_browser_marker() {
+    let router = mesh_account_route();
+    let gateway = peer_certificate("envoy-mesh");
+    let other_peer = peer_certificate("other-workload");
+    let subject = Uuid::new_v4().to_string();
+    let make_request = |path, issuer, marker, peer: Option<&PeerClientCertificate>, body| {
+        let mut builder = Request::get(path)
+            .header("x-principal-iss", issuer)
+            .header("x-principal-sub", &subject);
+        if let Some(marker) = marker {
+            builder = builder.header("x-principal-browser-session", marker);
+        }
+        let mut request = builder
+            .body(Body::from(body))
+            .expect("fixture account request");
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(peer.clone());
+        }
+        request
+    };
+    let path = "/api/browser/account";
+    for (request, expected) in [
+        (
+            make_request(path, ISSUER, Some("verified"), None, ""),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(path, ISSUER, Some("verified"), Some(&other_peer), ""),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(path, ISSUER, None, Some(&gateway), ""),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(
+                path,
+                "https://foreign.example.invalid",
+                Some("verified"),
+                Some(&gateway),
+                "",
+            ),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(
+                "/api/browser/account?query",
+                ISSUER,
+                Some("verified"),
+                Some(&gateway),
+                "",
+            ),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(
+                path,
+                ISSUER,
+                Some("verified"),
+                Some(&gateway),
+                "unexpected body",
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        // The guard succeeds. The test registry has no GetUserCommand handler.
+        (
+            make_request(path, ISSUER, Some("verified"), Some(&gateway), ""),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        assert_eq!(status(router.clone(), request).await, expected);
+    }
+}
+
+fn mesh_account_route() -> Router {
+    let auth = AuthConfig {
+        jwt: JwtAuthConfig {
+            platform_issuer: Some(ISSUER.into()),
+            allow_historical_platform_issuer: Some(false),
+            audience: Some("fixture".into()),
+            jwks_url: Some("http://127.0.0.1:9/iam/.well-known/jwks.json".into()),
+            ..JwtAuthConfig::default()
+        },
+        mesh: MeshAuthConfig {
+            trusted_gateway_san: "envoy-mesh".into(),
+        },
+        ..AuthConfig::default()
+    };
+    let state = AppState::new(
+        Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+        UserIdExtractor::new(auth).expect("fixture mesh verifier"),
+        Arc::new(InMemoryPermissionChecker::new()),
+    );
+    replicated_browser_routes(RouteBuilder::new(state), None)
+        .into_router()
+        .layer(Extension(
+            PlatformIssuer::new(ISSUER.to_owned()).expect("fixture issuer"),
+        ))
+}
+
+fn peer_certificate(san: &str) -> PeerClientCertificate {
+    let certificate =
+        rcgen::generate_simple_self_signed(vec![san.to_owned()]).expect("fixture certificate");
+    PeerClientCertificate {
+        der: certificate.cert.der().to_vec(),
     }
 }
 

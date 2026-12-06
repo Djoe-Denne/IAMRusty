@@ -18,5 +18,5 @@
     "skipLibCheck": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["src", "e2e", "e2e-reference", "tooling", "vite.config.ts", "vitest.config.ts", "playwright*.config.ts"]
+  "include": ["src", "e2e", "e2e-reference", "e2e-login", "tooling", "vite.config.ts", "vitest.config.ts", "playwright*.config.ts"]
 }

@@ -9,11 +9,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use iam_domain::{
     entity::token::RefreshToken,
-    port::totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStore},
+    port::totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStore, VerifiedTotpStep},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set,
-    TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
+    QueryFilter, Set, TransactionTrait,
 };
 use std::{path::Path, sync::Arc};
 use uuid::Uuid;
@@ -61,6 +61,18 @@ impl SeaOrmTotpStore {
         {
             return Err(TotpError::InvalidProof);
         }
+        self.charge_active_login_attempt(tx, user_id, has_code)
+            .await
+    }
+
+    /// The caller holds the account lock and has checked its factor prerequisite.
+    /// Commit the debit before checking the submitted code.
+    pub(crate) async fn charge_active_login_attempt(
+        &self,
+        tx: DatabaseTransaction,
+        user_id: Uuid,
+        has_code: bool,
+    ) -> Result<credentials::Model, TotpError> {
         let row = active(user_id)
             .one(&tx)
             .await
@@ -93,18 +105,72 @@ impl SeaOrmTotpStore {
         tx.commit().await.map_err(storage_error)?;
         Ok(row)
     }
+
+    /// Reuse only after the caller has charged the appropriate bounded attempt
+    /// and established its own password/provider authority. Does not consume.
+    pub(crate) fn verify_totp_step(
+        &self,
+        user_id: Uuid,
+        row: &credentials::Model,
+        code: &str,
+        now: DateTime<Utc>,
+    ) -> Result<VerifiedTotpStep, TotpError> {
+        let matched = self.cipher()?.verify(
+            user_id,
+            row.enrollment_id,
+            &row.sealed_seed,
+            code,
+            step(now),
+            row.last_used_step,
+        )?;
+        Ok(VerifiedTotpStep {
+            enrollment_id: row.enrollment_id,
+            step: matched,
+        })
+    }
 }
 
 fn storage_error(_: DbErr) -> TotpError {
     TotpError::Unavailable
 }
 
-fn active(user_id: Uuid) -> sea_orm::Select<credentials::Entity> {
+pub(super) fn active(user_id: Uuid) -> sea_orm::Select<credentials::Entity> {
     credentials::Entity::find_by_id(user_id).filter(credentials::Column::LastUsedStep.is_not_null())
 }
 
 const fn step(now: DateTime<Utc>) -> i64 {
     now.timestamp().div_euclid(STEP_SECONDS)
+}
+
+/// Caller must already hold the owner's user-row lock and recheck its typed
+/// authentication context. Step consumption and session insertion must share
+/// this transaction; a verified step is not independent account authority.
+pub(crate) async fn consume_totp_step(
+    tx: &DatabaseTransaction,
+    user_id: Uuid,
+    proof: VerifiedTotpStep,
+    now: DateTime<Utc>,
+) -> Result<(), TotpError> {
+    let row = active(user_id)
+        .one(tx)
+        .await
+        .map_err(storage_error)?
+        .ok_or(TotpError::InvalidProof)?;
+    if row.enrollment_id != proof.enrollment_id
+        || row.last_used_step.is_none_or(|used| used >= proof.step)
+        || !(step(now) - 1..=step(now)).contains(&proof.step)
+    {
+        return Err(TotpError::InvalidProof);
+    }
+    credentials::ActiveModel {
+        user_id: Set(user_id),
+        last_used_step: Set(Some(proof.step)),
+        ..Default::default()
+    }
+    .update(tx)
+    .await
+    .map_err(storage_error)?;
+    Ok(())
 }
 
 #[async_trait]
@@ -220,17 +286,11 @@ impl TotpStore for SeaOrmTotpStore {
         let row = self
             .charge_login_attempt(user_id, expected_password_hash, code.is_some())
             .await?;
-        let step = self.cipher()?.verify(
-            user_id,
-            row.enrollment_id,
-            &row.sealed_seed,
-            code.ok_or(TotpError::Required)?,
-            step(Utc::now()),
-            row.last_used_step,
-        )?;
+        let verified =
+            self.verify_totp_step(user_id, &row, code.ok_or(TotpError::Required)?, Utc::now())?;
         Ok(PasswordFactorProof::Verified {
-            enrollment_id: row.enrollment_id,
-            step,
+            enrollment_id: verified.enrollment_id,
+            step: verified.step,
         })
     }
 
@@ -253,38 +313,33 @@ impl TotpStore for SeaOrmTotpStore {
         {
             return Err(TotpError::InvalidProof);
         }
-        match (
-            active(token.user_id)
-                .one(&tx)
-                .await
-                .map_err(storage_error)?,
-            proof,
-        ) {
-            (None, PasswordFactorProof::NotEnrolled) => {}
-            (Some(_), PasswordFactorProof::NotEnrolled) => {
-                self.cipher()?;
-                return Err(TotpError::Required);
-            }
-            (
-                Some(row),
-                PasswordFactorProof::Verified {
-                    enrollment_id,
-                    step: matched,
-                },
-            ) if row.enrollment_id == enrollment_id
-                && row.last_used_step.is_some_and(|used| used < matched)
-                && (step(now) - 1..=step(now)).contains(&matched) =>
-            {
-                credentials::ActiveModel {
-                    user_id: Set(token.user_id),
-                    last_used_step: Set(Some(matched)),
-                    ..Default::default()
+        match proof {
+            PasswordFactorProof::NotEnrolled => {
+                if active(token.user_id)
+                    .one(&tx)
+                    .await
+                    .map_err(storage_error)?
+                    .is_some()
+                {
+                    self.cipher()?;
+                    return Err(TotpError::Required);
                 }
-                .update(&tx)
-                .await
-                .map_err(storage_error)?;
             }
-            _ => return Err(TotpError::InvalidProof),
+            PasswordFactorProof::Verified {
+                enrollment_id,
+                step,
+            } => {
+                consume_totp_step(
+                    &tx,
+                    token.user_id,
+                    VerifiedTotpStep {
+                        enrollment_id,
+                        step,
+                    },
+                    now,
+                )
+                .await?;
+            }
         }
         refresh_tokens::ActiveModel {
             id: Set(token.id),
@@ -311,6 +366,10 @@ impl TotpStore for SeaOrmTotpStore {
         tx.commit().await.map_err(storage_error)
     }
 }
+
+#[cfg(test)]
+#[path = "totp_browser_tests.rs"]
+mod browser_tests;
 
 #[cfg(test)]
 mod tests {

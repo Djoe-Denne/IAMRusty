@@ -11,6 +11,8 @@ mod m20261127_000002_session_checkpoint_retention;
 mod m20261128_000001_password_reset_email_cooldowns;
 mod m20261128_000002_password_reset_delivery;
 mod m20261129_000001_password_sign_in_state;
+mod m20261205_000001_browser_sessions;
+mod m20261205_000010_oauth_browser_flow;
 
 pub struct Migrator;
 
@@ -29,6 +31,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261128_000001_password_reset_email_cooldowns::Migration),
             Box::new(m20261128_000002_password_reset_delivery::Migration),
             Box::new(m20261129_000001_password_sign_in_state::Migration),
+            Box::new(m20261205_000001_browser_sessions::Migration),
+            Box::new(m20261205_000010_oauth_browser_flow::Migration),
         ]
     }
 }

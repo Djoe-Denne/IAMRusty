@@ -33,6 +33,10 @@ pub enum DomainError {
     #[error("Invalid token")]
     InvalidToken,
 
+    /// A locally enrolled authenticator must be verified before session issuance.
+    #[error("An authenticator code is required")]
+    TotpRequired,
+
     /// Token expired
     #[error("Token expired")]
     TokenExpired,

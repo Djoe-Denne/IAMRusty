@@ -2,18 +2,20 @@
 //! when session liveness cannot be established.
 
 use crate::authority::Authority;
+use crate::browser::{self, BrowserEdge};
 use crate::clock::{boot_time, within_boot_budget};
 use crate::config::{reserved_fallback_from_env, ExtAuthzConfig};
-use crate::iam_fallback::IamFallback;
+use crate::iam_fallback::{BrowserFallback, IamFallback};
 use crate::jwks_cache::{JwksCache, KeyStatus};
 use crate::postgres_replica::ReplicaRuntime;
 use crate::replica_proof::{Decision, ReplicaAdmission};
 use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
+use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
 use jsonwebtoken::decode_header;
 use rustycog::http::{
     HttpSessionLivenessChecker, SessionLivenessChecker, SessionLivenessError, UserIdExtractor,
@@ -67,10 +69,22 @@ pub struct AuthzState {
     platform_issuer: String,
     session_liveness: Option<Arc<dyn SessionLivenessChecker>>,
     replica: Option<Arc<ReplicaAdmission>>,
+    browser: Option<Arc<BrowserEdge>>,
     decisions: Arc<DecisionCounts>,
 }
 
 impl AuthzState {
+    #[cfg(test)]
+    pub(super) fn with_browser_fixture(
+        mut self,
+        browser: BrowserEdge,
+        replica: Arc<ReplicaAdmission>,
+    ) -> Self {
+        self.browser = Some(Arc::new(browser));
+        self.replica = Some(replica);
+        self
+    }
+
     /// Compose the worker from environment before starting its background probes.
     ///
     /// `EXT_AUTHZ_RESERVED_FALLBACK=true` selects the reserved transport and
@@ -84,15 +98,36 @@ impl AuthzState {
     pub fn startup_from_env(config: ExtAuthzConfig) -> Result<Self, String> {
         if !reserved_fallback_from_env(&config)? {
             let fallback = config.session_liveness.clone();
-            return Self::new(config)?.with_replica_from_env(&fallback);
+            return Self::new(config)?
+                .with_replica_from_env(&fallback)?
+                .with_browser_from_env(None);
         }
 
         let fallback = IamFallback::reserved_from_env()?;
+        let browser_fallback = fallback.browser();
         let mut state = Self::build(config, Some(fallback))?;
         let runtime =
             ReplicaRuntime::from_env()?.ok_or("reserved fallback requires replica admission")?;
         state.replica = Some(runtime.start());
-        Ok(state)
+        state.with_browser_from_env(Some(browser_fallback))
+    }
+
+    fn with_browser_from_env(mut self, fallback: Option<BrowserFallback>) -> Result<Self, String> {
+        if let Some(browser) = BrowserEdge::from_env(fallback)? {
+            if self.replica.is_none() || self.platform_issuer.is_empty() {
+                return Err(
+                    "browser admission requires replica admission and platform issuer".into(),
+                );
+            }
+            self.browser = Some(Arc::new(browser));
+        }
+        Ok(self)
+    }
+
+    /// Whether this listener will accept established browser proofs.
+    #[must_use]
+    pub const fn browser_enabled(&self) -> bool {
+        self.browser.is_some()
     }
 
     /// Start the optional replica reader and its single background probe.
@@ -154,6 +189,7 @@ impl AuthzState {
             platform_issuer: config.platform_issuer,
             session_liveness,
             replica: None,
+            browser: None,
             decisions: Arc::new(DecisionCounts::default()),
             registry: HashMap::new(),
         })
@@ -203,24 +239,118 @@ impl AuthzState {
 /// HTTP Check router. `POST /` and `POST /check`, plus any other path/method
 /// Envoy forwards (client path, including a doubled slash from `path_prefix: /`).
 pub fn check_router(state: Arc<AuthzState>) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/", post(check))
-        .route("/check", post(check))
+        .route("/check", post(check));
+    if state.browser_enabled() {
+        router = router.route(
+            browser::CHALLENGE_PATH,
+            post(issue_browser_challenge)
+                .layer(DefaultBodyLimit::max(browser::CHALLENGE_BODY_LIMIT)),
+        );
+    }
+    router
         // Envoy http_service forwards the client path (and `path_prefix: /`
         // yields `//…`). Check is not a dedicated URL.
         .fallback(check)
         .with_state(state)
 }
 
+async fn issue_browser_challenge(
+    State(state): State<Arc<AuthzState>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    let result = match (state.browser.as_ref(), state.replica.as_ref()) {
+        (Some(browser), Some(replica)) => {
+            browser
+                .issue(replica, &state.platform_issuer, &uri, &headers, &body)
+                .await
+        }
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    };
+    let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    browser::response_policy(&mut response);
+    response
+}
+
 async fn check(
     State(state): State<Arc<AuthzState>>,
+    method: Method,
+    uri: Uri,
     incoming: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
     let boot_started = boot_time();
     let deadline = Instant::now() + CHECK_BUDGET;
     let mut source = LivenessSource::None;
-    let response = match timeout_at(deadline, decide(&state, incoming, &body, &mut source)).await {
+    let decision = async {
+        if state.browser.is_none()
+            && matches!(uri.path(), browser::ACCOUNT_PATH | browser::CHALLENGE_PATH)
+        {
+            return unavailable("browser admission not configured");
+        }
+        if let Some(browser) = &state.browser {
+            let Ok(digest) = browser::request_digest(&incoming) else {
+                return deny("invalid session reference");
+            };
+            if digest.is_some()
+                || incoming.contains_key("dpop")
+                || uri.path() == browser::ACCOUNT_PATH
+            {
+                let Some(replica) = &state.replica else {
+                    return unavailable("browser replica unavailable");
+                };
+                let Some(digest) = digest else {
+                    return deny("missing session reference");
+                };
+                if !body.is_empty() {
+                    return deny("unexpected browser Check body");
+                }
+                return match browser
+                    .admit(
+                        replica,
+                        &state.platform_issuer,
+                        &method,
+                        &uri,
+                        &incoming,
+                        digest,
+                    )
+                    .await
+                {
+                    Ok((session, from_replica)) => {
+                        source = if from_replica {
+                            LivenessSource::Replica
+                        } else {
+                            LivenessSource::Authority
+                        };
+                        let (status, mut headers) =
+                            allow(&session.issuer, &session.user_id.to_string());
+                        if status == StatusCode::OK {
+                            if uri.path() == browser::ACCOUNT_PATH {
+                                headers.insert(
+                                    ADMITTED_BROWSER_SESSION,
+                                    HeaderValue::from_static("verified"),
+                                );
+                            }
+                            headers.insert(
+                                "x-envoy-auth-headers-to-remove",
+                                HeaderValue::from_static("cookie,dpop,authorization"),
+                            );
+                        }
+                        (status, headers)
+                    }
+                    Err(StatusCode::SERVICE_UNAVAILABLE) => {
+                        unavailable("browser admission unavailable")
+                    }
+                    Err(_) => deny("browser proof rejected"),
+                };
+            }
+        }
+        decide(&state, incoming, &body, &mut source).await
+    };
+    let response = match timeout_at(deadline, decision).await {
         Ok(response) if response.0 != StatusCode::OK => response,
         Ok(response)
             if Instant::now() < deadline && within_boot_budget(boot_started, CHECK_BUDGET) =>
@@ -674,6 +804,19 @@ mod tests {
             response.assert_status(StatusCode::FORBIDDEN);
             assert!(response.maybe_header("x-principal-iss").is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn exact_browser_routes_refuse_when_browser_admission_is_not_configured() {
+        let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
+        server
+            .get(browser::ACCOUNT_PATH)
+            .await
+            .assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        server
+            .post(browser::CHALLENGE_PATH)
+            .await
+            .assert_status(StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

@@ -279,6 +279,7 @@ fn transaction() -> OAuthTransaction {
         nonce_hash: hash,
         state_hash: hash,
         browser_nonce_hash: hash,
+        browser_flow_hash: None,
         provider: Provider::parse_slug("github").expect("provider slug"),
         operation: OAuthOperation::Login,
         redirect_uri: "http://127.0.0.1:8081/iam/api/auth/github/callback".into(),
@@ -714,10 +715,13 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
 #[tokio::test]
 #[serial]
 async fn cleanup_cap_skip_locked_and_two_replicas_preserve_valid_transactions() {
-    let (fixture, _, _) = Box::pin(common::setup_test_server())
-        .await
-        .expect("Postgres harness");
-    fixture_cleanup::run(&fixture, async {
+    // Only the purgers invoked below should compete for these expired rows.
+    // The full IAM listener also starts a periodic purge worker.
+    let fixture = Box::pin(common::TestFixture::new(Arc::new(
+        common::IAMRustyTestDescriptor,
+    )))
+    .await
+    .expect("migrated PostgreSQL fixture");
     let db = fixture.db();
     let writer = Arc::new(SeaOrmOAuthTransactionWriteRepository::new(db.clone()));
     let mut expired_ids = Vec::new();
@@ -783,8 +787,12 @@ async fn cleanup_cap_skip_locked_and_two_replicas_preserve_valid_transactions() 
                 (SELECT authentication_nonce IS NULL AND pkce_verifier IS NULL AND consumed_at IS NOT NULL FROM oauth_transactions WHERE id=$2) AS consumed_purged",
         [valid.id.into(), valid_consumed.id.into(), AUTHENTICATION_NONCE.into()]))
         .await.expect("G-3: independent post-cleanup secrets read").expect("valid row states");
-    assert!(row.try_get::<bool>("", "valid_retained").expect("G-3: valid secrets retained"));
-    assert!(row.try_get::<bool>("", "consumed_purged").expect("G-3: consumed secrets stay erased"));
+    assert!(row
+        .try_get::<bool>("", "valid_retained")
+        .expect("G-3: valid secrets retained"));
+    assert!(row
+        .try_get::<bool>("", "consumed_purged")
+        .expect("G-3: consumed secrets stay erased"));
     assert!(writer
         .consume(&consume(&valid))
         .await
@@ -795,5 +803,4 @@ async fn cleanup_cap_skip_locked_and_two_replicas_preserve_valid_transactions() 
         .await
         .expect("valid consumed replay")
         .is_none());
-    }).await;
 }

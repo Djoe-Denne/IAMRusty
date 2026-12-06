@@ -10,6 +10,7 @@ use iam_domain::port::{
     totp::{TotpEnrollment, TotpError},
 };
 use iam_domain::service::auth_service::{AuthError, AuthService};
+use iam_domain::service::password_authentication::PreparedPasswordAuthentication;
 use rustycog::events::event::EventPublisher;
 use std::sync::Arc;
 use thiserror::Error;
@@ -86,6 +87,25 @@ impl From<AuthError> for LoginError {
 pub trait LoginUseCase: Send + Sync {
     async fn signup(&self, request: SignupRequest) -> Result<SignupResponse, LoginError>;
     async fn login(&self, request: LoginRequest) -> Result<LoginResponse, LoginError>;
+    /// Token-free browser preparation; alternate implementations fail closed.
+    async fn prepare_browser_password(
+        &self,
+        _email: &str,
+        _password: &str,
+    ) -> Result<PreparedPasswordAuthentication, LoginError> {
+        Err(LoginError::AuthServiceError(
+            "Browser authentication is unavailable".into(),
+        ))
+    }
+    async fn prepare_browser_password_factor(
+        &self,
+        _snapshot: &PreparedPasswordAuthentication,
+        _code: Option<&str>,
+    ) -> Result<iam_domain::port::totp::PasswordFactorProof, TotpError> {
+        Err(TotpError::Unavailable)
+    }
+    async fn publish_browser_password_login(&self, _user_id: Uuid, _email: String) {}
+
     async fn begin_totp(&self, user_id: Uuid) -> Result<TotpEnrollment, TotpError>;
     async fn confirm_totp(
         &self,
@@ -173,6 +193,33 @@ where
 
     async fn begin_totp(&self, user_id: Uuid) -> Result<TotpEnrollment, TotpError> {
         self.auth_service.begin_totp(user_id).await
+    }
+
+    async fn prepare_browser_password(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<PreparedPasswordAuthentication, LoginError> {
+        self.auth_service
+            .prepare_browser_password(email, password)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn prepare_browser_password_factor(
+        &self,
+        snapshot: &PreparedPasswordAuthentication,
+        code: Option<&str>,
+    ) -> Result<iam_domain::port::totp::PasswordFactorProof, TotpError> {
+        self.auth_service
+            .prepare_browser_password_factor(snapshot, code)
+            .await
+    }
+
+    async fn publish_browser_password_login(&self, user_id: Uuid, email: String) {
+        self.auth_service
+            .publish_password_login(user_id, email)
+            .await;
     }
 
     async fn confirm_totp(

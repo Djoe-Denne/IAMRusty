@@ -89,3 +89,10 @@ spec:
         - name: certs
           secret:
             secretName: platform-mesh-certs
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: ext-authz.crt
+                path: ext-authz.crt
+              - key: ext-authz.key
+                path: ext-authz.key

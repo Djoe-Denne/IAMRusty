@@ -1,18 +1,32 @@
 use crate::{common, fixtures::DbFixtures};
 use futures::FutureExt as _;
+use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker as _};
+use iam_infra::repository::session_liveness::PostgresReservedSessionChecker;
 use reqwest::StatusCode;
+use rustycog::http::SessionLivenessError;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
-use std::{panic::AssertUnwindSafe, time::Duration};
+use std::{
+    panic::AssertUnwindSafe,
+    time::{Duration, Instant},
+};
 
 #[path = "../fixtures/logical_postgres.rs"]
 mod logical_postgres;
 use logical_postgres::{epoch, scalar_bool, wait_epoch, LogicalPostgres};
+#[path = "browser_established_lifecycle.rs"]
+mod established_lifecycle;
 #[path = "password_recovery_replica_qualification.rs"]
 mod qualification;
+#[path = "browser_replay_ledger.rs"]
+mod replay_ledger;
 #[path = "password_recovery_projection_upgrade.rs"]
 mod upgrade;
+
+const BROWSER_ISSUER: &str = "https://logical-recovery.example.invalid/iam";
+const BROWSER_HASH: &str = "abababababababababababababababababababababababababababababababab";
+const ENDED_HASH: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
 #[tokio::test]
 #[serial]
@@ -68,6 +82,8 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     .await
     .expect("seed account through existing fixture");
     assert_eq!(user.model().auth_epoch, "0");
+    let browser_fallback = prepare_browser_fallback(writer, user.id()).await;
+    assert_terminated_lookup(writer, &browser_fallback, user.id()).await;
     let proof = DbFixtures::password_reset_token()
         .valid(user.id())
         .commit(writer.clone())
@@ -90,6 +106,7 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     }
 
     confirm_and_check_writer(writer, &base, proof.token(), user.id()).await;
+    assert_reset_refuses_admission_but_preserves_logout_binding(&browser_fallback, user.id()).await;
     // Do not return/skip when the source is absent: reach this exact
     // behavioral assertion AFTER the independent transport and HTTP controls.
     let projected = if source_exists {
@@ -122,6 +139,124 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     );
     qualification::rollback_pause_resume(pg, &base, user.id(), &checkpoint_token).await;
     upgrade::verify_deleted_account(pg, advanced.expect("backfilled advanced account")).await;
+}
+
+async fn assert_reset_refuses_admission_but_preserves_logout_binding(
+    checker: &PostgresReservedSessionChecker,
+    user: uuid::Uuid,
+) {
+    let lookup = |logout| {
+        checker.lookup_browser_reserved(
+            BROWSER_ISSUER,
+            BROWSER_HASH,
+            logout,
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
+    assert!(matches!(
+        lookup(false).await,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
+    let ReservedCompletion::Drained(Ok(binding)) = lookup(true).await else {
+        panic!("logout can still prove possession for its own ended session");
+    };
+    assert_eq!(binding.user_id, user);
+    assert_eq!(binding.auth_epoch, 0);
+}
+
+async fn assert_terminated_lookup(
+    writer: &sea_orm::DatabaseConnection,
+    checker: &PostgresReservedSessionChecker,
+    user: uuid::Uuid,
+) {
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO public.iam_browser_states (
+               reference_hash, issuer, kind, public_jwk, user_id, auth_epoch, terminated,
+               created_at, expires_at, idle_expires_at
+             ) VALUES ($1, $2, 'session', '{}', $3, '0', TRUE, statement_timestamp(),
+                       statement_timestamp()+INTERVAL '1 hour', statement_timestamp()+INTERVAL '30 minutes')",
+            [ENDED_HASH.into(), BROWSER_ISSUER.into(), user.into()],
+        ))
+        .await
+        .expect("seed terminated session at the current epoch");
+    let lookup = |logout| {
+        checker.lookup_browser_reserved(
+            BROWSER_ISSUER,
+            ENDED_HASH,
+            logout,
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
+    assert!(matches!(
+        lookup(false).await,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
+    assert!(
+        matches!(lookup(true).await, ReservedCompletion::Drained(Ok(binding)) if binding.user_id == user)
+    );
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE public.iam_browser_states
+             SET created_at=statement_timestamp()-INTERVAL '2 hours',
+                 expires_at=statement_timestamp()-INTERVAL '1 hour'
+             WHERE reference_hash=$1",
+            [ENDED_HASH.into()],
+        ))
+        .await
+        .expect("put the terminated fixture beyond its absolute deadline");
+    assert!(matches!(
+        lookup(true).await,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
+}
+
+async fn prepare_browser_fallback(
+    writer: &sea_orm::DatabaseConnection,
+    user: uuid::Uuid,
+) -> PostgresReservedSessionChecker {
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO public.iam_browser_states (
+                reference_hash, issuer, kind, public_jwk, user_id, auth_epoch,
+                created_at, expires_at, idle_expires_at
+            ) VALUES ($1, $2, 'session', '{}', $3, '0', clock_timestamp(),
+                      clock_timestamp() + INTERVAL '1 hour', clock_timestamp() + INTERVAL '30 minutes')",
+            [BROWSER_HASH.into(), BROWSER_ISSUER.into(), user.into()],
+        ))
+        .await
+        .expect("insert fixture established session on ordinary writer");
+    let ordinary = writer.get_postgres_connection_pool();
+    let reserved = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_secs(1))
+        .connect_lazy_with(ordinary.connect_options().as_ref().clone());
+    let checker = PostgresReservedSessionChecker::new(
+        ordinary,
+        reserved,
+        Duration::from_millis(300),
+        Duration::from_millis(300),
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("verify writer identity on both pools");
+    let outcome = checker
+        .lookup_browser_reserved(
+            BROWSER_ISSUER,
+            BROWSER_HASH,
+            false,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await;
+    let ReservedCompletion::Drained(Ok(view)) = outcome else {
+        panic!("live established session must be returned by the reserved primary lane");
+    };
+    assert_eq!(view.user_id, user);
+    assert_eq!(view.auth_epoch, 0);
+    checker
 }
 
 async fn verify_initial_projection(
@@ -159,6 +294,81 @@ async fn verify_initial_projection(
         Some("0"),
         "ordinary initial synchronization must include the existing epoch-zero account"
     );
+    verify_browser_session_applies(pg, recovery_subject).await;
+}
+
+async fn verify_browser_session_applies(pg: &LogicalPostgres, subject: uuid::Uuid) {
+    let writer = pg.writer.as_ref().expect("writer");
+    let subscriber = pg.subscriber.as_ref().expect("subscriber");
+    // This seeded row witnesses publication and apply, not cryptographic admission.
+    let reference = format!("{:064x}", subject.as_u128());
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO public.iam_browser_states
+                 (reference_hash, issuer, kind, public_jwk, user_id, auth_epoch,
+                  created_at, expires_at, idle_expires_at)
+             VALUES ($1, $2, 'session', '{}', $3, '0',
+                      now(), now() + interval '12 hours', now() + interval '30 minutes')",
+            [
+                reference.clone().into(),
+                BROWSER_ISSUER.into(),
+                subject.into(),
+            ],
+        ))
+        .await
+        .expect("seed browser projection source");
+    let checkpoint = pg
+        .publish_checkpoint()
+        .await
+        .expect("checkpoint after session");
+    assert!(
+        pg.wait_checkpoint_epoch(checkpoint, subject, 0)
+            .await
+            .expect("subscriber checkpoint"),
+        "the checkpoint written after the session must reach the subscriber"
+    );
+    let pool = subscriber.get_postgres_connection_pool();
+    let (configured_generation, ready_generation): (uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+        "SELECT configured_generation, generation FROM public.iam_session_liveness_ready",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("load the operator and active subscription generations");
+    let snapshot = subscriber
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            include_str!("../../../../workers/ext-authz/src/browser_snapshot.sql"),
+            [
+                configured_generation.into(),
+                checkpoint.into(),
+                reference.into(),
+            ],
+        ))
+        .await
+        .expect("execute the worker's production snapshot query")
+        .expect("snapshot for the current operator generation");
+    assert_eq!(
+        snapshot.try_get::<uuid::Uuid>("", "generation").unwrap(),
+        ready_generation
+    );
+    assert!(snapshot.try_get::<bool>("", "applied").unwrap());
+    assert_eq!(
+        snapshot.try_get::<uuid::Uuid>("", "user_id").unwrap(),
+        subject
+    );
+    for column in ["account_epoch", "session_epoch"] {
+        assert_eq!(snapshot.try_get::<String>("", column).unwrap(), "0");
+    }
+    assert_eq!(
+        snapshot.try_get::<String>("", "issuer").unwrap(),
+        BROWSER_ISSUER
+    );
+    assert_eq!(snapshot.try_get::<String>("", "public_jwk").unwrap(), "{}");
+    assert!(!snapshot.try_get::<bool>("", "terminated").unwrap());
+    let expiry: chrono::DateTime<chrono::Utc> = snapshot.try_get("", "expires_at").unwrap();
+    let idle: chrono::DateTime<chrono::Utc> = snapshot.try_get("", "idle_expires_at").unwrap();
+    assert!(chrono::Utc::now() < idle && idle < expiry);
 }
 
 async fn confirm_and_check_writer(

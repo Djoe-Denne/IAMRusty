@@ -17,7 +17,7 @@ use hmac::{Hmac, Mac};
 use iam_configuration::security::{AuthRateLimitConfig, SecurityMode};
 use rustycog::http::PeerClientCertificate;
 use sha2::Sha256;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_AUTH_BODY: usize = 16 * 1024;
 const MAX_XFF_BYTES: usize = 1024;
@@ -103,6 +103,7 @@ pub struct AuthRateLimiter {
     buckets: Mutex<HashMap<BucketKey, (Instant, u32)>>,
     concurrency: Arc<Semaphore>,
     account_key: [u8; 32],
+    mesh_gateway_san: String,
 }
 
 impl AuthRateLimiter {
@@ -130,7 +131,15 @@ impl AuthRateLimiter {
             config,
             buckets: Mutex::new(HashMap::new()),
             account_key,
+            mesh_gateway_san: String::new(),
         })
+    }
+
+    /// Reuse the configured mTLS gateway identity when no IP-pinned list is set.
+    #[must_use]
+    pub fn with_mesh_gateway_san(mut self, san: &str) -> Self {
+        san.trim().clone_into(&mut self.mesh_gateway_san);
+        self
     }
 
     fn take_slot(&self, key: BucketKey, limit: u32, now: Instant) -> bool {
@@ -196,30 +205,73 @@ impl AuthRateLimiter {
         )
     }
 
-    fn source(&self, request: &Request) -> Result<IpAddr, StatusCode> {
+    pub(crate) fn source(&self, request: &Request) -> Result<IpAddr, StatusCode> {
         let peer = request
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
             .0
             .ip();
-        let Some(proxy) = self
+        let certificate = request.extensions().get::<PeerClientCertificate>();
+        if let Some(proxy) = self
             .config
             .trusted_proxies
             .iter()
             .find(|proxy| proxy.matches_peer(peer))
-        else {
-            // Even a syntactically valid XFF from an ordinary client is untrusted.
-            return Ok(peer);
-        };
-        let certificate = request
-            .extensions()
-            .get::<PeerClientCertificate>()
-            .ok_or(StatusCode::FORBIDDEN)?;
-        if !peer_has_san(&certificate.der, &proxy.dns_san) {
-            return Err(StatusCode::FORBIDDEN);
+        {
+            if !certificate.is_some_and(|cert| peer_has_san(&cert.der, &proxy.dns_san)) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            return forwarded_source(request.headers());
         }
-        forwarded_source(request.headers())
+        if self.config.trusted_proxies.is_empty()
+            && !self.mesh_gateway_san.is_empty()
+            && certificate.is_some_and(|cert| peer_has_san(&cert.der, &self.mesh_gateway_san))
+        {
+            return forwarded_source(request.headers());
+        }
+        // Even a syntactically valid XFF from an ordinary client is untrusted.
+        Ok(peer)
+    }
+
+    fn admit_source(&self, source: IpAddr) -> Result<OwnedSemaphorePermit, StatusCode> {
+        if !self.take_slot(
+            BucketKey::Source(source),
+            self.config.source_limit,
+            Instant::now(),
+        ) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        self.concurrency
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)
+    }
+
+    fn admit_account_digest(&self, account: Option<[u8; 32]>) -> Result<(), StatusCode> {
+        if account.is_some_and(|digest| {
+            !self.take_slot(
+                BucketKey::Account(digest),
+                self.config.account_limit,
+                Instant::now(),
+            )
+        }) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit_browser_password(
+        &self,
+        source: IpAddr,
+        email: &str,
+    ) -> Result<Option<OwnedSemaphorePermit>, StatusCode> {
+        if self.config.disabled {
+            return Ok(None);
+        }
+        let permit = self.admit_source(source)?;
+        self.admit_account_digest(self.digest_identifier("email:", email))?;
+        Ok(Some(permit))
     }
 }
 
@@ -273,15 +325,9 @@ pub async fn rate_limit_auth(request: Request, next: Next) -> Response {
         Ok(source) => source,
         Err(status) => return status.into_response(),
     };
-    if !limiter.take_slot(
-        BucketKey::Source(source),
-        limiter.config.source_limit,
-        Instant::now(),
-    ) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    let Ok(_permit) = limiter.concurrency.clone().try_acquire_owned() else {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    let _permit = match limiter.admit_source(source) {
+        Ok(permit) => permit,
+        Err(status) => return status.into_response(),
     };
     let (parts, body) = request.into_parts();
     let bytes =
@@ -302,14 +348,8 @@ pub async fn rate_limit_auth(request: Request, next: Next) -> Response {
         } else {
             limiter.account_digest(&bytes)
         };
-    if let Some(account) = account {
-        if !limiter.take_slot(
-            BucketKey::Account(account),
-            limiter.config.account_limit,
-            Instant::now(),
-        ) {
-            return StatusCode::TOO_MANY_REQUESTS.into_response();
-        }
+    if let Err(status) = limiter.admit_account_digest(account) {
+        return status.into_response();
     }
     next.run(Request::from_parts(parts, Body::from(bytes)))
         .await
@@ -390,6 +430,60 @@ mod tests {
             }
         }
         assert_eq!(limiter.buckets.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn configured_mesh_identity_keeps_sources_separate_on_the_shared_connection() {
+        let limiter = limiter(8).with_mesh_gateway_san("envoy-mesh");
+        let first = limiter.source(&mesh_request("192.0.2.1")).unwrap();
+        let second = limiter.source(&mesh_request("192.0.2.2")).unwrap();
+        assert_ne!(first, second);
+        for _ in 0..2 {
+            assert!(limiter
+                .admit_browser_password(first, "one@example.invalid")
+                .is_ok());
+        }
+        assert!(limiter
+            .admit_browser_password(first, "other@example.invalid")
+            .is_err());
+        assert!(limiter
+            .admit_browser_password(second, "other@example.invalid")
+            .is_ok());
+        let without_peer = request_from("10.244.2.19:3000", "192.0.2.2");
+        assert_eq!(
+            limiter.source(&without_peer).unwrap(),
+            "10.244.2.19".parse::<IpAddr>().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_and_browser_password_use_the_same_account_budget() {
+        use axum::{middleware, routing::post, Extension, Router};
+        use tower::ServiceExt as _;
+
+        let limiter = Arc::new(limiter(16));
+        let app = Router::new()
+            .route("/api/auth/login", post(|| async { StatusCode::NO_CONTENT }))
+            .layer(middleware::from_fn(rate_limit_auth))
+            .layer(Extension(limiter.clone()));
+        let mut legacy = Request::post("/api/auth/login")
+            .body(Body::from(r#"{"email":"Owner@example.invalid"}"#))
+            .unwrap();
+        legacy
+            .extensions_mut()
+            .insert(ConnectInfo("192.0.2.1:8080".parse::<SocketAddr>().unwrap()));
+        assert_eq!(
+            app.oneshot(legacy).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        let browser = "192.0.2.2".parse().unwrap();
+        assert!(limiter
+            .admit_browser_password(browser, "owner@example.invalid")
+            .is_ok());
+        assert!(matches!(
+            limiter.admit_browser_password(browser, "owner@example.invalid"),
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        ));
     }
 
     #[test]

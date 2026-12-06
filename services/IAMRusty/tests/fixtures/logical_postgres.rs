@@ -1,5 +1,9 @@
 //! One tracked, disposable PG15 cluster; no shared SDK database or external SQL target.
 
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose,
+};
 use rustycog::testing::common::{start_service_testcontainer, OwnedTestContainer};
 use rustycog::testing::testcontainers::{
     core::ContainerPort, runners::AsyncRunner, GenericImage, ImageExt,
@@ -7,21 +11,64 @@ use rustycog::testing::testcontainers::{
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
 };
-use std::{sync::Arc, time::Duration};
+use std::{io::Write as _, sync::Arc, time::Duration};
+use tempfile::NamedTempFile;
 
 const SQL_LIMIT: Duration = Duration::from_secs(8);
 const APPLY_LIMIT: Duration = Duration::from_secs(20);
+
+fn test_tls_material() -> anyhow::Result<(Vec<u8>, Vec<u8>, NamedTempFile)> {
+    let ca_key = KeyPair::generate()?;
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "logical-pg15-replay-fixture-ca");
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let ca = ca_params.self_signed(&ca_key)?;
+    let leaf_key = KeyPair::generate()?;
+    let mut leaf_params = CertificateParams::new(vec!["127.0.0.1".into()])?;
+    // Distinct issuer and leaf DNs let the Windows-native TLS stack build the
+    // chain instead of interpreting the loopback leaf as self-issued.
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, "127.0.0.1");
+    leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_params.use_authority_key_identifier_extension = true;
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key)?;
+    let mut file = NamedTempFile::new()?;
+    file.write_all(ca.pem().as_bytes())?;
+    file.flush()?;
+    Ok((
+        leaf.pem().into_bytes(),
+        leaf_key.serialize_pem().into_bytes(),
+        file,
+    ))
+}
 
 pub struct LogicalPostgres {
     container: OwnedTestContainer,
     password: String,
     port: u16,
+    ca_file: Option<NamedTempFile>,
     pub writer: Option<Arc<DatabaseConnection>>,
     pub subscriber: Option<Arc<DatabaseConnection>>,
 }
 
 impl LogicalPostgres {
     pub async fn start() -> anyhow::Result<Self> {
+        Self::start_fixture(false).await
+    }
+
+    pub async fn start_with_tls() -> anyhow::Result<Self> {
+        Self::start_fixture(true).await
+    }
+
+    async fn start_fixture(with_tls: bool) -> anyhow::Result<Self> {
         anyhow::ensure!(
             std::env::var("RUSTYCOG_TEST_RUNNER_MODE").as_deref() == Ok("local")
                 && std::env::var("RUSTYCOG_TEST_RUNNER_HOST")
@@ -43,16 +90,38 @@ impl LogicalPostgres {
             .with_env_var("POSTGRES_DB", "postgres")
             .with_container_name(&name)
             .with_mapped_port(port, ContainerPort::Tcp(5432))
-            .with_startup_timeout(Duration::from_secs(60))
-            .with_cmd([
-                "postgres",
-                "-c",
-                "wal_level=logical",
-                "-c",
-                "max_replication_slots=10",
-                "-c",
-                "max_wal_senders=10",
-            ]);
+            .with_startup_timeout(Duration::from_secs(60));
+        let (image, ca_file) = if with_tls {
+            let (certificate, private_key, ca_file) = test_tls_material()?;
+            (
+                image
+                    .with_copy_to("/tmp/fixture-postgres.crt", certificate)
+                    .with_copy_to("/tmp/fixture-postgres.key", private_key)
+                    .with_cmd([
+                        "sh", "-ec",
+                        "chown postgres:postgres /tmp/fixture-postgres.crt /tmp/fixture-postgres.key; \
+                         chmod 0600 /tmp/fixture-postgres.key; \
+                         exec docker-entrypoint.sh postgres -c wal_level=logical \
+                         -c max_replication_slots=10 -c max_wal_senders=10 \
+                         -c ssl=on -c ssl_cert_file=/tmp/fixture-postgres.crt \
+                         -c ssl_key_file=/tmp/fixture-postgres.key",
+                    ]),
+                Some(ca_file),
+            )
+        } else {
+            (
+                image.with_cmd([
+                    "postgres",
+                    "-c",
+                    "wal_level=logical",
+                    "-c",
+                    "max_replication_slots=10",
+                    "-c",
+                    "max_wal_senders=10",
+                ]),
+                None,
+            )
+        };
         let container = start_service_testcontainer(image.start(), "iam-logical", &name, port)
             .await
             .map_err(anyhow::Error::msg)?;
@@ -60,9 +129,26 @@ impl LogicalPostgres {
             container,
             password,
             port,
+            ca_file,
             writer: None,
             subscriber: None,
         })
+    }
+
+    pub fn replay_dsn(&self, password: &str) -> anyhow::Result<String> {
+        let ca_file = self
+            .ca_file
+            .as_ref()
+            .and_then(|file| file.path().to_str())
+            .ok_or_else(|| anyhow::anyhow!("TLS-enabled replay PostgreSQL fixture is required"))?;
+        let mut dsn = reqwest::Url::parse(&format!(
+            "postgresql://iam_session_replay:{password}@127.0.0.1:{}/iam_subscriber",
+            self.port,
+        ))?;
+        dsn.query_pairs_mut()
+            .append_pair("sslmode", "verify-full")
+            .append_pair("sslrootcert", ca_file);
+        Ok(dsn.into())
     }
 
     pub fn writer_url(&self) -> String {
@@ -203,8 +289,8 @@ impl LogicalPostgres {
             .replace(":'generation'", "'aaac2dd2-43f4-4000-95c8-943990c12254'");
         execute_script(subscriber, &sql).await?;
         anyhow::ensure!(
-            ready(subscriber, "iam_projection", 2).await?,
-            "both production relations must complete initial synchronization"
+            ready(subscriber, "iam_projection", 3).await?,
+            "all three admission relations must complete initial synchronization"
         );
         anyhow::ensure!(
             scalar_bool(

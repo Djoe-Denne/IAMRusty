@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use std::{
     cmp::Ordering,
     sync::{Arc, RwLock},
@@ -6,6 +7,7 @@ use std::{
 use uuid::Uuid;
 
 const MAX_PROOF_AGE: Duration = Duration::from_secs(3);
+const SNAPSHOT_BUDGET: Duration = Duration::from_millis(200);
 
 pub fn canonical_epoch(text: &str) -> Option<u64> {
     let value = text.parse::<u64>().ok()?;
@@ -26,6 +28,43 @@ pub struct Snapshot {
     pub(super) epoch: Option<u64>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSession {
+    pub issuer: String,
+    pub user_id: Uuid,
+    pub auth_epoch: u64,
+    pub public_jwk: String,
+    pub expires_at: DateTime<Utc>,
+    pub idle_expires_at: DateTime<Utc>,
+}
+
+impl BrowserSession {
+    pub(super) fn unexpired(&self, now: DateTime<Utc>) -> bool {
+        now < self.expires_at && now < self.idle_expires_at
+    }
+
+    pub(super) fn usable_for(&self, now: DateTime<Utc>, confirming_logout: bool) -> bool {
+        if confirming_logout {
+            now < self.expires_at
+        } else {
+            self.unexpired(now)
+        }
+    }
+}
+
+pub struct BrowserSnapshot {
+    pub proof: Snapshot,
+    pub session: Option<(BrowserSession, bool)>,
+}
+
+pub enum BrowserDecision {
+    Live(BrowserSession, Proof),
+    Revoked,
+    NotVisible,
+    NeedAuthority,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     Live,
@@ -39,11 +78,14 @@ impl Proof {
             .is_some_and(|age| age < MAX_PROOF_AGE)
     }
 
+    fn attests(self, now: Duration, snapshot: &Snapshot) -> bool {
+        self.is_fresh(now)
+            && snapshot.ready_generation == Some(self.generation)
+            && snapshot.applied_challenge == Some(self.challenge)
+    }
+
     fn decide(&self, now: Duration, snapshot: &Snapshot, claim: Option<u64>) -> Decision {
-        if !self.is_fresh(now)
-            || snapshot.ready_generation != Some(self.generation)
-            || snapshot.applied_challenge != Some(self.challenge)
-        {
+        if !self.attests(now, snapshot) {
             return Decision::NeedAuthority;
         }
         let Some(epoch) = snapshot.epoch else {
@@ -55,11 +97,47 @@ impl Proof {
             Ordering::Greater => Decision::NeedAuthority,
         }
     }
+
+    fn decide_browser(
+        self,
+        now: Duration,
+        utc: DateTime<Utc>,
+        data: BrowserSnapshot,
+        confirming_logout: bool,
+    ) -> BrowserDecision {
+        if !self.attests(now, &data.proof) {
+            return BrowserDecision::NeedAuthority;
+        }
+        let Some((session, terminated)) = data.session else {
+            return BrowserDecision::NotVisible;
+        };
+        if confirming_logout && session.usable_for(utc, true) {
+            return BrowserDecision::Live(session, self);
+        }
+        if terminated || !session.unexpired(utc) {
+            return BrowserDecision::Revoked;
+        }
+        match self.decide(now, &data.proof, Some(session.auth_epoch)) {
+            Decision::Live => BrowserDecision::Live(session, self),
+            Decision::Revoked => BrowserDecision::Revoked,
+            Decision::NeedAuthority => BrowserDecision::NeedAuthority,
+        }
+    }
 }
 
 #[async_trait::async_trait]
 pub trait ReplicaSource: Send + Sync {
     async fn snapshot(&self, challenge: Uuid, subject: Uuid) -> Option<Snapshot>;
+    #[cfg(test)]
+    async fn browser_snapshot(
+        &self,
+        _challenge: Uuid,
+        _digest: [u8; 32],
+    ) -> Option<BrowserSnapshot> {
+        None
+    }
+    #[cfg(not(test))]
+    async fn browser_snapshot(&self, challenge: Uuid, digest: [u8; 32]) -> Option<BrowserSnapshot>;
 }
 
 pub struct ReplicaAdmission {
@@ -88,7 +166,7 @@ impl ReplicaAdmission {
             return (Decision::NeedAuthority, None);
         }
         let result = tokio::time::timeout(
-            Duration::from_millis(200),
+            SNAPSHOT_BUDGET,
             self.source.snapshot(proof.challenge, subject),
         )
         .await;
@@ -98,6 +176,30 @@ impl ReplicaAdmission {
             return (decision, used);
         }
         (Decision::NeedAuthority, None)
+    }
+
+    pub(super) async fn lookup_browser(
+        &self,
+        digest: [u8; 32],
+        confirming_logout: bool,
+    ) -> BrowserDecision {
+        let Some(proof) = self.current_proof() else {
+            return BrowserDecision::NeedAuthority;
+        };
+        if !(self.clock)().is_some_and(|now| proof.is_fresh(now)) {
+            return BrowserDecision::NeedAuthority;
+        }
+        let snapshot = tokio::time::timeout(
+            SNAPSHOT_BUDGET,
+            self.source.browser_snapshot(proof.challenge, digest),
+        )
+        .await;
+        match (snapshot, (self.clock)()) {
+            (Ok(Some(snapshot)), Some(now)) => {
+                proof.decide_browser(now, Utc::now(), snapshot, confirming_logout)
+            }
+            _ => BrowserDecision::NeedAuthority,
+        }
     }
 
     pub(super) fn proof_still_valid(&self, proof: Proof) -> bool {
@@ -114,7 +216,11 @@ impl ReplicaAdmission {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decision, Proof, ReplicaAdmission, ReplicaSource, Snapshot};
+    use super::{
+        BrowserDecision, BrowserSession, BrowserSnapshot, Decision, Proof, ReplicaAdmission,
+        ReplicaSource, Snapshot,
+    };
+    use chrono::{DateTime, TimeDelta};
     use std::sync::{
         atomic::{AtomicU64, Ordering},
         Arc, RwLock,
@@ -143,6 +249,81 @@ mod tests {
         async fn snapshot(&self, _challenge: Uuid, _subject: Uuid) -> Option<Snapshot> {
             Some(self.0)
         }
+    }
+
+    #[test]
+    fn browser_snapshot_needs_matching_checkpoint_and_epoch_before_using_session_state() {
+        let (proof, snapshot) = fixture(Some(7));
+        let now = DateTime::from_timestamp(1_800_000_000, 0).expect("fixture time");
+        let browser = |proof, idle_expires_at, terminated| BrowserSnapshot {
+            proof,
+            session: Some((
+                BrowserSession {
+                    issuer: "https://iam.example.invalid".into(),
+                    user_id: Uuid::new_v4(),
+                    auth_epoch: 7,
+                    public_jwk: String::new(),
+                    expires_at: now + TimeDelta::hours(12),
+                    idle_expires_at,
+                },
+                terminated,
+            )),
+        };
+        let idle = now + TimeDelta::minutes(30);
+        let decide = |snapshot| proof.decide_browser(Duration::from_secs(12), now, snapshot, false);
+
+        assert!(matches!(
+            decide(browser(snapshot, idle, false)),
+            BrowserDecision::Live(..)
+        ));
+        assert!(matches!(
+            decide(browser(snapshot, now, false)),
+            BrowserDecision::Revoked
+        ));
+        assert!(matches!(
+            decide(browser(snapshot, idle, true)),
+            BrowserDecision::Revoked
+        ));
+        let advanced = Snapshot {
+            epoch: Some(8),
+            ..snapshot
+        };
+        assert!(matches!(
+            decide(browser(advanced, idle, false)),
+            BrowserDecision::Revoked
+        ));
+        assert!(matches!(
+            proof.decide_browser(
+                Duration::from_secs(12),
+                now,
+                browser(advanced, now, true),
+                true
+            ),
+            BrowserDecision::Live(..)
+        ));
+        let wrong_checkpoint = Snapshot {
+            applied_challenge: None,
+            ..snapshot
+        };
+        assert!(matches!(
+            decide(browser(wrong_checkpoint, idle, true)),
+            BrowserDecision::NeedAuthority
+        ));
+        let missing_epoch = Snapshot {
+            epoch: None,
+            ..snapshot
+        };
+        assert!(matches!(
+            decide(browser(missing_epoch, idle, false)),
+            BrowserDecision::NeedAuthority
+        ));
+        assert!(matches!(
+            decide(BrowserSnapshot {
+                proof: snapshot,
+                session: None
+            }),
+            BrowserDecision::NotVisible
+        ));
     }
 
     #[tokio::test]

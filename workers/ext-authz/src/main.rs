@@ -48,12 +48,13 @@ async fn main() {
             reporter.log_session_decisions();
         }
     });
+    let browser_enabled = state.browser_enabled();
     let app = check_router(state);
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8090);
-    if let Err(err) = tls_server::serve(app, port).await {
+    if let Err(err) = tls_server::serve(app, port, browser_enabled).await {
         eprintln!("ext-authz: {err}");
         std::process::exit(1);
     }

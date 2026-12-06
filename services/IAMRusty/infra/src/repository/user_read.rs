@@ -79,11 +79,7 @@ impl UserReadRepository for UserReadRepositoryImpl {
         provider: &Provider,
         provider_user_id: &str,
     ) -> Result<Option<DomainUser>, Self::Error> {
-        debug!(
-            "Reading user by provider ID: {}_{}",
-            provider.as_str(),
-            provider_user_id
-        );
+        debug!("Reading linked user for provider {}", provider.as_str());
 
         // Find user through provider_tokens table
         let provider_token = ProviderTokensEntity::find()

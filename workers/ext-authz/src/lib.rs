@@ -5,6 +5,7 @@
 #![allow(missing_docs)]
 
 mod authority;
+mod browser;
 pub mod check;
 mod clock;
 pub mod config;

@@ -26,18 +26,18 @@ use tokio::sync::watch;
 
 // Exact owned listener handles are retained for the parent test lease. Never stop
 // containers/SDK singleton servers here. E must join cleanup before fixture release.
-struct IamTestListenerLease {
-    fixture_db: Arc<sea_orm::DatabaseConnection>,
-    config: AppConfig,
-    app: Arc<IAMRustyApp>,
-    shutdown: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<anyhow::Result<()>>,
-    pem_files: Option<Arc<tempfile::TempDir>>,
+pub struct IamTestListenerLease {
+    pub fixture_db: Arc<sea_orm::DatabaseConnection>,
+    pub config: AppConfig,
+    pub app: Arc<IAMRustyApp>,
+    pub shutdown: watch::Sender<bool>,
+    pub task: tokio::task::JoinHandle<anyhow::Result<()>>,
+    pub pem_files: Option<Arc<tempfile::TempDir>>,
 }
 
 static IAM_TEST_LISTENERS: OnceLock<Mutex<Vec<IamTestListenerLease>>> = OnceLock::new();
 
-struct AbortWorkersOnDrop(Vec<tokio::task::AbortHandle>);
+pub struct AbortWorkersOnDrop(pub Vec<tokio::task::AbortHandle>);
 
 impl Drop for AbortWorkersOnDrop {
     fn drop(&mut self) {
@@ -47,11 +47,15 @@ impl Drop for AbortWorkersOnDrop {
     }
 }
 
-fn listener_leases() -> &'static Mutex<Vec<IamTestListenerLease>> {
+pub fn listener_leases() -> &'static Mutex<Vec<IamTestListenerLease>> {
     IAM_TEST_LISTENERS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn fixture_writer(fixture: &TestFixture) -> anyhow::Result<Arc<sea_orm::DatabaseConnection>> {
+/// Get the writer owned by this test fixture.
+///
+/// # Errors
+/// Returns an error when the fixture has no database.
+pub fn fixture_writer(fixture: &TestFixture) -> anyhow::Result<Arc<sea_orm::DatabaseConnection>> {
     fixture
         .database
         .as_ref()
@@ -224,7 +228,11 @@ async fn fixture_platform_access_token_impl(fixture: &TestFixture) -> anyhow::Re
     Ok(access)
 }
 
-async fn prepare_primary_fixture() -> anyhow::Result<()> {
+/// Join finished listeners before a test starts a new primary fixture.
+///
+/// # Errors
+/// Returns an error when an earlier primary listener still has a live lease.
+pub async fn prepare_primary_fixture() -> anyhow::Result<()> {
     // Reap only completed handles from a previous Tokio test runtime. Never reset
     // migrations underneath another live app/lease; replicas don't call this.
     let finished = {
@@ -355,7 +363,11 @@ async fn start_owned_listener(
     .await
 }
 
-fn create_fixture_pem_files(config: &mut AppConfig) -> anyhow::Result<Arc<tempfile::TempDir>> {
+/// Write disposable signing material for the test application.
+///
+/// # Errors
+/// Returns an error if the fixture files cannot be created or written.
+pub fn create_fixture_pem_files(config: &mut AppConfig) -> anyhow::Result<Arc<tempfile::TempDir>> {
     // Public, deliberately non-secret/nonproduction RSA fixture. The
     // SDK constants and IAM config/keys/test-platform.* are the SAME
     // pair; this is not evidence of distinct keys or rotation. Real
@@ -378,7 +390,13 @@ fn create_fixture_pem_files(config: &mut AppConfig) -> anyhow::Result<Arc<tempfi
     Ok(files)
 }
 
-fn create_fixture_totp_key(directory: &tempfile::TempDir) -> anyhow::Result<std::path::PathBuf> {
+/// Write the fixture-only key for encrypted local factors.
+///
+/// # Errors
+/// Returns an error if the fixture key file cannot be written.
+pub fn create_fixture_totp_key(
+    directory: &tempfile::TempDir,
+) -> anyhow::Result<std::path::PathBuf> {
     use rand::{rngs::OsRng, RngCore as _};
     use std::io::Write as _;
 
@@ -841,6 +859,12 @@ async fn roll_back_fixture_migrations(
                 WHERE table_schema = 'public' AND table_name = 'refresh_tokens' AND column_name = 'auth_epoch')
             THEN
                 UPDATE public.refresh_tokens SET auth_epoch = '0' WHERE auth_epoch <> '0';
+            END IF;
+            IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'password_failure_count')
+            THEN
+                UPDATE public.users SET password_failure_count = 0, password_sign_in_disabled = FALSE
+                    WHERE password_failure_count <> 0 OR password_sign_in_disabled;
             END IF;
         END; $$",
     )

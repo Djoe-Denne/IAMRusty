@@ -1,5 +1,6 @@
+use crate::clock::{boot_time, within_boot_budget};
 use crate::postgres_replica::{iam_https_client, reserved_iam_https_client};
-use crate::replica_proof::canonical_epoch;
+use crate::replica_proof::{canonical_epoch, BrowserSession};
 use reqwest::{
     header::{HeaderName, HeaderValue},
     Client, StatusCode, Url,
@@ -12,11 +13,17 @@ use rustycog::{
     },
 };
 use serde::Deserialize;
-use std::path::Path;
-use std::time::Duration;
+use std::{path::Path, sync::Mutex, time::Duration};
+use tokio::{
+    sync::Semaphore,
+    time::{timeout_at, Instant},
+};
 
 const RESERVED_PATH: &str = "/iam/internal/auth/session-liveness/fallback";
 const RESERVED_HEADER: &str = "x-iam-session-fallback-token";
+const BROWSER_RESERVED_PATH: &str = "/iam/internal/auth/browser-session/fallback";
+const BROWSER_LOOKUP_BUDGET: Duration = Duration::from_millis(600);
+const MAX_BROWSER_VIEW: usize = 4096;
 
 pub struct IamFallback {
     http: Client,
@@ -27,6 +34,12 @@ pub struct IamFallback {
 }
 
 impl IamFallback {
+    pub(super) fn browser(&self) -> BrowserFallback {
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path(BROWSER_RESERVED_PATH);
+        BrowserFallback::new(self.http.clone(), endpoint, self.token.clone())
+    }
+
     pub(super) fn reserved_from_env() -> Result<Self, String> {
         let endpoint = std::env::var("EXT_AUTHZ_RESERVED_FALLBACK_URL").ok();
         let token = std::env::var("EXT_AUTHZ_RESERVED_FALLBACK_TOKEN").ok();
@@ -129,6 +142,83 @@ impl IamFallback {
             token,
             timeout,
         })
+    }
+}
+
+pub struct BrowserFallback {
+    http: Client,
+    endpoint: Url,
+    token: HeaderValue,
+    next_dispatch: Mutex<Instant>,
+    slots: Semaphore,
+}
+
+impl BrowserFallback {
+    pub(super) fn new(http: Client, endpoint: Url, token: HeaderValue) -> Self {
+        Self {
+            http,
+            endpoint,
+            token,
+            next_dispatch: Mutex::new(Instant::now()),
+            slots: Semaphore::new(8),
+        }
+    }
+
+    pub(super) async fn lookup(
+        &self,
+        digest: &[u8; 32],
+        confirming_logout: bool,
+    ) -> Result<Option<BrowserSession>, StatusCode> {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let _slot = self.slots.try_acquire().map_err(|_| unavailable)?;
+        let boot_started = boot_time();
+        let start = Instant::now();
+        {
+            let mut next_dispatch = self.next_dispatch.lock().map_err(|_| unavailable)?;
+            if start < *next_dispatch {
+                return Err(unavailable);
+            }
+            *next_dispatch = start + Duration::from_millis(25);
+        }
+        let deadline = start + BROWSER_LOOKUP_BUDGET;
+        let view = timeout_at(deadline, self.fetch(digest, confirming_logout))
+            .await
+            .map_err(|_| unavailable)?;
+        if Instant::now() >= deadline || !within_boot_budget(boot_started, BROWSER_LOOKUP_BUDGET) {
+            return Err(unavailable);
+        }
+        view
+    }
+
+    async fn fetch(
+        &self,
+        digest: &[u8; 32],
+        confirming_logout: bool,
+    ) -> Result<Option<BrowserSession>, StatusCode> {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let mut response = self
+            .http
+            .post(self.endpoint.clone())
+            .header(RESERVED_HEADER, self.token.clone())
+            .json(&serde_json::json!({ "digest": hex::encode(digest), "confirming_logout": confirming_logout }))
+            .send()
+            .await
+            .map_err(|_| unavailable)?;
+        match response.status() {
+            StatusCode::NOT_FOUND => return Ok(None),
+            StatusCode::OK => {}
+            _ => return Err(unavailable),
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable)? {
+            if chunk.len() > MAX_BROWSER_VIEW - body.len() {
+                return Err(unavailable);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|_| unavailable)
     }
 }
 

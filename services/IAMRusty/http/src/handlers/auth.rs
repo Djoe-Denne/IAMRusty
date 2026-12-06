@@ -1,11 +1,13 @@
-use crate::oauth_browser::{validate_authorization_pkce, CallbackIntent, OAuthRouteContext};
+use crate::oauth_browser::{
+    validate_authorization_pkce, CallbackIntent, OAuthRouteContext, OAuthStartTarget,
+};
 use crate::oauth_state::OAuthOperation;
 use crate::platform_user::PlatformUser;
 use crate::{error::AuthError, idp_registry, oauth_state::OAuthState};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
-    response::Redirect,
+    response::{IntoResponse, Redirect, Response},
     Extension, Json,
 };
 use axum_valid::Valid;
@@ -297,15 +299,17 @@ pub async fn oauth_login_start(
     Path(provider_path): Path<ProviderPath>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Redirect), AuthError> {
-    public_oauth_start(
+    let (cookies, url) = public_oauth_start(
         state,
         &idp,
         &oauth,
-        provider_path,
+        &provider_path.provider_name,
         &headers,
         IdpRedirectFlow::Callback,
+        None,
     )
-    .await
+    .await?;
+    Ok((cookies, Redirect::to(url.as_str())))
 }
 
 /// Start an explicitly chosen provider Signup.
@@ -320,41 +324,36 @@ pub async fn oauth_signup_start(
     Path(provider_path): Path<ProviderPath>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Redirect), AuthError> {
-    public_oauth_start(
+    let (cookies, url) = public_oauth_start(
         state,
         &idp,
         &oauth,
-        provider_path,
+        &provider_path.provider_name,
         &headers,
         IdpRedirectFlow::Signup,
+        None,
     )
-    .await
+    .await?;
+    Ok((cookies, Redirect::to(url.as_str())))
 }
 
-async fn public_oauth_start(
+pub(crate) async fn public_oauth_start(
     state: AppState,
     idp: &IdpConfig,
     oauth: &OAuthRouteContext,
-    provider_path: ProviderPath,
+    provider_slug: &str,
     headers: &HeaderMap,
     flow: IdpRedirectFlow,
-) -> Result<(HeaderMap, Redirect), AuthError> {
+    browser_flow_hash: Option<[u8; 32]>,
+) -> Result<(HeaderMap, url::Url), AuthError> {
     let signup = flow == IdpRedirectFlow::Signup;
     let operation = if signup {
         "signup_start"
     } else {
         "login_start"
     };
-    debug!(
-        "OAuth login start for provider: {}",
-        provider_path.provider_name
-    );
+    let (provider, redirect_uri) = resolve_provider_redirect(idp, provider_slug, flow, operation)?;
 
-    let (provider, redirect_uri) =
-        resolve_provider_redirect(idp, &provider_path.provider_name, flow, operation)?;
-
-    // Create login state
-    debug!("Creating login state");
     let oauth_state = if signup {
         OAuthState::new_signup(provider.as_str())
     } else {
@@ -377,9 +376,12 @@ async fn public_oauth_start(
             &oauth_state,
             &encoded_state,
             &nonce,
-            provider.clone(),
-            redirect_uri.clone(),
-            pkce_required,
+            OAuthStartTarget {
+                provider: provider.clone(),
+                redirect_uri: redirect_uri.clone(),
+                pkce_required,
+            },
+            browser_flow_hash,
         )
         .await?;
 
@@ -406,31 +408,25 @@ async fn public_oauth_start(
     oauth.browser.validate_authorization_url(&url)?;
     validate_authorization_pkce(&url, &begun)?;
 
-    // Remove any existing state parameter and add our own
-    let mut new_query_pairs = Vec::new();
-    for (key, value) in url.query_pairs() {
-        if key != "state" {
-            new_query_pairs.push((key.to_string(), value.to_string()));
-        }
-    }
-    new_query_pairs.push(("state".to_string(), encoded_state));
+    replace_oauth_state(&mut url, &encoded_state);
 
-    // Clear existing query and set new query pairs
-    url.set_query(None);
-    {
-        let mut query_pairs = url.query_pairs_mut();
-        for (key, value) in new_query_pairs {
-            query_pairs.append_pair(&key, &value);
-        }
-        query_pairs.finish();
-    }
-
-    debug!("Redirecting to provider for login");
     let cookies = oauth
         .browser
         .cookie_headers(&nonce)
         .map_err(|_| AuthError::oauth_invalid_state(operation))?;
-    Ok((cookies, Redirect::to(url.as_str())))
+    Ok((cookies, url))
+}
+
+fn replace_oauth_state(url: &mut url::Url, state: &str) {
+    let pairs: Vec<_> = url
+        .query_pairs()
+        .filter(|(key, _)| key != "state")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.set_query(None);
+    url.query_pairs_mut()
+        .extend_pairs(pairs)
+        .append_pair("state", state);
 }
 
 /// Handle OAuth link start - redirects to provider for linking (authenticated users)
@@ -492,9 +488,12 @@ pub async fn oauth_link_start(
             &oauth_state,
             &encoded_state,
             &nonce,
-            provider.clone(),
-            redirect_uri.clone(),
-            pkce_required,
+            OAuthStartTarget {
+                provider: provider.clone(),
+                redirect_uri: redirect_uri.clone(),
+                pkce_required,
+            },
+            None,
         )
         .await?;
 
@@ -522,24 +521,7 @@ pub async fn oauth_link_start(
     oauth.browser.validate_authorization_url(&url)?;
     validate_authorization_pkce(&url, &begun)?;
 
-    // Remove any existing state parameter and add our own
-    let mut new_query_pairs = Vec::new();
-    for (key, value) in url.query_pairs() {
-        if key != "state" {
-            new_query_pairs.push((key.to_string(), value.to_string()));
-        }
-    }
-    new_query_pairs.push(("state".to_string(), encoded_state));
-
-    // Clear existing query and set new query pairs
-    url.set_query(None);
-    {
-        let mut query_pairs = url.query_pairs_mut();
-        for (key, value) in new_query_pairs {
-            query_pairs.append_pair(&key, &value);
-        }
-        query_pairs.finish();
-    }
+    replace_oauth_state(&mut url, &encoded_state);
 
     debug!("Redirecting to provider for linking");
     let cookies = oauth
@@ -561,9 +543,10 @@ pub async fn oauth_callback(
     Extension(idp): Extension<Arc<IdpConfig>>,
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
     Path(provider_path): Path<ProviderPath>,
-    headers: HeaderMap,
     Valid(Query(query)): Valid<Query<OAuthCallbackQuery>>,
-) -> Result<(StatusCode, Json<OAuthResponse>), AuthError> {
+    request: Request,
+) -> Result<Response, AuthError> {
+    let (request, _) = request.into_parts();
     debug!(
         "OAuth callback for provider: {}",
         provider_path.provider_name
@@ -584,12 +567,19 @@ pub async fn oauth_callback(
     let consumed = oauth
         .consume_callback(
             state_param,
-            &headers,
+            &request.headers,
             provider,
             redirect_uri,
             CallbackIntent::LoginOrLink,
         )
         .await?;
+    if let Some(flow_hash) = consumed.browser_flow_hash() {
+        return Ok(crate::browser_session::provider::callback(
+            &request, &oauth, &consumed, flow_hash, &query,
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response));
+    }
     // An error callback terminates the same browser-bound transaction, without exchange.
     if let Some(error) = query.error {
         return Err(AuthError::oauth_provider_error(
@@ -609,7 +599,7 @@ pub async fn oauth_callback(
         // Handle login operation
         let (status_code, json_response) =
             handle_login_callback(state, provider, code, redirect_uri, consumed).await?;
-        Ok((status_code, json_response))
+        Ok((status_code, json_response).into_response())
     } else if matches!(consumed.operation(), OAuthOperation::Link { .. }) {
         let user_id = consumed
             .target_user_id()
@@ -618,7 +608,7 @@ pub async fn oauth_callback(
         debug!("handle_link_callback user={user_id}");
         let json_response =
             handle_link_callback(state, provider, code, redirect_uri, user_id, consumed).await?;
-        Ok((StatusCode::OK, json_response))
+        Ok((StatusCode::OK, json_response).into_response())
     } else {
         error!("Invalid OAuth state operation");
         Err(AuthError::oauth_invalid_state_operation("callback"))
@@ -1581,9 +1571,12 @@ pub async fn generate_relink_provider_start_url(
             &oauth_state,
             &encoded_state,
             &nonce,
-            provider.clone(),
-            redirect_uri.clone(),
-            pkce_required,
+            OAuthStartTarget {
+                provider: provider.clone(),
+                redirect_uri: redirect_uri.clone(),
+                pkce_required,
+            },
+            None,
         )
         .await?;
     let command = GenerateRelinkProviderStartUrlCommand::new(
@@ -1614,18 +1607,7 @@ pub async fn generate_relink_provider_start_url(
         url::Url::parse(&auth_url).map_err(|_| AuthError::oauth_invalid_url("relink_start"))?;
     oauth.browser.validate_authorization_url(&url)?;
     validate_authorization_pkce(&url, &begun)?;
-    let pairs: Vec<_> = url
-        .query_pairs()
-        .filter(|(key, _)| key != "state")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    url.set_query(None);
-    {
-        let mut query = url.query_pairs_mut();
-        query.extend_pairs(pairs);
-        query.append_pair("state", &encoded_state);
-        query.finish();
-    }
+    replace_oauth_state(&mut url, &encoded_state);
     let cookies = oauth
         .browser
         .cookie_headers(&nonce)

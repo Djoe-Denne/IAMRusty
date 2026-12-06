@@ -49,7 +49,8 @@ function Resolve-ItTestBinary {
             'internal_provider_token', 'revoke_provider_token', 'password_reset_cooldown',
             'relink_provider', 'verified_idp_https', 'organization_account_guard',
             'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
-            'session_writer_concurrency', 'profile_email_verification'
+            'session_writer_concurrency', 'session_liveness_fallback_db',
+            'profile_email_verification', 'browser_session'
         )) {
         return $Binary
     }

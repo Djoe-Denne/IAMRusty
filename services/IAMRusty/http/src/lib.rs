@@ -20,6 +20,7 @@ use crate::handlers::session_liveness::session_liveness;
 use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
 
+pub mod browser_session;
 pub mod error;
 pub mod handlers;
 pub mod idp_registry;
@@ -76,6 +77,11 @@ pub fn create_router(
     signer: Option<Arc<SignerRouteContext>>,
     security: &IamHttpSecurityContext,
 ) -> Router {
+    let browser_context = security.browser();
+    let replicated_account = browser_context
+        .as_ref()
+        .is_some_and(|browser| browser.replicated_account());
+    let browser = browser_session::router(state.clone(), browser_context);
     let builder = public_auth_routes(RouteBuilder::new(state).health_check())
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(
@@ -98,7 +104,8 @@ pub fn create_router(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
         );
-    let builder = session_liveness_routes(builder, security.session_fallback())
+    let fallback = security.session_fallback();
+    let builder = session_liveness_routes(builder, fallback.clone())
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
         .authenticated()
@@ -143,18 +150,48 @@ pub fn create_router(
             relink_provider_callback,
         );
 
+    let builder = if replicated_account {
+        replicated_browser_routes(builder, fallback)
+    } else {
+        builder
+    };
     let mut router = builder
         .into_router()
+        .merge(browser)
         .route(
             "/mesh/echo-headers",
             axum::routing::get(mesh_echo_headers).post(mesh_echo_headers),
         )
         .layer(middleware::from_fn(rate_limit_auth))
+        .layer(middleware::from_fn(browser_session::response_policy))
         .layer(Extension(idp));
     if let Some(signer) = signer {
         router = router.layer(Extension(signer));
     }
+    attach_security_context(router, security)
+}
+
+fn replicated_browser_routes(
+    builder: RouteBuilder,
+    fallback: Option<Arc<SessionFallback>>,
+) -> RouteBuilder {
+    let builder = builder
+        .get("/api/browser/account", browser_session::replicated_account)
+        .authenticated();
+    match fallback {
+        Some(lane) => builder.route(
+            "/internal/auth/browser-session/fallback",
+            post(handlers::session_fallback::browser_fallback)
+                .route_layer(DefaultBodyLimit::max(256))
+                .route_layer(Extension(lane)),
+        ),
+        None => builder,
+    }
+}
+
+fn attach_security_context(router: Router, security: &IamHttpSecurityContext) -> Router {
     router
+        .layer(Extension(security.browser()))
         .layer(Extension(security.platform_issuer()))
         .layer(Extension(security.rate_limiter()))
         .layer(Extension(security.oauth()))
@@ -253,9 +290,11 @@ pub async fn create_app_routes(
     signer: Option<Arc<SignerRouteContext>>,
     security: Arc<IamHttpSecurityContext>,
 ) -> anyhow::Result<()> {
-    rustycog::http::serve_router(
-        create_prefixed_router(state, probe, idp, signer, &security),
-        config,
-    )
-    .await
+    let app = create_prefixed_router(state, probe, idp, signer, &security);
+    let app = if config.tls_enabled && (config.port == 0 || config.port == config.tls_port) {
+        browser_session::for_tls_listener(app)
+    } else {
+        app
+    };
+    rustycog::http::serve_router(app, config).await
 }

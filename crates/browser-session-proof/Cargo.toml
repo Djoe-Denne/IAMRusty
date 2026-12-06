@@ -1,0 +1,29 @@
+[package]
+name = "browser-session-proof"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Verification of oodhive browser session proof of possession"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+postgres-replay = ["dep:sqlx", "dep:tokio"]
+
+[dependencies]
+base64 = { workspace = true }
+chrono = { workspace = true }
+hmac = { workspace = true }
+jsonwebtoken = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = { workspace = true }
+sqlx = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }

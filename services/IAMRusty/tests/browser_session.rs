@@ -1,0 +1,593 @@
+//! ADR-0415 browser session checks on direct IAM TLS/PostgreSQL.
+//! `GitHub` is simulated at the connector boundary. Envoy and browser `WebCrypto` are separate.
+#[path = "support/browser_account_idle.rs"]
+mod browser_account_idle;
+#[path = "support/browser_admission_projection.rs"]
+mod browser_admission_projection;
+#[path = "support/browser_github_session.rs"]
+mod browser_github_session;
+#[path = "support/browser_session_client.rs"]
+mod browser_session_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
+mod common;
+#[path = "support/fixture_cleanup.rs"]
+mod fixture_cleanup;
+#[path = "fixtures/mod.rs"]
+mod fixtures;
+#[path = "support/totp_app_oracle.rs"]
+mod totp_app_oracle;
+mod utils;
+
+use anyhow::{ensure, Context as _};
+use browser_session_client::{
+    check_status, error, no_authenticated_cookie, no_store, safe_json, BrowserSession,
+};
+use reqwest::{Client, Method, StatusCode};
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
+use serde_json::json;
+use totp_app_oracle::{code, seed_from_uri, usable_step};
+
+const PASSWORD: &str = "BrowserFixture-Password1a!";
+
+async fn enroll_local_factor(
+    client: &Client,
+    base: &str,
+    email: &str,
+) -> anyhow::Result<([u8; 20], u64)> {
+    let setup_login = client
+        .post(format!("{base}/api/auth/login"))
+        .json(&json!({"email": email, "password": PASSWORD}))
+        .send()
+        .await?;
+    check_status(&setup_login, StatusCode::OK, "B04 enrollment prerequisite")?;
+    let setup = safe_json(setup_login).await?;
+    let access = setup["access_token"]
+        .as_str()
+        .context("missing setup access")?;
+    let url = format!("{base}/api/me/totp/enrollment");
+    let enrollment = client.post(&url).bearer_auth(access).send().await?;
+    check_status(&enrollment, StatusCode::CREATED, "B04 create enrollment")?;
+    let body = safe_json(enrollment).await?;
+    let seed = seed_from_uri(
+        body["otpauth_uri"]
+            .as_str()
+            .context("missing provisioning URI")?,
+    )?;
+    let step = usable_step(None).await?;
+    let confirmation = client
+        .post(format!("{url}/confirm"))
+        .bearer_auth(access)
+        .json(&json!({
+            "enrollment_id": body["enrollment_id"],
+            "current_password": PASSWORD,
+            "code": code(&seed, step),
+        }))
+        .send()
+        .await?;
+    check_status(
+        &confirmation,
+        StatusCode::NO_CONTENT,
+        "B04 activate enrollment",
+    )?;
+    Ok((seed, step))
+}
+
+async fn assert_bound_account(
+    browser: &mut BrowserSession,
+    expected: &serde_json::Value,
+) -> anyhow::Result<()> {
+    let account = browser.signed(Method::GET, "account").await?.send().await?;
+    check_status(&account, StatusCode::OK, "B02 protected account read")?;
+    no_store(&account)?;
+    ensure!(
+        safe_json(account).await? == *expected,
+        "B02 protected IAM read must return the real account, without credentials"
+    );
+    Ok(())
+}
+
+async fn reject_foreign_mutations(client: &reqwest::Client, base: &str) -> anyhow::Result<()> {
+    for (operation, body) in [
+        (
+            "password",
+            json!({"email": "csrf@example.invalid", "password": PASSWORD}),
+        ),
+        ("mfa", json!({"code": "000000"})),
+        ("renew", json!({})),
+        ("logout", json!({})),
+    ] {
+        let refusal = client
+            .post(format!("{base}/api/browser/{operation}"))
+            .header("Origin", "https://foreign.example.invalid")
+            .header("Sec-Fetch-Site", "cross-site")
+            .json(&body)
+            .send()
+            .await?;
+        error(refusal, StatusCode::FORBIDDEN, "csrf_rejected").await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -> anyhow::Result<()>
+{
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let email = "browser-password@example.invalid";
+            let owner = fixtures::DbFixtures::create_user_with_email_password(
+                &fixture.db(),
+                email,
+                PASSWORD,
+                Some("browserowner"),
+            )
+            .await?;
+            let mut browser = BrowserSession::new(client.clone(), &base)?;
+            let login = browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD, "return_to": "/status"}))
+                .send()
+                .await?;
+            check_status(&login, StatusCode::OK, "B02 correct password")?;
+            no_store(&login)?;
+            browser.remember_cookies(&login)?;
+            ensure!(
+                browser.has_session(),
+                "B02 finalization must set a fresh authenticated reference"
+            );
+            let finalized = safe_json(login).await?;
+            ensure!(
+                finalized
+                    .as_object()
+                    .is_some_and(|object| object.len() == 3)
+                    && finalized["state"] == "authenticated"
+                    && finalized["return_to"] == "/status",
+                "B02 finalization must expose only state, safe user and normalized return target"
+            );
+            let expected = json!({
+                "id": owner.id().to_string(), "username": "browserowner",
+                "email": email, "avatar_url": null,
+            });
+            ensure!(
+                finalized["user"] == expected,
+                "B02 finalized identity must match the verified fixture"
+            );
+            assert_bound_account(&mut browser, &expected).await?;
+            // Positive admission immediately above isolates the missing-proof check.
+            let unbound = browser.request(Method::GET, "account").send().await?;
+            error(unbound, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            let mut other_browser = BrowserSession::new(client, &base)?;
+            other_browser.copy_session_from(&browser);
+            let wrong_key = other_browser
+                .signed(Method::GET, "account")
+                .await?
+                .send()
+                .await?;
+            error(wrong_key, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            assert_bound_account(&mut browser, &expected).await?;
+            Ok(())
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b03_unknown_and_wrong_password_have_identical_rejection_without_admission(
+) -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let known = "browser-rejection@example.invalid";
+            fixtures::DbFixtures::create_user_with_email_password(
+                &fixture.db(),
+                known,
+                PASSWORD,
+                Some("browserrejection"),
+            )
+            .await?;
+            let mut rejections = Vec::new();
+            for email in [known, "browser-unknown@example.invalid"] {
+                let mut browser = BrowserSession::new(client.clone(), &base)?;
+                let refused = browser
+                    .signed(Method::POST, "password")
+                    .await?
+                    .json(&json!({"email": email, "password": "BrowserFixture-Wrong1a!"}))
+                    .send()
+                    .await?;
+                let rejected =
+                    error(refused, StatusCode::UNAUTHORIZED, "invalid_credentials").await?;
+                ensure!(
+                    !browser.has_session(),
+                    "B03 pending challenge must not authenticate"
+                );
+                let account = browser.request(Method::GET, "account").send().await?;
+                error(account, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+                let challenge = browser
+                    .request(Method::POST, "challenge")
+                    .json(&json!({"operation": "account"}))
+                    .send()
+                    .await?;
+                error(challenge, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+                rejections.push(rejected);
+            }
+            let expected = json!({"error": {
+                "code": "invalid_credentials",
+                "message": "The email address or password is incorrect.",
+            }});
+            ensure!(
+                rejections.len() == 2 && rejections.iter().all(|body| body == &expected),
+                "B03 unknown email and wrong password must return identical generic rejection"
+            );
+            Ok(())
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow::Result<()> {
+    let events = common::MockEventPublisher::new().as_arc();
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls_with_events(
+        events.clone(),
+    ))
+    .await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let email = "browser-factor@example.invalid";
+            let owner = fixtures::DbFixtures::create_user_with_email_password(
+                &fixture.db(),
+                email,
+                PASSWORD,
+                Some("browserfactor"),
+            )
+            .await?;
+            let (seed, activation_step) = enroll_local_factor(&client, &base, email).await?;
+            events.clear_events(); // Enrollment used the legacy authenticated fixture path.
+            let mut browser = BrowserSession::new(client, &base)?;
+            let pending = browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({
+                    "email": email, "password": PASSWORD, "return_to": "https://outside.example.invalid",
+                }))
+                .send()
+                .await?;
+            check_status(&pending, StatusCode::ACCEPTED, "B04 require local code")?;
+            no_store(&pending)?;
+            no_authenticated_cookie(&pending)?;
+            browser.remember_cookies(&pending)?;
+            ensure!(
+                !browser.has_session(),
+                "password must only establish a pending flow"
+            );
+            ensure!(
+                safe_json(pending).await? == json!({"state": "mfa_required", "method": "totp"}),
+                "pending response must contain only the required factor"
+            );
+            let denied = browser.request(Method::GET, "account").send().await?;
+            error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+
+            let used_code = browser
+                .signed(Method::POST, "mfa")
+                .await?
+                .json(&json!({"code": code(&seed, activation_step)}))
+                .send()
+                .await?;
+            error(used_code, StatusCode::BAD_REQUEST, "invalid_code").await?;
+            ensure!(
+                !events.has_user_logged_in_event(),
+                "B04 pending factors do not emit login events"
+            );
+
+            let step = usable_step(Some(activation_step)).await?;
+            let verified = finalize_factor_once(&mut browser, &code(&seed, step)).await?;
+            check_status(&verified, StatusCode::OK, "B04 accept local code")?;
+            no_store(&verified)?;
+            browser.remember_cookies(&verified)?;
+            ensure!(
+                browser.has_session(),
+                "successful verification must establish a session"
+            );
+            let expected = json!({
+                "id": owner.id().to_string(), "username": "browserfactor",
+                "email": email, "avatar_url": null,
+            });
+            let finalized = safe_json(verified).await?;
+            ensure!(
+                finalized["user"] == expected && finalized["return_to"] == "/",
+                "verified response must identify the fixture and keep navigation on-site"
+            );
+            assert_bound_account(&mut browser, &expected).await?;
+            assert_single_session(&fixture, owner.id()).await?;
+            let logins = events.get_user_logged_in_events();
+            ensure!(
+                matches!(logins.as_slice(), [event] if event.aggregate_id == owner.id()),
+                "B04 emits one login event for the verified owner after finalization"
+            );
+            Ok(())
+        }),
+    )
+    .await
+}
+
+async fn finalize_factor_once(
+    browser: &mut BrowserSession,
+    code: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let body = json!({"code": code});
+    let first = browser.signed(Method::POST, "mfa").await?.json(&body);
+    let second = browser.signed(Method::POST, "mfa").await?.json(&body);
+    let (first, second) = tokio::try_join!(first.send(), second.send())?;
+    let (winner, refused) = if first.status() == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    ensure!(
+        matches!(
+            refused.status(),
+            StatusCode::CONFLICT | StatusCode::BAD_REQUEST
+        ),
+        "the competing finalization must be refused as an obsolete flow or used factor"
+    );
+    no_authenticated_cookie(&refused)?;
+    Ok(winner)
+}
+
+async fn assert_single_session(
+    fixture: &common::TestFixture,
+    user: uuid::Uuid,
+) -> anyhow::Result<()> {
+    let counts = fixture
+        .db()
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*) AS sessions FROM iam_browser_states WHERE user_id = $1 AND kind = 'session'",
+            [user.into()],
+        ))
+        .await?
+        .context("browser session count was not returned")?;
+    let sessions: i64 = counts.try_get("", "sessions")?;
+    ensure!(sessions == 1, "the factor must commit one browser session");
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b11_challenge_accepts_same_origin_bootstrap_and_refuses_foreign_context(
+) -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let browser = BrowserSession::new(client.clone(), &base)?;
+            for (origin, site) in [
+                ("https://foreign.example.invalid", "cross-site"),
+                ("https://foreign.example.invalid", "same-origin"),
+                (browser.origin(), "cross-site"),
+            ] {
+                let refusal = browser.bootstrap(origin, site).send().await?;
+                error(refusal, StatusCode::FORBIDDEN, "csrf_rejected").await?;
+            }
+            let missing_origin = client
+                .post(format!("{base}/api/browser/challenge"))
+                .header("Sec-Fetch-Site", "same-origin")
+                .json(&json!({"operation": "password"}))
+                .send()
+                .await?;
+            error(missing_origin, StatusCode::FORBIDDEN, "csrf_rejected").await?;
+            reject_foreign_mutations(&client, &base).await?;
+            // Bootstrap is the documented proofless exception, not authentication.
+            let accepted = browser
+                .bootstrap(browser.origin(), "same-origin")
+                .send()
+                .await?;
+            check_status(
+                &accepted,
+                StatusCode::OK,
+                "B11 same-origin proofless bootstrap",
+            )?;
+            no_store(&accepted)?;
+            no_authenticated_cookie(&accepted)?;
+            let body = safe_json(accepted).await?;
+            ensure!(
+                body["nonce"].is_string()
+                    && body["key_id"].is_string()
+                    && body["server_time"].is_number()
+                    && body["expires_in"] == 60
+                    && body.as_object().is_some_and(|object| object.len() == 4),
+                "B11 bootstrap must return only the bounded public challenge context"
+            );
+            let account = browser.request(Method::GET, "account").send().await?;
+            error(account, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            Ok(())
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b11_cross_site_protected_read_and_anonymous_upstream_access_are_refused(
+) -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let endpoint = format!("{base}/api/browser/account");
+            let denied = client
+                .get(&endpoint)
+                .header("Sec-Fetch-Site", "same-origin")
+                .send()
+                .await?;
+            error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            for (origin, site) in [
+                ("https://foreign.example.invalid", "same-origin"),
+                (base.strip_suffix("/iam").unwrap_or(&base), "cross-site"),
+            ] {
+                let denied = client
+                    .get(&endpoint)
+                    .header("Origin", origin)
+                    .header("Sec-Fetch-Site", site)
+                    .send()
+                    .await?;
+                error(denied, StatusCode::FORBIDDEN, "csrf_rejected").await?;
+            }
+            Ok(())
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let email = "browser-lifecycle@example.invalid";
+            fixtures::DbFixtures::create_user_with_email_password(
+                &fixture.db(),
+                email,
+                PASSWORD,
+                Some("browserlifecycle"),
+            )
+            .await?;
+            let mut browser = BrowserSession::new(client, &base)?;
+            let login = browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            check_status(&login, StatusCode::OK, "B13 authenticated prerequisite")?;
+            browser.remember_cookies(&login)?;
+            ensure!(
+                browser.has_session(),
+                "B13 requires an authenticated cookie"
+            );
+
+            let without_proof = browser
+                .request(Method::POST, "renew")
+                .json(&json!({}))
+                .send()
+                .await?;
+            error(
+                without_proof,
+                StatusCode::UNAUTHORIZED,
+                "session_unavailable",
+            )
+            .await?;
+
+            let renewal = browser
+                .signed(Method::POST, "renew")
+                .await?
+                .json(&json!({}))
+                .send()
+                .await?;
+            check_status(&renewal, StatusCode::NO_CONTENT, "B13 active renewal")?;
+            no_store(&renewal)?;
+            browser.remember_cookies(&renewal)?;
+
+            // Both requests were prepared while the browser was signed in.
+            let outstanding_read = browser.signed(Method::GET, "account").await?;
+            let outstanding_renewal = browser
+                .signed(Method::POST, "renew")
+                .await?
+                .json(&json!({}));
+            let logout = browser
+                .signed(Method::POST, "logout")
+                .await?
+                .json(&json!({}))
+                .send()
+                .await?;
+            check_status(&logout, StatusCode::NO_CONTENT, "B13 bound logout")?;
+            no_store(&logout)?;
+            browser.remember_cookies(&logout)?;
+            ensure!(!browser.has_session(), "B13 must clear the session cookie");
+
+            for operation in [outstanding_read, outstanding_renewal] {
+                let denied = operation.send().await?;
+                error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            }
+            Ok(())
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let email = "browser-recovery@example.invalid";
+            let owner = fixtures::DbFixtures::create_user_with_email_password(
+                &db,
+                email,
+                PASSWORD,
+                Some("browserrecovery"),
+            )
+            .await?;
+            let mut browser = BrowserSession::new(client.clone(), &base)?;
+            let login = browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            check_status(&login, StatusCode::OK, "B14 authenticated prerequisite")?;
+            browser.remember_cookies(&login)?;
+            let user = safe_json(login).await?["user"].clone();
+            assert_bound_account(&mut browser, &user).await?;
+
+            let request = client
+                .post(format!("{base}/api/auth/password/reset-request"))
+                .json(&json!({"email": email}))
+                .send()
+                .await?;
+            check_status(&request, StatusCode::OK, "B14 reset request accepted")?;
+            assert_bound_account(&mut browser, &user).await?;
+
+            let account_request = browser.signed(Method::GET, "account").await?;
+            let recovery = fixtures::DbFixtures::password_reset_token()
+                .valid(owner.id())
+                .commit(db.clone())
+                .await?;
+            let confirmation = client
+                .post(format!("{base}/api/auth/password/reset-confirm"))
+                .json(&json!({"token": recovery.token(), "new_password": "NewBrowserRecovery2!"}))
+                .send()
+                .await?;
+            check_status(
+                &confirmation,
+                StatusCode::OK,
+                "B14 durable password recovery",
+            )?;
+            no_authenticated_cookie(&confirmation)?;
+
+            let denied = account_request.send().await?;
+            error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            let denied = browser
+                .request(Method::POST, "challenge")
+                .json(&json!({"operation":"renew"}))
+                .send()
+                .await?;
+            error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+            Ok(())
+        }),
+    )
+    .await
+}

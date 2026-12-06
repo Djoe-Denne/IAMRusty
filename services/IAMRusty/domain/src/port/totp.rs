@@ -17,6 +17,13 @@ pub enum PasswordFactorProof {
     Verified { enrollment_id: Uuid, step: i64 },
 }
 
+/// Internal verified authenticator step, not an account or provider authority.
+/// The caller must establish the account's authentication context separately.
+pub struct VerifiedTotpStep {
+    pub enrollment_id: Uuid,
+    pub step: i64,
+}
+
 /// Redacted outcomes: never attach passwords, app codes, seeds, or storage errors.
 #[derive(Debug, Error)]
 pub enum TotpError {
