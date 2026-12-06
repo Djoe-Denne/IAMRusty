@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use browser_session_proof::{verify_browser_proof, BrowserProofContext, BrowserPublicKey};
 use chrono::{DateTime, Duration, Utc};
 use iam_domain::{
     port::browser_session::*, service::password_authentication::PreparedPasswordAuthentication,
@@ -20,7 +21,6 @@ use super::{
     entity::{totp_credentials, user_emails, users},
     totp::SeaOrmTotpStore,
 };
-use crate::auth::browser_proof::{verify_browser_proof, BrowserProofContext, BrowserPublicKey};
 use iam_domain::port::totp::VerifiedTotpStep;
 
 #[derive(FromQueryResult)]

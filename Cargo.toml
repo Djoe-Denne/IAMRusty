@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     # Core shared crates
+    "crates/browser-session-proof",
     "crates/iam-events",
     "crates/idp-connect-contract",
     "crates/hive-events",

@@ -1,8 +1,8 @@
 //! Closed ADR-0415 JOSE profile, separate from platform access-token validation.
 //!
-//! Signature validation is not authorization. The caller must load context from
-//! the writer, bind it to the selected immutable flow/session key and reference,
-//! atomically consume the nonce once, and recheck all final admission fences.
+//! Signature validation is not authorization. Callers must select the proof
+//! context and key from trusted state, atomically consume the challenge once,
+//! and recheck the final admission fences.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, Utc};
@@ -34,7 +34,9 @@ struct PublicKeyInput {
     kty: String,
     x: String,
     y: String,
-    ext: Option<bool>,
+    // Exportability is public metadata, never remote key attestation.
+    #[serde(rename = "ext")]
+    _ext: Option<bool>,
     key_ops: Option<Vec<String>>,
     alg: Option<String>,
     #[serde(rename = "use")]
@@ -54,8 +56,6 @@ impl TryFrom<PublicKeyInput> for BrowserPublicKey {
         {
             return Err(BrowserProofError);
         }
-        // Exportability is public-key metadata, never remote key attestation.
-        let _public_exportability = input.ext;
         let key = Self {
             crv: input.crv,
             kty: input.kty,
@@ -68,7 +68,7 @@ impl TryFrom<PublicKeyInput> for BrowserPublicKey {
 }
 
 impl BrowserPublicKey {
-    /// Normalize a public P-256 JWK, including public WebCrypto metadata.
+    /// Normalize a public P-256 JWK, including public `WebCrypto` metadata.
     ///
     /// # Errors
     /// Rejects oversized, noncanonical, private or unsupported key material.
@@ -147,7 +147,9 @@ struct ProofHeader {
 struct ProofClaims {
     htm: String,
     htu: String,
-    iat: u64,
+    // The server-issued challenge, not the client clock, controls freshness.
+    #[serde(rename = "iat")]
+    _iat: u64,
     jti: String,
     nonce: String,
 }
@@ -213,7 +215,6 @@ pub fn verify_browser_proof(
     let claims = decode::<ProofClaims>(proof, &decoding_key, &validation)
         .map_err(|_| BrowserProofError)?
         .claims;
-    let _client_time = claims.iat;
     if claims.htm != context.method
         || claims.htu != context.uri
         || claims.jti.len() < 16

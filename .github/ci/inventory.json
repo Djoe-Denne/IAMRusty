@@ -12,7 +12,7 @@
     "ext-authz": ["ext-authz"],
     "operator": ["apparatus-operator"],
     "readiness": ["readiness"],
-    "shared": ["iam-events", "idp-connect-contract", "hive-events", "manifesto-events", "telegraph-events", "apparatus-events", "apparatus-contracts", "apparatus-reference-kv"]
+    "shared": ["browser-session-proof", "iam-events", "idp-connect-contract", "hive-events", "manifesto-events", "telegraph-events", "apparatus-events", "apparatus-contracts", "apparatus-reference-kv"]
   },
   "builds": {
     "iam": ["iam-service", "iam-migration", "iam-domain", "iam-application", "iam-infra", "iam-http_server", "iam-setup", "iam-configuration"],
@@ -29,7 +29,7 @@
     "telegraph": ["telegraph-service", "telegraph-domain", "telegraph-application", "telegraph-infra", "telegraph-http_server", "telegraph-setup", "telegraph-configuration"],
     "hive": ["hive-service", "hive-domain", "hive-application", "hive-infra", "hive-http", "hive-setup", "hive-configuration"],
     "manifesto": ["manifesto-service", "manifesto-domain", "manifesto-application", "manifesto-infra", "manifesto-http_server", "manifesto-setup", "manifesto-configuration"],
-    "shared": ["apparatus-contracts", "apparatus-reference-kv"],
+    "shared": ["browser-session-proof", "apparatus-contracts", "apparatus-reference-kv"],
     "readiness": ["readiness"],
     "sentinel-sync": ["sentinel-sync"]
   },

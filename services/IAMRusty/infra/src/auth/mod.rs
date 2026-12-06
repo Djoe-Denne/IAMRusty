@@ -1,6 +1,5 @@
 //! Federated `IdP` HTTP connector and password services
 
-pub mod browser_proof;
 mod http_connector;
 mod password;
 mod password_adapter;

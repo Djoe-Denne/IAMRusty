@@ -11,6 +11,7 @@ iam-configuration = { path = "../configuration" }
 idp-connect-contract = { path = "../../../crates/idp-connect-contract" }
 
 # Shared crates
+browser-session-proof = { path = "../../../crates/browser-session-proof" }
 readiness = { path = "../../../crates/readiness" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 

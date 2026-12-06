@@ -1,8 +1,11 @@
 //! Closed-profile unit cases. These do not qualify writer admission or browsers.
 
-use super::*;
-use jsonwebtoken::{encode, EncodingKey, Header};
+use super::{check_compact_header, verify_browser_proof, BrowserProofContext, BrowserPublicKey};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use chrono::{DateTime, Duration, Utc};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 struct Fixture {
     key: BrowserPublicKey,

@@ -1582,6 +1582,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser-session-proof"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "jsonwebtoken 12.0.0",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3875,6 +3889,7 @@ dependencies = [
  "async-trait",
  "aws-lc-rs",
  "base64 0.22.1",
+ "browser-session-proof",
  "chrono",
  "config 0.14.1",
  "data-encoding",
