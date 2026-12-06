@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserAccount, browserLogout, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
+import { browserAccount, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
 
 const mocks = vi.hoisted(() => ({ binding: vi.fn(), create: vi.fn(), discard: vi.fn(), proof: vi.fn() }));
 vi.mock("./browserKey", () => ({
@@ -211,6 +211,49 @@ describe("browser proof operation wiring (synthetic binding)", () => {
     expect(fetch.mock.calls.map((call) => call[0])).toEqual(["/iam/api/browser/session-challenge"]);
     expect(mocks.discard).not.toHaveBeenCalled();
     expect(mocks.proof).not.toHaveBeenCalled();
+  });
+
+  it("renews only with a fresh established challenge and the exact retained signer", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(browserRenew(keyId, new AbortController().signal)).resolves.toBeUndefined();
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual([
+      "/iam/api/browser/session-challenge", "/iam/api/browser/renew",
+    ]);
+    const challenge = fetch.mock.calls[0]?.[1];
+    const renewal = fetch.mock.calls[1]?.[1];
+    expect(challenge?.body).toBe('{"operation":"renew"}');
+    expect(renewal).toMatchObject({
+      method: "POST", body: "{}", credentials: "same-origin", signal: challenge?.signal,
+      headers: { DPoP: "synthetic-proof" },
+    });
+    expect(new Headers(renewal?.headers).has("Authorization")).toBe(false);
+    expect(mocks.binding).toHaveBeenCalledExactlyOnceWith(keyId, challenge?.signal);
+    expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
+      pair, "https://oodhive.example/iam/api/browser/renew", "POST", sessionChallenge.nonce,
+    );
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.discard).not.toHaveBeenCalled();
+  });
+
+  it("refuses to renew a replacement session", async () => {
+    const fetch = setup().mockResolvedValueOnce(Response.json(sessionChallenge));
+    await expect(browserRenew("c".repeat(43), new AbortController().signal))
+      .rejects.toMatchObject({ code: "session_changed" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.proof).not.toHaveBeenCalled();
+    expect(mocks.discard).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 202, 401, 503])("does not retry or discard the signer after renewal returns %s", async (status) => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(new Response(null, { status }));
+    await expect(browserRenew(keyId, new AbortController().signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.proof).toHaveBeenCalledTimes(1);
+    expect(mocks.discard).not.toHaveBeenCalled();
   });
 
   it("stops reading an oversized response before the stream completes", async () => {

@@ -8,27 +8,38 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use browser_session_proof::{
-    challenge::{ChallengeKey, SessionBinding},
+    challenge::ChallengeKey,
     reference::{session_digest, SESSION_COOKIE},
     replay::ReplayLedger,
     verify_established_browser_proof, BrowserPublicKey,
 };
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
-pub(super) const CHALLENGE_PATH: &str = "/iam/api/browser/session-challenge";
-pub(super) const ACCOUNT_PATH: &str = "/iam/api/browser/account";
+mod target;
+use target::{ChallengeRequest, Target};
+
+pub const CHALLENGE_PATH: &str = "/iam/api/browser/session-challenge";
+pub const CHALLENGE_BODY_LIMIT: usize = 2048;
+pub const ACCOUNT_PATH: &str = "/iam/api/browser/account";
 const DENIED: StatusCode = StatusCode::FORBIDDEN;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
-pub(super) struct BrowserEdge {
+pub struct BrowserEdge {
     origin: String,
     key: ChallengeKey,
     ledger: ReplayLedger,
     fallback: BrowserFallback,
     slots: tokio::sync::Semaphore,
+    #[cfg(test)]
+    replay_probe: Option<ReplayProbe>,
 }
+
+#[cfg(test)]
+type ReplayProbe = std::sync::Arc<
+    dyn Fn(&[u8; 32], &browser_session_proof::challenge::VerifiedChallenge) -> bool + Send + Sync,
+>;
 
 impl BrowserEdge {
     pub(super) fn from_env(
@@ -65,10 +76,12 @@ impl BrowserEdge {
             ledger,
             fallback,
             slots: tokio::sync::Semaphore::new(32),
+            #[cfg(test)]
+            replay_probe: None,
         }))
     }
 
-    pub(super) async fn account(
+    pub(super) async fn admit(
         &self,
         replica: &ReplicaAdmission,
         platform_issuer: &str,
@@ -77,13 +90,11 @@ impl BrowserEdge {
         headers: &HeaderMap,
         digest: [u8; 32],
     ) -> Result<(BrowserSession, bool), StatusCode> {
-        if *method != Method::GET || uri.path() != ACCOUNT_PATH || uri.query().is_some() {
-            return Err(DENIED);
-        }
+        let target = Target::from_check(method, uri)?;
         if headers.contains_key(header::AUTHORIZATION) {
             return Err(DENIED);
         }
-        self.check_origin(headers, false)?;
+        self.check_origin(headers, !target.is_read())?;
         let signed_proof = one_header(headers, "dpop")?.ok_or(DENIED)?;
         let _slot = self.slots.try_acquire().map_err(|_| UNAVAILABLE)?;
 
@@ -92,17 +103,12 @@ impl BrowserEdge {
             .await?;
         let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
-        let uri = format!("{}{}", self.origin, ACCOUNT_PATH);
-        let binding = Operation::Account.binding(&digest, &session, &thumbprint, &uri);
+        let uri = format!("{}{}", self.origin, target.path_and_query);
+        let binding = target.binding(&digest, session.auth_epoch, &thumbprint, &uri);
         let challenge =
             verify_established_browser_proof(signed_proof, &key, &self.key, &binding, Utc::now())
                 .map_err(|_| DENIED)?;
-        if !self
-            .ledger
-            .consume(&digest, &challenge)
-            .await
-            .map_err(|_| UNAVAILABLE)?
-        {
+        if !self.consume(&digest, &challenge).await? {
             return Err(DENIED);
         }
         let now = Utc::now();
@@ -113,6 +119,21 @@ impl BrowserEdge {
             return Err(UNAVAILABLE);
         }
         Ok((session, proof.is_some()))
+    }
+
+    async fn consume(
+        &self,
+        digest: &[u8; 32],
+        challenge: &browser_session_proof::challenge::VerifiedChallenge,
+    ) -> Result<bool, StatusCode> {
+        #[cfg(test)]
+        if let Some(probe) = &self.replay_probe {
+            return Ok(probe(digest, challenge));
+        }
+        self.ledger
+            .consume(digest, challenge)
+            .await
+            .map_err(|_| UNAVAILABLE)
     }
 
     pub(super) async fn issue(
@@ -137,16 +158,15 @@ impl BrowserEdge {
             serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
         let digest = request_digest(headers)?.ok_or(DENIED)?;
         let _slot = self.slots.try_acquire().map_err(|_| UNAVAILABLE)?;
-        let confirming_logout = matches!(request.operation, Operation::Logout);
+        let target = request.target()?;
+        let confirming_logout = matches!(request, ChallengeRequest::Logout {});
         let (session, proof) = self
             .live_session(replica, platform_issuer, digest, confirming_logout)
             .await?;
         let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
-        let uri = format!("{}{}", self.origin, request.operation.path());
-        let binding = request
-            .operation
-            .binding(&digest, &session, &thumbprint, &uri);
+        let uri = format!("{}{}", self.origin, target.path_and_query);
+        let binding = target.binding(&digest, session.auth_epoch, &thumbprint, &uri);
         let now = Utc::now();
         let nonce = self.key.issue(&binding, now).map_err(|_| UNAVAILABLE)?;
         if proof.is_some_and(|proof| !replica.proof_still_valid(proof)) {
@@ -203,7 +223,7 @@ impl BrowserEdge {
     }
 }
 
-pub(super) fn response_policy(response: &mut Response) {
+pub fn response_policy(response: &mut Response) {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -225,7 +245,7 @@ fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>,
     Ok(first)
 }
 
-pub(super) fn request_digest(headers: &HeaderMap) -> Result<Option<[u8; 32]>, StatusCode> {
+pub fn request_digest(headers: &HeaderMap) -> Result<Option<[u8; 32]>, StatusCode> {
     let mut bytes = 0;
     let mut pairs = 0;
     let mut digest = None;
@@ -257,12 +277,6 @@ pub(super) fn request_digest(headers: &HeaderMap) -> Result<Option<[u8; 32]>, St
     Ok(digest)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChallengeRequest {
-    operation: Operation,
-}
-
 #[derive(Serialize)]
 struct ChallengeReply {
     nonce: String,
@@ -271,65 +285,31 @@ struct ChallengeReply {
     expires_in: u8,
 }
 
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-enum Operation {
-    Account,
-    Renew,
-    Logout,
-}
-
-impl Operation {
-    fn path(self) -> &'static str {
-        match self {
-            Self::Account => ACCOUNT_PATH,
-            Self::Renew => "/iam/api/browser/renew",
-            Self::Logout => "/iam/api/browser/logout",
-        }
-    }
-
-    fn binding<'a>(
-        self,
-        digest: &'a [u8; 32],
-        session: &BrowserSession,
-        thumbprint: &'a [u8; 32],
-        uri: &'a str,
-    ) -> SessionBinding<'a> {
-        let (operation, method) = match self {
-            Self::Account => ("account", "GET"),
-            Self::Renew => ("renew", "POST"),
-            Self::Logout => ("logout", "POST"),
-        };
-        SessionBinding {
-            session_digest: digest,
-            auth_epoch: session.auth_epoch,
-            key_thumbprint: thumbprint,
-            operation,
-            method,
-            uri,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{request_digest, BrowserEdge, SESSION_COOKIE, UNAVAILABLE};
+    use super::{
+        request_digest, BrowserEdge, ACCOUNT_PATH, CHALLENGE_PATH, SESSION_COOKIE, UNAVAILABLE,
+    };
     use crate::iam_fallback::BrowserFallback;
     use crate::replica_proof::{
         BrowserSession, BrowserSnapshot, Proof, ReplicaAdmission, ReplicaSource, Snapshot,
     };
+    use crate::{check_router, AuthzState, ExtAuthzConfig};
     use axum::http::{header, HeaderMap, HeaderValue};
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use browser_session_proof::{challenge::ChallengeKey, replay::ReplayLedger};
     use chrono::{TimeDelta, Utc};
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
     use std::{
-        sync::{Arc, RwLock},
+        collections::HashSet,
+        sync::{Arc, Mutex, RwLock},
         time::Duration,
     };
     use uuid::Uuid;
     use wiremock::{
-        matchers::{method, path},
+        matchers::{body_json, method, path},
         Mock, MockServer, ResponseTemplate,
     };
 
@@ -338,6 +318,7 @@ mod tests {
     struct SessionFixture {
         proof: Proof,
         user_id: Uuid,
+        public_jwk: String,
     }
 
     #[async_trait::async_trait]
@@ -359,7 +340,7 @@ mod tests {
                         issuer: ISSUER.into(),
                         user_id: self.user_id,
                         auth_epoch: 5,
-                        public_jwk: "{}".into(),
+                        public_jwk: self.public_jwk.clone(),
                         expires_at: now + TimeDelta::hours(12),
                         idle_expires_at: now + TimeDelta::minutes(30),
                     },
@@ -421,6 +402,7 @@ mod tests {
                 HeaderValue::from_static("test-capability"),
             ),
             slots: tokio::sync::Semaphore::new(1),
+            replay_probe: None,
         };
         let proof = Proof {
             challenge: Uuid::new_v4(),
@@ -431,7 +413,11 @@ mod tests {
         let replica = ReplicaAdmission {
             clock: Arc::new(|| Some(Duration::from_secs(11))),
             proof: RwLock::new(Some(proof)),
-            source: Arc::new(SessionFixture { proof, user_id }),
+            source: Arc::new(SessionFixture {
+                proof,
+                user_id,
+                public_jwk: "{}".into(),
+            }),
         };
         let (live, permit) = edge
             .live_session(&replica, ISSUER, [5; 32], false)
@@ -447,5 +433,185 @@ mod tests {
             Err(UNAVAILABLE)
         ));
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn private_fallback_transmits_the_exact_digest_and_parses_live_or_revoked_state() {
+        let server = MockServer::start().await;
+        let digest = [17; 32];
+        let user_id = Uuid::new_v4();
+        let now = Utc::now();
+        let response = serde_json::json!({
+            "issuer": ISSUER,
+            "user_id": user_id,
+            "auth_epoch": 7,
+            "public_jwk": "{}",
+            "expires_at": now + TimeDelta::hours(12),
+            "idle_expires_at": now + TimeDelta::minutes(30),
+        });
+        for (confirming_logout, template) in [
+            (true, ResponseTemplate::new(200).set_body_json(response)),
+            (false, ResponseTemplate::new(404)),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/iam/internal/auth/browser-session/fallback"))
+                .and(body_json(serde_json::json!({
+                    "digest": hex::encode(digest), "confirming_logout": confirming_logout,
+                })))
+                .respond_with(template)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let fallback = || {
+            BrowserFallback::new(
+                reqwest::Client::new(),
+                format!(
+                    "{}/iam/internal/auth/browser-session/fallback",
+                    server.uri()
+                )
+                .parse()
+                .unwrap(),
+                HeaderValue::from_static("test-capability"),
+            )
+        };
+        let live = fallback()
+            .lookup(&digest, true)
+            .await
+            .unwrap()
+            .expect("signed-session metadata");
+        assert_eq!(live.user_id, user_id);
+        assert_eq!(live.auth_epoch, 7);
+        assert!(fallback().lookup(&digest, false).await.unwrap().is_none());
+        server.verify().await;
+    }
+
+    fn signed_account_proof(pair: &rcgen::KeyPair, public_jwk: &Value, nonce: &str) -> String {
+        let mut header = Header::new(Algorithm::ES256);
+        header.typ = Some("dpop+jwt".into());
+        header.jwk = Some(serde_json::from_value(public_jwk.clone()).expect("fixture public key"));
+        let key =
+            EncodingKey::from_ec_pem(pair.serialize_pem().as_bytes()).expect("fixture signer");
+        encode(&header, &json!({
+            "htm": "GET", "htu": format!("https://browser.example.invalid{ACCOUNT_PATH}"),
+            "iat": Utc::now().timestamp(), "jti": Uuid::new_v4().simple().to_string(), "nonce": nonce,
+        }), &key).expect("fixture proof")
+    }
+
+    async fn request_signed_account_proof(
+        check: &axum_test::TestServer,
+        cookie: &str,
+        pair: &rcgen::KeyPair,
+        jwk: &Value,
+    ) -> String {
+        let response = check
+            .post(CHALLENGE_PATH)
+            .add_header(header::COOKIE, cookie)
+            .add_header("sec-fetch-site", "same-origin")
+            .add_header("origin", "https://browser.example.invalid")
+            .json(&json!({"operation":"account"}))
+            .await;
+        response.assert_status_ok();
+        let issued = response.json::<Value>();
+        signed_account_proof(pair, jwk, issued["nonce"].as_str().expect("fixture nonce"))
+    }
+
+    #[tokio::test]
+    async fn signed_account_check_sets_the_principal_only_once_without_iam_fallback() {
+        let fallback = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(0)
+            .mount(&fallback)
+            .await;
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("fixture browser key");
+        let point = pair.public_key_raw();
+        let jwk = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+            "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+        });
+        let user_id = Uuid::new_v4();
+        let proof = Proof {
+            challenge: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            started: Duration::from_secs(10),
+        };
+        let replica = Arc::new(ReplicaAdmission {
+            clock: Arc::new(|| Some(Duration::from_secs(11))),
+            proof: RwLock::new(Some(proof)),
+            source: Arc::new(SessionFixture {
+                proof,
+                user_id,
+                public_jwk: jwk.to_string(),
+            }),
+        });
+        let reference = URL_SAFE_NO_PAD.encode([7; 32]);
+        let expected: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
+        let consumed = Arc::new(Mutex::new(HashSet::new()));
+        let edge = BrowserEdge {
+            origin: "https://browser.example.invalid".into(),
+            key: ChallengeKey::new([2; 32], [3; 16]),
+            ledger: ReplayLedger::from_dsn(
+                "postgres://iam_session_replay@127.0.0.1/unused?sslmode=verify-full",
+            )
+            .expect("unused replay config"),
+            fallback: BrowserFallback::new(
+                reqwest::Client::new(),
+                fallback.uri().parse().expect("local fallback URI"),
+                HeaderValue::from_static("test-capability"),
+            ),
+            slots: tokio::sync::Semaphore::new(2),
+            replay_probe: Some(Arc::new({
+                let consumed = consumed.clone();
+                move |digest, challenge| {
+                    assert_eq!(*digest, expected);
+                    consumed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(challenge.nonce_digest)
+                }
+            })),
+        };
+        let state = AuthzState::new(ExtAuthzConfig {
+            jwks_url: "http://127.0.0.1:9/unused-jwks".into(),
+            audience: "fixture".into(),
+            platform_issuer: ISSUER.into(),
+            ..ExtAuthzConfig::default()
+        })
+        .expect("fixture Check config")
+        .with_browser_fixture(edge, replica);
+        let check = axum_test::TestServer::new(check_router(Arc::new(state)))
+            .expect("fixture Check router");
+        let cookie = format!("{SESSION_COOKIE}={reference}");
+        let signed = request_signed_account_proof(&check, &cookie, &pair, &jwk).await;
+
+        let request = || {
+            check
+                .get(ACCOUNT_PATH)
+                .add_header(header::COOKIE, &cookie)
+                .add_header("sec-fetch-site", "same-origin")
+                .add_header("dpop", &signed)
+        };
+        let allowed = request().await;
+        allowed.assert_status_ok();
+        allowed.assert_header("x-principal-browser-session", "verified");
+        allowed.assert_header("x-principal-sub", user_id.to_string());
+        allowed.assert_header(
+            "x-envoy-auth-headers-to-remove",
+            "cookie,dpop,authorization",
+        );
+        let duplicate = request().await;
+        duplicate.assert_status(axum::http::StatusCode::FORBIDDEN);
+        assert!(duplicate.maybe_header("x-principal-sub").is_none());
+        assert_eq!(
+            consumed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1
+        );
+        fallback.verify().await;
     }
 }

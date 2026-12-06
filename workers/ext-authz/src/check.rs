@@ -74,6 +74,17 @@ pub struct AuthzState {
 }
 
 impl AuthzState {
+    #[cfg(test)]
+    pub(super) fn with_browser_fixture(
+        mut self,
+        browser: BrowserEdge,
+        replica: Arc<ReplicaAdmission>,
+    ) -> Self {
+        self.browser = Some(Arc::new(browser));
+        self.replica = Some(replica);
+        self
+    }
+
     /// Compose the worker from environment before starting its background probes.
     ///
     /// `EXT_AUTHZ_RESERVED_FALLBACK=true` selects the reserved transport and
@@ -115,7 +126,7 @@ impl AuthzState {
 
     /// Whether this listener will accept established browser proofs.
     #[must_use]
-    pub fn browser_enabled(&self) -> bool {
+    pub const fn browser_enabled(&self) -> bool {
         self.browser.is_some()
     }
 
@@ -234,7 +245,8 @@ pub fn check_router(state: Arc<AuthzState>) -> Router {
     if state.browser_enabled() {
         router = router.route(
             browser::CHALLENGE_PATH,
-            post(issue_browser_challenge).layer(DefaultBodyLimit::max(256)),
+            post(issue_browser_challenge)
+                .layer(DefaultBodyLimit::max(browser::CHALLENGE_BODY_LIMIT)),
         );
     }
     router
@@ -280,9 +292,8 @@ async fn check(
             return unavailable("browser admission not configured");
         }
         if let Some(browser) = &state.browser {
-            let digest = match browser::request_digest(&incoming) {
-                Ok(digest) => digest,
-                Err(_) => return deny("invalid session reference"),
+            let Ok(digest) = browser::request_digest(&incoming) else {
+                return deny("invalid session reference");
             };
             if digest.is_some()
                 || incoming.contains_key("dpop")
@@ -298,7 +309,7 @@ async fn check(
                     return deny("unexpected browser Check body");
                 }
                 return match browser
-                    .account(
+                    .admit(
                         replica,
                         &state.platform_issuer,
                         &method,
@@ -317,10 +328,12 @@ async fn check(
                         let (status, mut headers) =
                             allow(&session.issuer, &session.user_id.to_string());
                         if status == StatusCode::OK {
-                            headers.insert(
-                                ADMITTED_BROWSER_SESSION,
-                                HeaderValue::from_static("verified"),
-                            );
+                            if uri.path() == browser::ACCOUNT_PATH {
+                                headers.insert(
+                                    ADMITTED_BROWSER_SESSION,
+                                    HeaderValue::from_static("verified"),
+                                );
+                            }
                             headers.insert(
                                 "x-envoy-auth-headers-to-remove",
                                 HeaderValue::from_static("cookie,dpop,authorization"),

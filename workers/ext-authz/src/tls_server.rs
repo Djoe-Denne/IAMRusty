@@ -33,12 +33,9 @@ pub async fn serve(app: Router, port: u16, browser_enabled: bool) -> Result<(), 
         .map_err(|err| err.to_string())?;
     if browser_enabled {
         let configured = required_env("EXT_AUTHZ_BROWSER_GATEWAY_CERT_SHA256")?;
-        let mut fingerprint = [0; 32];
-        hex::decode_to_slice(configured, &mut fingerprint)
-            .map_err(|_| "invalid browser gateway certificate fingerprint")?;
         verifier = Arc::new(GatewayVerifier {
             chain: verifier,
-            fingerprint,
+            fingerprint: gateway_fingerprint(&configured)?,
         });
     }
     let mut server = rustls::ServerConfig::builder()
@@ -54,6 +51,13 @@ pub async fn serve(app: Router, port: u16, browser_enabled: bool) -> Result<(), 
         .serve(app.into_make_service())
         .await
         .map_err(|err| err.to_string())
+}
+
+fn gateway_fingerprint(configured: &str) -> Result<[u8; 32], &'static str> {
+    let mut fingerprint = [0; 32];
+    hex::decode_to_slice(configured, &mut fingerprint)
+        .map_err(|_| "invalid browser gateway certificate fingerprint")?;
+    Ok(fingerprint)
 }
 
 #[derive(Debug)]
@@ -140,4 +144,62 @@ fn load_ca(path: &str) -> Result<RootCertStore, String> {
             .map_err(|err| format!("invalid CA certificate: {err}"))?;
     }
     Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gateway_fingerprint, GatewayVerifier};
+    use rcgen::{
+        BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    };
+    use rustls::{
+        pki_types::UnixTime,
+        server::{danger::ClientCertVerifier as _, WebPkiClientVerifier},
+        CertificateError, Error, RootCertStore,
+    };
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    fn client_certificate(name: &str, ca: &Certificate, ca_key: &KeyPair) -> Certificate {
+        let mut params = CertificateParams::new(vec![name.to_owned()]).expect("test client SAN");
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let key = KeyPair::generate().expect("test client key");
+        params
+            .signed_by(&key, ca, ca_key)
+            .expect("sign test client certificate")
+    }
+
+    #[test]
+    fn browser_listener_requires_the_pinned_gateway_in_addition_to_the_trusted_chain() {
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().expect("test CA key");
+        let ca = ca_params.self_signed(&ca_key).expect("test CA");
+        let gateway = client_certificate("envoy-mesh", &ca, &ca_key);
+        let other_mesh_peer = client_certificate("other-workload", &ca, &ca_key);
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.der().clone()).expect("test root");
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let chain = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+            .build()
+            .expect("trusted test chain");
+        let now = UnixTime::now();
+        chain
+            .verify_client_cert(other_mesh_peer.der(), &[], now)
+            .expect("same CA is trusted");
+        let configured = hex::encode(Sha256::digest(gateway.der().as_ref()));
+        let pinned = GatewayVerifier {
+            chain,
+            fingerprint: gateway_fingerprint(&configured).expect("valid fingerprint"),
+        };
+        assert!(pinned.verify_client_cert(gateway.der(), &[], now).is_ok());
+        assert!(matches!(
+            pinned.verify_client_cert(other_mesh_peer.der(), &[], now),
+            Err(Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure
+            ))
+        ));
+        assert!(gateway_fingerprint(&configured[..62]).is_err());
+        assert!(gateway_fingerprint(&"gg".repeat(32)).is_err());
+    }
 }

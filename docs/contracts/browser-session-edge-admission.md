@@ -27,6 +27,13 @@ authorization rules.
   runs the real `GetUserCommand` for the resulting principal. The initial
   account route has no query or alias. No per-read writer fence or idle touch
   runs on this path.
+- For a protected resource request, the challenge operation is `request`.
+  Send the exact uppercase `method` and the origin-relative `target`
+  (including its query). The worker binds the envelope to the same method
+  and target seen on Check, under the configured HTTPS origin. Only the
+  service API namespaces in IAM, Hive, Manifesto and Telegraph qualify;
+  browser lifecycle and private worker paths have their own treatment.
+  Resource authorization stays with the destination handler.
 - Exact `POST /iam/api/browser/renew` and `/logout` go to IAM's authoritative
   proof-bound handlers. IAM consumes those operation proofs, not Check.
 - Check uses a private, workload-authenticated fallback with a dedicated

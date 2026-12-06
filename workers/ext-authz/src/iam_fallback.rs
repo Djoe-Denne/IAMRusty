@@ -145,7 +145,7 @@ impl IamFallback {
     }
 }
 
-pub(super) struct BrowserFallback {
+pub struct BrowserFallback {
     http: Client,
     endpoint: Url,
     token: HeaderValue,

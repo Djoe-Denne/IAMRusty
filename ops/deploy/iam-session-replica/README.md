@@ -84,7 +84,11 @@ non-nil UUID for the deployed ledger history. Supply the separate
 `EXT_AUTHZ_BROWSER_GATEWAY_CERT_SHA256` as the hex SHA-256 digest of the
 gateway client certificate's DER encoding. The listener checks the normal
 client certificate chain as well as that digest. Align both when rotating
-the gateway certificate.
+the gateway certificate. Mount the gateway private key only in Envoy. Give
+Check and each destination its own leaf key and the public CA certificate.
+Keep the CA signing key outside all serving workloads. The default development
+Compose mesh shares its certificate directory; replace that mount with
+per-workload certificate inputs before using it for browser admission.
 
 `IAM_BROWSER_REPLICATED_ACCOUNT=true` selects the IAM account handler that
 accepts the principal from the configured mesh gateway. It also exposes the

@@ -179,6 +179,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   let accountReads = 0;
   let completions = 0;
   let terminations = 0;
+  let renewals = 0;
   await context.route("https://provider.example.invalid/local-response-fixture", (route) => route.fulfill({
     contentType: "text/html",
     body: `<a href="${new URL("/login/complete", baseURL).href}">Return from synthetic provider</a>`,
@@ -190,7 +191,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
       const body: unknown = request.postDataJSON();
       if (!record(body) || typeof body.operation !== "string") throw new Error("Missing challenge operation");
       const operation = body.operation;
-      const established = operation === "account" || operation === "logout";
+      const established = operation === "account" || operation === "renew" || operation === "logout";
       expect(path.endsWith("/session-challenge")).toBe(established);
       let keyId: string;
       if (operation === "password" || operation === "github_start") {
@@ -202,7 +203,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
         if (operation === "password") sessionKey = keyId;
         else providerKey = keyId;
       } else {
-        expect(["account", "complete", "logout"]).toContain(operation);
+        expect(["account", "complete", "renew", "logout"]).toContain(operation);
         expect("public_jwk" in body).toBe(false);
         keyId = operation === "complete" ? providerKey : sessionKey;
       }
@@ -234,6 +235,11 @@ test("binding fixture: provider continuation and logout keep their exact signer"
         sessionKey = providerKey;
       }
       await route.fulfill({ json: { state: "authenticated", user: account, return_to: operation === "complete" ? "/status" : "/" } });
+    } else if (operation === "renew") {
+      expect(challenge.keyId).toBe(sessionKey);
+      expect(request.postDataJSON()).toEqual({});
+      renewals += 1;
+      await route.fulfill({ status: 204 });
     } else if (operation === "logout") {
       expect(challenge.keyId).toBe(sessionKey);
       terminations += 1;
@@ -269,6 +275,10 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
   expect(completions).toBe(1);
   expect(accountReads).toBe(5);
+  expect(renewals).toBe(0);
+  await page.keyboard.press("Tab");
+  await expect.poll(() => renewals).toBe(1);
+  await page.keyboard.press("Tab");
   const logout = page.getByRole("button", { name: "Se déconnecter" });
   await logout.focus();
   await page.keyboard.press("Enter");
@@ -278,6 +288,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   await page.keyboard.press("Enter");
   await expect(page.getByRole("link", { name: "Se connecter" })).toBeFocused();
   expect(terminations).toBe(2);
+  expect(renewals).toBe(1);
 });
 
 test("binding fixture: capacity refuses new keys without evicting retained signers, then reclaims only an expired key", async ({ page }) => {

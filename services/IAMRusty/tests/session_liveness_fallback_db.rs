@@ -460,7 +460,7 @@ impl DeadlineTrace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         String::from_utf8_lossy(&output).lines().any(|line| {
-            line.contains("reserved epoch read declined by PostgreSQL")
+            line.contains("reserved session read declined by PostgreSQL")
                 && line
                     .split_ascii_whitespace()
                     .any(|field| matches!(field, "sqlstate=\"57014\"" | "sqlstate=57014"))

@@ -3,7 +3,7 @@ import { BindingUnavailable, browserBinding, forgetBrowserBinding, newBrowserBin
 import type { SignInState } from "./SignInView";
 
 type SignInOperation = "password" | "github_start" | "complete" | "mfa";
-type Operation = SignInOperation | "account" | "logout";
+type Operation = SignInOperation | "account" | "renew" | "logout";
 export interface BrowserAccount {
   id: string;
   username: string;
@@ -21,6 +21,7 @@ const paths: Record<Operation, string> = {
   complete: "/iam/api/browser/complete",
   mfa: "/iam/api/browser/mfa",
   account: "/iam/api/browser/account",
+  renew: "/iam/api/browser/renew",
   logout: "/iam/api/browser/logout",
 };
 const returnRoutes = new Set(["/", "/status", "/status/"]);
@@ -140,7 +141,9 @@ async function requestJson(path: string, method: "POST" | "GET", body: unknown, 
     ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
     signal,
   });
-  if (path === paths.logout && response.status === 204) return { status: 204, value: undefined };
+  if ((path === paths.renew || path === paths.logout) && response.status === 204) {
+    return { status: 204, value: undefined };
+  }
   if (path === paths.account || path === sessionChallengePath) {
     // Envoy can refuse admission before reaching the IAM JSON handler.
     if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
@@ -193,7 +196,7 @@ async function boundOperation(
   signal: AbortSignal,
   expectedKeyId?: string,
 ): Promise<{ status: number; value: unknown; keyId: string }> {
-  const established = operation === "account" || operation === "logout";
+  const established = operation === "account" || operation === "renew" || operation === "logout";
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(operation === "logout" ? 10_000 : 5_000)]);
   const starting = operation === "password" || operation === "github_start";
   const created = starting ? await newBrowserBinding(deadline) : undefined;
@@ -261,6 +264,11 @@ export async function browserLogout(keyId: string, signal: AbortSignal): Promise
   if (result.status !== 204) return invalidResponse();
   updateSessionHint(result.keyId, false);
   try { await forgetBrowserBinding(result.keyId); } catch { /* IAM termination is already confirmed. */ }
+}
+
+export async function browserRenew(keyId: string, signal: AbortSignal): Promise<void> {
+  const result = await boundOperation("renew", {}, signal, keyId);
+  if (result.status !== 204) return invalidResponse();
 }
 
 export function signInError(error: unknown): NonNullable<SignInState["error"]> {

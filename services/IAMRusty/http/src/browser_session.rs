@@ -175,6 +175,10 @@ pub(crate) async fn replicated_account(
     {
         return Err(BrowserSessionError::SessionUnavailable.into());
     }
+    tokio::time::timeout(Duration::from_secs(1), to_bytes(request.into_body(), 0))
+        .await
+        .map_err(|_| invalid_request())?
+        .map_err(|_| invalid_request())?;
     let user = read_account(&state, auth.principal.subject).await?;
     Ok(Json(user).into_response())
 }
@@ -461,16 +465,14 @@ async fn lifecycle(
             return Err(invalid_request());
         }
         let (reference, proof) = request_proof(headers, operation)?;
-        writer_budget(
+        await_established_confirmation(
+            operation,
             context
                 .service
                 .store
                 .established_lifecycle(operation, &reference, proof),
         )
         .await?;
-        if operation == BrowserOperation::Logout {
-            tokio::time::sleep(LOGOUT_CONFIRMATION_HORIZON).await;
-        }
     } else {
         let grant = consume(&context.service, headers, operation).await?;
         if operation == BrowserOperation::Logout {
@@ -484,6 +486,17 @@ async fn lifecycle(
         cookies::set(&mut response, ReferenceKind::Session, "", 0)?;
     }
     Ok(response)
+}
+
+async fn await_established_confirmation(
+    operation: BrowserOperation,
+    work: impl std::future::Future<Output = Result<(), BrowserSessionError>>,
+) -> Result<(), BrowserRejection> {
+    writer_budget(work).await?;
+    if operation == BrowserOperation::Logout {
+        tokio::time::sleep(LOGOUT_CONFIRMATION_HORIZON).await;
+    }
+    Ok(())
 }
 
 async fn account(
@@ -503,6 +516,31 @@ async fn account(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn logout_confirmation_horizon_starts_only_after_the_writer_replies() {
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (commit, committed) = tokio::sync::oneshot::channel();
+        let reply = tokio::spawn(await_established_confirmation(
+            BrowserOperation::Logout,
+            async move {
+                entered.send(()).expect("signal writer entry");
+                committed.await.expect("confirm writer commit");
+                Ok(())
+            },
+        ));
+        waiting.await.expect("writer started");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!reply.is_finished());
+        let commit_time = tokio::time::Instant::now();
+        commit.send(()).expect("writer completed");
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(3999)).await;
+        assert!(!reply.is_finished());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(reply.await.expect("join browser response").is_ok());
+        assert_eq!(commit_time.elapsed(), Duration::from_secs(4));
+    }
 
     #[test]
     fn browser_session_errors_are_uniform_and_never_cacheable() {

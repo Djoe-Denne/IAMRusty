@@ -179,7 +179,7 @@ data:
                                     string_match:
                                       safe_regex:
                                         google_re2: {}
-                                        regex: '^(.*;)?[ \t]*__Host-oodhive_session([ \t]*=.*|[ \t]*(;.*)?)$'
+                                        regex: '^(.*,.*|(.*;)?[ \t]*__Host-oodhive_session([ \t]*=.*|[ \t]*(;.*)?))$'
                                     invert_match: true
                                     treat_missing_header_as_empty: true
                               route: {cluster: hive}
@@ -541,3 +541,10 @@ spec:
         - name: certs
           secret:
             secretName: platform-mesh-certs
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: envoy-mesh.crt
+                path: envoy-mesh.crt
+              - key: envoy-mesh.key
+                path: envoy-mesh.key

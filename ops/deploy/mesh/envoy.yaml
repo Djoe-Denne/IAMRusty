@@ -129,7 +129,7 @@ static_resources:
                                 string_match:
                                   safe_regex:
                                     google_re2: {}
-                                    regex: '^(.*;)?[ \t]*__Host-oodhive_session([ \t]*=.*|[ \t]*(;.*)?)$'
+                                    regex: '^(.*,.*|(.*;)?[ \t]*__Host-oodhive_session([ \t]*=.*|[ \t]*(;.*)?))$'
                                 invert_match: true
                                 treat_missing_header_as_empty: true
                           route: {cluster: hive}

@@ -2,6 +2,7 @@ import { Alert, Button, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { BrowserSignInError, browserAccount, browserLogout, hasSessionHint, sessionHintKey, type VerifiedBrowserAccount } from "./browserClient";
+import { useActivityRenewal } from "./useActivityRenewal";
 
 export function AccountEntry({ signInPath }: { signInPath: string }) {
   const [account, setAccount] = useState<VerifiedBrowserAccount | null>(null);
@@ -11,6 +12,8 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
   const refreshAfterLogout = useRef(false);
   const signInLink = useRef<HTMLAnchorElement | null>(null);
   const focusSignIn = useRef(false);
+
+  useActivityRenewal(account?.bindingKeyId, ending);
 
   const restore = useCallback(() => {
     reading.current?.abort();

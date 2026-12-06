@@ -30,7 +30,7 @@ pub struct Snapshot {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BrowserSession {
+pub struct BrowserSession {
     pub issuer: String,
     pub user_id: Uuid,
     pub auth_epoch: u64,
@@ -53,12 +53,12 @@ impl BrowserSession {
     }
 }
 
-pub(super) struct BrowserSnapshot {
+pub struct BrowserSnapshot {
     pub proof: Snapshot,
     pub session: Option<(BrowserSession, bool)>,
 }
 
-pub(super) enum BrowserDecision {
+pub enum BrowserDecision {
     Live(BrowserSession, Proof),
     Revoked,
     NotVisible,
@@ -126,7 +126,7 @@ impl Proof {
 }
 
 #[async_trait::async_trait]
-pub(super) trait ReplicaSource: Send + Sync {
+pub trait ReplicaSource: Send + Sync {
     async fn snapshot(&self, challenge: Uuid, subject: Uuid) -> Option<Snapshot>;
     #[cfg(test)]
     async fn browser_snapshot(

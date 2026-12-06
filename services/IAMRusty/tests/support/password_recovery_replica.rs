@@ -15,6 +15,8 @@ use std::{
 #[path = "../fixtures/logical_postgres.rs"]
 mod logical_postgres;
 use logical_postgres::{epoch, scalar_bool, wait_bool, wait_epoch, LogicalPostgres};
+#[path = "browser_established_lifecycle.rs"]
+mod established_lifecycle;
 #[path = "password_recovery_replica_qualification.rs"]
 mod qualification;
 #[path = "browser_replay_ledger.rs"]
@@ -24,6 +26,7 @@ mod upgrade;
 
 const BROWSER_ISSUER: &str = "https://logical-recovery.example.invalid/iam";
 const BROWSER_HASH: &str = "abababababababababababababababababababababababababababababababab";
+const ENDED_HASH: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
 #[tokio::test]
 #[serial]
@@ -80,6 +83,7 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     .expect("seed account through existing fixture");
     assert_eq!(user.model().auth_epoch, "0");
     let browser_fallback = prepare_browser_fallback(writer, user.id()).await;
+    assert_terminated_lookup(writer, &browser_fallback, user.id()).await;
     let proof = DbFixtures::password_reset_token()
         .valid(user.id())
         .commit(writer.clone())
@@ -158,6 +162,55 @@ async fn assert_reset_refuses_admission_but_preserves_logout_binding(
     };
     assert_eq!(binding.user_id, user);
     assert_eq!(binding.auth_epoch, 0);
+}
+
+async fn assert_terminated_lookup(
+    writer: &sea_orm::DatabaseConnection,
+    checker: &PostgresReservedSessionChecker,
+    user: uuid::Uuid,
+) {
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO public.iam_browser_states (
+               reference_hash, issuer, kind, public_jwk, user_id, auth_epoch, terminated,
+               created_at, expires_at, idle_expires_at
+             ) VALUES ($1, $2, 'session', '{}', $3, '0', TRUE, statement_timestamp(),
+                       statement_timestamp()+INTERVAL '1 hour', statement_timestamp()+INTERVAL '30 minutes')",
+            [ENDED_HASH.into(), BROWSER_ISSUER.into(), user.into()],
+        ))
+        .await
+        .expect("seed terminated session at the current epoch");
+    let lookup = |logout| {
+        checker.lookup_browser_reserved(
+            BROWSER_ISSUER,
+            ENDED_HASH,
+            logout,
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
+    assert!(matches!(
+        lookup(false).await,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
+    assert!(
+        matches!(lookup(true).await, ReservedCompletion::Drained(Ok(binding)) if binding.user_id == user)
+    );
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE public.iam_browser_states
+             SET created_at=statement_timestamp()-INTERVAL '2 hours',
+                 expires_at=statement_timestamp()-INTERVAL '1 hour'
+             WHERE reference_hash=$1",
+            [ENDED_HASH.into()],
+        ))
+        .await
+        .expect("put the terminated fixture beyond its absolute deadline");
+    assert!(matches!(
+        lookup(true).await,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
 }
 
 async fn prepare_browser_fallback(

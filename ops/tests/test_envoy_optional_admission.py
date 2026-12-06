@@ -137,7 +137,8 @@ class OptionalAdmissionTests(unittest.TestCase):
                 self.assertIs(cookie["invert_match"], True)
                 requires_check = re.compile(cookie["string_match"]["safe_regex"]["regex"])
                 for value in ("__Host-oodhive_session=fixture", "theme=carnet; __Host-oodhive_session=fixture",
-                              "__Host-oodhive_session", "__Host-oodhive_session = fixture; theme=carnet"):
+                              "__Host-oodhive_session", "__Host-oodhive_session = fixture; theme=carnet",
+                              "theme=carnet, __Host-oodhive_session=fixture"):
                     self.assertIsNotNone(requires_check.fullmatch(value))
                 for value in ("", "theme=carnet", "other__Host-oodhive_session=fixture"):
                     self.assertIsNone(requires_check.fullmatch(value))

@@ -1,5 +1,9 @@
 //! Shared replay SQL contract on the owned subscriber DB, not worker/mesh proof.
 use super::logical_postgres::{scalar_bool, LogicalPostgres};
+use browser_session_proof::{
+    challenge::{ChallengeKey, SessionBinding},
+    replay::ReplayLedger,
+};
 use futures::FutureExt as _;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 use sqlx::{postgres::PgQueryResult, Connection as _, PgConnection};
@@ -15,7 +19,7 @@ const CONSUME: &str = "SELECT iam_browser_replay.consume(\
 #[tokio::test]
 #[serial_test::serial]
 async fn shared_replay_ledger_commits_one_winner_and_restricts_runtime_roles() {
-    let mut pg = LogicalPostgres::start()
+    let mut pg = LogicalPostgres::start_with_tls()
         .await
         .unwrap_or_else(|_| panic!("owned replay PostgreSQL startup failed"));
     let outcome = AssertUnwindSafe(tokio::time::timeout(
@@ -275,6 +279,56 @@ async fn exercise(pg: &mut LogicalPostgres) {
     invalid_inputs(&mut first).await;
     denied_operations(&mut first, &mut admission).await;
     verify_guarded_retention(owner).await;
+    verify_runtime_ledger(pg, &replay_password).await;
+    super::established_lifecycle::exercise(pg, &replay_password).await;
+}
+
+async fn verify_runtime_ledger(pg: &LogicalPostgres, password: &str) {
+    let dsn = pg.replay_dsn(password).expect("fixture replay TLS DSN");
+    let options = dsn.parse().expect("parse fixture replay options");
+    let started = std::time::Instant::now();
+    let mut tls_peer =
+        tokio::time::timeout(Duration::from_secs(2), PgConnection::connect_with(&options))
+            .await
+            .expect("verified TLS probe time")
+            .expect("verified TLS probe connection");
+    let tls: bool = sqlx::query_scalar("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+        .fetch_one(&mut tls_peer)
+        .await
+        .expect("TLS session probe");
+    assert!(
+        tls,
+        "the replay client must reach PostgreSQL over verified TLS"
+    );
+    eprintln!(
+        "Verified replay TLS fixture connected in {} ms",
+        started.elapsed().as_millis()
+    );
+    let first = ReplayLedger::from_dsn(&dsn).expect("first runtime replay configuration");
+    let second = ReplayLedger::from_dsn(&dsn).expect("second runtime replay configuration");
+    let key = ChallengeKey::new([44; 32], [45; 16]);
+    let digest = [46; 32];
+    let binding = SessionBinding {
+        session_digest: &digest,
+        auth_epoch: 7,
+        key_thumbprint: &[47; 32],
+        operation: "account",
+        method: "GET",
+        uri: "https://iam.example.invalid/iam/api/browser/account",
+    };
+    let now = chrono::Utc::now() - chrono::TimeDelta::seconds(1);
+    let nonce = key.issue(&binding, now).expect("fixture challenge");
+    let challenge = key
+        .verify(&binding, &nonce, chrono::Utc::now())
+        .expect("fixture envelope");
+    assert!(first
+        .consume(&digest, &challenge)
+        .await
+        .expect("verified TLS replay write"));
+    assert!(!second
+        .consume(&digest, &challenge)
+        .await
+        .expect("independent verified TLS replay duplicate"));
 }
 
 async fn verify_guarded_retention(owner: &DatabaseConnection) {

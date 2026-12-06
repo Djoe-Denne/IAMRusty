@@ -10,6 +10,7 @@ use iam_domain::port::session_fallback::{
     BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
 };
 use rustycog::command::{CommandRegistry, GenericCommandService};
+use rustycog::config::{AuthConfig, JwtAuthConfig, MeshAuthConfig};
 use rustycog::http::{
     AppState, PeerClientCertificate, RouteBuilder, SessionLivenessChecker, SessionLivenessDecision,
     SessionLivenessError, SessionLivenessOutcome, SessionLivenessQuery, UserIdExtractor,
@@ -312,7 +313,7 @@ async fn browser_fallback_requires_the_private_lane_and_shares_its_dispatch_limi
             body.to_string(),
         );
         if with_peer {
-            // The listener's certificate validation is exercised in the mesh suite.
+            // This handler test starts at the listener's verified-peer extension.
             request
                 .extensions_mut()
                 .insert(PeerClientCertificate { der: Vec::new() });
@@ -356,6 +357,115 @@ async fn browser_fallback_requires_the_private_lane_and_shares_its_dispatch_limi
     );
     assert_eq!(fixture.reserved.entry_count(), 1);
     assert_eq!(fixture.ordinary.entry_count(), 0);
+}
+
+#[tokio::test]
+async fn replicated_account_requires_the_exact_gateway_principal_and_browser_marker() {
+    let router = mesh_account_route();
+    let gateway = peer_certificate("envoy-mesh");
+    let other_peer = peer_certificate("other-workload");
+    let subject = Uuid::new_v4().to_string();
+    let make_request = |path, issuer, marker, peer: Option<&PeerClientCertificate>, body| {
+        let mut builder = Request::get(path)
+            .header("x-principal-iss", issuer)
+            .header("x-principal-sub", &subject);
+        if let Some(marker) = marker {
+            builder = builder.header("x-principal-browser-session", marker);
+        }
+        let mut request = builder
+            .body(Body::from(body))
+            .expect("fixture account request");
+        if let Some(peer) = peer {
+            request.extensions_mut().insert(peer.clone());
+        }
+        request
+    };
+    let path = "/api/browser/account";
+    for (request, expected) in [
+        (
+            make_request(path, ISSUER, Some("verified"), None, ""),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(path, ISSUER, Some("verified"), Some(&other_peer), ""),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(path, ISSUER, None, Some(&gateway), ""),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(
+                path,
+                "https://foreign.example.invalid",
+                Some("verified"),
+                Some(&gateway),
+                "",
+            ),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(
+                "/api/browser/account?query",
+                ISSUER,
+                Some("verified"),
+                Some(&gateway),
+                "",
+            ),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            make_request(
+                path,
+                ISSUER,
+                Some("verified"),
+                Some(&gateway),
+                "unexpected body",
+            ),
+            StatusCode::BAD_REQUEST,
+        ),
+        // The guard succeeds. The test registry has no GetUserCommand handler.
+        (
+            make_request(path, ISSUER, Some("verified"), Some(&gateway), ""),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        assert_eq!(status(router.clone(), request).await, expected);
+    }
+}
+
+fn mesh_account_route() -> Router {
+    let auth = AuthConfig {
+        jwt: JwtAuthConfig {
+            platform_issuer: Some(ISSUER.into()),
+            allow_historical_platform_issuer: Some(false),
+            audience: Some("fixture".into()),
+            jwks_url: Some("http://127.0.0.1:9/iam/.well-known/jwks.json".into()),
+            ..JwtAuthConfig::default()
+        },
+        mesh: MeshAuthConfig {
+            trusted_gateway_san: "envoy-mesh".into(),
+        },
+        ..AuthConfig::default()
+    };
+    let state = AppState::new(
+        Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+        UserIdExtractor::new(auth).expect("fixture mesh verifier"),
+        Arc::new(InMemoryPermissionChecker::new()),
+    );
+    replicated_browser_routes(RouteBuilder::new(state), None)
+        .into_router()
+        .layer(Extension(
+            PlatformIssuer::new(ISSUER.to_owned()).expect("fixture issuer"),
+        ))
+}
+
+fn peer_certificate(san: &str) -> PeerClientCertificate {
+    let certificate =
+        rcgen::generate_simple_self_signed(vec![san.to_owned()]).expect("fixture certificate");
+    PeerClientCertificate {
+        der: certificate.cert.der().to_vec(),
+    }
 }
 
 async fn expect_event(events: &mut mpsc::UnboundedReceiver<Uuid>, subject: Uuid) {
