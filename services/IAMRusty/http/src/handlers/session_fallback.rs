@@ -217,6 +217,8 @@ pub async fn session_fallback(
 #[serde(deny_unknown_fields)]
 struct BrowserQuery {
     digest: String,
+    #[serde(default)]
+    confirming_logout: bool,
 }
 
 pub(crate) async fn browser_fallback(
@@ -246,9 +248,14 @@ pub(crate) async fn browser_fallback(
         {
             return Err(StatusCode::BAD_REQUEST);
         }
-        lane.run(work_deadline, |checker, deadline| async move {
+        lane.run(work_deadline, move |checker, deadline| async move {
             checker
-                .lookup_browser_reserved(issuer.as_str(), &query.digest, deadline)
+                .lookup_browser_reserved(
+                    issuer.as_str(),
+                    &query.digest,
+                    query.confirming_logout,
+                    deadline,
+                )
                 .await
         })
         .await

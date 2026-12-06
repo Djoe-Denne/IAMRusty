@@ -109,6 +109,12 @@ five seconds after commit. A logout terminates at the writer; acknowledge
 success only after the serving admission horizon has elapsed or an equivalent
 barrier proves old views cannot admit. Give logout a separate bounded response
 deadline. An uncertain result does not clear the browser signing key.
+Before the absolute session deadline, a signer can request a new logout
+challenge and repeat confirmation if a response was lost. This operation
+may use the terminated session's immutable key and original epoch solely
+to confirm its own termination. Account reads and renewal still require an
+unexpired, unterminated session at the current account epoch. A consumed
+proof is never reused to repeat logout.
 
 ## Platform credential retirement and evidence
 

@@ -156,6 +156,16 @@ pub trait BrowserSessionStore: Send + Sync {
     async fn renew(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError>;
     async fn logout(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError>;
 
+    /// Run an authoritative lifecycle operation with a shared-ledger challenge.
+    async fn established_lifecycle(
+        &self,
+        _operation: BrowserOperation,
+        _reference: &str,
+        _proof: &str,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
     async fn start_github(
         &self,
         grant: &BrowserGrant,

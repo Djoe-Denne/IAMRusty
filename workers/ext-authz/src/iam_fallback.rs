@@ -167,6 +167,7 @@ impl BrowserFallback {
     pub(super) async fn lookup(
         &self,
         digest: &[u8; 32],
+        confirming_logout: bool,
     ) -> Result<Option<BrowserSession>, StatusCode> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
         let _slot = self.slots.try_acquire().map_err(|_| unavailable)?;
@@ -180,7 +181,7 @@ impl BrowserFallback {
             *next_dispatch = start + Duration::from_millis(25);
         }
         let deadline = start + BROWSER_LOOKUP_BUDGET;
-        let view = timeout_at(deadline, self.fetch(digest))
+        let view = timeout_at(deadline, self.fetch(digest, confirming_logout))
             .await
             .map_err(|_| unavailable)?;
         if Instant::now() >= deadline || !within_boot_budget(boot_started, BROWSER_LOOKUP_BUDGET) {
@@ -189,13 +190,17 @@ impl BrowserFallback {
         view
     }
 
-    async fn fetch(&self, digest: &[u8; 32]) -> Result<Option<BrowserSession>, StatusCode> {
+    async fn fetch(
+        &self,
+        digest: &[u8; 32],
+        confirming_logout: bool,
+    ) -> Result<Option<BrowserSession>, StatusCode> {
         let unavailable = StatusCode::SERVICE_UNAVAILABLE;
         let mut response = self
             .http
             .post(self.endpoint.clone())
             .header(RESERVED_HEADER, self.token.clone())
-            .json(&serde_json::json!({ "digest": hex::encode(digest) }))
+            .json(&serde_json::json!({ "digest": hex::encode(digest), "confirming_logout": confirming_logout }))
             .send()
             .await
             .map_err(|_| unavailable)?;

@@ -69,8 +69,11 @@ cluster over verified TLS. Install `replay.sql` in the subscriber database
 as the trusted ledger owner using `psql -X -v ON_ERROR_STOP=1 -1 -f replay.sql`.
 This ledger is not in the replication publication. Both IAM lifecycle
 handlers and admission workers must use that same ledger, with no access
-to its table under the runtime login. Qualify guarded retention and restore
-handling before serving browser requests.
+to its table under the runtime login. A trusted maintenance scheduler can
+apply `replay-expire.sql` in bounded batches. It leaves live deadlines and a
+one-minute guard band intact, even during overlapping maintenance. Qualify
+the schedule and invalidate the challenge generation before serving after an
+unverified ledger restore or clock discontinuity.
 
 The candidate browser account path is opt-in. The Check listener requires
 `EXT_AUTHZ_BROWSER_ORIGIN` to be the exact public HTTPS origin,
@@ -90,6 +93,9 @@ Check uses the existing reserved fallback client identity and dedicated
 capability (`EXT_AUTHZ_RESERVED_FALLBACK=true`). The two fallback handlers
 share the reserved writer pool and dispatch limits. Do not route the
 private fallback through the public gateway.
+Configure `IAM_BROWSER_CHALLENGE_KEY`, `IAM_BROWSER_CHALLENGE_GENERATION`
+and `IAM_BROWSER_REPLAY_DSN` to identify the same challenge key, generation
+and ledger as the worker. IAM consumes renewal and logout proofs itself.
 
 The gateway must strip incoming `x-principal-*` headers and forward
 `x-principal-browser-session` only from a successful browser Check on the

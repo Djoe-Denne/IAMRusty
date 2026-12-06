@@ -24,10 +24,15 @@ use iam_domain::port::browser_session::{
 use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use cookies::ReferenceKind;
 pub use guard::BrowserHttpContext;
+
+// A pre-termination checkpoint can still support three seconds of replica
+// proof age plus at most one second of Check delivery. Begin after writer commit.
+const LOGOUT_CONFIRMATION_HORIZON: Duration = Duration::from_secs(4);
+const LOGOUT_RESPONSE_BUDGET: Duration = Duration::from_secs(8);
 
 /// Apply only to a router bound exclusively by a TLS listener.
 pub fn for_tls_listener(router: Router) -> Router {
@@ -183,7 +188,13 @@ async fn boundary(
         let context = context.as_ref().ok_or_else(unavailable)?;
         context.check(&request)?;
         let _permit = context.slots.try_acquire().map_err(|_| unavailable())?;
-        tokio::time::timeout(std::time::Duration::from_secs(5), next.run(request))
+        let response_budget =
+            if context.replicated_account() && request.uri().path().ends_with("/logout") {
+                LOGOUT_RESPONSE_BUDGET
+            } else {
+                Duration::from_secs(5)
+            };
+        tokio::time::timeout(response_budget, next.run(request))
             .await
             .map_err(|_| unavailable())
     }
@@ -226,7 +237,7 @@ async fn dispatch(
         "complete" => provider::complete(&context.service, &state, &headers, &body).await,
         "account" if body.is_empty() => account(&context.service, &state, &headers).await,
         "mfa" => mfa(&context.service, &state, &headers, &body).await,
-        "renew" | "logout" => lifecycle(&context.service, &headers, &body, &operation).await,
+        "renew" | "logout" => lifecycle(context, &headers, &body, &operation).await,
         _ => Err(invalid_request()),
     }
 }
@@ -285,13 +296,21 @@ async fn consume(
     headers: &HeaderMap,
     operation: BrowserOperation,
 ) -> Result<BrowserGrant, BrowserRejection> {
+    let (reference, proof) = request_proof(headers, operation)?;
+    writer_budget(service.store.consume(operation, &reference, proof))
+        .await
+        .map_err(Into::into)
+}
+
+fn request_proof(
+    headers: &HeaderMap,
+    operation: BrowserOperation,
+) -> Result<(String, &str), BrowserRejection> {
     let reference = cookies::read(headers, reference_kind(operation))?
         .ok_or_else(|| BrowserRejection::from(BrowserSessionError::SessionUnavailable))?;
     let proof = guard::one_header(headers, "dpop")?
         .ok_or_else(|| BrowserRejection::from(BrowserSessionError::SessionUnavailable))?;
-    writer_budget(service.store.consume(operation, &reference, proof))
-        .await
-        .map_err(Into::into)
+    Ok((reference, proof))
 }
 
 fn reference_kind(operation: BrowserOperation) -> ReferenceKind {
@@ -426,7 +445,7 @@ impl<'de> Deserialize<'de> for EmptyBody {
 }
 
 async fn lifecycle(
-    service: &BrowserSessionUseCase,
+    context: &BrowserHttpContext,
     headers: &HeaderMap,
     body: &Bytes,
     operation: &str,
@@ -437,16 +456,34 @@ async fn lifecycle(
         "logout" => BrowserOperation::Logout,
         _ => return Err(invalid_request()),
     };
-    let grant = consume(service, headers, operation).await?;
-    if operation == BrowserOperation::Logout {
-        writer_budget(service.store.logout(&grant)).await?;
-        let mut response = StatusCode::NO_CONTENT.into_response();
-        cookies::set(&mut response, ReferenceKind::Session, "", 0)?;
-        Ok(response)
+    if context.replicated_account() {
+        if headers.contains_key(header::AUTHORIZATION) {
+            return Err(invalid_request());
+        }
+        let (reference, proof) = request_proof(headers, operation)?;
+        writer_budget(
+            context
+                .service
+                .store
+                .established_lifecycle(operation, &reference, proof),
+        )
+        .await?;
+        if operation == BrowserOperation::Logout {
+            tokio::time::sleep(LOGOUT_CONFIRMATION_HORIZON).await;
+        }
     } else {
-        writer_budget(service.store.renew(&grant)).await?;
-        Ok(StatusCode::NO_CONTENT.into_response())
+        let grant = consume(&context.service, headers, operation).await?;
+        if operation == BrowserOperation::Logout {
+            writer_budget(context.service.store.logout(&grant)).await?;
+        } else {
+            writer_budget(context.service.store.renew(&grant)).await?;
+        }
     }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if operation == BrowserOperation::Logout {
+        cookies::set(&mut response, ReferenceKind::Session, "", 0)?;
+    }
+    Ok(response)
 }
 
 async fn account(

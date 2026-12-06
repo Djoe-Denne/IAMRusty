@@ -50,6 +50,7 @@ pub struct PostgresBrowserSessionStore {
     issuer: String,
     origin: String,
     totp: Arc<SeaOrmTotpStore>,
+    established: Option<established::EstablishedLifecycle>,
 }
 
 fn unavailable(_: DbErr) -> BrowserSessionError {
@@ -91,7 +92,26 @@ impl PostgresBrowserSessionStore {
             issuer,
             origin,
             totp,
+            established: None,
         }
+    }
+
+    /// Use the same challenge generation and replay ledger as the edge worker.
+    ///
+    /// # Errors
+    /// Returns a redacted error for invalid challenge or replay configuration.
+    pub fn with_established_lifecycle(
+        mut self,
+        challenge_key: &str,
+        generation: Uuid,
+        replay_dsn: &str,
+    ) -> Result<Self, &'static str> {
+        self.established = Some(established::EstablishedLifecycle::configure(
+            challenge_key,
+            generation,
+            replay_dsn,
+        )?);
+        Ok(self)
     }
 
     async fn transaction(&self) -> Result<DatabaseTransaction, BrowserSessionError> {
@@ -381,6 +401,7 @@ impl PostgresBrowserSessionStore {
 #[path = "browser_session_tests.rs"]
 mod tests;
 
+mod established;
 #[path = "browser_session_factor.rs"]
 mod factor;
 mod provider;
@@ -393,6 +414,9 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         reference: Option<&str>,
         public_jwk: Option<&str>,
     ) -> Result<BrowserChallenge, BrowserSessionError> {
+        if self.established.is_some() && !operation.uses_pending_reference() {
+            return Err(BrowserSessionError::InvalidRequest);
+        }
         self.cleanup().await?;
         let tx = self.transaction().await?;
         self.admission_limit(&tx).await?;
@@ -431,6 +455,9 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         reference: &str,
         proof: &str,
     ) -> Result<BrowserGrant, BrowserSessionError> {
+        if self.established.is_some() && !operation.uses_pending_reference() {
+            return Err(BrowserSessionError::InvalidRequest);
+        }
         if !valid_reference(reference) {
             return Err(BrowserSessionError::SessionUnavailable);
         }
@@ -540,7 +567,7 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         if grant.operation != BrowserOperation::Account {
             return Err(BrowserSessionError::SessionUnavailable);
         }
-        self.touch_session(grant).await
+        self.touch_session(grant, None).await
     }
 
     async fn pending_factor(
@@ -563,7 +590,7 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         if grant.operation != BrowserOperation::Renew {
             return Err(BrowserSessionError::SessionUnavailable);
         }
-        self.touch_session(grant).await
+        self.touch_session(grant, None).await
     }
 
     async fn logout(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError> {
@@ -586,6 +613,19 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         }
         self.check_state(&row, BrowserOperation::Logout)?;
         tx.commit().await.map_err(unavailable)
+    }
+
+    async fn established_lifecycle(
+        &self,
+        operation: BrowserOperation,
+        reference: &str,
+        proof: &str,
+    ) -> Result<(), BrowserSessionError> {
+        self.established
+            .as_ref()
+            .ok_or(BrowserSessionError::Unavailable)?
+            .apply(self, operation, reference, proof)
+            .await
     }
 
     async fn start_github(
@@ -688,7 +728,11 @@ async fn persist_pending_factor(
 }
 
 impl PostgresBrowserSessionStore {
-    async fn touch_session(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError> {
+    async fn touch_session(
+        &self,
+        grant: &BrowserGrant,
+        proof_deadline: Option<DateTime<Utc>>,
+    ) -> Result<(), BrowserSessionError> {
         let tx = self.transaction().await?;
         let row = self.lock_session(&tx, &grant.reference_hash).await?;
         if row.user_id != grant.user_id {
@@ -698,11 +742,13 @@ impl PostgresBrowserSessionStore {
         let changed = tx
             .execute_raw(statement(
                 "UPDATE iam_browser_states SET idle_expires_at=LEAST(expires_at,$2)
-             WHERE reference_hash=$1 AND NOT terminated AND expires_at>$3 AND idle_expires_at>$3",
+             WHERE reference_hash=$1 AND NOT terminated AND expires_at>$3 AND idle_expires_at>$3
+               AND ($4::timestamptz IS NULL OR clock_timestamp() < $4)",
                 vec![
                     row.reference_hash.clone().into(),
                     (now + Duration::minutes(30)).into(),
                     now.into(),
+                    proof_deadline.into(),
                 ],
             ))
             .await

@@ -102,17 +102,7 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     }
 
     confirm_and_check_writer(writer, &base, proof.token(), user.id()).await;
-    let revoked = browser_fallback
-        .lookup_browser_reserved(
-            BROWSER_ISSUER,
-            BROWSER_HASH,
-            Instant::now() + Duration::from_secs(2),
-        )
-        .await;
-    assert!(matches!(
-        revoked,
-        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
-    ));
+    assert_reset_refuses_admission_but_preserves_logout_binding(&browser_fallback, user.id()).await;
     // Do not return/skip when the source is absent: reach this exact
     // behavioral assertion AFTER the independent transport and HTTP controls.
     let projected = if source_exists {
@@ -145,6 +135,29 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     );
     qualification::rollback_pause_resume(pg, &base, user.id(), &checkpoint_token).await;
     upgrade::verify_deleted_account(pg, advanced.expect("backfilled advanced account")).await;
+}
+
+async fn assert_reset_refuses_admission_but_preserves_logout_binding(
+    checker: &PostgresReservedSessionChecker,
+    user: uuid::Uuid,
+) {
+    let lookup = |logout| {
+        checker.lookup_browser_reserved(
+            BROWSER_ISSUER,
+            BROWSER_HASH,
+            logout,
+            Instant::now() + Duration::from_secs(2),
+        )
+    };
+    assert!(matches!(
+        lookup(false).await,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
+    let ReservedCompletion::Drained(Ok(binding)) = lookup(true).await else {
+        panic!("logout can still prove possession for its own ended session");
+    };
+    assert_eq!(binding.user_id, user);
+    assert_eq!(binding.auth_epoch, 0);
 }
 
 async fn prepare_browser_fallback(
@@ -181,6 +194,7 @@ async fn prepare_browser_fallback(
         .lookup_browser_reserved(
             BROWSER_ISSUER,
             BROWSER_HASH,
+            false,
             Instant::now() + Duration::from_secs(2),
         )
         .await;

@@ -25,6 +25,7 @@ use iam_infra::{
         SeaOrmAuthenticationSessionWriter, SeaOrmIdentityRepository,
         SeaOrmOAuthTransactionWriteRepository, SeaOrmSessionLivenessChecker,
         SeaOrmSigningKeyRegistry, bootstrap_platform_signing_key,
+        browser_session::PostgresBrowserSessionStore,
         combined_email_verification_repository::CombinedEmailVerificationRepository,
         combined_password_reset_token_repository::CombinedPasswordResetTokenRepository,
         combined_repository::{
@@ -712,18 +713,13 @@ fn setup_browser_http_security(
         &config.jwt.public_base_url,
     )
     .map_err(anyhow::Error::msg)?;
-    let store = Arc::new(
-        iam_infra::repository::browser_session::PostgresBrowserSessionStore::new(
-            writer.clone(),
-            issuer.as_str().to_owned(),
-            origin,
-            totp,
-        ),
-    );
+    let store =
+        PostgresBrowserSessionStore::new(writer.clone(), issuer.as_str().to_owned(), origin, totp);
+    let (store, edge) = configure_browser_edge(config, store)?;
     let browser = iam_http_server::browser_session::BrowserHttpContext::new(
         Arc::new(
             iam_application::usecase::browser_session::BrowserSessionUseCase::new(
-                store,
+                Arc::new(store),
                 login.clone(),
             ),
         ),
@@ -731,25 +727,40 @@ fn setup_browser_http_security(
         limiter.clone(),
     )
     .map_err(anyhow::Error::msg)?;
-    let browser = match std::env::var("IAM_BROWSER_REPLICATED_ACCOUNT").as_deref() {
-        Err(std::env::VarError::NotPresent) | Ok("false") => browser,
-        Ok("true")
-            if !config.auth.mesh.trusted_gateway_san.trim().is_empty()
-                && config.session_fallback.is_some() =>
-        {
-            browser.with_replicated_account()
-        }
-        Ok("true") => {
-            anyhow::bail!(
-                "replicated account admission requires a trusted gateway SAN and reserved IAM fallback"
-            )
-        }
-        _ => anyhow::bail!("invalid IAM_BROWSER_REPLICATED_ACCOUNT"),
+    let browser = if edge {
+        browser.with_replicated_account()
+    } else {
+        browser
     };
     let security =
         IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login, liveness.clone())
             .with_browser_sessions(browser);
     Ok((security, liveness))
+}
+
+fn configure_browser_edge(
+    config: &AppConfig,
+    store: PostgresBrowserSessionStore,
+) -> Result<(PostgresBrowserSessionStore, bool)> {
+    match std::env::var("IAM_BROWSER_REPLICATED_ACCOUNT").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("false") => return Ok((store, false)),
+        Ok("true") => {}
+        _ => anyhow::bail!("invalid IAM_BROWSER_REPLICATED_ACCOUNT"),
+    }
+    anyhow::ensure!(
+        !config.auth.mesh.trusted_gateway_san.trim().is_empty()
+            && config.session_fallback.is_some(),
+        "replicated browser admission requires a trusted gateway SAN and reserved IAM fallback"
+    );
+    let read = |name| std::env::var(name).map_err(|_| anyhow::anyhow!("{name} is required"));
+    let secret = read("IAM_BROWSER_CHALLENGE_KEY")?;
+    let generation = Uuid::parse_str(&read("IAM_BROWSER_CHALLENGE_GENERATION")?)
+        .map_err(|_| anyhow::anyhow!("invalid browser challenge generation"))?;
+    let dsn = read("IAM_BROWSER_REPLAY_DSN")?;
+    let store = store
+        .with_established_lifecycle(&secret, generation, &dsn)
+        .map_err(anyhow::Error::msg)?;
+    Ok((store, true))
 }
 
 async fn setup_iam_http_app_state(

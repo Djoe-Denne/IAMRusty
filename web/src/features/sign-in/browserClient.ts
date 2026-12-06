@@ -25,6 +25,8 @@ const paths: Record<Operation, string> = {
 };
 const returnRoutes = new Set(["/", "/status", "/status/"]);
 const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
+const sessionChallengePath = "/iam/api/browser/session-challenge";
+const sessionEnvelope = /^[A-Za-z0-9_-]{97}[AQgw]$/;
 /** Public key thumbprint used only to decide whether to attempt a guarded read. */
 export const sessionHintKey = "oodhive-browser-session-key";
 
@@ -70,9 +72,10 @@ export function normalizeReturnTo(value: unknown): string {
   return typeof value === "string" && returnRoutes.has(value) ? value : "/";
 }
 
-export function parseChallenge(value: unknown): { nonce: string; keyId: string } {
+export function parseChallenge(value: unknown, established = false): { nonce: string; keyId: string } {
   const data = object(value);
-  if (typeof data.nonce !== "string" || !publicIdentifier.test(data.nonce)
+  const nonceFormat = established ? sessionEnvelope : publicIdentifier;
+  if (typeof data.nonce !== "string" || !nonceFormat.test(data.nonce)
     || typeof data.key_id !== "string" || !publicIdentifier.test(data.key_id)
     || data.expires_in !== 60
     // Informational only: never override the library's browser-clock iat.
@@ -138,6 +141,11 @@ async function requestJson(path: string, method: "POST" | "GET", body: unknown, 
     signal,
   });
   if (path === paths.logout && response.status === 204) return { status: 204, value: undefined };
+  if (path === paths.account || path === sessionChallengePath) {
+    // Envoy can refuse admission before reaching the IAM JSON handler.
+    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
+    if (response.status === 403) throw new BrowserSignInError("session_unavailable");
+  }
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
   const text = await boundedResponseText(response);
   let value: unknown;
@@ -185,7 +193,8 @@ async function boundOperation(
   signal: AbortSignal,
   expectedKeyId?: string,
 ): Promise<{ status: number; value: unknown; keyId: string }> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const established = operation === "account" || operation === "logout";
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(operation === "logout" ? 10_000 : 5_000)]);
   const starting = operation === "password" || operation === "github_start";
   const created = starting ? await newBrowserBinding(deadline) : undefined;
   try { deadline.throwIfAborted(); }
@@ -197,17 +206,18 @@ async function boundOperation(
     }
     throw error;
   }
-  const challengeResponse = await requestJson("/iam/api/browser/challenge", "POST", {
+  const challengePath = established ? sessionChallengePath : "/iam/api/browser/challenge";
+  const challengeResponse = await requestJson(challengePath, "POST", {
     operation,
     ...(created ? { public_jwk: created.publicJwk } : {}),
   }, deadline);
   if (challengeResponse.status !== 200) return invalidResponse();
-  const challenge = parseChallenge(challengeResponse.value);
+  const challenge = parseChallenge(challengeResponse.value, established);
   if (expectedKeyId !== undefined && expectedKeyId !== challenge.keyId) {
     throw new BrowserSignInError("session_changed");
   }
-  // Continuations/account reads select the retained signer only after IAM has
-  // selected its immutable flow/session key. Never substitute a "latest" key.
+  // Select the retained signer for the immutable key chosen by IAM or Check.
+  // Never substitute a "latest" key.
   const binding = created ?? await browserBinding(challenge.keyId, deadline);
   if (challenge.keyId !== binding.keyId) throw new BindingUnavailable();
   deadline.throwIfAborted();

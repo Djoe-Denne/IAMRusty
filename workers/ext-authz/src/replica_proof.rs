@@ -43,6 +43,14 @@ impl BrowserSession {
     pub(super) fn unexpired(&self, now: DateTime<Utc>) -> bool {
         now < self.expires_at && now < self.idle_expires_at
     }
+
+    pub(super) fn usable_for(&self, now: DateTime<Utc>, confirming_logout: bool) -> bool {
+        if confirming_logout {
+            now < self.expires_at
+        } else {
+            self.unexpired(now)
+        }
+    }
 }
 
 pub(super) struct BrowserSnapshot {
@@ -95,6 +103,7 @@ impl Proof {
         now: Duration,
         utc: DateTime<Utc>,
         data: BrowserSnapshot,
+        confirming_logout: bool,
     ) -> BrowserDecision {
         if !self.attests(now, &data.proof) {
             return BrowserDecision::NeedAuthority;
@@ -102,6 +111,9 @@ impl Proof {
         let Some((session, terminated)) = data.session else {
             return BrowserDecision::NotVisible;
         };
+        if confirming_logout && session.usable_for(utc, true) {
+            return BrowserDecision::Live(session, self);
+        }
         if terminated || !session.unexpired(utc) {
             return BrowserDecision::Revoked;
         }
@@ -166,7 +178,11 @@ impl ReplicaAdmission {
         (Decision::NeedAuthority, None)
     }
 
-    pub(super) async fn lookup_browser(&self, digest: [u8; 32]) -> BrowserDecision {
+    pub(super) async fn lookup_browser(
+        &self,
+        digest: [u8; 32],
+        confirming_logout: bool,
+    ) -> BrowserDecision {
         let Some(proof) = self.current_proof() else {
             return BrowserDecision::NeedAuthority;
         };
@@ -179,7 +195,9 @@ impl ReplicaAdmission {
         )
         .await;
         match (snapshot, (self.clock)()) {
-            (Ok(Some(snapshot)), Some(now)) => proof.decide_browser(now, Utc::now(), snapshot),
+            (Ok(Some(snapshot)), Some(now)) => {
+                proof.decide_browser(now, Utc::now(), snapshot, confirming_logout)
+            }
             _ => BrowserDecision::NeedAuthority,
         }
     }
@@ -252,7 +270,7 @@ mod tests {
             )),
         };
         let idle = now + TimeDelta::minutes(30);
-        let decide = |snapshot| proof.decide_browser(Duration::from_secs(12), now, snapshot);
+        let decide = |snapshot| proof.decide_browser(Duration::from_secs(12), now, snapshot, false);
 
         assert!(matches!(
             decide(browser(snapshot, idle, false)),
@@ -273,6 +291,15 @@ mod tests {
         assert!(matches!(
             decide(browser(advanced, idle, false)),
             BrowserDecision::Revoked
+        ));
+        assert!(matches!(
+            proof.decide_browser(
+                Duration::from_secs(12),
+                now,
+                browser(advanced, now, true),
+                true
+            ),
+            BrowserDecision::Live(..)
         ));
         let wrong_checkpoint = Snapshot {
             applied_challenge: None,

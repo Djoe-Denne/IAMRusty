@@ -158,10 +158,12 @@ const BROWSER_LOOKUP: &str = "
            s.issuer, s.user_id, s.auth_epoch, s.public_jwk, s.expires_at, s.idle_expires_at
     FROM (SELECT 1) anchor
     LEFT JOIN public.iam_browser_session_admission s
-      ON s.reference_hash = $1 AND s.issuer = $2 AND NOT s.terminated
-         AND s.expires_at > statement_timestamp() AND s.idle_expires_at > statement_timestamp()
-         AND EXISTS (SELECT 1 FROM public.iam_session_liveness_epochs e
-                     WHERE e.subject = s.user_id AND e.auth_epoch = s.auth_epoch)";
+      ON s.reference_hash = $1 AND s.issuer = $2 AND s.expires_at > statement_timestamp()
+         AND ($3::boolean OR (
+             NOT s.terminated AND s.idle_expires_at > statement_timestamp()
+             AND EXISTS (SELECT 1 FROM public.iam_session_liveness_epochs e
+                         WHERE e.subject = s.user_id AND e.auth_epoch = s.auth_epoch)
+         ))";
 
 impl PostgresReservedSessionChecker {
     /// Bind the reserved lane to the ordinary writer's observed primary instance.
@@ -244,9 +246,13 @@ impl ReservedSessionChecker for PostgresReservedSessionChecker {
         &self,
         issuer: &str,
         digest: &str,
+        confirming_logout: bool,
         deadline: Instant,
     ) -> ReservedCompletion<BrowserSessionView> {
-        let statement = sqlx::query(BROWSER_LOOKUP).bind(digest).bind(issuer);
+        let statement = sqlx::query(BROWSER_LOOKUP)
+            .bind(digest)
+            .bind(issuer)
+            .bind(confirming_logout);
         self.run_read(statement, deadline)
             .await
             .and_then(browser_view)

@@ -55,6 +55,10 @@ describe("browser sign-in response boundaries", () => {
     for (const invalid of [{ ...challenge, nonce: "bad" }, { ...challenge, key_id: "" }, { ...challenge, expires_in: 61 }, {}]) {
       expect(() => parseChallenge(invalid)).toThrow();
     }
+    const established = { ...challenge, nonce: "a".repeat(97) + "A" };
+    expect(parseChallenge(established, true).nonce).toBe(established.nonce);
+    expect(() => parseChallenge(challenge, true)).toThrow();
+    expect(() => parseChallenge(established)).toThrow();
   });
 
   it("rejects script, insecure and credential-bearing provider destinations", () => {
@@ -71,6 +75,7 @@ describe("browser proof operation wiring (synthetic binding)", () => {
   const publicJwk = { kty: "EC", crv: "P-256", x: "synthetic", y: "synthetic" };
   const pair = { privateKey: "synthetic-private-key", publicKey: "synthetic-public-key" };
   const challenge = { nonce: "a".repeat(43), key_id: keyId, server_time: 1_798_000_000, expires_in: 60 };
+  const sessionChallenge = { ...challenge, nonce: "a".repeat(97) + "A" };
 
   function setup() {
     vi.stubGlobal("window", { location: { origin: "https://oodhive.example" } });
@@ -167,15 +172,16 @@ describe("browser proof operation wiring (synthetic binding)", () => {
 
   it("uses a fresh account challenge and an exact proof-bound GET with no body or bearer", async () => {
     const fetch = setup()
-      .mockResolvedValueOnce(Response.json(challenge))
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
       .mockResolvedValueOnce(Response.json({ ...user, email: null }));
     await expect(browserAccount(new AbortController().signal))
       .resolves.toEqual({ ...user, email: null, bindingKeyId: keyId });
     expect(mocks.binding).toHaveBeenCalledExactlyOnceWith(keyId, expect.any(AbortSignal));
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
-      pair, "https://oodhive.example/iam/api/browser/account", "GET", challenge.nonce,
+      pair, "https://oodhive.example/iam/api/browser/account", "GET", sessionChallenge.nonce,
     );
+    expect(fetch.mock.calls[0]?.[0]).toBe("/iam/api/browser/session-challenge");
     const challengeBody = fetch.mock.calls[0]?.[1]?.body;
     if (typeof challengeBody !== "string") throw new Error("Missing JSON challenge");
     expect(JSON.parse(challengeBody)).toEqual({ operation: "account" });
@@ -190,12 +196,21 @@ describe("browser proof operation wiring (synthetic binding)", () => {
   });
 
   it("does not submit logout for a replacement session", async () => {
-    const fetch = setup().mockResolvedValueOnce(Response.json(challenge));
+    const fetch = setup().mockResolvedValueOnce(Response.json(sessionChallenge));
     await expect(browserLogout("c".repeat(43), new AbortController().signal))
       .rejects.toMatchObject({ code: "session_changed" });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(mocks.binding).not.toHaveBeenCalled();
     expect(mocks.discard).not.toHaveBeenCalled();
+  });
+
+  it("preserves the retained signer when Envoy cannot confirm a session operation", async () => {
+    const fetch = setup().mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await expect(browserLogout(keyId, new AbortController().signal))
+      .rejects.toMatchObject({ code: "authentication_unavailable" });
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual(["/iam/api/browser/session-challenge"]);
+    expect(mocks.discard).not.toHaveBeenCalled();
+    expect(mocks.proof).not.toHaveBeenCalled();
   });
 
   it("stops reading an oversized response before the stream completes", async () => {
@@ -219,7 +234,7 @@ describe("browser proof operation wiring (synthetic binding)", () => {
   it.each([{ ...user, email: 123 }, { ...user, id: "invalid" }, { state: "authenticated", user }])(
     "rejects invalid protected-account identity (%j)", async (account) => {
       setup()
-        .mockResolvedValueOnce(Response.json(challenge))
+        .mockResolvedValueOnce(Response.json(sessionChallenge))
         .mockResolvedValueOnce(Response.json(account));
       await expect(browserAccount(new AbortController().signal)).rejects.toThrow();
     },

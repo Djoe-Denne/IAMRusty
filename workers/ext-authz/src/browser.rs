@@ -87,7 +87,9 @@ impl BrowserEdge {
         let signed_proof = one_header(headers, "dpop")?.ok_or(DENIED)?;
         let _slot = self.slots.try_acquire().map_err(|_| UNAVAILABLE)?;
 
-        let (session, proof) = self.live_session(replica, platform_issuer, digest).await?;
+        let (session, proof) = self
+            .live_session(replica, platform_issuer, digest, false)
+            .await?;
         let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
         let uri = format!("{}{}", self.origin, ACCOUNT_PATH);
@@ -135,7 +137,10 @@ impl BrowserEdge {
             serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
         let digest = request_digest(headers)?.ok_or(DENIED)?;
         let _slot = self.slots.try_acquire().map_err(|_| UNAVAILABLE)?;
-        let (session, proof) = self.live_session(replica, platform_issuer, digest).await?;
+        let confirming_logout = matches!(request.operation, Operation::Logout);
+        let (session, proof) = self
+            .live_session(replica, platform_issuer, digest, confirming_logout)
+            .await?;
         let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
         let uri = format!("{}{}", self.origin, request.operation.path());
@@ -147,7 +152,7 @@ impl BrowserEdge {
         if proof.is_some_and(|proof| !replica.proof_still_valid(proof)) {
             return Err(UNAVAILABLE);
         }
-        if !session.unexpired(Utc::now()) {
+        if !session.usable_for(Utc::now(), confirming_logout) {
             return Err(DENIED);
         }
         Ok(Json(ChallengeReply {
@@ -175,18 +180,23 @@ impl BrowserEdge {
         replica: &ReplicaAdmission,
         platform_issuer: &str,
         digest: [u8; 32],
+        confirming_logout: bool,
     ) -> Result<(BrowserSession, Option<Proof>), StatusCode> {
-        let (session, proof) = match replica.lookup_browser(digest).await {
+        let (session, proof) = match replica.lookup_browser(digest, confirming_logout).await {
             BrowserDecision::Live(session, proof) => (session, Some(proof)),
             BrowserDecision::Revoked => return Err(DENIED),
             // A newly issued session may not yet be visible on a fresh replica.
             // A miss consumes no proof and the caller can retry.
             BrowserDecision::NotVisible => return Err(UNAVAILABLE),
-            BrowserDecision::NeedAuthority => {
-                (self.fallback.lookup(&digest).await?.ok_or(DENIED)?, None)
-            }
+            BrowserDecision::NeedAuthority => (
+                self.fallback
+                    .lookup(&digest, confirming_logout)
+                    .await?
+                    .ok_or(DENIED)?,
+                None,
+            ),
         };
-        if session.issuer != platform_issuer || !session.unexpired(Utc::now()) {
+        if session.issuer != platform_issuer || !session.usable_for(Utc::now(), confirming_logout) {
             return Err(DENIED);
         }
         Ok((session, proof))
@@ -230,11 +240,14 @@ pub(super) fn request_digest(headers: &HeaderMap) -> Result<Option<[u8; 32]>, St
                 return Err(DENIED);
             }
             let pair = pair.trim();
-            if pair == SESSION_COOKIE {
+            if pair == SESSION_COOKIE || pair.contains(',') {
                 return Err(DENIED);
             }
-            if let Some((SESSION_COOKIE, value)) = pair.split_once('=') {
-                if digest.is_some() {
+            if let Some((name, value)) = pair.split_once('=') {
+                if name.trim_end() != SESSION_COOKIE {
+                    continue;
+                }
+                if name != SESSION_COOKIE || digest.is_some() {
                     return Err(DENIED);
                 }
                 digest = Some(session_digest(value).map_err(|_| DENIED)?);
@@ -376,6 +389,9 @@ mod tests {
             HeaderValue::from_str(&format!("{SESSION_COOKIE}=invalid")).expect("header value");
         headers.insert(header::COOKIE, malformed);
         assert!(request_digest(&headers).is_err());
+        let ambiguous = HeaderValue::from_str(&format!("{SESSION_COOKIE} ={reference}")).unwrap();
+        headers.insert(header::COOKIE, ambiguous);
+        assert!(request_digest(&headers).is_err());
     }
 
     #[tokio::test]
@@ -417,14 +433,17 @@ mod tests {
             proof: RwLock::new(Some(proof)),
             source: Arc::new(SessionFixture { proof, user_id }),
         };
-        let (live, permit) = edge.live_session(&replica, ISSUER, [5; 32]).await.unwrap();
+        let (live, permit) = edge
+            .live_session(&replica, ISSUER, [5; 32], false)
+            .await
+            .unwrap();
         assert_eq!(live.user_id, user_id);
         assert!(permit.is_some());
         assert!(server.received_requests().await.unwrap().is_empty());
 
         *replica.proof.write().unwrap() = None;
         assert!(matches!(
-            edge.live_session(&replica, ISSUER, [5; 32]).await,
+            edge.live_session(&replica, ISSUER, [5; 32], false).await,
             Err(UNAVAILABLE)
         ));
         server.verify().await;

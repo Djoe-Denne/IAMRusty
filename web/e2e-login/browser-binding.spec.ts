@@ -61,8 +61,10 @@ test("binding fixture: distinct password attempts rotate keys and active MFA res
     const body: unknown = request.method() === "GET" ? {} : request.postDataJSON();
     expect(record(body)).toBe(true);
     if (!record(body)) throw new Error("Missing JSON fixture request");
-    if (path === "/iam/api/browser/challenge") {
+    if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       expect(["password", "mfa", "account"]).toContain(body.operation);
+      const established = body.operation === "account";
+      expect(path.endsWith("/session-challenge")).toBe(established);
       if (body.operation === "password") {
         if (!publicJwk(body.public_jwk)) throw new Error("Missing public key");
         const key = await crypto.subtle.importKey("jwk", body.public_jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
@@ -74,7 +76,7 @@ test("binding fixture: distinct password attempts rotate keys and active MFA res
         expect(body).not.toHaveProperty("public_jwk");
       }
       operation = typeof body.operation === "string" ? body.operation : "";
-      nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+      nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
       await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
       return;
     }
@@ -184,10 +186,12 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   await context.route("**/iam/api/browser/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (path === "/iam/api/browser/challenge") {
+    if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       const body: unknown = request.postDataJSON();
       if (!record(body) || typeof body.operation !== "string") throw new Error("Missing challenge operation");
       const operation = body.operation;
+      const established = operation === "account" || operation === "logout";
+      expect(path.endsWith("/session-challenge")).toBe(established);
       let keyId: string;
       if (operation === "password" || operation === "github_start") {
         if (!publicJwk(body.public_jwk)) throw new Error("Missing public key");
@@ -203,7 +207,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
         keyId = operation === "complete" ? providerKey : sessionKey;
       }
       if (!keyId || !keys.has(keyId)) throw new Error("Unknown fixture key");
-      const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+      const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
       challenges.set(operation, { nonce, keyId });
       await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
       return;

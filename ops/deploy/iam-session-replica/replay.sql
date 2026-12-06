@@ -9,6 +9,7 @@ CREATE TABLE iam_browser_replay.consumed (
     expires_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (session_digest, nonce_digest)
 );
+CREATE INDEX consumed_expiry ON iam_browser_replay.consumed (expires_at);
 REVOKE ALL ON iam_browser_replay.consumed FROM PUBLIC;
 
 CREATE FUNCTION iam_browser_replay.consume(BYTEA, BYTEA, TIMESTAMPTZ)

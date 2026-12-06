@@ -218,10 +218,12 @@ impl ReservedSessionChecker for RecordingChecker {
         &self,
         issuer: &str,
         digest: &str,
+        confirming_logout: bool,
         _deadline: Instant,
     ) -> ReservedCompletion<BrowserSessionView> {
         assert_eq!(issuer, ISSUER);
         assert_eq!(digest, "ab".repeat(32));
+        assert!(!confirming_logout);
         let subject = Uuid::from_u128(42);
         self.entries.lock().unwrap().push(subject);
         let now = chrono::Utc::now();

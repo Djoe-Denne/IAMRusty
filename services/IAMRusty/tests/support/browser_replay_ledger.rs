@@ -274,4 +274,35 @@ async fn exercise(pg: &mut LogicalPostgres) {
     );
     invalid_inputs(&mut first).await;
     denied_operations(&mut first, &mut admission).await;
+    verify_guarded_retention(owner).await;
+}
+
+async fn verify_guarded_retention(owner: &DatabaseConnection) {
+    owner
+        .execute_unprepared(
+            "INSERT INTO iam_browser_replay.consumed (session_digest, nonce_digest, expires_at)
+             VALUES (decode(repeat('55', 32), 'hex'), decode(repeat('66', 32), 'hex'),
+                     clock_timestamp() - INTERVAL '2 minutes'),
+                    (decode(repeat('55', 32), 'hex'), decode(repeat('77', 32), 'hex'),
+                     clock_timestamp() - INTERVAL '20 seconds')",
+        )
+        .await
+        .expect("seed expired replay fixture rows");
+    let rows = owner
+        .execute_unprepared(include_str!(
+            "../../../../ops/deploy/iam-session-replica/replay-expire.sql"
+        ))
+        .await
+        .expect("trusted owner runs replay maintenance");
+    assert_eq!(rows.rows_affected(), 1);
+    let retained = scalar_bool(
+        owner,
+        "SELECT EXISTS (SELECT 1 FROM iam_browser_replay.consumed
+                         WHERE nonce_digest = decode(repeat('77', 32), 'hex'))
+            AND EXISTS (SELECT 1 FROM iam_browser_replay.consumed
+                         WHERE nonce_digest = decode(repeat('22', 32), 'hex')) AS ok",
+    )
+    .await
+    .expect("verify recent and active replay entries survive");
+    assert!(retained);
 }

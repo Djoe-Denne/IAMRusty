@@ -51,11 +51,13 @@ pub trait ReservedSessionChecker: Send + Sync {
         deadline: Instant,
     ) -> ReservedCompletion;
 
-    /// Fetch only a live session at the current account epoch, by reference digest.
+    /// Fetch by digest. Only logout confirmation may use the immutable key of
+    /// a terminated session or a previous epoch before absolute expiration.
     async fn lookup_browser_reserved(
         &self,
         _issuer: &str,
         _digest: &str,
+        _confirming_logout: bool,
         _deadline: Instant,
     ) -> ReservedCompletion<BrowserSessionView> {
         ReservedCompletion::NotDispatched

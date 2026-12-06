@@ -274,12 +274,20 @@ async fn check(
     let deadline = Instant::now() + CHECK_BUDGET;
     let mut source = LivenessSource::None;
     let decision = async {
+        if state.browser.is_none()
+            && matches!(uri.path(), browser::ACCOUNT_PATH | browser::CHALLENGE_PATH)
+        {
+            return unavailable("browser admission not configured");
+        }
         if let Some(browser) = &state.browser {
             let digest = match browser::request_digest(&incoming) {
                 Ok(digest) => digest,
                 Err(_) => return deny("invalid session reference"),
             };
-            if digest.is_some() || uri.path() == browser::ACCOUNT_PATH {
+            if digest.is_some()
+                || incoming.contains_key("dpop")
+                || uri.path() == browser::ACCOUNT_PATH
+            {
                 let Some(replica) = &state.replica else {
                     return unavailable("browser replica unavailable");
                 };
@@ -312,6 +320,10 @@ async fn check(
                             headers.insert(
                                 ADMITTED_BROWSER_SESSION,
                                 HeaderValue::from_static("verified"),
+                            );
+                            headers.insert(
+                                "x-envoy-auth-headers-to-remove",
+                                HeaderValue::from_static("cookie,dpop,authorization"),
                             );
                         }
                         (status, headers)
@@ -779,6 +791,19 @@ mod tests {
             response.assert_status(StatusCode::FORBIDDEN);
             assert!(response.maybe_header("x-principal-iss").is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn exact_browser_routes_refuse_when_browser_admission_is_not_configured() {
+        let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
+        server
+            .get(browser::ACCOUNT_PATH)
+            .await
+            .assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        server
+            .post(browser::CHALLENGE_PATH)
+            .await
+            .assert_status(StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
