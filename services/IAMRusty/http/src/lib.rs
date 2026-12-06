@@ -77,7 +77,11 @@ pub fn create_router(
     signer: Option<Arc<SignerRouteContext>>,
     security: &IamHttpSecurityContext,
 ) -> Router {
-    let browser = browser_session::router(state.clone(), security.browser());
+    let browser_context = security.browser();
+    let replicated_account = browser_context
+        .as_ref()
+        .is_some_and(|browser| browser.replicated_account());
+    let browser = browser_session::router(state.clone(), browser_context);
     let builder = public_auth_routes(RouteBuilder::new(state).health_check())
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(
@@ -100,7 +104,8 @@ pub fn create_router(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
         );
-    let builder = session_liveness_routes(builder, security.session_fallback())
+    let fallback = security.session_fallback();
+    let builder = session_liveness_routes(builder, fallback.clone())
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
         .authenticated()
@@ -145,6 +150,11 @@ pub fn create_router(
             relink_provider_callback,
         );
 
+    let builder = if replicated_account {
+        replicated_browser_routes(builder, fallback)
+    } else {
+        builder
+    };
     let mut router = builder
         .into_router()
         .merge(browser)
@@ -158,6 +168,28 @@ pub fn create_router(
     if let Some(signer) = signer {
         router = router.layer(Extension(signer));
     }
+    attach_security_context(router, security)
+}
+
+fn replicated_browser_routes(
+    builder: RouteBuilder,
+    fallback: Option<Arc<SessionFallback>>,
+) -> RouteBuilder {
+    let builder = builder
+        .get("/api/browser/account", browser_session::replicated_account)
+        .authenticated();
+    match fallback {
+        Some(lane) => builder.route(
+            "/internal/auth/browser-session/fallback",
+            post(handlers::session_fallback::browser_fallback)
+                .route_layer(DefaultBodyLimit::max(256))
+                .route_layer(Extension(lane)),
+        ),
+        None => builder,
+    }
+}
+
+fn attach_security_context(router: Router, security: &IamHttpSecurityContext) -> Router {
     router
         .layer(Extension(security.browser()))
         .layer(Extension(security.platform_issuer()))

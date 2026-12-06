@@ -72,6 +72,30 @@ handlers and admission workers must use that same ledger, with no access
 to its table under the runtime login. Qualify guarded retention and restore
 handling before serving browser requests.
 
+The candidate browser account path is opt-in. The Check listener requires
+`EXT_AUTHZ_BROWSER_ORIGIN` to be the exact public HTTPS origin,
+`EXT_AUTHZ_BROWSER_CHALLENGE_KEY` to hold 32 random bytes encoded as unpadded
+base64url, and `EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION` to be the shared
+non-nil UUID for the deployed ledger history. Supply the separate
+`EXT_AUTHZ_BROWSER_REPLAY_DSN` with `sslmode=verify-full` and
+`EXT_AUTHZ_BROWSER_GATEWAY_CERT_SHA256` as the hex SHA-256 digest of the
+gateway client certificate's DER encoding. The listener checks the normal
+client certificate chain as well as that digest. Align both when rotating
+the gateway certificate.
+
+`IAM_BROWSER_REPLICATED_ACCOUNT=true` selects the IAM account handler that
+accepts the principal from the configured mesh gateway. It also exposes the
+private `POST /iam/internal/auth/browser-session/fallback` handler on IAM.
+Check uses the existing reserved fallback client identity and dedicated
+capability (`EXT_AUTHZ_RESERVED_FALLBACK=true`). The two fallback handlers
+share the reserved writer pool and dispatch limits. Do not route the
+private fallback through the public gateway.
+
+The gateway must strip incoming `x-principal-*` headers and forward
+`x-principal-browser-session` only from a successful browser Check on the
+exact account route. Keep these options off in a serving environment until
+the lifecycle and deployed mesh checks are ready.
+
 ## Configure a qualification environment
 
 - Configure IAM's `session_checkpoint_token_env` to the name of a secret

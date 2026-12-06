@@ -8,6 +8,7 @@ edition = "2021"
 iam-domain = { path = "../domain" }
 iam-application = { path = "../application" }
 iam-configuration = { path = "../configuration" }
+browser-session-proof = { path = "../../../crates/browser-session-proof" }
 readiness = { path = "../../../crates/readiness" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 

@@ -1,4 +1,4 @@
-use super::{session_liveness_routes, SERVICE_PREFIX};
+use super::{replicated_browser_routes, session_liveness_routes, SERVICE_PREFIX};
 use crate::{
     configure_internal_service_token, PlatformIssuer, SessionFallback, SessionFallbackLimits,
 };
@@ -6,11 +6,13 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::{Extension, Router};
-use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker};
+use iam_domain::port::session_fallback::{
+    BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
+};
 use rustycog::command::{CommandRegistry, GenericCommandService};
 use rustycog::http::{
-    AppState, RouteBuilder, SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError,
-    SessionLivenessOutcome, SessionLivenessQuery, UserIdExtractor,
+    AppState, PeerClientCertificate, RouteBuilder, SessionLivenessChecker, SessionLivenessDecision,
+    SessionLivenessError, SessionLivenessOutcome, SessionLivenessQuery, UserIdExtractor,
 };
 use rustycog::permission::InMemoryPermissionChecker;
 use serde_json::{json, Value};
@@ -33,6 +35,7 @@ use uuid::Uuid;
 const ISSUER: &str = "https://platform.example/iam";
 const ORDINARY_PATH: &str = "/iam/internal/auth/session-liveness";
 const RESERVED_PATH: &str = "/iam/internal/auth/session-liveness/fallback";
+const BROWSER_RESERVED_PATH: &str = "/iam/internal/auth/browser-session/fallback";
 const ORDINARY_HEADER: &str = "x-iam-internal-token";
 const RESERVED_HEADER: &str = "x-iam-session-fallback-token";
 // Reuse the HTTP library unit fixtures' process-wide OnceLock value.
@@ -75,9 +78,15 @@ fn registered_routes(
 ) -> Router {
     configure_internal_service_token(ORDINARY_TOKEN);
     let issuer = PlatformIssuer::new(ISSUER.to_owned()).expect("build fixture issuer");
+    let fallback = fallback.map(Arc::new);
+    let builder = session_liveness_routes(RouteBuilder::new(app_state()), fallback.clone());
+    let builder = match fallback {
+        Some(lane) => replicated_browser_routes(builder, Some(lane)),
+        None => builder,
+    };
     Router::new().nest(
         SERVICE_PREFIX,
-        session_liveness_routes(RouteBuilder::new(app_state()), fallback.map(Arc::new))
+        builder
             .into_router()
             .layer(Extension(issuer))
             .layer(Extension(ordinary)),
@@ -204,6 +213,27 @@ impl ReservedSessionChecker for RecordingChecker {
             ReservedCompletion::Drained(result)
         }
     }
+
+    async fn lookup_browser_reserved(
+        &self,
+        issuer: &str,
+        digest: &str,
+        _deadline: Instant,
+    ) -> ReservedCompletion<BrowserSessionView> {
+        assert_eq!(issuer, ISSUER);
+        assert_eq!(digest, "ab".repeat(32));
+        let subject = Uuid::from_u128(42);
+        self.entries.lock().unwrap().push(subject);
+        let now = chrono::Utc::now();
+        ReservedCompletion::Drained(Ok(BrowserSessionView {
+            issuer: issuer.to_owned(),
+            user_id: subject,
+            auth_epoch: 7,
+            public_jwk: "{}".to_owned(),
+            expires_at: now + chrono::TimeDelta::hours(12),
+            idle_expires_at: now + chrono::TimeDelta::minutes(30),
+        }))
+    }
 }
 
 struct Fixture {
@@ -267,6 +297,63 @@ impl Fixture {
     fn advance(&self, elapsed: Duration) {
         *self.clock.lock().unwrap() += elapsed;
     }
+}
+
+#[tokio::test]
+async fn browser_fallback_requires_the_private_lane_and_shares_its_dispatch_limit() {
+    let fixture = Fixture::new(1, Vec::new());
+    let query = json!({"digest": "ab".repeat(32)});
+    let call = |token, body: &Value, with_peer| {
+        let mut request = request(
+            BROWSER_RESERVED_PATH,
+            &[(RESERVED_HEADER, token)],
+            body.to_string(),
+        );
+        if with_peer {
+            // The listener's certificate validation is exercised in the mesh suite.
+            request
+                .extensions_mut()
+                .insert(PeerClientCertificate { der: Vec::new() });
+        }
+        request
+    };
+    for (request, expected) in [
+        (call(RESERVED_TOKEN, &query, false), StatusCode::FORBIDDEN),
+        (call(ORDINARY_TOKEN, &query, true), StatusCode::FORBIDDEN),
+        (
+            call(RESERVED_TOKEN, &json!({"digest": "bad"}), true),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(status(fixture.router.clone(), request).await, expected);
+    }
+    assert_eq!(fixture.reserved.entry_count(), 0);
+
+    let response = fixture
+        .router
+        .clone()
+        .oneshot(call(RESERVED_TOKEN, &query, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let view: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(view["user_id"], Uuid::from_u128(42).to_string());
+    assert_eq!(view["auth_epoch"], 7);
+    assert_eq!(view.as_object().unwrap().len(), 6);
+
+    let legacy = request(
+        RESERVED_PATH,
+        &[(RESERVED_HEADER, RESERVED_TOKEN)],
+        current_query(Uuid::new_v4()).to_string(),
+    );
+    assert_eq!(
+        status(fixture.router, legacy).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(fixture.reserved.entry_count(), 1);
+    assert_eq!(fixture.ordinary.entry_count(), 0);
 }
 
 async fn expect_event(events: &mut mpsc::UnboundedReceiver<Uuid>, subject: Uuid) {

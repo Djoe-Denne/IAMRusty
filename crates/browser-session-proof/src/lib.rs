@@ -15,6 +15,9 @@ use thiserror::Error;
 pub mod challenge;
 #[cfg(test)]
 mod challenge_tests;
+pub mod reference;
+#[cfg(feature = "postgres-replay")]
+pub mod replay;
 
 /// Generic and redacted: never attach proof, nonce, JWK or library errors.
 #[derive(Debug, Error)]

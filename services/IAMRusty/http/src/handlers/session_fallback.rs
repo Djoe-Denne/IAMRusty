@@ -8,8 +8,14 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker};
-use rustycog::http::{SessionLivenessDecision, SessionLivenessOutcome};
+use iam_domain::port::session_fallback::{
+    BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
+};
+use rustycog::http::{
+    PeerClientCertificate, SessionLivenessDecision, SessionLivenessError, SessionLivenessOutcome,
+};
+use serde::Deserialize;
+use std::future::Future;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{timeout_at, Instant as ResponseClock},
@@ -125,6 +131,53 @@ impl SessionFallback {
         *last_start = Some(now);
         Ok(permit)
     }
+
+    fn deadlines(&self) -> Result<(ResponseClock, ResponseClock), StatusCode> {
+        let deadline = ResponseClock::now()
+            .checked_add(self.limits.response_budget)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let work_deadline = deadline
+            .checked_sub(self.limits.response_margin)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok((deadline, work_deadline))
+    }
+
+    async fn run<T, F>(
+        self: Arc<Self>,
+        work_deadline: ResponseClock,
+        start: impl FnOnce(Arc<dyn ReservedSessionChecker>, Instant) -> F + Send + 'static,
+    ) -> Result<Result<T, SessionLivenessError>, StatusCode>
+    where
+        T: Send + 'static,
+        F: Future<Output = ReservedCompletion<T>> + Send + 'static,
+    {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        if ResponseClock::now() >= work_deadline {
+            return Err(unavailable);
+        }
+        let permit = self.admit()?;
+        // The detached job owns the slot even when the response waiter leaves.
+        // An unconfirmed or panicking read cannot certify that work has drained.
+        tokio::spawn(async move {
+            if ResponseClock::now() >= work_deadline {
+                return Err(unavailable);
+            }
+            permit.forget();
+            match start(self.checker.clone(), work_deadline.into_std()).await {
+                ReservedCompletion::Drained(outcome) => {
+                    self.capacity.add_permits(1);
+                    Ok(outcome)
+                }
+                ReservedCompletion::NotDispatched => {
+                    self.capacity.add_permits(1);
+                    Err(unavailable)
+                }
+                ReservedCompletion::Unconfirmed => Err(unavailable),
+            }
+        })
+        .await
+        .map_err(|_| unavailable)?
+    }
 }
 
 pub async fn session_fallback(
@@ -133,12 +186,7 @@ pub async fn session_fallback(
     request: Request,
 ) -> Result<(HeaderMap, Json<SessionLivenessResponse>), StatusCode> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-    let deadline = ResponseClock::now()
-        .checked_add(lane.limits.response_budget)
-        .ok_or(unavailable)?;
-    let work_deadline = deadline
-        .checked_sub(lane.limits.response_margin)
-        .ok_or(unavailable)?;
+    let (deadline, work_deadline) = lane.deadlines()?;
     let reply = timeout_at(deadline, async move {
         lane.authenticate(request.headers())?;
         let query = parse_query(Json::from_request(request, &()).await)?;
@@ -150,34 +198,12 @@ pub async fn session_fallback(
                 )),
             );
         }
-        if ResponseClock::now() >= work_deadline {
-            return Err(unavailable);
-        }
-        let permit = lane.admit()?;
-        let job = tokio::spawn(async move {
-            if ResponseClock::now() >= work_deadline {
-                return Err(unavailable);
-            }
-            // The detached job owns the slot even if the waiter times out or
-            // disconnects. A panic cannot certify that writer work drained.
-            permit.forget();
-            match lane
-                .checker
-                .check_reserved(&query, work_deadline.into_std())
-                .await
-            {
-                ReservedCompletion::Drained(outcome) => {
-                    lane.capacity.add_permits(1);
-                    liveness_reply(true, outcome)
-                }
-                ReservedCompletion::NotDispatched => {
-                    lane.capacity.add_permits(1);
-                    Err(unavailable)
-                }
-                ReservedCompletion::Unconfirmed => Err(unavailable),
-            }
-        });
-        job.await.map_err(|_| unavailable)?
+        let outcome = lane
+            .run(work_deadline, |checker, deadline| async move {
+                checker.check_reserved(&query, deadline).await
+            })
+            .await?;
+        liveness_reply(true, outcome)
     })
     .await
     .map_err(|_| unavailable)?;
@@ -185,4 +211,61 @@ pub async fn session_fallback(
         return Err(unavailable);
     }
     reply
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserQuery {
+    digest: String,
+}
+
+pub(crate) async fn browser_fallback(
+    Extension(lane): Extension<Arc<SessionFallback>>,
+    Extension(issuer): Extension<PlatformIssuer>,
+    request: Request,
+) -> Result<(HeaderMap, Json<BrowserSessionView>), StatusCode> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let (deadline, work_deadline) = lane.deadlines()?;
+    let result = timeout_at(deadline, async move {
+        if request
+            .extensions()
+            .get::<PeerClientCertificate>()
+            .is_none()
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        lane.authenticate(request.headers())?;
+        let Json(query) = Json::<BrowserQuery>::from_request(request, &())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        if query.digest.len() != 64
+            || !query
+                .digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        lane.run(work_deadline, |checker, deadline| async move {
+            checker
+                .lookup_browser_reserved(issuer.as_str(), &query.digest, deadline)
+                .await
+        })
+        .await
+    })
+    .await
+    .map_err(|_| unavailable)??;
+    if ResponseClock::now() >= deadline {
+        return Err(unavailable);
+    }
+    let view = result.map_err(|error| match error {
+        SessionLivenessError::Revoked => StatusCode::NOT_FOUND,
+        SessionLivenessError::Unavailable { .. } => unavailable,
+    })?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        "no-store".parse().expect("static header"),
+    );
+    Ok((headers, Json(view)))
 }

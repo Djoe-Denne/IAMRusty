@@ -13,6 +13,7 @@ use axum::{
     routing::any,
     Extension, Json, Router,
 };
+use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
 use iam_application::{
     command::{user::GetUserCommand, CommandContext},
     usecase::browser_session::{writer_budget, BrowserSessionUseCase},
@@ -20,7 +21,7 @@ use iam_application::{
 use iam_domain::port::browser_session::{
     BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserSessionError,
 };
-use rustycog::http::AppState;
+use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::sync::Arc;
@@ -131,18 +132,46 @@ pub(crate) async fn response_policy(request: Request, next: Next) -> Response {
 }
 
 pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/api/browser/challenge", any(dispatch))
         .route("/api/browser/password", any(password))
         .route("/api/browser/github/start", any(provider::start))
         .route("/api/browser/complete", any(dispatch))
-        .route("/api/browser/account", any(dispatch))
         .route("/api/browser/mfa", any(dispatch))
         .route("/api/browser/renew", any(dispatch))
-        .route("/api/browser/logout", any(dispatch))
+        .route("/api/browser/logout", any(dispatch));
+    if !context
+        .as_ref()
+        .is_some_and(|browser| browser.replicated_account())
+    {
+        router = router.route("/api/browser/account", any(dispatch));
+    }
+    router
         .with_state(state)
         .layer(Extension(context.clone()))
         .layer(middleware::from_fn_with_state(context, boundary))
+}
+
+pub(crate) async fn replicated_account(
+    State(state): State<AppState>,
+    Extension(issuer): Extension<crate::PlatformIssuer>,
+    auth: AuthPrincipal,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let headers = request.headers();
+    if request.method() != axum::http::Method::GET
+        || request.uri().query().is_some()
+        || request
+            .extensions()
+            .get::<PeerClientCertificate>()
+            .is_none()
+        || guard::one_header(headers, ADMITTED_BROWSER_SESSION)? != Some("verified")
+        || auth.principal.issuer != issuer.as_str()
+    {
+        return Err(BrowserSessionError::SessionUnavailable.into());
+    }
+    let user = read_account(&state, auth.principal.subject).await?;
+    Ok(Json(user).into_response())
 }
 
 async fn boundary(

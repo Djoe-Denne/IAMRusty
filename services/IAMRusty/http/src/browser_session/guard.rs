@@ -19,6 +19,7 @@ pub struct BrowserHttpContext {
     pub(super) service: Arc<BrowserSessionUseCase>,
     pub(super) limiter: Arc<AuthRateLimiter>,
     origin: String,
+    replicated_account: bool,
     pub(super) slots: Semaphore,
     attempts: Mutex<HashMap<IpAddr, (Instant, u16)>>,
 }
@@ -38,9 +39,21 @@ impl BrowserHttpContext {
             service,
             limiter,
             origin,
+            replicated_account: false,
             slots: Semaphore::new(32),
             attempts: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Select the mesh-authenticated account route for an edge qualification.
+    #[must_use]
+    pub fn with_replicated_account(mut self) -> Self {
+        self.replicated_account = true;
+        self
+    }
+
+    pub(crate) fn replicated_account(&self) -> bool {
+        self.replicated_account
     }
 
     pub fn canonical_origin(public_base_url: &str) -> Result<String, &'static str> {

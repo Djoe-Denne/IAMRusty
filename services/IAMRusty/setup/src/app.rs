@@ -731,6 +731,21 @@ fn setup_browser_http_security(
         limiter.clone(),
     )
     .map_err(anyhow::Error::msg)?;
+    let browser = match std::env::var("IAM_BROWSER_REPLICATED_ACCOUNT").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("false") => browser,
+        Ok("true")
+            if !config.auth.mesh.trusted_gateway_san.trim().is_empty()
+                && config.session_fallback.is_some() =>
+        {
+            browser.with_replicated_account()
+        }
+        Ok("true") => {
+            anyhow::bail!(
+                "replicated account admission requires a trusted gateway SAN and reserved IAM fallback"
+            )
+        }
+        _ => anyhow::bail!("invalid IAM_BROWSER_REPLICATED_ACCOUNT"),
+    };
     let security =
         IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login, liveness.clone())
             .with_browser_sessions(browser);

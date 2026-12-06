@@ -1,10 +1,16 @@
 use crate::{common, fixtures::DbFixtures};
 use futures::FutureExt as _;
+use iam_domain::port::session_fallback::{ReservedCompletion, ReservedSessionChecker as _};
+use iam_infra::repository::session_liveness::PostgresReservedSessionChecker;
 use reqwest::StatusCode;
+use rustycog::http::SessionLivenessError;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
-use std::{panic::AssertUnwindSafe, time::Duration};
+use std::{
+    panic::AssertUnwindSafe,
+    time::{Duration, Instant},
+};
 
 #[path = "../fixtures/logical_postgres.rs"]
 mod logical_postgres;
@@ -15,6 +21,9 @@ mod qualification;
 mod replay_ledger;
 #[path = "password_recovery_projection_upgrade.rs"]
 mod upgrade;
+
+const BROWSER_ISSUER: &str = "https://logical-recovery.example.invalid/iam";
+const BROWSER_HASH: &str = "abababababababababababababababababababababababababababababababab";
 
 #[tokio::test]
 #[serial]
@@ -70,6 +79,7 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     .await
     .expect("seed account through existing fixture");
     assert_eq!(user.model().auth_epoch, "0");
+    let browser_fallback = prepare_browser_fallback(writer, user.id()).await;
     let proof = DbFixtures::password_reset_token()
         .valid(user.id())
         .commit(writer.clone())
@@ -92,6 +102,17 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     }
 
     confirm_and_check_writer(writer, &base, proof.token(), user.id()).await;
+    let revoked = browser_fallback
+        .lookup_browser_reserved(
+            BROWSER_ISSUER,
+            BROWSER_HASH,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await;
+    assert!(matches!(
+        revoked,
+        ReservedCompletion::Drained(Err(SessionLivenessError::Revoked))
+    ));
     // Do not return/skip when the source is absent: reach this exact
     // behavioral assertion AFTER the independent transport and HTTP controls.
     let projected = if source_exists {
@@ -124,6 +145,51 @@ async fn exercise_contract(pg: &mut LogicalPostgres) {
     );
     qualification::rollback_pause_resume(pg, &base, user.id(), &checkpoint_token).await;
     upgrade::verify_deleted_account(pg, advanced.expect("backfilled advanced account")).await;
+}
+
+async fn prepare_browser_fallback(
+    writer: &sea_orm::DatabaseConnection,
+    user: uuid::Uuid,
+) -> PostgresReservedSessionChecker {
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO public.iam_browser_states (
+                reference_hash, issuer, kind, public_jwk, user_id, auth_epoch,
+                created_at, expires_at, idle_expires_at
+            ) VALUES ($1, $2, 'session', '{}', $3, '0', clock_timestamp(),
+                      clock_timestamp() + INTERVAL '1 hour', clock_timestamp() + INTERVAL '30 minutes')",
+            [BROWSER_HASH.into(), BROWSER_ISSUER.into(), user.into()],
+        ))
+        .await
+        .expect("insert fixture established session on ordinary writer");
+    let ordinary = writer.get_postgres_connection_pool();
+    let reserved = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_secs(1))
+        .connect_lazy_with(ordinary.connect_options().as_ref().clone());
+    let checker = PostgresReservedSessionChecker::new(
+        ordinary,
+        reserved,
+        Duration::from_millis(300),
+        Duration::from_millis(300),
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("verify writer identity on both pools");
+    let outcome = checker
+        .lookup_browser_reserved(
+            BROWSER_ISSUER,
+            BROWSER_HASH,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await;
+    let ReservedCompletion::Drained(Ok(view)) = outcome else {
+        panic!("live established session must be returned by the reserved primary lane");
+    };
+    assert_eq!(view.user_id, user);
+    assert_eq!(view.auth_epoch, 0);
+    checker
 }
 
 async fn verify_initial_projection(

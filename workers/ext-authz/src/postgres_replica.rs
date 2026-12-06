@@ -1,7 +1,11 @@
 use crate::clock::boot_time;
-use crate::replica_proof::{canonical_epoch, Proof, ReplicaAdmission, ReplicaSource, Snapshot};
+use crate::replica_proof::{
+    canonical_epoch, BrowserSession, BrowserSnapshot, Proof, ReplicaAdmission, ReplicaSource,
+    Snapshot,
+};
 use reqwest::{header::HeaderValue, Certificate, Client, ClientBuilder, Identity, StatusCode, Url};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
+use sqlx::Row as _;
 use std::{
     path::Path,
     sync::{Arc, PoisonError, RwLock},
@@ -17,6 +21,16 @@ const SNAPSHOT_SQL: &str = "
            EXISTS (SELECT 1 FROM public.iam_session_liveness_checkpoints WHERE challenge = $2),
            (SELECT auth_epoch FROM public.iam_session_liveness_epochs WHERE subject = $3)
     FROM public.iam_session_liveness_ready r
+    WHERE r.configured_generation = $1";
+const BROWSER_SNAPSHOT_SQL: &str = "
+    SELECT r.generation,
+           EXISTS (SELECT 1 FROM public.iam_session_liveness_checkpoints WHERE challenge = $2) AS applied,
+           e.auth_epoch AS account_epoch,
+           s.issuer, s.user_id, s.auth_epoch AS session_epoch, s.public_jwk,
+           s.expires_at, s.idle_expires_at, s.terminated
+    FROM public.iam_session_liveness_ready r
+    LEFT JOIN public.iam_browser_session_admission s ON s.reference_hash = $3
+    LEFT JOIN public.iam_session_liveness_epochs e ON e.subject = s.user_id
     WHERE r.configured_generation = $1";
 
 struct PostgresReplica {
@@ -57,6 +71,39 @@ impl ReplicaSource for PostgresReplica {
             applied_challenge: applied.then_some(challenge),
             epoch,
         })
+    }
+
+    async fn browser_snapshot(&self, challenge: Uuid, digest: [u8; 32]) -> Option<BrowserSnapshot> {
+        let row = sqlx::query(BROWSER_SNAPSHOT_SQL)
+            .bind(self.configured_generation)
+            .bind(challenge)
+            .bind(hex::encode(digest))
+            .fetch_optional(&self.pool)
+            .await
+            .ok()??;
+        let proof = Snapshot {
+            ready_generation: Some(row.try_get("generation").ok()?),
+            applied_challenge: row.try_get::<bool, _>("applied").ok()?.then_some(challenge),
+            epoch: row
+                .try_get::<Option<&str>, _>("account_epoch")
+                .ok()?
+                .and_then(canonical_epoch),
+        };
+        let session = match row.try_get::<Option<Uuid>, _>("user_id").ok()? {
+            Some(user_id) => Some((
+                BrowserSession {
+                    user_id,
+                    issuer: row.try_get("issuer").ok()?,
+                    auth_epoch: canonical_epoch(row.try_get("session_epoch").ok()?)?,
+                    public_jwk: row.try_get("public_jwk").ok()?,
+                    expires_at: row.try_get("expires_at").ok()?,
+                    idle_expires_at: row.try_get("idle_expires_at").ok()?,
+                },
+                row.try_get("terminated").ok()?,
+            )),
+            None => None,
+        };
+        Some(BrowserSnapshot { proof, session })
     }
 }
 
