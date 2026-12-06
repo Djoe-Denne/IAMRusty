@@ -62,6 +62,16 @@ Retire the subscription and its slot before dropping the publisher projection.
 Reseed after an unverifiable restore; do not skip transactions, reuse a stale
 slot or keep pre-restore proof state.
 
+For the [browser admission path](../../../docs/contracts/browser-session-edge-admission.md),
+provision `iam_session_replay` as a separate login without ownership or
+privileged memberships. Its connections must terminate on the subscriber
+cluster over verified TLS. Install `replay.sql` in the subscriber database
+as the trusted ledger owner using `psql -X -v ON_ERROR_STOP=1 -1 -f replay.sql`.
+This ledger is not in the replication publication. Both IAM lifecycle
+handlers and admission workers must use that same ledger, with no access
+to its table under the runtime login. Qualify guarded retention and restore
+handling before serving browser requests.
+
 ## Configure a qualification environment
 
 - Configure IAM's `session_checkpoint_token_env` to the name of a secret

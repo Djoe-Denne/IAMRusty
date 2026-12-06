@@ -11,6 +11,8 @@ mod logical_postgres;
 use logical_postgres::{epoch, scalar_bool, wait_bool, wait_epoch, LogicalPostgres};
 #[path = "password_recovery_replica_qualification.rs"]
 mod qualification;
+#[path = "browser_replay_ledger.rs"]
+mod replay_ledger;
 #[path = "password_recovery_projection_upgrade.rs"]
 mod upgrade;
 

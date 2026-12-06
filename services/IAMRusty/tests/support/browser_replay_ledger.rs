@@ -1,0 +1,277 @@
+//! Shared replay SQL contract on the owned subscriber DB, not worker/mesh proof.
+use super::logical_postgres::{scalar_bool, LogicalPostgres};
+use futures::FutureExt as _;
+use sea_orm::{ConnectionTrait as _, DatabaseConnection};
+use sqlx::{postgres::PgQueryResult, Connection as _, PgConnection};
+use std::{io::ErrorKind, panic::AssertUnwindSafe, path::Path, time::Duration};
+
+const SESSION: [u8; 32] = [0x11; 32];
+const NONCE: [u8; 32] = [0x22; 32];
+const OTHER_SESSION: [u8; 32] = [0x33; 32];
+const OTHER_NONCE: [u8; 32] = [0x44; 32];
+const CONSUME: &str = "SELECT iam_browser_replay.consume(\
+    $1::bytea, $2::bytea, clock_timestamp() + $3::text::interval)";
+
+#[tokio::test]
+#[serial_test::serial]
+async fn shared_replay_ledger_commits_one_winner_and_restricts_runtime_roles() {
+    let mut pg = LogicalPostgres::start()
+        .await
+        .unwrap_or_else(|_| panic!("owned replay PostgreSQL startup failed"));
+    let outcome = AssertUnwindSafe(tokio::time::timeout(
+        Duration::from_secs(90),
+        exercise(&mut pg),
+    ))
+    .catch_unwind()
+    .await;
+    let cleanup = pg.cleanup().await;
+    if cleanup.is_err() {
+        eprintln!("owned replay PostgreSQL cleanup failed; parent must reconcile tracked IDs");
+    }
+    match outcome {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => assert!(
+            result.is_ok(),
+            "shared replay witness exceeded its deadline"
+        ),
+    }
+    assert!(
+        cleanup.is_ok(),
+        "owned replay PostgreSQL cleanup must succeed"
+    );
+}
+
+async fn install_if_present(owner: &DatabaseConnection) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ops/deploy/iam-session-replica/replay.sql");
+    let sql = match std::fs::read_to_string(path) {
+        Ok(sql) => Some(sql),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(_) => panic!("replay deployment SQL fixture read failed"),
+    };
+    if let Some(sql) = sql {
+        owner
+            .execute_unprepared(&sql)
+            .await
+            .unwrap_or_else(|_| panic!("trusted owner replay SQL installation failed"));
+    }
+    // Missing baseline SQL is not a skip or a compile-time include failure.
+    let exists = scalar_bool(
+        owner,
+        "SELECT CASE WHEN to_regnamespace('iam_browser_replay') IS NULL THEN FALSE \
+         ELSE to_regprocedure('iam_browser_replay.consume(bytea,bytea,timestamptz)') \
+         IS NOT NULL END AS ok",
+    )
+    .await
+    .unwrap_or_else(|_| panic!("replay function catalog inspection failed"));
+    assert!(
+        exists,
+        "shared replay consume(bytea,bytea,timestamptz) must exist after successful PostgreSQL bootstrap"
+    );
+}
+
+async fn provision_roles(owner: &DatabaseConnection) -> (String, String) {
+    let replay_password = uuid::Uuid::new_v4().simple().to_string();
+    let admission_password = uuid::Uuid::new_v4().simple().to_string();
+    // These are fresh logins in the disposable cluster, never external credentials.
+    let sql = format!(
+        "CREATE ROLE iam_session_replay LOGIN PASSWORD '{replay_password}'; \
+         CREATE ROLE iam_session_admission LOGIN PASSWORD '{admission_password}';"
+    );
+    owner
+        .execute_unprepared(&sql)
+        .await
+        .unwrap_or_else(|_| panic!("replay fixture role provisioning failed"));
+    (replay_password, admission_password)
+}
+
+async fn connect_role(owner: &DatabaseConnection, role: &str, password: &str) -> PgConnection {
+    let options = owner
+        .get_postgres_connection_pool()
+        .connect_options()
+        .as_ref()
+        .clone()
+        .username(role)
+        .password(password);
+    let mut connection = PgConnection::connect_with(&options)
+        .await
+        .unwrap_or_else(|_| panic!("replay fixture role connection failed"));
+    sqlx::query("SET statement_timeout = '5s'")
+        .execute(&mut connection)
+        .await
+        .unwrap_or_else(|_| panic!("replay fixture statement deadline setup failed"));
+    connection
+}
+
+async fn consume(
+    connection: &mut PgConnection,
+    session: Option<&[u8]>,
+    nonce: Option<&[u8]>,
+    deadline: Option<&str>,
+) -> bool {
+    let mut tx = connection
+        .begin()
+        .await
+        .unwrap_or_else(|_| panic!("replay consumption transaction failed"));
+    let accepted: bool = sqlx::query_scalar(CONSUME)
+        .bind(session)
+        .bind(nonce)
+        .bind(deadline)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or_else(|_| panic!("replay consumption statement failed"));
+    tx.commit()
+        .await
+        .unwrap_or_else(|_| panic!("replay consumption commit failed"));
+    accepted
+}
+
+async fn invalid_inputs(connection: &mut PgConnection) {
+    let short = [0x55; 31];
+    let long = [0x66; 33];
+    for (session, nonce, deadline) in [
+        (None, Some(OTHER_NONCE.as_slice()), Some("30 seconds")),
+        (Some(OTHER_SESSION.as_slice()), None, Some("30 seconds")),
+        (
+            Some(short.as_slice()),
+            Some(OTHER_NONCE.as_slice()),
+            Some("30 seconds"),
+        ),
+        (
+            Some(long.as_slice()),
+            Some(OTHER_NONCE.as_slice()),
+            Some("30 seconds"),
+        ),
+        (
+            Some(OTHER_SESSION.as_slice()),
+            Some(short.as_slice()),
+            Some("30 seconds"),
+        ),
+        (
+            Some(OTHER_SESSION.as_slice()),
+            Some(long.as_slice()),
+            Some("30 seconds"),
+        ),
+        (
+            Some(OTHER_SESSION.as_slice()),
+            Some(OTHER_NONCE.as_slice()),
+            None,
+        ),
+        (
+            Some(OTHER_SESSION.as_slice()),
+            Some(OTHER_NONCE.as_slice()),
+            Some("-1 second"),
+        ),
+        (
+            Some(OTHER_SESSION.as_slice()),
+            Some(OTHER_NONCE.as_slice()),
+            Some("120 seconds"),
+        ),
+    ] {
+        assert!(
+            !consume(connection, session, nonce, deadline).await,
+            "malformed digests and invalid challenge deadlines must return false"
+        );
+    }
+    assert!(
+        consume(
+            connection,
+            Some(&OTHER_SESSION),
+            Some(&OTHER_NONCE),
+            Some("30 seconds")
+        )
+        .await,
+        "invalid attempts must not consume a later valid digest pair"
+    );
+}
+
+fn assert_denied(result: Result<PgQueryResult, sqlx::Error>) {
+    let denied = match result {
+        Err(error) => error
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .is_some_and(|code| code == "42501"),
+        Ok(_) => false,
+    };
+    assert!(
+        denied,
+        "restricted replay operation must fail with insufficient_privilege"
+    );
+}
+
+async fn denied_operations(replay: &mut PgConnection, admission: &mut PgConnection) {
+    for sql in [
+        "SELECT 1 FROM iam_browser_replay.consumed LIMIT 1",
+        "DELETE FROM iam_browser_replay.consumed",
+    ] {
+        assert_denied(sqlx::query(sql).execute(&mut *replay).await);
+    }
+    assert_denied(
+        sqlx::query(CONSUME)
+            .bind(SESSION.as_slice())
+            .bind(NONCE.as_slice())
+            .bind("30 seconds")
+            .execute(&mut *admission)
+            .await,
+    );
+}
+
+async fn exercise(pg: &mut LogicalPostgres) {
+    pg.initialize()
+        .await
+        .unwrap_or_else(|_| panic!("isolated replay PostgreSQL bootstrap failed"));
+    let owner = pg
+        .subscriber
+        .as_ref()
+        .unwrap_or_else(|| panic!("bootstrapped replay subscriber is missing"));
+    let (replay_password, admission_password) = provision_roles(owner).await;
+    install_if_present(owner).await;
+    let mut first = connect_role(owner, "iam_session_replay", &replay_password).await;
+    let mut second = connect_role(owner, "iam_session_replay", &replay_password).await;
+    let mut admission = connect_role(owner, "iam_session_admission", &admission_password).await;
+    let separated = scalar_bool(
+        owner,
+        "SELECT NOT has_schema_privilege('iam_session_admission','iam_browser_replay','USAGE') \
+         AND NOT has_function_privilege('iam_session_admission', \
+         'iam_browser_replay.consume(bytea,bytea,timestamptz)','EXECUTE') AS ok",
+    )
+    .await
+    .unwrap_or_else(|_| panic!("replay privilege inspection failed"));
+    assert!(
+        separated,
+        "subscriber role must lack replay schema usage and consume execution"
+    );
+    let identities: (i32, i32) = (
+        sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut first)
+            .await
+            .unwrap_or_else(|_| panic!("first replay connection control failed")),
+        sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut second)
+            .await
+            .unwrap_or_else(|_| panic!("second replay connection control failed")),
+    );
+    assert!(
+        identities.0 != identities.1,
+        "race must use independent PostgreSQL backends"
+    );
+    let (left, right) = tokio::join!(
+        consume(&mut first, Some(&SESSION), Some(&NONCE), Some("30 seconds")),
+        consume(
+            &mut second,
+            Some(&SESSION),
+            Some(&NONCE),
+            Some("30 seconds")
+        ),
+    );
+    assert!(
+        left != right,
+        "exactly one concurrent valid consumption must commit true"
+    );
+    assert!(
+        !consume(&mut first, Some(&SESSION), Some(&NONCE), Some("30 seconds")).await,
+        "duplicate consumption must return false after both transactions commit"
+    );
+    invalid_inputs(&mut first).await;
+    denied_operations(&mut first, &mut admission).await;
+}
