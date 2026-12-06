@@ -1,9 +1,7 @@
 //! Writer-owned, browser-bound Signup preparation and atomic confirmation.
 
-use aws_lc_rs::{
-    aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM},
-    rand::fill,
-};
+use crate::repository::browser_session::preparation;
+use aws_lc_rs::rand::fill;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use iam_domain::{
     entity::{
@@ -21,6 +19,8 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+pub mod browser;
 
 // Only serialized into an AEAD buffer. The preparation handle is the per-attempt
 // key and only its digest is persisted; database access alone cannot open it.
@@ -98,14 +98,8 @@ pub(super) async fn prepare(
     };
     let mut key = Zeroizing::new([0_u8; 32]);
     fill(key.as_mut()).map_err(|_| Error::Storage)?;
-    let mut payload = Zeroizing::new(serde_json::to_vec(&pending).map_err(|_| Error::Storage)?);
-    let cipher = RandomizedNonceKey::new(&AES_256_GCM, key.as_ref()).map_err(|_| Error::Storage)?;
     let id = consumed.id();
-    let nonce = cipher
-        .seal_in_place_append_tag(Aad::from(id.as_bytes()), &mut *payload)
-        .map_err(|_| Error::Storage)?;
-    let mut sealed = nonce.as_ref().to_vec();
-    sealed.extend_from_slice(&payload);
+    let sealed = seal(key.as_ref(), id, &pending)?;
     let digest = hash_oauth_bytes(key.as_ref()).to_vec();
     let updated = db
         .execute_raw(statement(
@@ -183,16 +177,7 @@ pub(super) async fn confirm(
     let id: Uuid = row.try_get("", "id").map_err(storage)?;
     let provider: String = row.try_get("", "provider").map_err(storage)?;
     let sealed: Vec<u8> = row.try_get("", "preparation_payload").map_err(storage)?;
-    let (nonce, ciphertext) = sealed.split_at_checked(12).ok_or(Error::Storage)?;
-    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| Error::Storage)?;
-    let cipher = RandomizedNonceKey::new(&AES_256_GCM, &key).map_err(|_| Error::Storage)?;
-    let mut plaintext = Zeroizing::new(ciphertext.to_vec());
-    let pending: PendingSignup = serde_json::from_slice(
-        cipher
-            .open_in_place(nonce, Aad::from(id.as_bytes()), &mut plaintext)
-            .map_err(|_| Error::Storage)?,
-    )
-    .map_err(|_| Error::Storage)?;
+    let pending: PendingSignup = open(&key, id, &sealed)?;
     let user_id = refresh.user_id;
     let now = chrono::Utc::now();
     if refresh.auth_epoch != 0 || !refresh.is_valid || refresh.expires_at <= now {
@@ -211,15 +196,17 @@ pub(super) async fn confirm(
     }
 
     let timestamp = now.naive_utc();
-    insert_signup_account(&tx, user_id, &username, issuer, &pending, timestamp).await?;
-    tx.execute_raw(statement(
-        "INSERT INTO provider_tokens (user_id,provider,provider_user_id,access_token,refresh_token,expires_in,created_at,updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
-        [user_id.into(), provider.into(), pending.subject.into(), pending.tokens.access_token.into(),
-         pending.tokens.refresh_token.into(),
-         pending.tokens.expires_in.map(|seconds| i32::try_from(seconds).unwrap_or(i32::MAX)).into(),
-         timestamp.into()],
-    )).await.map_err(write_error)?;
+    insert_signup_account(
+        &tx,
+        user_id,
+        &username,
+        issuer,
+        &pending,
+        timestamp,
+        write_error,
+    )
+    .await?;
+    insert_signup_link(&tx, user_id, &provider, &pending, timestamp, write_error).await?;
     tx.execute_raw(statement(
         "INSERT INTO refresh_tokens (id,user_id,token,is_valid,created_at,expires_at,auth_epoch)
          VALUES ($1,$2,$3,true,$4,$5,'0')",
@@ -255,6 +242,7 @@ async fn insert_signup_account(
     issuer: &str,
     pending: &PendingSignup,
     timestamp: chrono::NaiveDateTime,
+    on_error: fn(DbErr) -> Error,
 ) -> Result<(), Error> {
     tx.execute_raw(statement(
         "INSERT INTO users (id,username,avatar_url,created_at,updated_at) VALUES ($1,$2,$3,$4,$4)",
@@ -266,7 +254,7 @@ async fn insert_signup_account(
         ],
     ))
     .await
-    .map_err(write_error)?;
+    .map_err(on_error)?;
     tx.execute_raw(statement(
         "INSERT INTO identities (id,user_id,issuer,subject,kind,created_at,updated_at)
          VALUES ($1,$2,$3,$4,'platform',$5,$5)",
@@ -279,7 +267,7 @@ async fn insert_signup_account(
         ],
     ))
     .await
-    .map_err(write_error)?;
+    .map_err(on_error)?;
     tx.execute_raw(statement(
         "INSERT INTO user_emails (id,user_id,email,is_primary,is_verified,created_at,updated_at)
          VALUES ($1,$2,$3,true,$4,$5,$5)",
@@ -292,6 +280,33 @@ async fn insert_signup_account(
         ],
     ))
     .await
-    .map_err(write_error)?;
+    .map_err(on_error)?;
+    Ok(())
+}
+
+fn seal<T: Serialize>(key: &[u8], id: Uuid, value: &T) -> Result<Vec<u8>, Error> {
+    preparation::seal(key, id, value).map_err(|_| Error::Storage)
+}
+
+fn open<T: serde::de::DeserializeOwned>(key: &[u8], id: Uuid, sealed: &[u8]) -> Result<T, Error> {
+    preparation::open(key, id, sealed).map_err(|_| Error::Storage)
+}
+
+async fn insert_signup_link(
+    tx: &DatabaseTransaction,
+    user_id: Uuid,
+    provider: &str,
+    pending: &PendingSignup,
+    timestamp: chrono::NaiveDateTime,
+    on_error: fn(DbErr) -> Error,
+) -> Result<(), Error> {
+    tx.execute_raw(statement(
+        "INSERT INTO provider_tokens (user_id,provider,provider_user_id,access_token,refresh_token,expires_in,created_at,updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
+        [user_id.into(), provider.into(), pending.subject.as_str().into(),
+         pending.tokens.access_token.as_str().into(), pending.tokens.refresh_token.clone().into(),
+         pending.tokens.expires_in.map(|seconds| i32::try_from(seconds).unwrap_or(i32::MAX)).into(),
+         timestamp.into()],
+    )).await.map_err(on_error)?;
     Ok(())
 }

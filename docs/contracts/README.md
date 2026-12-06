@@ -23,6 +23,9 @@ Contrats :
 - [`browser-session-edge-admission.md`](browser-session-edge-admission.md)
   — Proposed / Unimplemented: replicated browser admission, shared replay protection, bounded fallback and platform access credential retirement.
 
+- [`web-signup-account.md`](web-signup-account.md)
+  — Proposed: Web signup, profile editing and explicit provider linking; companion to ADR 0416.
+
 - [`password-recovery-session-liveness.md`](password-recovery-session-liveness.md)
   — Accepted / Partial: immediate revocation of prior platform access and renewal after successful password recovery.
 

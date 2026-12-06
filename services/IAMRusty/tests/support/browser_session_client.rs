@@ -58,10 +58,18 @@ impl BrowserSession {
             .request(method, format!("{}/api/browser/{operation}", self.base))
             .header(header::ORIGIN, &self.origin)
             .header("Sec-Fetch-Site", "same-origin");
-        let cookies: Vec<&str> = [self.flow_cookie.as_deref(), self.session_cookie.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let oauth = match operation {
+            "github/signup/complete" | "github/signup/confirm" => self.oauth_cookie.as_deref(),
+            _ => None,
+        };
+        let cookies: Vec<&str> = [
+            self.flow_cookie.as_deref(),
+            self.session_cookie.as_deref(),
+            oauth,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if !cookies.is_empty() {
             request = request.header(header::COOKIE, cookies.join("; "));
         }
@@ -81,6 +89,18 @@ impl BrowserSession {
     }
 
     pub fn github_callback(&self, query: &[(&str, &str)]) -> anyhow::Result<RequestBuilder> {
+        self.github_callback_for("callback", query)
+    }
+
+    pub fn github_signup_callback(&self, query: &[(&str, &str)]) -> anyhow::Result<RequestBuilder> {
+        self.github_callback_for("signup-callback", query)
+    }
+
+    fn github_callback_for(
+        &self,
+        callback: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<RequestBuilder> {
         let flow = self
             .flow_cookie
             .as_deref()
@@ -91,7 +111,7 @@ impl BrowserSession {
             .context("missing OAuth browser cookie")?;
         Ok(self
             .client
-            .get(format!("{}/api/auth/github/callback", self.base))
+            .get(format!("{}/api/auth/github/{callback}", self.base))
             .header(header::COOKIE, format!("{flow}; {oauth}"))
             .query(query))
     }
@@ -101,22 +121,56 @@ impl BrowserSession {
         method: Method,
         operation: &str,
     ) -> anyhow::Result<RequestBuilder> {
-        let operation_name = if operation == "github/start" {
-            "github_start"
-        } else {
-            operation
+        self.signed_request(method, operation, false).await
+    }
+
+    pub async fn signed_guided(
+        &mut self,
+        method: Method,
+        operation: &str,
+    ) -> anyhow::Result<RequestBuilder> {
+        self.signed_request(method, operation, true).await
+    }
+
+    async fn signed_request(
+        &mut self,
+        method: Method,
+        operation: &str,
+        guided_existing: bool,
+    ) -> anyhow::Result<RequestBuilder> {
+        let operation_name = match operation {
+            "github/start" => "github_start",
+            "github/signup/start" => "github_signup_start",
+            "github/signup/complete" => "github_signup_complete",
+            "github/signup/confirm" => "github_signup_confirm",
+            "signup/complete" => "signup_complete",
+            other => other,
         };
         let mut body = json!({"operation": operation_name});
-        let starts_flow = matches!(operation_name, "password" | "github_start");
+        let starts_flow = matches!(
+            operation_name,
+            "password" | "github_start" | "signup" | "github_signup_start"
+        );
         if starts_flow {
             body["public_jwk"] = self.public_jwk.clone();
+        }
+        if guided_existing {
+            ensure!(
+                matches!(operation_name, "password" | "github_start"),
+                "guided evidence fixture applies only to a sign-in bootstrap"
+            );
+            body["guided_existing"] = json!(true);
         }
         let response = self
             .request(Method::POST, "challenge")
             .json(&body)
             .send()
             .await?;
-        check_status(&response, StatusCode::OK, "bound challenge")?;
+        check_status(
+            &response,
+            StatusCode::OK,
+            &format!("bound challenge for {operation_name}"),
+        )?;
         no_store(&response)?;
         if starts_flow {
             no_authenticated_cookie(&response)?;

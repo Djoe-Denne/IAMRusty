@@ -7,6 +7,8 @@ mod fixture_cleanup;
 mod fixtures;
 #[path = "support/password_recovery_replica.rs"]
 mod password_recovery_replica;
+#[path = "support/recovery_recipient_policy.rs"]
+mod recovery_recipient_policy;
 mod utils;
 
 use base64::Engine as _;

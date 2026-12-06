@@ -46,6 +46,10 @@ pub enum AuthError {
     #[error("Invalid credentials")]
     InvalidCredentials,
 
+    /// Browser-only feedback after verifying a current password snapshot.
+    #[error("Registration incomplete")]
+    RegistrationIncomplete,
+
     #[error(transparent)]
     Totp(TotpError),
 
@@ -588,20 +592,20 @@ where
         Ok((user, user_email))
     }
 
-    /// Verify a completed password account without issuing any credentials.
+    /// Verify a password account without issuing credentials or continuations.
     ///
     /// # Errors
-    /// Returns a generic credential failure for ineligible accounts, or a
-    /// dependency failure. The returned snapshot never grants account admission.
+    /// Wrong or stale credentials stay generic. A correct current password may
+    /// report the pending registration stage; dependencies fail closed.
+    /// The returned snapshot never grants account admission.
     pub async fn prepare_browser_password(
         &self,
         email: &str,
         password: &str,
     ) -> Result<super::password_authentication::PreparedPasswordAuthentication, AuthError> {
         let (user, user_email) = self.verify_password_candidate(email, password).await?;
-        if user.username.is_none() || !user_email.is_verified {
-            return Err(AuthError::InvalidCredentials);
-        }
+        self.check_browser_registration_stage(&user, &user_email)
+            .await?;
         Ok(
             super::password_authentication::PreparedPasswordAuthentication {
                 user_id: user.id,
@@ -610,6 +614,51 @@ where
                 password_hash: user.password_hash.ok_or(AuthError::InvalidCredentials)?,
             },
         )
+    }
+
+    async fn check_browser_registration_stage(
+        &self,
+        user: &User,
+        user_email: &UserEmail,
+    ) -> Result<(), AuthError> {
+        if user.username.is_some() && user_email.is_verified {
+            // Authenticated finalization retains its existing locked writer fence.
+            return Ok(());
+        }
+        // Password verification may have raced recovery, disablement, completion,
+        // or verification. Never disclose a stage based on that stale snapshot.
+        let current = self
+            .session_writer()?
+            .find_password_user(user.id)
+            .await?
+            .ok_or(AuthError::InvalidCredentials)?;
+        if current.auth_epoch != user.auth_epoch
+            || current.password_hash != user.password_hash
+            || current.username != user.username
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
+        let current_email = self
+            .user_email_repository
+            .find_by_email(&user_email.email)
+            .await
+            .map_err(|error| {
+                AuthError::RepositoryError(DomainError::RepositoryError(error.to_string()))
+            })?
+            .ok_or(AuthError::InvalidCredentials)?;
+        // Ownership and address-snapshot identity are separate UUID domains.
+        if current_email.user_id != user.id {
+            return Err(AuthError::InvalidCredentials);
+        }
+        if current_email.id != user_email.id || current_email.is_verified != user_email.is_verified
+        {
+            return Err(AuthError::InvalidCredentials);
+        }
+        if user.username.is_none() {
+            Err(AuthError::RegistrationIncomplete)
+        } else {
+            Err(AuthError::EmailNotVerified)
+        }
     }
 
     /// Prepare a factor proof without consuming it or issuing credentials.

@@ -24,8 +24,10 @@ pub enum PasswordResetRequestOutcome {
 pub trait IamOutboxUnitOfWork: Send + Sync {
     async fn record_event(&self, event: Box<dyn DomainEvent + 'static>) -> Result<(), DomainError>;
 
-    /// Commit the address cooldown, token and outbox intent together, or leave all
-    /// three unchanged. Suppression does not extend the cooldown.
+    /// Require the exact recipient's verified ownership and password-bearing
+    /// account on the primary writer before claiming cooldown or persisting
+    /// token/outbox intent. Commit all three together, or leave them unchanged.
+    /// Suppression does not extend the cooldown.
     async fn issue_password_reset_email(
         &self,
         normalized_email: &str,

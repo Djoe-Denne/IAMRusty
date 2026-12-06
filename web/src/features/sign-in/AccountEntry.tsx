@@ -101,6 +101,7 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
       <Typography variant="body2" role="status" sx={{ overflowWrap: "anywhere" }}>
         Connecté en tant que {account.username}
       </Typography>
+      <Button component={Link} to="/account/settings">Paramètres du compte</Button>
       <Button onClick={() => { void endSession(); }} aria-disabled={logout === "pending"}>
         {logout === "pending" ? "Déconnexion en cours…" : "Se déconnecter"}
       </Button>

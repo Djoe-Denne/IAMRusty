@@ -38,6 +38,7 @@ struct StateRow {
     expires_at: DateTime<Utc>,
     idle_expires_at: DateTime<Utc>,
     terminated: bool,
+    guided_existing: bool,
 }
 
 #[derive(FromQueryResult)]
@@ -168,11 +169,27 @@ impl PostgresBrowserSessionStore {
             });
         }
         match (operation, row.kind.as_str()) {
-            (BrowserOperation::Password | BrowserOperation::GithubStart, "pending")
+            (
+                BrowserOperation::Password
+                | BrowserOperation::GithubStart
+                | BrowserOperation::Signup
+                | BrowserOperation::GithubSignupStart,
+                "pending",
+            )
+            | (BrowserOperation::SignupComplete, "signup_pending")
+            | (
+                BrowserOperation::GithubSignupComplete | BrowserOperation::GithubSignupConfirm,
+                "github_signup_ready" | "github_signup_failed",
+            )
             | (BrowserOperation::Complete, "provider_ready" | "provider_failed")
             | (BrowserOperation::Mfa, "factor" | "provider_factor")
             | (
-                BrowserOperation::Account | BrowserOperation::Renew | BrowserOperation::Logout,
+                BrowserOperation::Account
+                | BrowserOperation::Renew
+                | BrowserOperation::Logout
+                | BrowserOperation::GithubLinkStart
+                | BrowserOperation::GithubLinkComplete
+                | BrowserOperation::GithubLinkConfirm,
                 "session",
             ) => Ok(()),
             _ if operation.uses_pending_reference() => Err(BrowserSessionError::FlowUnavailable),
@@ -212,15 +229,23 @@ impl PostgresBrowserSessionStore {
         operation: BrowserOperation,
     ) -> Result<StateRow, BrowserSessionError> {
         match operation {
-            BrowserOperation::Account | BrowserOperation::Renew | BrowserOperation::Logout => {
-                self.lock_session(tx, reference_hash).await
-            }
+            BrowserOperation::Account
+            | BrowserOperation::Renew
+            | BrowserOperation::Logout
+            | BrowserOperation::GithubLinkStart
+            | BrowserOperation::GithubLinkComplete
+            | BrowserOperation::GithubLinkConfirm => self.lock_session(tx, reference_hash).await,
             BrowserOperation::Mfa => self
                 .lock_factor(tx, reference_hash)
                 .await
                 .map(|(row, _)| row),
             BrowserOperation::Password
             | BrowserOperation::GithubStart
+            | BrowserOperation::Signup
+            | BrowserOperation::SignupComplete
+            | BrowserOperation::GithubSignupStart
+            | BrowserOperation::GithubSignupComplete
+            | BrowserOperation::GithubSignupConfirm
             | BrowserOperation::Complete => {
                 let row = self.state(tx, reference_hash, true).await?;
                 self.check_state(&row, operation)?;
@@ -240,8 +265,13 @@ impl PostgresBrowserSessionStore {
                 SELECT nonce_hash FROM iam_browser_challenges
                 WHERE expires_at <= CURRENT_TIMESTAMP LIMIT 256);
              DELETE FROM iam_browser_states WHERE reference_hash IN (
-                SELECT reference_hash FROM iam_browser_states
-                WHERE expires_at <= CURRENT_TIMESTAMP LIMIT 128)",
+                 SELECT reference_hash FROM iam_browser_states
+                 WHERE expires_at <= CURRENT_TIMESTAMP LIMIT 128);
+             DELETE FROM iam_browser_registrations WHERE reference_hash IN (
+                 SELECT r.reference_hash FROM iam_browser_registrations r
+                 JOIN iam_browser_states s USING (reference_hash) WHERE s.terminated LIMIT 128);
+             DELETE FROM iam_browser_link_attempts WHERE id IN (
+                 SELECT id FROM iam_browser_link_attempts WHERE expires_at<=CURRENT_TIMESTAMP LIMIT 128)",
         )
         .await
         .map_err(unavailable)?;
@@ -279,7 +309,8 @@ impl PostgresBrowserSessionStore {
             .query_one_raw(statement(
                 "SELECT COUNT(*) AS count FROM iam_browser_states
              WHERE kind IN ('pending', 'factor', 'provider_pending', 'provider_ready',
-                            'provider_failed', 'provider_factor') AND expires_at > $1",
+                             'provider_failed', 'provider_factor', 'signup_working', 'signup_pending',
+                             'github_signup_pending','github_signup_ready','github_signup_failed') AND expires_at > $1",
                 vec![Utc::now().into()],
             ))
             .await
@@ -367,6 +398,7 @@ impl PostgresBrowserSessionStore {
         public_jwk: Option<&str>,
         operation: BrowserOperation,
     ) -> Result<(StateRow, Option<String>), BrowserSessionError> {
+        let mut guided_existing = false;
         let key = BrowserPublicKey::parse(public_jwk.ok_or(BrowserSessionError::InvalidRequest)?)
             .map_err(|_| BrowserSessionError::InvalidRequest)?;
         if let Some(reference) = reference {
@@ -375,19 +407,21 @@ impl PostgresBrowserSessionStore {
             }
             match self.state(tx, &hash(reference), true).await {
                 Ok(old) => {
+                    guided_existing |= old.guided_existing;
                     let old_key = BrowserPublicKey::parse(&old.public_jwk)
                         .map_err(|_| BrowserSessionError::Unavailable)?;
                     if key == old_key {
                         // A retry never extends the original flow or revives consumption.
                         self.check_state(&old, operation)?;
-                        return Ok((old, None));
+                        return Ok((self.restrict_flow(tx, old, guided_existing).await?, None));
                     }
                     // A fresh signing key explicitly starts a replacement attempt.
                     tx.execute_raw(statement(
                         "UPDATE iam_browser_states SET kind='consumed',terminated=TRUE,
                          password_hash=NULL,provider_subject=NULL WHERE reference_hash=$1 AND issuer=$2
                          AND kind IN ('pending','factor','provider_pending','provider_ready',
-                                      'provider_failed','provider_factor')",
+                                       'provider_failed','provider_factor','signup_working','signup_pending',
+                                       'github_signup_pending','github_signup_ready','github_signup_failed')",
                         vec![old.reference_hash.into(), self.issuer.clone().into()],
                     ))
                     .await
@@ -398,7 +432,10 @@ impl PostgresBrowserSessionStore {
             }
         }
         let (row, reference) = self.create_flow(tx, public_jwk).await?;
-        Ok((row, Some(reference)))
+        Ok((
+            self.restrict_flow(tx, row, guided_existing).await?,
+            Some(reference),
+        ))
     }
 }
 
@@ -407,51 +444,133 @@ impl PostgresBrowserSessionStore {
 mod tests;
 
 mod established;
+mod evidence;
 #[path = "browser_session_factor.rs"]
 mod factor;
+mod github_signup;
+mod link;
+pub(crate) mod preparation;
 mod provider;
+mod signup;
 
 #[async_trait]
 impl BrowserSessionStore for PostgresBrowserSessionStore {
+    async fn start_github_signup(
+        &self,
+        grant: &BrowserGrant,
+        return_to: &str,
+    ) -> Result<[u8; 32], BrowserSessionError> {
+        self.begin_github_signup(grant, return_to).await
+    }
+
+    async fn check_github_signup_callback(
+        &self,
+        reference: &str,
+        flow_hash: [u8; 32],
+    ) -> Result<(), BrowserSessionError> {
+        self.check_github_signup(reference, flow_hash).await
+    }
+
+    async fn record_github_signup(
+        &self,
+        reference: &str,
+        consumed: &iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction,
+        browser_hash: [u8; 32],
+        result: iam_domain::port::browser_session::BrowserSignupProviderResult,
+    ) -> Result<(), BrowserSessionError> {
+        self.record_github_signup_result(reference, consumed, browser_hash, result)
+            .await
+    }
+
+    async fn github_signup_metadata(
+        &self,
+        grant: &BrowserGrant,
+        reference: &str,
+        browser_hash: [u8; 32],
+    ) -> Result<iam_domain::port::browser_session::BrowserSignupMetadata, BrowserSessionError> {
+        self.read_github_signup(grant, reference, browser_hash)
+            .await
+    }
+
+    async fn confirm_github_signup(
+        &self,
+        grant: &BrowserGrant,
+        reference: &str,
+        browser_hash: [u8; 32],
+        username: String,
+        email: Option<String>,
+    ) -> Result<BrowserPasswordOutcome, BrowserSessionError> {
+        self.finalize_github_signup(grant, reference, browser_hash, username, email)
+            .await
+    }
+
+    async fn begin_signup(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError> {
+        self.reserve_registration(grant).await
+    }
+
+    async fn save_signup(
+        &self,
+        grant: &BrowserGrant,
+        registration_token: &str,
+    ) -> Result<(), BrowserSessionError> {
+        self.record_registration(grant, registration_token).await
+    }
+
+    async fn claim_signup(
+        &self,
+        grant: &BrowserGrant,
+    ) -> Result<iam_domain::port::browser_session::BrowserSignupClaim, BrowserSessionError> {
+        self.claim_registration(grant).await
+    }
+
+    async fn release_signup_username(
+        &self,
+        grant: &BrowserGrant,
+        claim: &iam_domain::port::browser_session::BrowserSignupClaim,
+    ) -> Result<(), BrowserSessionError> {
+        self.settle_registration(grant, claim, true).await
+    }
+
+    async fn finish_signup(
+        &self,
+        grant: &BrowserGrant,
+        claim: &iam_domain::port::browser_session::BrowserSignupClaim,
+    ) -> Result<(), BrowserSessionError> {
+        self.settle_registration(grant, claim, false).await
+    }
+
     async fn challenge(
         &self,
         operation: BrowserOperation,
         reference: Option<&str>,
         public_jwk: Option<&str>,
     ) -> Result<BrowserChallenge, BrowserSessionError> {
-        if self.established.is_some() && !operation.uses_pending_reference() {
+        self.issue_challenge(operation, reference, public_jwk, false, None)
+            .await
+    }
+
+    async fn challenge_for_auth(
+        &self,
+        operation: BrowserOperation,
+        reference: Option<&str>,
+        public_jwk: Option<&str>,
+        guided_existing: bool,
+        session_reference: Option<&str>,
+    ) -> Result<BrowserChallenge, BrowserSessionError> {
+        if !matches!(
+            operation,
+            BrowserOperation::Password | BrowserOperation::GithubStart
+        ) {
             return Err(BrowserSessionError::InvalidRequest);
         }
-        self.cleanup().await?;
-        let tx = self.transaction().await?;
-        self.admission_limit(&tx).await?;
-        let (row, flow_reference) = match operation {
-            BrowserOperation::Password | BrowserOperation::GithubStart => {
-                self.start_flow(&tx, reference, public_jwk, operation)
-                    .await?
-            }
-            BrowserOperation::Mfa
-            | BrowserOperation::Complete
-            | BrowserOperation::Account
-            | BrowserOperation::Renew
-            | BrowserOperation::Logout => {
-                if public_jwk.is_some() {
-                    return Err(BrowserSessionError::InvalidRequest);
-                }
-                let reference = reference
-                    .filter(|value| valid_reference(value))
-                    .ok_or(BrowserSessionError::SessionUnavailable)?;
-                (
-                    self.locked_state(&tx, &hash(reference), operation).await?,
-                    None,
-                )
-            }
-        };
-        let challenge = self
-            .insert_challenge(&tx, &row, operation, flow_reference)
-            .await?;
-        tx.commit().await.map_err(unavailable)?;
-        Ok(challenge)
+        self.issue_challenge(
+            operation,
+            reference,
+            public_jwk,
+            guided_existing,
+            session_reference,
+        )
+        .await
     }
 
     async fn consume(
@@ -781,13 +900,26 @@ impl PostgresBrowserSessionStore {
         auth_epoch: u64,
         return_to: &str,
     ) -> Result<(String, DateTime<Utc>), BrowserSessionError> {
+        self.insert_session_with_factor(tx, row, user_id, auth_epoch, return_to, None)
+            .await
+    }
+
+    async fn insert_session_with_factor(
+        &self,
+        tx: &DatabaseTransaction,
+        row: &StateRow,
+        user_id: Uuid,
+        auth_epoch: u64,
+        return_to: &str,
+        local_factor_enrollment_id: Option<Uuid>,
+    ) -> Result<(String, DateTime<Utc>), BrowserSessionError> {
         let reference = random_reference()?;
         let now = Utc::now();
         tx.execute_raw(statement(
             "INSERT INTO iam_browser_states
              (reference_hash,issuer,kind,public_jwk,user_id,auth_epoch,return_to,
-              created_at,expires_at,idle_expires_at)
-             VALUES ($1,$2,'session',$3,$4,$5,$6,$7,$8,$9)",
+               created_at,expires_at,idle_expires_at,guided_existing,local_factor_enrollment_id)
+              VALUES ($1,$2,'session',$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             vec![
                 hash(&reference).into(),
                 self.issuer.clone().into(),
@@ -798,6 +930,8 @@ impl PostgresBrowserSessionStore {
                 now.into(),
                 (now + Duration::hours(12)).into(),
                 (now + Duration::minutes(30)).into(),
+                row.guided_existing.into(),
+                local_factor_enrollment_id.into(),
             ],
         ))
         .await

@@ -3,6 +3,10 @@
 //! Business account reads use the shared command registry; atomic session commits
 //! stay on the specialized writer path and never issue platform access tokens.
 
+mod github_signup;
+mod link;
+pub use github_signup::BrowserGithubSignupCallback;
+
 use std::{sync::Arc, time::Duration};
 
 use iam_domain::port::browser_session::{
@@ -14,8 +18,10 @@ use iam_domain::{entity::oauth_transaction::ConsumedOAuthTransaction, error::Dom
 
 use super::login::{LoginError, LoginUseCase};
 use super::oauth::{OAuthError, OAuthUseCase};
+use super::registration::{RegistrationError, RegistrationUseCase};
 use super::user::UserProfile;
 use crate::command::{user::GetUserCommand, CommandContext, GenericCommandService};
+use iam_domain::service::auth_service::{SignupRequest, SignupResponse};
 
 // Begin only after the writer commit: three seconds of proof age plus one
 // second of Check delivery. HTTP separately enforces the eight-second response.
@@ -43,12 +49,137 @@ pub struct BrowserPasswordRequest<'a> {
 pub struct BrowserSessionUseCase {
     store: Arc<dyn BrowserSessionStore>,
     login: Arc<dyn LoginUseCase>,
+    registration: Option<Arc<dyn RegistrationUseCase>>,
+    link_recency: Option<iam_domain::port::browser_link::BrowserLinkRecency>,
+    link_store: Option<Arc<dyn iam_domain::port::browser_link::BrowserLinkStore>>,
 }
 
 impl BrowserSessionUseCase {
     #[must_use]
     pub const fn new(store: Arc<dyn BrowserSessionStore>, login: Arc<dyn LoginUseCase>) -> Self {
-        Self { store, login }
+        Self {
+            store,
+            login,
+            registration: None,
+            link_recency: None,
+            link_store: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_registration(mut self, registration: Arc<dyn RegistrationUseCase>) -> Self {
+        self.registration = Some(registration);
+        self
+    }
+
+    #[must_use]
+    pub fn with_link_store(
+        mut self,
+        store: Arc<dyn iam_domain::port::browser_link::BrowserLinkStore>,
+    ) -> Self {
+        self.link_store = Some(store);
+        self
+    }
+
+    /// Inject policy only; this does not authorize or enable a Link writer.
+    #[must_use]
+    pub const fn with_link_recency(
+        mut self,
+        policy: Option<iam_domain::port::browser_link::BrowserLinkRecency>,
+    ) -> Self {
+        self.link_recency = policy;
+        self
+    }
+
+    /// Missing or disabled Link policy cannot admit a Link operation.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` until an explicit, positive policy is configured.
+    pub fn require_link_recency(
+        &self,
+    ) -> Result<iam_domain::port::browser_link::BrowserLinkRecency, BrowserSessionError> {
+        self.link_recency.ok_or(BrowserSessionError::Unavailable)
+    }
+
+    /// Register using the existing application boundary after consuming possession.
+    ///
+    /// # Errors
+    /// Rejects invalid input/flow; uncertain persistence never returns success.
+    pub async fn signup<P: Send>(
+        &self,
+        reference: &str,
+        proof: &str,
+        email: String,
+        password: String,
+        admit: impl FnOnce() -> Result<P, BrowserSessionError> + Send,
+    ) -> Result<(), BrowserSessionError> {
+        // Refuse misconfigured adapters before creating any registration state.
+        self.registration
+            .as_ref()
+            .ok_or(BrowserSessionError::Unavailable)?;
+        let grant = self
+            .consume(BrowserOperation::Signup, reference, proof)
+            .await?;
+        let _permit = admit()?;
+        writer_budget(self.store.begin_signup(&grant)).await?;
+        let response = self
+            .login
+            .signup(SignupRequest { email, password })
+            .await
+            .map_err(|error| match error {
+                LoginError::InvalidEmail
+                | LoginError::WeakPassword
+                | LoginError::UserAlreadyExists => BrowserSessionError::InvalidRequest,
+                _ => BrowserSessionError::Unavailable,
+            })?;
+        let SignupResponse::RegistrationRequired {
+            registration_token, ..
+        } = response
+        else {
+            return Err(BrowserSessionError::Unavailable);
+        };
+        writer_budget(self.store.save_signup(&grant, &registration_token)).await
+    }
+
+    /// Exclusively claim the continuation before token-free registration completion.
+    ///
+    /// # Errors
+    /// Only definite username collisions permit retry; uncertain commits fail closed.
+    pub async fn complete_signup(
+        &self,
+        reference: &str,
+        proof: &str,
+        username: String,
+    ) -> Result<(), BrowserSessionError> {
+        let registration = self
+            .registration
+            .as_ref()
+            .ok_or(BrowserSessionError::Unavailable)?;
+        let grant = self
+            .consume(BrowserOperation::SignupComplete, reference, proof)
+            .await?;
+        iam_domain::service::registration_service::UsernameValidator::validate(&username)
+            .map_err(|_| BrowserSessionError::InvalidRequest)?;
+        let claim = writer_budget(self.store.claim_signup(&grant)).await?;
+        match registration
+            .complete_browser_registration(&claim.registration_token, username)
+            .await
+        {
+            Ok(()) => writer_budget(self.store.finish_signup(&grant, &claim)).await,
+            Err(RegistrationError::DomainError(DomainError::UsernameTaken)) => {
+                writer_budget(self.store.release_signup_username(&grant, &claim)).await?;
+                Err(BrowserSessionError::UsernameTaken)
+            }
+            Err(error) => Err(match error {
+                RegistrationError::DomainError(
+                    DomainError::InvalidToken
+                    | DomainError::TokenExpired
+                    | DomainError::UserNotFound
+                    | DomainError::RegistrationAlreadyComplete,
+                ) => BrowserSessionError::FlowUnavailable,
+                RegistrationError::DomainError(_) => BrowserSessionError::Unavailable,
+            }),
+        }
     }
 
     /// Issue a challenge under the bounded writer budget.
@@ -62,6 +193,34 @@ impl BrowserSessionUseCase {
         public_jwk: Option<&str>,
     ) -> Result<BrowserChallenge, BrowserSessionError> {
         writer_budget(self.store.challenge(operation, reference, public_jwk)).await
+    }
+
+    /// Preserve a bootstrap restriction across pending keys and reauthentication.
+    ///
+    /// # Errors
+    /// Rejects non-login operations and unsupported preservation implementations.
+    pub async fn challenge_for_auth(
+        &self,
+        operation: BrowserOperation,
+        reference: Option<&str>,
+        public_jwk: Option<&str>,
+        guided_existing: bool,
+        session_reference: Option<&str>,
+    ) -> Result<BrowserChallenge, BrowserSessionError> {
+        if !matches!(
+            operation,
+            BrowserOperation::Password | BrowserOperation::GithubStart
+        ) {
+            return Err(BrowserSessionError::InvalidRequest);
+        }
+        writer_budget(self.store.challenge_for_auth(
+            operation,
+            reference,
+            public_jwk,
+            guided_existing,
+            session_reference,
+        ))
+        .await
     }
 
     /// Consume a proof without admitting an account response.
@@ -230,7 +389,8 @@ impl BrowserSessionUseCase {
     /// Prepare a password snapshot and commit only against its locked epoch.
     ///
     /// # Errors
-    /// Returns `InvalidCredentials`, writer protocol errors, or `Unavailable`.
+    /// Returns generic credential refusal, verified pending-stage feedback,
+    /// writer protocol errors, or `Unavailable`.
     pub async fn password<P: Send>(
         &self,
         commands: &GenericCommandService,
@@ -249,6 +409,8 @@ impl BrowserSessionUseCase {
             .await
             .map_err(|error| match error {
                 LoginError::InvalidCredentials => BrowserSessionError::InvalidCredentials,
+                LoginError::RegistrationIncomplete => BrowserSessionError::RegistrationIncomplete,
+                LoginError::EmailNotVerified => BrowserSessionError::EmailNotVerified,
                 _ => BrowserSessionError::Unavailable,
             })?;
         let outcome = writer_budget(self.store.finish_password(
@@ -369,6 +531,7 @@ fn return_target(return_to: Option<&str>) -> &'static str {
     match return_to {
         Some("/status") => "/status",
         Some("/status/") => "/status/",
+        Some("/account/settings") => "/account/settings",
         _ => "/",
     }
 }

@@ -27,6 +27,13 @@ pub struct RegistrationCompletionResult {
     pub expires_in: u64,
 }
 
+/// Browser registration must never mint credentials, including verified drafts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationCompletionMode {
+    LegacySession,
+    BrowserVerificationOnly,
+}
+
 /// Username check result
 #[derive(Debug)]
 pub struct UsernameCheckResult {
@@ -93,6 +100,16 @@ pub trait RegistrationService: Send + Sync {
         registration_token: &str,
         username: String,
     ) -> Result<RegistrationCompletionResult, DomainError>;
+
+    /// Alternate implementations must explicitly opt in to token-free completion.
+    async fn complete_registration_with_mode(
+        &self,
+        _registration_token: &str,
+        _username: String,
+        _mode: RegistrationCompletionMode,
+    ) -> Result<RegistrationCompletionResult, DomainError> {
+        Err(DomainError::InvalidToken)
+    }
 
     /// Check username availability
     async fn check_username(&self, username: &str) -> Result<UsernameCheckResult, DomainError>;
@@ -242,6 +259,28 @@ where
             tracing::warn!("Failed to record/publish UserSignedUp event: {}", e);
         }
     }
+
+    async fn completion_tokens(
+        &self,
+        user: &User,
+        email_verified: bool,
+        mode: RegistrationCompletionMode,
+    ) -> Result<(String, String, Option<crate::entity::token::RefreshToken>), DomainError> {
+        if !email_verified || mode == RegistrationCompletionMode::BrowserVerificationOnly {
+            return Ok((String::new(), String::new(), None));
+        }
+        let access = self
+            .token_service
+            .generate_access_token(user.id, user.auth_epoch)
+            .await
+            .map_err(|error| DomainError::TokenServiceError(error.to_string()))?;
+        let refresh = self
+            .token_service
+            .generate_refresh_token(user.id, user.auth_epoch)
+            .await
+            .map_err(|error| DomainError::TokenServiceError(error.to_string()))?;
+        Ok((access.token, refresh.token.clone(), Some(refresh)))
+    }
 }
 
 #[async_trait]
@@ -265,6 +304,20 @@ where
         &self,
         registration_token: &str,
         username: String,
+    ) -> Result<RegistrationCompletionResult, DomainError> {
+        self.complete_registration_with_mode(
+            registration_token,
+            username,
+            RegistrationCompletionMode::LegacySession,
+        )
+        .await
+    }
+
+    async fn complete_registration_with_mode(
+        &self,
+        registration_token: &str,
+        username: String,
+        mode: RegistrationCompletionMode,
     ) -> Result<RegistrationCompletionResult, DomainError> {
         UsernameValidator::validate(&username)?;
 
@@ -313,26 +366,9 @@ where
             .find(|email| email.is_primary)
             .ok_or_else(|| DomainError::RepositoryError("Primary email not found".to_string()))?;
 
-        // Access+refresh only after the email is verified.
-        let (access_token, refresh_token, session) = if user_email.is_verified {
-            let access_token = self
-                .token_service
-                .generate_access_token(user_id, user.auth_epoch)
-                .await
-                .map_err(|e| DomainError::TokenServiceError(e.to_string()))?;
-            let refresh_token = self
-                .token_service
-                .generate_refresh_token(user_id, user.auth_epoch)
-                .await
-                .map_err(|e| DomainError::TokenServiceError(e.to_string()))?;
-            (
-                access_token.token,
-                refresh_token.token.clone(),
-                Some(refresh_token),
-            )
-        } else {
-            (String::new(), String::new(), None)
-        };
+        let (access_token, refresh_token, session) = self
+            .completion_tokens(&user, user_email.is_verified, mode)
+            .await?;
         let updated_user = self
             .session_writer
             .as_ref()

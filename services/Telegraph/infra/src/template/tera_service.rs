@@ -162,6 +162,50 @@ impl TeraTemplateService {
             ))
         })
     }
+
+    async fn render_email_text(
+        &self,
+        template: &str,
+        variables: &HashMap<String, String>,
+        private_link: bool,
+    ) -> Result<String, DomainError> {
+        let body = self
+            .render_tera_template(template, variables)
+            .await
+            .map_err(|error| {
+                if private_link {
+                    DomainError::template_render_error(format!(
+                        "Failed to render private text template '{template}'"
+                    ))
+                } else {
+                    error
+                }
+            })?;
+        if !private_link {
+            info!("rendered text template: {}", body);
+        }
+        Ok(body)
+    }
+
+    async fn render_optional_html(
+        &self,
+        template: Option<&str>,
+        variables: &HashMap<String, String>,
+        private_link: bool,
+    ) -> Option<String> {
+        let template = template?;
+        match self.render_tera_template(template, variables).await {
+            Ok(html) => Some(html),
+            Err(_) if private_link => {
+                warn!(%template, "Failed to render private HTML template, using text only");
+                None
+            }
+            Err(error) => {
+                warn!(%template, %error, "Failed to render HTML template, using text only");
+                None
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -230,7 +274,8 @@ impl TemplateService for TeraTemplateService {
         let private_link = matches!(
             template_name,
             PASSWORD_RESET_REQUESTED | PROFILE_EMAIL_VERIFICATION_REQUESTED
-        ) || variables.contains_key("reset_token");
+        ) || variables.contains_key("reset_token")
+            || variables.contains_key("verification_token");
         if !private_link {
             debug!(
                 "rendering template: {} with variables: {:?}",
@@ -243,36 +288,12 @@ impl TemplateService for TeraTemplateService {
         match mode {
             CommunicationMode::Email => {
                 info!("rendering email template");
-                // Render text template (required)
                 let text_body = self
-                    .render_tera_template(&text_template, &merged_variables)
+                    .render_email_text(&text_template, &merged_variables, private_link)
                     .await?;
-                if !private_link {
-                    info!("rendered text template: {}", text_body);
-                }
-                // Render HTML template (optional)
-                let html_body = if let Some(html_template_name) = html_template {
-                    match self
-                        .render_tera_template(&html_template_name, &merged_variables)
-                        .await
-                    {
-                        Ok(html) => Some(html),
-                        Err(_) if private_link => {
-                            warn!(template = %html_template_name, "Failed to render private HTML template, using text only");
-                            None
-                        }
-                        Err(e) => {
-                            warn!(
-                                template = %html_template_name,
-                                error = %e,
-                                "Failed to render HTML template, using text only"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
+                let html_body = self
+                    .render_optional_html(html_template.as_deref(), &merged_variables, private_link)
+                    .await;
 
                 // For email, we need a subject. In a real implementation, this could be:
                 // 1. Read from a metadata file

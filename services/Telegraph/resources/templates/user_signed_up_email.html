@@ -50,7 +50,9 @@
             <h3>📧 Verify Your Email Address</h3>
             <p>To complete your registration and activate your account, please verify your email address:</p>
             {% if verification_token and verification_url %}
-            {% set verification_link = "http://www.oodhive.org" ~ verification_url ~ "?email=" ~ email ~ "&token=" ~ verification_token %}
+            {% set encoded_email = email | urlencode_strict %}
+            {% set encoded_token = verification_token | urlencode_strict %}
+            {% set verification_link = "https://www.oodhive.org" ~ verification_url ~ "?email=" ~ encoded_email ~ "&token=" ~ encoded_token %}
             <a href="{{ verification_link }}" class="verify-button">✓ Verify Email Address</a>
             <p><small>Or copy and paste this link into your browser:</small></p>
             <p><small><a href="{{ verification_link }}">{{ verification_link }}</a></small></p>
@@ -69,4 +71,4 @@
         </div>
     </div>
 </body>
-</html> 
+</html>

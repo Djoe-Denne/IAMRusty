@@ -1,6 +1,9 @@
 import { Button, Container, Stack, Typography } from "@mui/material";
 import { createBrowserRouter, Link, Outlet } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
+import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
+import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
+import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
 import { BackendStatusPage, backendStatusLoader } from "../features/status/BackendStatusPage";
 import { UiAppearanceSurface, useUiAppearance } from "../shared/ui/UiAppearanceProvider";
 
@@ -35,7 +38,57 @@ function Layout() {
   );
 }
 
+function AccountSettingsRoute() {
+  const { appearance } = useUiAppearance();
+  const { state, retry, saveState, saveProfile, resetSave } = useBrowserAccount();
+  return (
+    <UiAppearanceSurface appearance={appearance}>
+      <AccountSettingsView
+        key={state.account ? `${state.account.id}:${state.account.bindingKeyId}` : state.kind}
+        state={state}
+        onRetry={retry}
+        saving={saveState.kind === "pending"}
+        saved={saveState.kind === "saved"}
+        saveError={saveState.kind === "failed" ? saveState.error : undefined}
+        onSave={saveProfile}
+        onResetSave={resetSave}
+        signInMethods={state.kind === "verified"
+          ? <GithubLinkSettings key={state.account.bindingKeyId} bindingKeyId={state.account.bindingKeyId} />
+          : null}
+      />
+    </UiAppearanceSurface>
+  );
+}
+
 export const router = createBrowserRouter([
+  {
+    path: "/signup",
+    lazy: async () => {
+      const { SignUpPage } = await import("../features/sign-in/SignUpPage");
+      return { Component: SignUpPage };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/signup/complete",
+    lazy: async () => {
+      const { GithubSignupPage, githubSignupLoader } = await import("../features/sign-in/GithubSignupPage");
+      return { Component: GithubSignupPage, loader: githubSignupLoader };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/verify-email",
+    lazy: async () => {
+      const { EmailVerificationPage, emailVerificationLoader } = await import("../features/sign-in/EmailVerificationPage");
+      return { Component: EmailVerificationPage, loader: emailVerificationLoader };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/account/settings",
+    Component: AccountSettingsRoute,
+  },
   {
     path: "/login",
     lazy: () => signInRoute("credentials"),

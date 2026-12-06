@@ -217,6 +217,80 @@ impl ConsumedOAuthTransaction {
         }
         Ok(Self { transaction: tx })
     }
+
+    /// Consume Login-or-Link once, retaining its persisted delivery mode.
+    ///
+    /// # Errors
+    /// Rejects another route intent, invalid bindings, replay or storage failure.
+    pub async fn consume_login_or_link(
+        repository: &dyn OAuthTransactionWriteRepository,
+        input: ConsumeOAuthTransaction,
+    ) -> Result<Self, OAuthTransactionError> {
+        if !matches!(
+            input.operation,
+            OAuthOperation::Login | OAuthOperation::Link { .. }
+        ) {
+            return Err(OAuthTransactionError::InvalidTransaction);
+        }
+        let mut tx = repository
+            .consume(&input)
+            .await?
+            .ok_or(OAuthTransactionError::InvalidTransaction)?;
+        // The atomic writer returned the stored marker. Never infer mode from
+        // a browser hint and never consume again through another authority.
+        let binding = tx.browser_flow_hash;
+        if binding.is_some() && matches!(tx.operation, OAuthOperation::Link { .. }) {
+            if tx.provider.as_str() != "github" {
+                return Err(OAuthTransactionError::InvalidTransaction);
+            }
+            tx.browser_flow_hash = None;
+        }
+        if tx.consumed_at.is_none()
+            || !tx.matches(&input)
+            || !tx
+                .authentication_nonce
+                .as_deref()
+                .is_some_and(is_valid_authentication_nonce)
+        {
+            return Err(OAuthTransactionError::InvalidTransaction);
+        }
+        tx.browser_flow_hash = binding;
+        Ok(Self { transaction: tx })
+    }
+
+    /// Consume only the Link mode promoted by the session-bound Link writer.
+    /// The legacy consumer deliberately continues refusing this mode.
+    ///
+    /// # Errors
+    /// Rejects missing staging, wrong intent/provider/bindings, replay or storage failure.
+    pub async fn consume_browser_link(
+        repository: &dyn OAuthTransactionWriteRepository,
+        input: ConsumeOAuthTransaction,
+    ) -> Result<Self, OAuthTransactionError> {
+        let mut tx = repository
+            .consume(&input)
+            .await?
+            .ok_or(OAuthTransactionError::InvalidTransaction)?;
+        let binding = tx
+            .browser_flow_hash
+            .take()
+            .ok_or(OAuthTransactionError::InvalidTransaction)?;
+        if tx.consumed_at.is_none()
+            || tx.provider.as_str() != "github"
+            || !matches!(tx.operation, OAuthOperation::Link { .. })
+            || !tx.matches(&input)
+            || !tx
+                .authentication_nonce
+                .as_deref()
+                .is_some_and(is_valid_authentication_nonce)
+        {
+            return Err(OAuthTransactionError::InvalidTransaction);
+        }
+        // All ordinary equality/expiry/nonce checks ran above. Restore the separately
+        // validated mode marker; only the writer's bound attempt may use this result.
+        tx.browser_flow_hash = Some(binding);
+        Ok(Self { transaction: tx })
+    }
 }
 
 impl OAuthTransaction {
@@ -232,7 +306,11 @@ impl OAuthTransaction {
         if input.expires_at <= now
             || input.expires_at > now.saturating_add(600)
             || input.redirect_uri.is_empty()
-            || (input.browser_flow_hash.is_some() && input.operation != OAuthOperation::Login)
+            || (input.browser_flow_hash.is_some()
+                && !matches!(
+                    input.operation,
+                    OAuthOperation::Login | OAuthOperation::Signup
+                ))
         {
             return Err(OAuthTransactionError::InvalidTransaction);
         }
@@ -279,7 +357,11 @@ impl OAuthTransaction {
         hash_equal
             && self.provider == input.provider
             && self.operation == input.operation
-            && (self.browser_flow_hash.is_none() || self.operation == OAuthOperation::Login)
+            && (self.browser_flow_hash.is_none()
+                || matches!(
+                    self.operation,
+                    OAuthOperation::Login | OAuthOperation::Signup
+                ))
             && self.redirect_uri == input.redirect_uri
             && self.expires_at == input.expires_at
             && self.expires_at > Utc::now().timestamp()
@@ -429,25 +511,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn consumed_login_retains_only_the_flow_binding_from_start() {
-        let writer = Writer::default();
-        let mut input = begin();
-        input.browser_flow_hash = Some([11; 32]);
-        let callback = consume(&input);
-        OAuthTransaction::begin(&writer, input).await.unwrap();
+    async fn consumed_browser_login_and_signup_retain_the_flow_binding() {
+        for operation in [OAuthOperation::Login, OAuthOperation::Signup] {
+            let writer = Writer::default();
+            let mut input = begin();
+            input.operation = operation;
+            input.browser_flow_hash = Some([11; 32]);
+            let callback = consume(&input);
+            OAuthTransaction::begin(&writer, input).await.unwrap();
+            let consumed = ConsumedOAuthTransaction::consume(&writer, callback)
+                .await
+                .unwrap();
+            assert_eq!(consumed.browser_flow_hash(), Some([11; 32]));
+        }
+    }
 
-        let consumed = ConsumedOAuthTransaction::consume(&writer, callback)
-            .await
-            .unwrap();
-        assert_eq!(consumed.browser_flow_hash(), Some([11; 32]));
-
-        let mut signup = begin();
-        signup.operation = OAuthOperation::Signup;
-        signup.browser_flow_hash = Some([11; 32]);
-        assert!(matches!(
-            OAuthTransaction::begin(&writer, signup).await,
-            Err(OAuthTransactionError::InvalidTransaction)
-        ));
+    #[tokio::test]
+    async fn browser_flow_binding_rejects_unsupported_provider_intents() {
+        let user_id = Uuid::new_v4();
+        for operation in [
+            OAuthOperation::Link { user_id },
+            OAuthOperation::Relink { user_id },
+        ] {
+            let writer = Writer::default();
+            let mut input = begin();
+            input.operation = operation;
+            input.browser_flow_hash = Some([11; 32]);
+            assert!(matches!(
+                OAuthTransaction::begin(&writer, input).await,
+                Err(OAuthTransactionError::InvalidTransaction)
+            ));
+        }
     }
 
     #[tokio::test]

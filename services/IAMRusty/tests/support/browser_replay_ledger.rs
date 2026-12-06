@@ -45,7 +45,7 @@ async fn shared_replay_ledger_commits_one_winner_and_restricts_runtime_roles() {
     );
 }
 
-async fn install_if_present(owner: &DatabaseConnection) {
+pub(super) async fn install_if_present(owner: &DatabaseConnection) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../ops/deploy/iam-session-replica/replay.sql");
     let sql = match std::fs::read_to_string(path) {
@@ -77,7 +77,7 @@ async fn install_if_present(owner: &DatabaseConnection) {
     );
 }
 
-async fn provision_roles(owner: &DatabaseConnection) -> (String, String) {
+pub(super) async fn provision_roles(owner: &DatabaseConnection) -> (String, String) {
     let replay_password = uuid::Uuid::new_v4().simple().to_string();
     let admission_password = uuid::Uuid::new_v4().simple().to_string();
     // These are fresh logins in the disposable cluster, never external credentials.

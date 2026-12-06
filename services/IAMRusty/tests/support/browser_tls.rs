@@ -12,7 +12,7 @@ use rcgen::{
     KeyUsagePurpose,
 };
 use reqwest::Client;
-use std::{net::TcpListener, sync::Arc, time::Duration};
+use std::{net::TcpListener, num::NonZeroU32, sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 async fn tls_material() -> anyhow::Result<(axum_server::tls_rustls::RustlsConfig, String)> {
@@ -62,6 +62,27 @@ pub async fn setup_test_server_browser_tls() -> anyhow::Result<(TestFixture, Str
 pub async fn setup_test_server_browser_tls_with_events(
     events: Arc<MockEventPublisher>,
 ) -> anyhow::Result<(TestFixture, String, Client)> {
+    setup_test_server_browser_tls_options(events, None).await
+}
+
+/// Enable only an explicitly chosen fixture Link policy on the existing TLS router.
+///
+/// # Errors
+/// Returns the same fixture, TLS and application bootstrap errors as the default helper.
+pub async fn setup_test_server_browser_tls_with_link_policy(
+    maximum_auth_age: NonZeroU32,
+) -> anyhow::Result<(TestFixture, String, Client)> {
+    setup_test_server_browser_tls_options(
+        Arc::new(MockEventPublisher::new()),
+        Some(maximum_auth_age),
+    )
+    .await
+}
+
+async fn setup_test_server_browser_tls_options(
+    events: Arc<MockEventPublisher>,
+    link_policy: Option<NonZeroU32>,
+) -> anyhow::Result<(TestFixture, String, Client)> {
     prepare_primary_fixture().await?;
     let fixture = TestFixture::new(Arc::new(IAMRustyTestDescriptor)).await?;
     let fixture_db = fixture_writer(&fixture)?;
@@ -78,6 +99,10 @@ pub async fn setup_test_server_browser_tls_with_events(
         .timeout(Duration::from_secs(5))
         .build()?;
     let mut config = fixture_config(&fixture)?;
+    if let Some(maximum_auth_age) = link_policy {
+        config.browser.link.enabled = true;
+        config.browser.link.maximum_auth_age_seconds = Some(maximum_auth_age);
+    }
     config.server.port = address.port();
     config.server.tls_port = address.port();
     config.server.tls_enabled = true;

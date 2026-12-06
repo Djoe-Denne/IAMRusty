@@ -7,7 +7,34 @@
 //! Inject key and DSN through secret environment sources rather than checked-in
 //! configuration. Serialized configuration deliberately cannot restore secrets.
 use crate::{AppConfig, SecretError};
+use iam_domain::port::browser_link::BrowserLinkRecency;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
+
+/// Link is disabled unless an explicit duration is supplied and enabled.
+/// There is deliberately no product default for authentication age.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserLinkConfig {
+    pub enabled: bool,
+    pub maximum_auth_age_seconds: Option<NonZeroU32>,
+}
+
+impl BrowserLinkConfig {
+    /// Resolve an explicitly enabled, validated policy for injection into IAM.
+    ///
+    /// # Errors
+    /// Enabled configuration without a positive duration is rejected.
+    pub fn policy(&self) -> Result<Option<BrowserLinkRecency>, SecretError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        self.maximum_auth_age_seconds
+            .map(BrowserLinkRecency::new)
+            .map(Some)
+            .ok_or_else(|| SecretError::InvalidFormat("BROWSER_LINK_POLICY_INVALID".into()))
+    }
+}
 
 /// Secret input with deliberately redacted debug output and no serialization.
 #[derive(Clone, Deserialize)]
@@ -30,6 +57,7 @@ impl BrowserSecret {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrowserSessionConfig {
+    pub link: BrowserLinkConfig,
     pub replicated_account: bool,
     #[serde(skip_serializing)]
     pub challenge_key: Option<BrowserSecret>,
@@ -75,7 +103,32 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, BrowserSessionConfig};
+    use super::{AppConfig, BrowserLinkConfig, BrowserSessionConfig};
+
+    #[test]
+    fn link_policy_requires_opt_in_and_positive_duration() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert!(BrowserLinkConfig::default().policy()?.is_none());
+        let disabled: BrowserLinkConfig =
+            serde_json::from_value(serde_json::json!({"maximum_auth_age_seconds": 42}))?;
+        assert!(disabled.policy()?.is_none());
+
+        let incomplete: BrowserLinkConfig =
+            serde_json::from_value(serde_json::json!({"enabled": true}))?;
+        assert!(incomplete.policy().is_err());
+        assert!(
+            serde_json::from_value::<BrowserLinkConfig>(serde_json::json!({
+                "enabled": true, "maximum_auth_age_seconds": 0
+            }))
+            .is_err()
+        );
+
+        let enabled: BrowserLinkConfig = serde_json::from_value(serde_json::json!({
+            "enabled": true, "maximum_auth_age_seconds": 42
+        }))?;
+        assert!(enabled.policy()?.is_some());
+        Ok(())
+    }
 
     #[test]
     fn browser_secrets_are_redacted_and_not_serialized() {

@@ -150,7 +150,7 @@ static_resources:
                           match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^/iam/api/browser/(challenge|password|github/start|complete|mfa)$'
+                              regex: '^/iam/api/browser/(challenge|password|signup|signup/complete|github/start|github/signup/(start|complete|confirm)|complete|mfa)$'
                             headers:
                               - {name: ':method', string_match: {exact: POST}}
                           route: {cluster: iam}
@@ -160,7 +160,7 @@ static_resources:
                           match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^/iam/api/browser/(renew|logout)$'
+                              regex: '^/iam/api/browser/(renew|logout|github/link/(start|complete|confirm))$'
                             headers:
                               - {name: ':method', string_match: {exact: POST}}
                           route: {cluster: iam}
@@ -202,7 +202,7 @@ static_resources:
                           match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^(/|/status/?|/login(/complete)?|/assets(/.*)?)$'
+                              regex: '^(/|/status/?|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/assets(/.*)?)$'
                             headers:
                               - {name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}
                           route: {cluster: web}

@@ -42,7 +42,7 @@ separate side effect: the configured SMTP endpoint accepts a message from Telegr
 committed outbox row nor a broker publish acknowledgement is evidence of an SMTP acceptance.
 
 In scope: issuance triggered by the anonymous `POST /api/auth/password/reset-request` for an
-eligible address (a stored address whose account has a password).
+eligible address (an exact, verified address stored on an account with a password).
 
 Out of scope and unchanged: successful reset (`reset-confirm`), session revocation, the
 signed-in password change, the router admission limiter and its `429`, the event schema and
@@ -60,7 +60,7 @@ the same acknowledgement body regardless of the issuance outcome:
 |-------------------------------------------|--------------------------------------------------|---------------------|
 | Eligible, no intent committed in the window | one token, one outbox event, window anchored   | generic `200`       |
 | Eligible, an intent committed in the window | **nothing written**, window anchor unchanged   | generic `200`       |
-| Unknown address, or account without password | nothing written                               | generic `200`       |
+| Unknown or unverified address, or account without password | nothing written                 | generic `200`       |
 | Issuance transaction fails before commit  | nothing written                                  | generic `200`       |
 
 The cooldown never produces `429`, never redirects, and never adds a header or body field. A
@@ -79,9 +79,10 @@ window. Two stored addresses that differ only by case are distinct accounts toda
 (`user_emails.email` has a case-sensitive unique index); they are **one** normalized address and
 share one window.
 
-Eligibility is unchanged: the stored address is still matched exactly, as for sign-in, and the
-event is addressed to that stored recipient. Normalization does not widen account lookup,
-redirect delivery or change authentication identity.
+The writer matches the exact stored recipient and the account that owns it, then checks that
+the address is verified. This includes addresses imported by GitHub Link. Normalization is
+for the cooldown key; it does not widen account lookup, redirect delivery or change
+authentication identity.
 
 ### 3.3 Durable state
 
@@ -111,7 +112,10 @@ issue_password_reset_email(normalized_email, reset_token, event)
 
 One writer transaction:
 
-1. **Claim** — a single conditional upsert:
+1. **Verify eligibility** — lock the account and exact recipient address on the writer, in
+   that order. Suppress the request if the account no longer has a password, the recipient
+   is unverified, or the recipient is not owned by the account named in the token and event.
+2. **Claim** — a single conditional upsert:
 
    ```sql
    INSERT INTO password_reset_email_cooldowns (normalized_email, last_issued_at)
@@ -124,18 +128,18 @@ One writer transaction:
 
    One affected row claims the window provisionally (fresh insert or expired row). Zero means
    `Suppressed`: the statement wrote nothing and the anchor did not move.
-2. `Suppressed` → roll back and return. No token, no event.
-3. After a claim, insert the reset token **in this transaction**, and call
+3. `Suppressed` → roll back and return. No token, no event.
+4. After a claim, insert the reset token **in this transaction**, and call
    `OutboxRecorder::record(&txn, event)` **once** with the existing IAM event envelope.
    Refresh `last_issued_at` from `clock_timestamp()` under the same row lock after those
    writes, then commit once and return `Issued`. This makes the first anchor fresh even
    if its insert waited for a competing transaction that rolled back.
-4. Begin, claim, token-insert, outbox-record and anchor errors return a sanitized diagnostic
+5. Begin, eligibility, claim, token-insert, outbox-record and anchor errors return a sanitized diagnostic
    internally and leave no partial write. Roll back any open transaction. A commit error is
    separate: its outcome can be ambiguous (W-2). Never fall back to direct publication.
 
-The transaction does not explicitly lock `users` or touch `refresh_tokens`. Foreign-key
-checks retain their ordinary PostgreSQL behavior.
+The transaction retains the account and address locks through the issuance decision and
+does not touch `refresh_tokens`. Foreign-key checks retain their ordinary PostgreSQL behavior.
 
 ### Why these choices
 
@@ -183,9 +187,10 @@ limit in section 10. Broker redelivery alone does not authorize another send.
 
 ## 7. Sessions and account state
 
-A reset request — admitted, suppressed or failed — never ends or alters a session, never blocks
-renewal, never changes the password hash and never locks the account. No successful-reset
-or session-writer behavior is part of this contract.
+A reset request — admitted, suppressed or failed — does not end or alter a session, change
+the password hash or change the account's status. The writer locks the account row while
+checking eligibility and recording the reset intent. No successful-reset or session-writer
+behavior is part of this contract.
 
 ## 8. Port change (consumed contract)
 

@@ -23,6 +23,7 @@ type InitialState = { state: SignInState; finalized?: FinalizedSignIn };
 function displayError(error: unknown, fromProvider = false): NonNullable<SignInState["error"]> {
   if (error instanceof BrowserSignInError) {
     if (error.code === "too_many_attempts") return "throttled";
+    if (error.code === "registration_incomplete" || error.code === "email_not_verified") return error.code;
     if (error.code === "flow_unavailable" || error.code === "session_unavailable") return "expired";
   }
   const reason = signInError(error);
@@ -61,13 +62,16 @@ export async function signInLoader({ request }: LoaderFunctionArgs): Promise<Ini
 export function SignInPage() {
   const initial = useLoaderData<InitialState>();
   const [state, setState] = useState(initial.state);
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string>();
   const [finalized, setFinalized] = useState(initial.finalized);
   const [attempt, setAttempt] = useState(0);
   const active = useRef<AbortController | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
   const { appearance, selectAppearance } = useUiAppearance();
-  const returnTo = normalizeReturnTo(new URLSearchParams(location.search).get("return_to"));
+  const parameters = new URLSearchParams(location.search);
+  const returnTo = normalizeReturnTo(parameters.get("return_to"));
+  const guidedExisting = returnTo === "/account/settings" && parameters.get("guided_existing") === "1";
 
   useEffect(() => () => { active.current?.abort(); }, []);
 
@@ -79,13 +83,16 @@ export function SignInPage() {
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    setUnconfirmedEmail(undefined);
     setState(operation === "account"
       ? { kind: "confirmation", pending: true }
       : operation === "mfa"
         ? { kind: "verification", source, pending: true }
         : { kind: "credentials", pending: true });
     try {
-      const result = operation === "account" ? finalized : await browserSignIn(operation, body, controller.signal);
+      const result = operation === "account"
+        ? finalized
+        : await browserSignIn(operation, body, controller.signal, guidedExisting);
       if (controller.signal.aborted || active.current !== controller) return;
       if (!result) throw new BrowserSignInError("session_unavailable");
       if (result.kind === "authenticated") {
@@ -103,10 +110,14 @@ export function SignInPage() {
       }
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
+      const feedback = displayError(error, operation === "github_start");
+      if (operation === "password" && feedback === "email_not_verified") {
+        setUnconfirmedEmail(body.email);
+      }
       setState((previous) => ({
         ...previous,
         pending: false,
-        error: displayError(error, operation === "github_start"),
+        error: feedback,
       }));
     } finally {
       if (!controller.signal.aborted && active.current === controller) {
@@ -122,6 +133,7 @@ export function SignInPage() {
       appearance={appearance}
       onAppearanceChange={selectAppearance}
       state={state}
+      unconfirmedEmail={unconfirmedEmail}
       onCredentials={(credentials) => perform("password", { ...credentials, return_to: returnTo }, "password")}
       onGitHub={() => perform("github_start", { return_to: returnTo }, "github")}
       onVerification={(code) => perform("mfa", { code }, state.kind === "verification" ? state.source : "password")}
@@ -130,6 +142,7 @@ export function SignInPage() {
         active.current?.abort();
         active.current = null;
         setFinalized(undefined);
+        setUnconfirmedEmail(undefined);
         if (location.pathname === "/login/complete") {
           void navigate("/login", { replace: true });
           return;

@@ -17,7 +17,7 @@ use iam_domain::{
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use std::sync::Arc;
 
-mod provider_signup;
+pub(crate) mod provider_signup;
 
 pub struct SeaOrmOAuthTransactionWriteRepository {
     writer: Arc<DatabaseConnection>,

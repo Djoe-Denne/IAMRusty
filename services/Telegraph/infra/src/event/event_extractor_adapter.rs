@@ -46,12 +46,14 @@ impl EventExtractor for JsonEventExtractor {
             // Do not log it: the verification URL carries the capability.
             return json_to_string_map(&event_json);
         }
-        if event.event_type() != PASSWORD_RESET_REQUESTED {
-            debug!("Event JSON: {}", event_json);
-        }
         let data = event_json
             .get("data")
             .ok_or_else(|| DomainError::EventProcessingError("Event data not found".to_string()))?;
+        if event.event_type() != PASSWORD_RESET_REQUESTED
+            && data.get("verification_token").is_none()
+        {
+            debug!("Event JSON: {}", event_json);
+        }
         // Convert JSON to HashMap<String, String> for template variables
         json_to_string_map(data)
     }

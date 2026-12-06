@@ -32,10 +32,12 @@ impl CommandErrorMapper for AuthErrorMapper {
                 LoginError::UserNotFound => {
                     CommandError::business(AuthErrorCode::UserNotFound.as_str(), "User not found")
                 }
-                LoginError::InvalidCredentials => CommandError::business(
-                    AuthErrorCode::InvalidCredentials.as_str(),
-                    "Invalid credentials",
-                ),
+                LoginError::InvalidCredentials | LoginError::RegistrationIncomplete => {
+                    CommandError::business(
+                        AuthErrorCode::InvalidCredentials.as_str(),
+                        "Invalid credentials",
+                    )
+                }
                 LoginError::EmailNotVerified => CommandError::business(
                     AuthErrorCode::EmailNotVerified.as_str(),
                     "Email not verified",

@@ -149,11 +149,19 @@ impl PostgresBrowserSessionStore {
         let email = check_password_snapshot(&tx, &user, snapshot)
             .await
             .map_err(flow_error)?;
+        let verified_enrollment = proof.enrollment_id;
         consume_totp_step(&tx, user.id, proof, Utc::now())
             .await
             .map_err(|error| map_factor_error(&error))?;
         let (reference, expires_at) = self
-            .insert_session(&tx, &row, user.id, snapshot.auth_epoch, &pending.return_to)
+            .insert_session_with_factor(
+                &tx,
+                &row,
+                user.id,
+                snapshot.auth_epoch,
+                &pending.return_to,
+                Some(verified_enrollment),
+            )
             .await?;
         reset_password_failures(&tx, user.id).await?;
         self.check_state(&row, BrowserOperation::Mfa)?;
