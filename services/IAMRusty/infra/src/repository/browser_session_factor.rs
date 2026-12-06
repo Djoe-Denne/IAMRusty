@@ -1,9 +1,25 @@
 //! Password-specific pending authority. Provider flows must supply their own
 //! typed account authority, not manufacture one of these password snapshots.
 
-use super::*;
+use super::{
+    authenticated_outcome, check_password_snapshot, lock_user, read_epoch, reset_password_failures,
+    statement, unavailable, users, PostgresBrowserSessionStore, StateRow,
+};
 use crate::repository::totp::consume_totp_step;
+use chrono::Utc;
 use iam_application::usecase::browser_session::map_factor_error;
+use iam_domain::{
+    port::{
+        browser_session::{
+            BrowserFactorAttempt, BrowserGrant, BrowserOperation, BrowserPasswordOutcome,
+            BrowserSessionError,
+        },
+        totp::VerifiedTotpStep,
+    },
+    service::password_authentication::PreparedPasswordAuthentication,
+};
+use sea_orm::{DatabaseTransaction, DbErr, FromQueryResult};
+use uuid::Uuid;
 
 #[derive(FromQueryResult)]
 struct PendingRow {
@@ -25,7 +41,7 @@ impl PendingRow {
     }
 }
 
-fn flow_error(error: BrowserSessionError) -> BrowserSessionError {
+const fn flow_error(error: BrowserSessionError) -> BrowserSessionError {
     match error {
         BrowserSessionError::SessionUnavailable | BrowserSessionError::InvalidCredentials => {
             BrowserSessionError::FlowUnavailable
@@ -135,7 +151,7 @@ impl PostgresBrowserSessionStore {
             .map_err(flow_error)?;
         consume_totp_step(&tx, user.id, proof, Utc::now())
             .await
-            .map_err(map_factor_error)?;
+            .map_err(|error| map_factor_error(&error))?;
         let (reference, expires_at) = self
             .insert_session(&tx, &row, user.id, snapshot.auth_epoch, &pending.return_to)
             .await?;

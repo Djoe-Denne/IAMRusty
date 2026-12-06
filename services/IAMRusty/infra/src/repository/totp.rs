@@ -157,7 +157,7 @@ pub(crate) async fn consume_totp_step(
         .map_err(storage_error)?
         .ok_or(TotpError::InvalidProof)?;
     if row.enrollment_id != proof.enrollment_id
-        || !row.last_used_step.is_some_and(|used| used < proof.step)
+        || row.last_used_step.is_none_or(|used| used >= proof.step)
         || !(step(now) - 1..=step(now)).contains(&proof.step)
     {
         return Err(TotpError::InvalidProof);

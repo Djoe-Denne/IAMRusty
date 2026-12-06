@@ -1,7 +1,24 @@
 //! Mock writer-fence unit cases, not real PostgreSQL concurrency qualification.
-use super::*;
-use sea_orm::{MockDatabase, MockExecResult};
-use std::collections::BTreeMap;
+use super::{valid_reference, PostgresBrowserSessionStore};
+use crate::repository::{
+    entity::{totp_credentials, user_emails, users},
+    totp::SeaOrmTotpStore,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use chrono::{Duration, Utc};
+use iam_domain::{
+    port::{
+        browser_session::{
+            BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserSessionError,
+            BrowserSessionStore,
+        },
+        totp::VerifiedTotpStep,
+    },
+    service::password_authentication::PreparedPasswordAuthentication,
+};
+use sea_orm::{DatabaseConnection, DbBackend, DbErr, MockDatabase, MockExecResult, Value};
+use std::{collections::BTreeMap, sync::Arc};
+use uuid::Uuid;
 
 fn account() -> users::Model {
     let now = Utc::now().naive_utc();

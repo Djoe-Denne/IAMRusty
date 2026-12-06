@@ -195,7 +195,7 @@ function SignInPanel({
                 {verification
                   ? "Une dernière vérification pour continuer."
                   : confirmation
-                    ? "Nous vérifions votre session avant de continuer."
+                    ? (busy ? "Nous vérifions votre session." : "Confirmez votre session pour continuer.")
                     : "Retrouvez votre place dans oodhive."}
               </Typography>
             </Box>

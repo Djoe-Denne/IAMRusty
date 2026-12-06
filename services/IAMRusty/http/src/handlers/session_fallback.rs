@@ -221,7 +221,7 @@ struct BrowserQuery {
     confirming_logout: bool,
 }
 
-pub(crate) async fn browser_fallback(
+pub async fn browser_fallback(
     Extension(lane): Extension<Arc<SessionFallback>>,
     Extension(issuer): Extension<PlatformIssuer>,
     request: Request,
@@ -272,7 +272,7 @@ pub(crate) async fn browser_fallback(
     let mut headers = HeaderMap::new();
     headers.insert(
         axum::http::header::CACHE_CONTROL,
-        "no-store".parse().expect("static header"),
+        axum::http::HeaderValue::from_static("no-store"),
     );
     Ok((headers, Json(view)))
 }

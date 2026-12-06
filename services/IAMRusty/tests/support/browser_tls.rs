@@ -1,11 +1,12 @@
 //! Real direct IAM TLS, not Envoy or browser capability qualification.
-use super::{
+use crate::common::{
     create_fixture_pem_files, create_fixture_totp_key, fixture_config, fixture_writer,
-    listener_leases, mock_publisher, prepare_primary_fixture, AbortWorkersOnDrop, IAMRustyApp,
+    listener_leases, mock_publisher, prepare_primary_fixture, AbortWorkersOnDrop,
     IAMRustyTestDescriptor, IamTestListenerLease, MockEventPublisher, TestFixture,
 };
 use anyhow::{ensure, Context as _};
 use iam_http_server::SERVICE_PREFIX;
+use iam_setup::app::IAMRustyApp;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     KeyUsagePurpose,
@@ -53,6 +54,11 @@ pub async fn setup_test_server_browser_tls() -> anyhow::Result<(TestFixture, Str
     setup_test_server_browser_tls_with_events(Arc::new(MockEventPublisher::new())).await
 }
 
+/// Start the owned HTTPS fixture with an observable login event publisher.
+///
+/// # Errors
+///
+/// Returns an error if fixture setup, TLS material or application startup fails.
 pub async fn setup_test_server_browser_tls_with_events(
     events: Arc<MockEventPublisher>,
 ) -> anyhow::Result<(TestFixture, String, Client)> {
@@ -135,7 +141,7 @@ pub async fn setup_test_server_browser_tls_with_events(
     }
     .await;
     if let Err(error) = ready {
-        super::cleanup_test_servers(&fixture).await?;
+        crate::common::cleanup_test_servers(&fixture).await?;
         return Err(error.context("direct IAM TLS fixture startup"));
     }
     Ok((fixture, base, client))

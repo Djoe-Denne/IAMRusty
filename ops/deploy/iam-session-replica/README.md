@@ -87,18 +87,19 @@ client certificate chain as well as that digest. Align both when rotating
 the gateway certificate. Mount the gateway private key only in Envoy. Give
 Check and each destination its own leaf key and the public CA certificate.
 Keep the CA signing key outside all serving workloads. The default development
-Compose mesh shares its certificate directory; replace that mount with
-per-workload certificate inputs before using it for browser admission.
+Compose mesh shares its certificate directory. The explicit browser-session
+overlay replaces these mounts with per-workload certificate inputs and removes
+the host port for Check.
 
-`IAM_BROWSER_REPLICATED_ACCOUNT=true` selects the IAM account handler that
+`IAM_BROWSER__REPLICATED_ACCOUNT=true` selects the IAM account handler that
 accepts the principal from the configured mesh gateway. It also exposes the
 private `POST /iam/internal/auth/browser-session/fallback` handler on IAM.
 Check uses the existing reserved fallback client identity and dedicated
 capability (`EXT_AUTHZ_RESERVED_FALLBACK=true`). The two fallback handlers
 share the reserved writer pool and dispatch limits. Do not route the
 private fallback through the public gateway.
-Configure `IAM_BROWSER_CHALLENGE_KEY`, `IAM_BROWSER_CHALLENGE_GENERATION`
-and `IAM_BROWSER_REPLAY_DSN` to identify the same challenge key, generation
+Configure `IAM_BROWSER__CHALLENGE_KEY`, `IAM_BROWSER__CHALLENGE_GENERATION`
+and `IAM_BROWSER__REPLAY_DSN` to identify the same challenge key, generation
 and ledger as the worker. IAM consumes renewal and logout proofs itself.
 
 The gateway must strip incoming `x-principal-*` headers and forward
@@ -107,6 +108,33 @@ exact account route. Keep these options off in a serving environment until
 the lifecycle and deployed mesh checks are ready.
 
 ## Configure a qualification environment
+
+For an isolated Compose deployment, apply
+[`compose.browser-session.yaml`](../mesh/compose.browser-session.yaml) after
+the normal mesh overlay. Set `OODHIVE_BROWSER_TLS_DIR` to a private directory
+outside the checkout, with a subdirectory for each workload: `iam-service`,
+`hive-service`, `telegraph-service`, `manifesto-service`, `oauth-connect-service`,
+`ext-authz` and `envoy-mesh`.
+Each contains the public CA and only the certificates and private keys for
+that workload. Put the IAM and Check inputs below in separate private files
+referenced by `OODHIVE_BROWSER_IAM_ENV_FILE` and
+`OODHIVE_BROWSER_CHECK_ENV_FILE`; use container paths for the mounted CA
+and workload identity. Boot at an exact, common public HTTPS origin and
+platform issuer. The overlay's public endpoint is loopback-only by default
+on port 15444; use `OODHIVE_BROWSER_PORT` for a different free port and
+match it in the configured origin. Have both database boundaries ready
+before admitting browser sign-in.
+
+Start the qualification stack under its own Compose project:
+
+```shell
+docker compose --project-name oodhive-browser-qualification \
+  -f docker-compose.yml -f ops/deploy/mesh/compose.yaml \
+  -f ops/deploy/mesh/compose.browser-session.yaml --profile mesh up
+```
+
+This is the input wiring for a qualification deployment, not a result of
+qualification. Verify the served path before using it for an account.
 
 - Configure IAM's `session_checkpoint_token_env` to the name of a secret
   environment variable containing a dedicated checkpoint capability. It must

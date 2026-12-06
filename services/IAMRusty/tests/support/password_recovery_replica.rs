@@ -14,7 +14,7 @@ use std::{
 
 #[path = "../fixtures/logical_postgres.rs"]
 mod logical_postgres;
-use logical_postgres::{epoch, scalar_bool, wait_bool, wait_epoch, LogicalPostgres};
+use logical_postgres::{epoch, scalar_bool, wait_epoch, LogicalPostgres};
 #[path = "browser_established_lifecycle.rs"]
 mod established_lifecycle;
 #[path = "password_recovery_replica_qualification.rs"]
@@ -294,14 +294,12 @@ async fn verify_initial_projection(
         Some("0"),
         "ordinary initial synchronization must include the existing epoch-zero account"
     );
-    verify_browser_session_applies(writer, subscriber, recovery_subject).await;
+    verify_browser_session_applies(pg, recovery_subject).await;
 }
 
-async fn verify_browser_session_applies(
-    writer: &sea_orm::DatabaseConnection,
-    subscriber: &sea_orm::DatabaseConnection,
-    subject: uuid::Uuid,
-) {
+async fn verify_browser_session_applies(pg: &LogicalPostgres, subject: uuid::Uuid) {
+    let writer = pg.writer.as_ref().expect("writer");
+    let subscriber = pg.subscriber.as_ref().expect("subscriber");
     // This seeded row witnesses publication and apply, not cryptographic admission.
     let reference = format!("{:064x}", subject.as_u128());
     writer
@@ -310,23 +308,67 @@ async fn verify_browser_session_applies(
             "INSERT INTO public.iam_browser_states
                  (reference_hash, issuer, kind, public_jwk, user_id, auth_epoch,
                   created_at, expires_at, idle_expires_at)
-             VALUES ($1, 'https://replica-fixture.example.invalid', 'session', '{}', $2, '0',
-                     now(), now() + interval '12 hours', now() + interval '30 minutes')",
-            [reference.clone().into(), subject.into()],
+             VALUES ($1, $2, 'session', '{}', $3, '0',
+                      now(), now() + interval '12 hours', now() + interval '30 minutes')",
+            [
+                reference.clone().into(),
+                BROWSER_ISSUER.into(),
+                subject.into(),
+            ],
         ))
         .await
         .expect("seed browser projection source");
-    let projected = format!(
-        "SELECT EXISTS (SELECT 1 FROM public.iam_browser_session_admission
-         WHERE reference_hash = '{reference}' AND user_id = '{subject}'
-           AND auth_epoch = '0' AND NOT terminated) AS ok"
-    );
+    let checkpoint = pg
+        .publish_checkpoint()
+        .await
+        .expect("checkpoint after session");
     assert!(
-        wait_bool(subscriber, &projected)
+        pg.wait_checkpoint_epoch(checkpoint, subject, 0)
             .await
-            .expect("read browser session projection"),
-        "the browser session must reach the production subscriber through ordinary apply"
+            .expect("subscriber checkpoint"),
+        "the checkpoint written after the session must reach the subscriber"
     );
+    let pool = subscriber.get_postgres_connection_pool();
+    let (configured_generation, ready_generation): (uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+        "SELECT configured_generation, generation FROM public.iam_session_liveness_ready",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("load the operator and active subscription generations");
+    let snapshot = subscriber
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            include_str!("../../../../workers/ext-authz/src/browser_snapshot.sql"),
+            [
+                configured_generation.into(),
+                checkpoint.into(),
+                reference.into(),
+            ],
+        ))
+        .await
+        .expect("execute the worker's production snapshot query")
+        .expect("snapshot for the current operator generation");
+    assert_eq!(
+        snapshot.try_get::<uuid::Uuid>("", "generation").unwrap(),
+        ready_generation
+    );
+    assert!(snapshot.try_get::<bool>("", "applied").unwrap());
+    assert_eq!(
+        snapshot.try_get::<uuid::Uuid>("", "user_id").unwrap(),
+        subject
+    );
+    for column in ["account_epoch", "session_epoch"] {
+        assert_eq!(snapshot.try_get::<String>("", column).unwrap(), "0");
+    }
+    assert_eq!(
+        snapshot.try_get::<String>("", "issuer").unwrap(),
+        BROWSER_ISSUER
+    );
+    assert_eq!(snapshot.try_get::<String>("", "public_jwk").unwrap(), "{}");
+    assert!(!snapshot.try_get::<bool>("", "terminated").unwrap());
+    let expiry: chrono::DateTime<chrono::Utc> = snapshot.try_get("", "expires_at").unwrap();
+    let idle: chrono::DateTime<chrono::Utc> = snapshot.try_get("", "idle_expires_at").unwrap();
+    assert!(chrono::Utc::now() < idle && idle < expiry);
 }
 
 async fn confirm_and_check_writer(

@@ -29,6 +29,9 @@ pub(super) struct TlsListener;
 
 impl BrowserHttpContext {
     /// Validate the configured external origin independently of transport metadata.
+    ///
+    /// # Errors
+    /// Returns a static error when the configured URL is not a canonical origin.
     pub fn new(
         service: Arc<BrowserSessionUseCase>,
         public_base_url: &str,
@@ -47,15 +50,19 @@ impl BrowserHttpContext {
 
     /// Select the mesh-authenticated account route for an edge qualification.
     #[must_use]
-    pub fn with_replicated_account(mut self) -> Self {
+    pub const fn with_replicated_account(mut self) -> Self {
         self.replicated_account = true;
         self
     }
 
-    pub(crate) fn replicated_account(&self) -> bool {
+    pub(crate) const fn replicated_account(&self) -> bool {
         self.replicated_account
     }
 
+    /// Normalize an explicit HTTP(S) origin without trusting request headers.
+    ///
+    /// # Errors
+    /// Rejects credentials, non-root paths, queries, fragments and malformed URLs.
     pub fn canonical_origin(public_base_url: &str) -> Result<String, &'static str> {
         let url = url::Url::parse(public_base_url).map_err(|_| "invalid browser origin")?;
         if public_base_url.trim() != public_base_url
@@ -128,6 +135,7 @@ impl BrowserHttpContext {
             return Err(BrowserSessionError::Throttled.into());
         }
         *count += 1;
+        drop(attempts);
         Ok(())
     }
 }
@@ -172,7 +180,10 @@ pub(super) fn one_header<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{check_origin, one_header, secure_transport, BrowserHttpContext, TlsListener};
+    use crate::browser_session::BrowserRejection;
+    use axum::http::{Extensions, HeaderMap, Method, StatusCode};
+    use rustycog::http::PeerClientCertificate;
 
     fn headers(origin: Option<&str>, site: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();

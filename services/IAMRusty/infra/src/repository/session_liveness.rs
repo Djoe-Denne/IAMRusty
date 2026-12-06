@@ -255,7 +255,7 @@ impl ReservedSessionChecker for PostgresReservedSessionChecker {
             .bind(confirming_logout);
         self.run_read(statement, deadline)
             .await
-            .and_then(browser_view)
+            .and_then(|row| browser_view(&row))
     }
 }
 
@@ -263,7 +263,7 @@ fn reserved_decode_error(_: sqlx::Error) -> SessionLivenessError {
     SessionLivenessError::unavailable("invalid reserved session read")
 }
 
-fn browser_view(row: PgRow) -> Result<BrowserSessionView, SessionLivenessError> {
+fn browser_view(row: &PgRow) -> Result<BrowserSessionView, SessionLivenessError> {
     let user_id: Option<Uuid> = row.try_get("user_id").map_err(reserved_decode_error)?;
     let user_id = user_id.ok_or(SessionLivenessError::Revoked)?;
     let epoch = row.try_get("auth_epoch").map_err(reserved_decode_error)?;

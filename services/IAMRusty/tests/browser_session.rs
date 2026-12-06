@@ -1,11 +1,15 @@
 //! ADR-0415 browser session checks on direct IAM TLS/PostgreSQL.
-//! GitHub is simulated at the connector boundary. Envoy and browser WebCrypto are separate.
+//! `GitHub` is simulated at the connector boundary. Envoy and browser `WebCrypto` are separate.
+#[path = "support/browser_account_idle.rs"]
+mod browser_account_idle;
 #[path = "support/browser_admission_projection.rs"]
 mod browser_admission_projection;
 #[path = "support/browser_github_session.rs"]
 mod browser_github_session;
 #[path = "support/browser_session_client.rs"]
 mod browser_session_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
 mod common;
 #[path = "support/fixture_cleanup.rs"]
 mod fixture_cleanup;
@@ -20,6 +24,7 @@ use browser_session_client::{
     check_status, error, no_authenticated_cookie, no_store, safe_json, BrowserSession,
 };
 use reqwest::{Client, Method, StatusCode};
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::json;
 use totp_app_oracle::{code, seed_from_uri, usable_step};
 
@@ -108,7 +113,7 @@ async fn reject_foreign_mutations(client: &reqwest::Client, base: &str) -> anyho
 #[serial_test::serial]
 async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -> anyhow::Result<()>
 {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -174,7 +179,7 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
 #[serial_test::serial]
 async fn b03_unknown_and_wrong_password_have_identical_rejection_without_admission(
 ) -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -229,7 +234,7 @@ async fn b03_unknown_and_wrong_password_have_identical_rejection_without_admissi
 #[serial_test::serial]
 async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow::Result<()> {
     let events = common::MockEventPublisher::new().as_arc();
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls_with_events(
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls_with_events(
         events.clone(),
     ))
     .await?;
@@ -250,7 +255,9 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
             let pending = browser
                 .signed(Method::POST, "password")
                 .await?
-                .json(&json!({"email": email, "password": PASSWORD}))
+                .json(&json!({
+                    "email": email, "password": PASSWORD, "return_to": "https://outside.example.invalid",
+                }))
                 .send()
                 .await?;
             check_status(&pending, StatusCode::ACCEPTED, "B04 require local code")?;
@@ -281,12 +288,7 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
             );
 
             let step = usable_step(Some(activation_step)).await?;
-            let verified = browser
-                .signed(Method::POST, "mfa")
-                .await?
-                .json(&json!({"code": code(&seed, step)}))
-                .send()
-                .await?;
+            let verified = finalize_factor_once(&mut browser, &code(&seed, step)).await?;
             check_status(&verified, StatusCode::OK, "B04 accept local code")?;
             no_store(&verified)?;
             browser.remember_cookies(&verified)?;
@@ -300,10 +302,11 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
             });
             let finalized = safe_json(verified).await?;
             ensure!(
-                finalized["user"] == expected,
-                "verified response must identify the fixture"
+                finalized["user"] == expected && finalized["return_to"] == "/",
+                "verified response must identify the fixture and keep navigation on-site"
             );
             assert_bound_account(&mut browser, &expected).await?;
+            assert_single_session(&fixture, owner.id()).await?;
             let logins = events.get_user_logged_in_events();
             ensure!(
                 matches!(logins.as_slice(), [event] if event.aggregate_id == owner.id()),
@@ -315,11 +318,53 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
     .await
 }
 
+async fn finalize_factor_once(
+    browser: &mut BrowserSession,
+    code: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let body = json!({"code": code});
+    let first = browser.signed(Method::POST, "mfa").await?.json(&body);
+    let second = browser.signed(Method::POST, "mfa").await?.json(&body);
+    let (first, second) = tokio::try_join!(first.send(), second.send())?;
+    let (winner, refused) = if first.status() == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    ensure!(
+        matches!(
+            refused.status(),
+            StatusCode::CONFLICT | StatusCode::BAD_REQUEST
+        ),
+        "the competing finalization must be refused as an obsolete flow or used factor"
+    );
+    no_authenticated_cookie(&refused)?;
+    Ok(winner)
+}
+
+async fn assert_single_session(
+    fixture: &common::TestFixture,
+    user: uuid::Uuid,
+) -> anyhow::Result<()> {
+    let counts = fixture
+        .db()
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*) AS sessions FROM iam_browser_states WHERE user_id = $1 AND kind = 'session'",
+            [user.into()],
+        ))
+        .await?
+        .context("browser session count was not returned")?;
+    let sessions: i64 = counts.try_get("", "sessions")?;
+    ensure!(sessions == 1, "the factor must commit one browser session");
+    Ok(())
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn b11_challenge_accepts_same_origin_bootstrap_and_refuses_foreign_context(
 ) -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -373,7 +418,7 @@ async fn b11_challenge_accepts_same_origin_bootstrap_and_refuses_foreign_context
 #[serial_test::serial]
 async fn b11_cross_site_protected_read_and_anonymous_upstream_access_are_refused(
 ) -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -405,7 +450,7 @@ async fn b11_cross_site_protected_read_and_anonymous_upstream_access_are_refused
 #[tokio::test]
 #[serial_test::serial]
 async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -483,7 +528,7 @@ async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::
 #[tokio::test]
 #[serial_test::serial]
 async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {

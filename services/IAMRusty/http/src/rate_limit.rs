@@ -138,7 +138,7 @@ impl AuthRateLimiter {
     /// Reuse the configured mTLS gateway identity when no IP-pinned list is set.
     #[must_use]
     pub fn with_mesh_gateway_san(mut self, san: &str) -> Self {
-        self.mesh_gateway_san = san.trim().to_owned();
+        san.trim().clone_into(&mut self.mesh_gateway_san);
         self
     }
 

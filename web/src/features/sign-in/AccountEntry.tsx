@@ -13,7 +13,10 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
   const signInLink = useRef<HTMLAnchorElement | null>(null);
   const focusSignIn = useRef(false);
 
-  useActivityRenewal(account?.bindingKeyId, ending);
+  const forgetVerifiedAccount = useCallback((keyId: string) => {
+    setAccount(current => current?.bindingKeyId === keyId ? null : current);
+  }, []);
+  useActivityRenewal(account?.bindingKeyId, ending, forgetVerifiedAccount);
 
   const restore = useCallback(() => {
     reading.current?.abort();
@@ -38,6 +41,7 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
         || (event.key === sessionHintKey && event.oldValue === event.newValue)) return;
       if (ending.current) refreshAfterLogout.current = true;
       else {
+        setLogout("idle");
         setAccount(null);
         restore();
       }
@@ -82,6 +86,7 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
         ending.current = null;
         if (refreshAfterLogout.current) {
           refreshAfterLogout.current = false;
+          setLogout("idle");
           setAccount(null);
           restore();
         }
@@ -89,17 +94,16 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
     }
   }
 
-  const signIn = <Button ref={signInLink} component={Link} to={signInPath}>Se connecter</Button>;
-  if (!account && logout === "idle") return signIn;
-  return <Stack spacing={1} sx={{ alignItems: "center" }}>
-    {account ? <>
+  if (!account) {
+    return <Button ref={signInLink} component={Link} to={signInPath} lang="fr">Se connecter</Button>;
+  }
+  return <Stack lang="fr" spacing={1} sx={{ alignItems: "center" }}>
       <Typography variant="body2" role="status" sx={{ overflowWrap: "anywhere" }}>
         Connecté en tant que {account.username}
       </Typography>
-      <Button onClick={() => { void endSession(); }} disabled={logout === "pending"}>
+      <Button onClick={() => { void endSession(); }} aria-disabled={logout === "pending"}>
         {logout === "pending" ? "Déconnexion en cours…" : "Se déconnecter"}
       </Button>
-    </> : signIn}
     {logout === "failed" && (
       <Alert severity="warning">Déconnexion non confirmée. Réessaie.</Alert>
     )}

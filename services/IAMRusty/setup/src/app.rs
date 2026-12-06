@@ -742,23 +742,17 @@ fn configure_browser_edge(
     config: &AppConfig,
     store: PostgresBrowserSessionStore,
 ) -> Result<(PostgresBrowserSessionStore, bool)> {
-    match std::env::var("IAM_BROWSER_REPLICATED_ACCOUNT").as_deref() {
-        Err(std::env::VarError::NotPresent) | Ok("false") => return Ok((store, false)),
-        Ok("true") => {}
-        _ => anyhow::bail!("invalid IAM_BROWSER_REPLICATED_ACCOUNT"),
+    config.validate_browser_admission()?;
+    let browser = &config.browser;
+    if !browser.replicated_account {
+        return Ok((store, false));
     }
-    anyhow::ensure!(
-        !config.auth.mesh.trusted_gateway_san.trim().is_empty()
-            && config.session_fallback.is_some(),
-        "replicated browser admission requires a trusted gateway SAN and reserved IAM fallback"
-    );
-    let read = |name| std::env::var(name).map_err(|_| anyhow::anyhow!("{name} is required"));
-    let secret = read("IAM_BROWSER_CHALLENGE_KEY")?;
-    let generation = Uuid::parse_str(&read("IAM_BROWSER_CHALLENGE_GENERATION")?)
-        .map_err(|_| anyhow::anyhow!("invalid browser challenge generation"))?;
-    let dsn = read("IAM_BROWSER_REPLAY_DSN")?;
+    let required = || anyhow::anyhow!("BROWSER_ADMISSION_INVALID");
+    let secret = browser.challenge_key.as_ref().ok_or_else(required)?;
+    let generation = browser.challenge_generation.ok_or_else(required)?;
+    let dsn = browser.replay_dsn.as_ref().ok_or_else(required)?;
     let store = store
-        .with_established_lifecycle(&secret, generation, &dsn)
+        .with_established_lifecycle(secret.expose(), generation, dsn.expose())
         .map_err(anyhow::Error::msg)?;
     Ok((store, true))
 }

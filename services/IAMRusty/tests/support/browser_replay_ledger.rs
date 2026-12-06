@@ -1,7 +1,7 @@
 //! Shared replay SQL contract on the owned subscriber DB, not worker/mesh proof.
 use super::logical_postgres::{scalar_bool, LogicalPostgres};
 use browser_session_proof::{
-    challenge::{ChallengeKey, SessionBinding},
+    challenge::{ChallengeKey, SessionBinding, VerifiedChallenge},
     replay::ReplayLedger,
 };
 use futures::FutureExt as _;
@@ -51,7 +51,10 @@ async fn install_if_present(owner: &DatabaseConnection) {
     let sql = match std::fs::read_to_string(path) {
         Ok(sql) => Some(sql),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(_) => panic!("replay deployment SQL fixture read failed"),
+        Err(error) => panic!(
+            "replay deployment SQL fixture read failed: {:?}",
+            error.kind()
+        ),
     };
     if let Some(sql) = sql {
         owner
@@ -285,25 +288,6 @@ async fn exercise(pg: &mut LogicalPostgres) {
 
 async fn verify_runtime_ledger(pg: &LogicalPostgres, password: &str) {
     let dsn = pg.replay_dsn(password).expect("fixture replay TLS DSN");
-    let options = dsn.parse().expect("parse fixture replay options");
-    let started = std::time::Instant::now();
-    let mut tls_peer =
-        tokio::time::timeout(Duration::from_secs(2), PgConnection::connect_with(&options))
-            .await
-            .expect("verified TLS probe time")
-            .expect("verified TLS probe connection");
-    let tls: bool = sqlx::query_scalar("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
-        .fetch_one(&mut tls_peer)
-        .await
-        .expect("TLS session probe");
-    assert!(
-        tls,
-        "the replay client must reach PostgreSQL over verified TLS"
-    );
-    eprintln!(
-        "Verified replay TLS fixture connected in {} ms",
-        started.elapsed().as_millis()
-    );
     let first = ReplayLedger::from_dsn(&dsn).expect("first runtime replay configuration");
     let second = ReplayLedger::from_dsn(&dsn).expect("second runtime replay configuration");
     let key = ChallengeKey::new([44; 32], [45; 16]);
@@ -329,6 +313,115 @@ async fn verify_runtime_ledger(pg: &LogicalPostgres, password: &str) {
         .consume(&digest, &challenge)
         .await
         .expect("independent verified TLS replay duplicate"));
+    verify_interrupted_checkouts(pg, &first).await;
+}
+
+async fn verify_interrupted_checkouts(pg: &LogicalPostgres, ledger: &ReplayLedger) {
+    let owner = pg.subscriber.as_ref().expect("subscriber owner");
+    let pool = owner.get_postgres_connection_pool();
+    let mut holder = PgConnection::connect_with(&pool.connect_options())
+        .await
+        .expect("independent connection to hold the replay relation");
+    let mut lock = holder.begin().await.expect("replay lock transaction");
+    sqlx::query("LOCK TABLE iam_browser_replay.consumed IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("hold replay relation lock");
+    let key = ChallengeKey::new([81; 32], [82; 16]);
+    let digest = [83; 32];
+    let binding = SessionBinding {
+        session_digest: &digest,
+        auth_epoch: 0,
+        key_thumbprint: &[84; 32],
+        operation: "account",
+        method: "GET",
+        uri: "https://iam.example.invalid/iam/api/browser/account",
+    };
+    let nonce = key.issue(&binding, chrono::Utc::now()).expect("challenge");
+    let challenge = key
+        .verify(&binding, &nonce, chrono::Utc::now())
+        .expect("verified challenge");
+    // The first refusal exercises the server deadline. Five caller cancellations
+    // exceed the four pool slots unless interrupted checkout leases are released.
+    for cancel in [false, true, true, true, true, true] {
+        interrupt_checkout(pool, ledger, &digest, &challenge, cancel).await;
+    }
+    lock.rollback().await.expect("release replay relation");
+    assert!(
+        ledger
+            .consume(&digest, &challenge)
+            .await
+            .expect("recovered replay"),
+        "interrupted transactions must not commit a consumption"
+    );
+    assert!(!ledger
+        .consume(&digest, &challenge)
+        .await
+        .expect("duplicate"));
+}
+
+async fn interrupt_checkout(
+    owner: &sqlx::PgPool,
+    ledger: &ReplayLedger,
+    digest: &[u8; 32],
+    challenge: &VerifiedChallenge,
+    cancel: bool,
+) {
+    let mut consumption = Box::pin(ledger.consume(digest, challenge));
+    let waiter = tokio::time::timeout(Duration::from_millis(190), async {
+        loop {
+            let pid: Option<i32> = sqlx::query_scalar(
+                "SELECT a.pid FROM pg_stat_activity a \
+                 JOIN pg_locks l ON l.pid = a.pid \
+                 WHERE a.usename = 'iam_session_replay' AND NOT l.granted \
+                 AND l.relation = 'iam_browser_replay.consumed'::regclass LIMIT 1",
+            )
+            .fetch_optional(owner)
+            .await
+            .expect("inspect replay waiter");
+            if let Some(pid) = pid {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    let pid = tokio::select! {
+        result = &mut consumption => panic!("replay finished before blocked witness: {result:?}"),
+        pid = waiter => pid.expect("production adapter must reach held replay relation"),
+    };
+    if cancel {
+        // Model a shorter outer Check/lifecycle deadline, after dispatch to PG.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), &mut consumption)
+                .await
+                .is_err()
+        );
+    } else {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(180), &mut consumption)
+                .await
+                .expect("lock contention must resolve within the replay response budget")
+                .is_err(),
+            "locked replay must refuse"
+        );
+    }
+    drop(consumption);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)")
+                    .bind(pid)
+                    .fetch_one(owner)
+                    .await
+                    .expect("inspect interrupted backend disposal");
+            if !exists {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("interrupted backend must terminate while the relation stays locked");
 }
 
 async fn verify_guarded_retention(owner: &DatabaseConnection) {

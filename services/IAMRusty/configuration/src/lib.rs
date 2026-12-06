@@ -22,7 +22,9 @@ use std::fs;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tracing::debug;
 
+mod browser;
 mod idp;
+pub use browser::{BrowserSecret, BrowserSessionConfig};
 pub use idp::{IdpConfig, IdpConnectorConfig, IdpRedirectFlow};
 pub mod security;
 pub use security::{
@@ -999,6 +1001,9 @@ pub struct AppConfig {
     /// Reserved session fallback is unmounted unless explicitly configured.
     #[serde(default)]
     pub session_fallback: Option<SessionFallbackConfig>,
+    /// Replicated browser account admission is disabled unless explicitly enabled.
+    #[serde(default)]
+    pub browser: BrowserSessionConfig,
     /// Mounted file holding the dedicated reset delivery capability.
     #[serde(default)]
     pub reset_delivery_token_file: Option<std::path::PathBuf>,
@@ -1150,6 +1155,7 @@ impl ConfigLoader<Self> for AppConfig {
             internal_service_token: String::new(),
             session_checkpoint_token_env: None,
             session_fallback: None,
+            browser: BrowserSessionConfig::default(),
             reset_delivery_token_file: None,
             profile_email_verification: ProfileEmailVerificationConfig::default(),
         }

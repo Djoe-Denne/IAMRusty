@@ -18,6 +18,7 @@ pub enum BrowserOperation {
 }
 
 impl BrowserOperation {
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Password => "password",
@@ -30,6 +31,7 @@ impl BrowserOperation {
         }
     }
 
+    #[must_use]
     pub const fn method(self) -> &'static str {
         match self {
             Self::Account => "GET",
@@ -37,6 +39,7 @@ impl BrowserOperation {
         }
     }
 
+    #[must_use]
     pub const fn route(self) -> &'static str {
         match self {
             Self::GithubStart => "github/start",
@@ -44,6 +47,7 @@ impl BrowserOperation {
         }
     }
 
+    #[must_use]
     pub const fn uses_pending_reference(self) -> bool {
         !matches!(self, Self::Account | Self::Renew | Self::Logout)
     }

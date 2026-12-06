@@ -866,6 +866,23 @@ async fn business_snapshot(db: &sea_orm::DatabaseConnection) -> String {
         .try_get("", "snapshot").expect("snapshot JSON")
 }
 
+fn assert_snapshot_unchanged(actual: &str, expected: &str) {
+    #[derive(PartialEq, Eq)]
+    struct RedactedSnapshot<'a>(&'a str);
+
+    impl std::fmt::Debug for RedactedSnapshot<'_> {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("[redacted business snapshot]")
+        }
+    }
+
+    assert_eq!(
+        RedactedSnapshot(actual),
+        RedactedSnapshot(expected),
+        "business rows must remain unchanged"
+    );
+}
+
 async fn assert_consumed_and_purged(db: &sea_orm::DatabaseConnection, state: &str) {
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(state.as_bytes()).to_vec();
     let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
@@ -1294,10 +1311,10 @@ async fn linked_legacy_github_requires_an_enrolled_local_authenticator() {
             assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
             assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
             let body: Value = refused.json().await.expect("legacy OAuth error");
-            assert!(body["error"]["error_code"] == "totp_required");
+            assert_eq!(body["error"]["error_code"], "totp_required");
             assert!(body.get("access_token").is_none() && body.get("refresh_token").is_none());
             assert_consumed_and_purged(&db, &state).await;
-            assert!(business_snapshot(&db).await == before);
+            assert_snapshot_unchanged(&business_snapshot(&db).await, &before);
         }),
     )
     .await;

@@ -1,0 +1,64 @@
+# Explicit browser admission overlay. Merge after compose.yaml.
+# Use an isolated mesh project and pre-provisioned, per-workload TLS directories.
+x-browser-tls-bind: &browser-tls-bind
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  iam-service:
+    env_file:
+      - path: ${OODHIVE_BROWSER_IAM_ENV_FILE:?Set the private IAM browser-admission settings file}
+        required: true
+    environment:
+      - IAM_BROWSER__REPLICATED_ACCOUNT=true
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/iam-service
+        target: /app/certs
+
+  hive-service:
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/hive-service
+        target: /app/certs
+
+  telegraph-service:
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/telegraph-service
+        target: /app/certs
+
+  manifesto-service:
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/manifesto-service
+        target: /app/certs
+
+  oauth-connect-service:
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/oauth-connect-service
+        target: /app/certs
+
+  ext-authz:
+    ports: !override []
+    env_file:
+      - path: ${OODHIVE_BROWSER_CHECK_ENV_FILE:?Set the private Check browser-admission settings file}
+        required: true
+    environment:
+      - EXT_AUTHZ_RESERVED_FALLBACK=true
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/ext-authz
+        target: /app/certs
+
+  envoy-mesh:
+    image: envoyproxy/envoy:v1.31.2@sha256:c56804e9fc8d5184c45862ad851173a925ff383151cb94156f86bed047da29bc
+    ports: !override
+      - "127.0.0.1:${OODHIVE_BROWSER_PORT:-15444}:10000"
+    volumes:
+      - <<: *browser-tls-bind
+        source: ${OODHIVE_BROWSER_TLS_DIR:?Set the isolated browser mesh TLS directory}/envoy-mesh
+        target: /etc/envoy/certs

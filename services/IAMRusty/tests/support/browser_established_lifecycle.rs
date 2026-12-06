@@ -1,6 +1,6 @@
 //! Real writer + shared TLS replay ledger lifecycle witness, not HTTP/logout-barrier proof.
-//! Register beside replay_ledger in password_recovery_replica, then call exercise
-//! after replay SQL/roles are installed on LogicalPostgres::start_with_tls().
+//! Register beside `replay_ledger` in `password_recovery_replica`, then call exercise
+//! after replay SQL/roles are installed on `LogicalPostgres::start_with_tls()`.
 use super::logical_postgres::LogicalPostgres;
 use crate::fixtures::DbFixtures;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -177,7 +177,7 @@ async fn seed(writer: &Arc<DatabaseConnection>, signer: &Signer, reference_hash:
     user.id()
 }
 
-fn assert_refused(result: Result<(), BrowserSessionError>) {
+fn assert_refused(result: &Result<(), BrowserSessionError>) {
     assert!(
         matches!(result, Err(BrowserSessionError::SessionUnavailable)),
         "lifecycle must definitively refuse, not report a storage/transport setup failure"
@@ -241,7 +241,7 @@ async fn renew_then_reset(
         "renewal must commit an extended idle deadline without extending absolute lifetime"
     );
     assert_refused(
-        store
+        &store
             .established_lifecycle(BrowserOperation::Renew, reference, &proof)
             .await,
     );
@@ -278,7 +278,7 @@ async fn renew_then_reset(
         BrowserOperation::Renew,
     );
     assert_refused(
-        store
+        &store
             .established_lifecycle(BrowserOperation::Renew, reference, &proof)
             .await,
     );
@@ -329,7 +329,7 @@ async fn logout_and_confirm(
         "logout must commit termination without renewing the session"
     );
     assert_refused(
-        store
+        &store
             .established_lifecycle(BrowserOperation::Logout, reference, &first)
             .await,
     );
@@ -356,7 +356,7 @@ async fn logout_and_confirm(
         "a fresh proof must confirm an already committed logout"
     );
     assert_refused(
-        store
+        &store
             .established_lifecycle(BrowserOperation::Logout, reference, &fresh)
             .await,
     );

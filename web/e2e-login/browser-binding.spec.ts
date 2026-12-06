@@ -180,6 +180,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   let completions = 0;
   let terminations = 0;
   let renewals = 0;
+  let canRenew = true;
   await context.route("https://provider.example.invalid/local-response-fixture", (route) => route.fulfill({
     contentType: "text/html",
     body: `<a href="${new URL("/login/complete", baseURL).href}">Return from synthetic provider</a>`,
@@ -239,7 +240,9 @@ test("binding fixture: provider continuation and logout keep their exact signer"
       expect(challenge.keyId).toBe(sessionKey);
       expect(request.postDataJSON()).toEqual({});
       renewals += 1;
-      await route.fulfill({ status: 204 });
+      await route.fulfill(canRenew
+        ? { status: 204 }
+        : { status: 401, json: { error: { code: "session_unavailable", message: "Unavailable" } } });
     } else if (operation === "logout") {
       expect(challenge.keyId).toBe(sessionKey);
       terminations += 1;
@@ -251,10 +254,13 @@ test("binding fixture: provider continuation and logout keep their exact signer"
     }
   });
   await context.route("**/iam/.well-known/jwks.json", (route) => route.fulfill({ json: { keys: [] } }));
-  await page.goto("/login");
-  await page.locator('input[name="email"]').fill("fixture@example.invalid");
-  await page.locator('input[name="password"]').fill("synthetic-fixture-only");
-  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+  async function signInWithPassword() {
+    await page.goto("/login");
+    await page.locator('input[name="email"]').fill("fixture@example.invalid");
+    await page.locator('input[name="password"]').fill("synthetic-fixture-only");
+    await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+  }
+  await signInWithPassword();
   await expect(page).toHaveURL(new URL("/", baseURL).href);
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
   await page.goto("/login");
@@ -278,17 +284,31 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   expect(renewals).toBe(0);
   await page.keyboard.press("Tab");
   await expect.poll(() => renewals).toBe(1);
+
+  await page.getByRole("link", { name: "oodhive", exact: true }).click();
+  await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
   await page.keyboard.press("Tab");
+  await page.goBack();
+  await expect(page).toHaveURL(new URL("/status", baseURL).href);
+  await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
   const logout = page.getByRole("button", { name: "Se déconnecter" });
   await logout.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alert")).toContainText("Déconnexion non confirmée");
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
-  await logout.focus();
+  await expect(logout).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("link", { name: "Se connecter" })).toBeFocused();
   expect(terminations).toBe(2);
   expect(renewals).toBe(1);
+
+  await signInWithPassword();
+  await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
+  canRenew = false;
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Se connecter" })).toBeVisible();
+  await expect(page.getByText("Connecté en tant que linked-fixture")).toHaveCount(0);
+  expect(renewals).toBe(2);
 });
 
 test("binding fixture: capacity refuses new keys without evicting retained signers, then reclaims only an expired key", async ({ page }) => {

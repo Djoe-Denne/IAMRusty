@@ -1,8 +1,17 @@
 //! GitHub browser continuation on the same writer as password browser sessions.
 
-use super::*;
+use super::{
+    authenticated_outcome, decode_hash, hash, lock_user, read_epoch, statement, unavailable, users,
+    valid_reference, PostgresBrowserSessionStore, StateRow,
+};
 use crate::repository::totp::{active, consume_totp_step};
+use chrono::Utc;
 use iam_application::usecase::browser_session::map_factor_error;
+use iam_domain::port::browser_session::{
+    BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserProviderResult,
+    BrowserSessionError,
+};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, DbErr, FromQueryResult};
 
 #[derive(FromQueryResult)]
 struct ProviderResult {
@@ -155,18 +164,18 @@ impl PostgresBrowserSessionStore {
             .totp
             .charge_active_login_attempt(tx, user.id, !code.is_empty())
             .await
-            .map_err(map_factor_error)?;
+            .map_err(|error| map_factor_error(&error))?;
         let proof = self
             .totp
             .verify_totp_step(user.id, &attempt, code, Utc::now())
-            .map_err(map_factor_error)?;
+            .map_err(|error| map_factor_error(&error))?;
 
         let tx = self.transaction().await?;
         let (row, user, details) = self.lock_provider_factor(&tx, grant).await?;
         let auth_epoch = read_epoch(&user.auth_epoch).map_err(unavailable)?;
         consume_totp_step(&tx, user.id, proof, Utc::now())
             .await
-            .map_err(map_factor_error)?;
+            .map_err(|error| map_factor_error(&error))?;
         let (reference, expires_at) = self
             .insert_session(&tx, &row, user.id, auth_epoch, &details.return_to)
             .await?;

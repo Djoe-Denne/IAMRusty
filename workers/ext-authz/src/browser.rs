@@ -498,22 +498,68 @@ mod tests {
         }), &key).expect("fixture proof")
     }
 
-    async fn request_signed_account_proof(
+    fn account_challenge_request(
         check: &axum_test::TestServer,
         cookie: &str,
-        pair: &rcgen::KeyPair,
-        jwk: &Value,
-    ) -> String {
-        let response = check
+    ) -> axum_test::TestRequest {
+        check
             .post(CHALLENGE_PATH)
             .add_header(header::COOKIE, cookie)
-            .add_header("sec-fetch-site", "same-origin")
-            .add_header("origin", "https://browser.example.invalid")
             .json(&json!({"operation":"account"}))
-            .await;
-        response.assert_status_ok();
-        let issued = response.json::<Value>();
-        signed_account_proof(pair, jwk, issued["nonce"].as_str().expect("fixture nonce"))
+    }
+
+    fn account_check_fixture(
+        fallback: &MockServer,
+        user_id: Uuid,
+        jwk: &Value,
+        reference: &str,
+        consumed: Arc<Mutex<HashSet<[u8; 32]>>>,
+    ) -> axum_test::TestServer {
+        let proof = Proof {
+            challenge: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            started: Duration::from_secs(10),
+        };
+        let replica = Arc::new(ReplicaAdmission {
+            clock: Arc::new(|| Some(Duration::from_secs(11))),
+            proof: RwLock::new(Some(proof)),
+            source: Arc::new(SessionFixture {
+                proof,
+                user_id,
+                public_jwk: jwk.to_string(),
+            }),
+        });
+        let expected: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
+        let edge = BrowserEdge {
+            origin: "https://browser.example.invalid".into(),
+            key: ChallengeKey::new([2; 32], [3; 16]),
+            ledger: ReplayLedger::from_dsn(
+                "postgres://iam_session_replay@127.0.0.1/unused?sslmode=verify-full",
+            )
+            .expect("unused replay config"),
+            fallback: BrowserFallback::new(
+                reqwest::Client::new(),
+                fallback.uri().parse().expect("local fallback URI"),
+                HeaderValue::from_static("test-capability"),
+            ),
+            slots: tokio::sync::Semaphore::new(2),
+            replay_probe: Some(Arc::new(move |digest, challenge| {
+                assert_eq!(*digest, expected);
+                consumed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(challenge.nonce_digest)
+            })),
+        };
+        let state = AuthzState::new(ExtAuthzConfig {
+            jwks_url: "http://127.0.0.1:9/unused-jwks".into(),
+            audience: "fixture".into(),
+            platform_issuer: ISSUER.into(),
+            ..ExtAuthzConfig::default()
+        })
+        .expect("fixture Check config")
+        .with_browser_fixture(edge, replica);
+        axum_test::TestServer::new(check_router(Arc::new(state))).expect("fixture Check router")
     }
 
     #[tokio::test]
@@ -533,68 +579,46 @@ mod tests {
             "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
         });
         let user_id = Uuid::new_v4();
-        let proof = Proof {
-            challenge: Uuid::new_v4(),
-            generation: Uuid::new_v4(),
-            started: Duration::from_secs(10),
-        };
-        let replica = Arc::new(ReplicaAdmission {
-            clock: Arc::new(|| Some(Duration::from_secs(11))),
-            proof: RwLock::new(Some(proof)),
-            source: Arc::new(SessionFixture {
-                proof,
-                user_id,
-                public_jwk: jwk.to_string(),
-            }),
-        });
         let reference = URL_SAFE_NO_PAD.encode([7; 32]);
-        let expected: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
         let consumed = Arc::new(Mutex::new(HashSet::new()));
-        let edge = BrowserEdge {
-            origin: "https://browser.example.invalid".into(),
-            key: ChallengeKey::new([2; 32], [3; 16]),
-            ledger: ReplayLedger::from_dsn(
-                "postgres://iam_session_replay@127.0.0.1/unused?sslmode=verify-full",
-            )
-            .expect("unused replay config"),
-            fallback: BrowserFallback::new(
-                reqwest::Client::new(),
-                fallback.uri().parse().expect("local fallback URI"),
-                HeaderValue::from_static("test-capability"),
-            ),
-            slots: tokio::sync::Semaphore::new(2),
-            replay_probe: Some(Arc::new({
-                let consumed = consumed.clone();
-                move |digest, challenge| {
-                    assert_eq!(*digest, expected);
-                    consumed
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(challenge.nonce_digest)
-                }
-            })),
-        };
-        let state = AuthzState::new(ExtAuthzConfig {
-            jwks_url: "http://127.0.0.1:9/unused-jwks".into(),
-            audience: "fixture".into(),
-            platform_issuer: ISSUER.into(),
-            ..ExtAuthzConfig::default()
-        })
-        .expect("fixture Check config")
-        .with_browser_fixture(edge, replica);
-        let check = axum_test::TestServer::new(check_router(Arc::new(state)))
-            .expect("fixture Check router");
+        let check = account_check_fixture(&fallback, user_id, &jwk, &reference, consumed.clone());
         let cookie = format!("{SESSION_COOKIE}={reference}");
-        let signed = request_signed_account_proof(&check, &cookie, &pair, &jwk).await;
-
-        let request = || {
+        for origins in [
+            &[][..],
+            &["https://foreign.example.invalid"][..],
+            &["https://browser.example.invalid"; 2][..],
+        ] {
+            let mut request = account_challenge_request(&check, &cookie)
+                .add_header("sec-fetch-site", "same-origin");
+            for origin in origins {
+                request = request.add_header("origin", *origin);
+            }
+            request
+                .await
+                .assert_status(axum::http::StatusCode::FORBIDDEN);
+        }
+        let challenge = account_challenge_request(&check, &cookie)
+            .add_header("sec-fetch-site", "same-origin")
+            .add_header("origin", "https://browser.example.invalid")
+            .await;
+        challenge.assert_status_ok();
+        let issued = challenge.json::<Value>();
+        let signed = signed_account_proof(
+            &pair,
+            &jwk,
+            issued["nonce"].as_str().expect("fixture nonce"),
+        );
+        let request = |site| {
             check
                 .get(ACCOUNT_PATH)
                 .add_header(header::COOKIE, &cookie)
-                .add_header("sec-fetch-site", "same-origin")
+                .add_header("sec-fetch-site", site)
                 .add_header("dpop", &signed)
         };
-        let allowed = request().await;
+        let cross_site = request("cross-site").await;
+        cross_site.assert_status(axum::http::StatusCode::FORBIDDEN);
+        assert!(cross_site.maybe_header("x-principal-sub").is_none());
+        let allowed = request("same-origin").await;
         allowed.assert_status_ok();
         allowed.assert_header("x-principal-browser-session", "verified");
         allowed.assert_header("x-principal-sub", user_id.to_string());
@@ -602,7 +626,7 @@ mod tests {
             "x-envoy-auth-headers-to-remove",
             "cookie,dpop,authorization",
         );
-        let duplicate = request().await;
+        let duplicate = request("same-origin").await;
         duplicate.assert_status(axum::http::StatusCode::FORBIDDEN);
         assert!(duplicate.maybe_header("x-principal-sub").is_none());
         assert_eq!(

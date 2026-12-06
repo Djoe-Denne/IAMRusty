@@ -1,9 +1,8 @@
 //! Browser delivery for the existing GitHub callback; OAuth never issues a session here.
 
 use super::{
-    browser_body, consume, cookies, finalized, guard::BrowserHttpContext, object_body, unavailable,
-    writer_budget, BrowserOperation, BrowserRejection, BrowserSessionError, BrowserSessionUseCase,
-    EmptyBody,
+    browser_body, cookies, finalized, guard::BrowserHttpContext, object_body, unavailable,
+    BrowserOperation, BrowserRejection, BrowserSessionError, BrowserSessionUseCase, EmptyBody,
 };
 use crate::{
     handlers::auth::{public_oauth_start, OAuthCallbackQuery},
@@ -16,16 +15,12 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Extension, Json,
 };
-use iam_application::usecase::oauth::OAuthError;
 use iam_configuration::{IdpConfig, IdpRedirectFlow};
-use iam_domain::{
-    entity::oauth_transaction::ConsumedOAuthTransaction, error::DomainError,
-    port::browser_session::BrowserProviderResult,
-};
+use iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction;
 use rustycog::http::AppState;
 use serde::Deserialize;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,9 +44,9 @@ pub(super) async fn start(
     let service = &context.as_ref().ok_or_else(unavailable)?.service;
     let (headers, bytes) = browser_body(request).await?;
     let body: StartBody = object_body(&bytes)?;
-    let grant = consume(service, &headers, BrowserOperation::GithubStart).await?;
+    let (reference, proof) = super::request_proof(&headers, BrowserOperation::GithubStart)?;
     let flow_hash = service
-        .start_github(&grant, body.return_to.as_deref())
+        .start_github(&reference, proof, body.return_to.as_deref())
         .await?;
     let (cookie_headers, authorization_url) = public_oauth_start(
         state,
@@ -81,12 +76,14 @@ pub(super) async fn complete(
     body: &Bytes,
 ) -> Result<Response, BrowserRejection> {
     object_body::<EmptyBody>(body)?;
-    let grant = consume(service, headers, BrowserOperation::Complete).await?;
-    let result = writer_budget(service.store.finish_github(&grant)).await?;
-    finalized(service, state, result).await
+    let (reference, proof) = super::request_proof(headers, BrowserOperation::Complete)?;
+    let result = service
+        .complete_github(&state.command_service, &reference, proof)
+        .await?;
+    finalized(result)
 }
 
-pub(crate) async fn callback(
+pub async fn callback(
     request: &Parts,
     oauth: &OAuthRouteContext,
     consumed: &ConsumedOAuthTransaction,
@@ -98,75 +95,23 @@ pub(crate) async fn callback(
         .get::<Option<Arc<BrowserHttpContext>>>()
         .and_then(Option::as_ref)
         .ok_or_else(unavailable)?;
-    if consumed.provider().as_str() != "github" || !context.accepts_transport(&request.extensions) {
+    if !context.accepts_transport(&request.extensions) {
         return Err(unavailable());
     }
     let headers = &request.headers;
     cookies::validate(headers)?;
     let reference = cookies::read(headers, cookies::ReferenceKind::Pending)?
         .ok_or(BrowserSessionError::FlowUnavailable)?;
-    let store = &context.service.store;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        writer_budget(store.check_github_callback(&reference, flow_hash)).await?;
-        let result = provider_result(oauth, consumed, query).await;
-        writer_budget(store.record_github_callback(flow_hash, result)).await
-    })
-    .await
-    .map_err(|_| unavailable())??;
+    context
+        .service
+        .github_callback(
+            &reference,
+            flow_hash,
+            oauth.use_case.as_ref(),
+            consumed,
+            query.code.as_deref(),
+            query.error.as_deref(),
+        )
+        .await?;
     Ok(Redirect::to("/login/complete").into_response())
-}
-
-async fn provider_result(
-    oauth: &OAuthRouteContext,
-    consumed: &ConsumedOAuthTransaction,
-    query: &OAuthCallbackQuery,
-) -> BrowserProviderResult {
-    if let Some(error) = &query.error {
-        return if error == "access_denied" {
-            BrowserProviderResult::Cancelled
-        } else {
-            BrowserProviderResult::Rejected
-        };
-    }
-    let Some(code) = query
-        .code
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return BrowserProviderResult::Rejected;
-    };
-    match oauth.use_case.prepare_linked_login(code, consumed).await {
-        Ok(account) => BrowserProviderResult::Linked {
-            user_id: account.user.id,
-            auth_epoch: account.user.auth_epoch,
-            subject: account.provider_subject,
-        },
-        Err(error) => provider_failure(error),
-    }
-}
-
-fn provider_failure(error: OAuthError) -> BrowserProviderResult {
-    match error {
-        OAuthError::DomainError(
-            DomainError::RepositoryError(_) | DomainError::ConnectorNotConfigured(_),
-        ) => BrowserProviderResult::Unavailable,
-        _ => BrowserProviderResult::Rejected,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_lookup_failure_is_not_an_identity_rejection() {
-        assert!(matches!(
-            provider_failure(DomainError::RepositoryError("fixture failure".into()).into()),
-            BrowserProviderResult::Unavailable
-        ));
-        assert!(matches!(
-            provider_failure(DomainError::UserNotFound.into()),
-            BrowserProviderResult::Rejected
-        ));
-    }
 }

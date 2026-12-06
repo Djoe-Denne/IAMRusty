@@ -54,8 +54,10 @@ The browser receives an opaque reference only as `__Host-oodhive_session`, plus
 safe user data. It receives no platform access JWT, refresh token or registration
 capability. Browser session rows are a new transport/session kind under IAM's
 authority, not a second account authority. Browser admission does not need to
-mint or retain a platform JWT: it verifies the session row, key proof, current
-account epoch and deadlines directly at IAM's writer.
+mint or retain a platform JWT. IAM owns finalization and lifecycle changes at
+the writer. The admission worker verifies key possession, the session and
+account epoch, and their deadlines against verified replica state, with
+bounded IAM fallback when freshness is unknown.
 
 IAM performs authoritative browser lifecycle operations. For ordinary reads
 Envoy delegates to `ext-authz`, which verifies possession and replicated

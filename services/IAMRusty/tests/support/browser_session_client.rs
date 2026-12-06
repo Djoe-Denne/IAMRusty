@@ -224,7 +224,7 @@ impl BrowserSession {
         Ok(())
     }
 
-    pub fn has_session(&self) -> bool {
+    pub const fn has_session(&self) -> bool {
         self.session_cookie.is_some()
     }
 

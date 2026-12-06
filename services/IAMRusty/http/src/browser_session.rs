@@ -1,5 +1,7 @@
 //! Exact, same-origin browser adapter. No forwarded principal/host is trusted.
 
+#[cfg(test)]
+mod account_tests;
 mod cookies;
 mod guard;
 pub(crate) mod provider;
@@ -7,20 +9,17 @@ pub(crate) mod provider;
 use axum::{
     body::{to_bytes, Bytes},
     extract::{Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::any,
     Extension, Json, Router,
 };
 use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
-use iam_application::{
-    command::{user::GetUserCommand, CommandContext},
-    usecase::browser_session::{writer_budget, BrowserSessionUseCase},
+use iam_application::usecase::browser_session::{
+    BrowserCompletion, BrowserPasswordRequest, BrowserSessionUseCase,
 };
-use iam_domain::port::browser_session::{
-    BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserSessionError,
-};
+use iam_domain::port::browser_session::{BrowserOperation, BrowserSessionError};
 use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
@@ -29,9 +28,6 @@ use std::{sync::Arc, time::Duration};
 use cookies::ReferenceKind;
 pub use guard::BrowserHttpContext;
 
-// A pre-termination checkpoint can still support three seconds of replica
-// proof age plus at most one second of Check delivery. Begin after writer commit.
-const LOGOUT_CONFIRMATION_HORIZON: Duration = Duration::from_secs(4);
 const LOGOUT_RESPONSE_BUDGET: Duration = Duration::from_secs(8);
 
 /// Apply only to a router bound exclusively by a TLS listener.
@@ -67,7 +63,7 @@ impl IntoResponse for BrowserRejection {
         if self.0 == StatusCode::TOO_MANY_REQUESTS {
             response
                 .headers_mut()
-                .insert(header::RETRY_AFTER, "60".parse().expect("static header"));
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         }
         response
     }
@@ -111,13 +107,12 @@ fn object_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Browser
 }
 
 fn no_store(response: &mut Response) {
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        "no-store".parse().expect("static header"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response.headers_mut().insert(
         header::REFERRER_POLICY,
-        "no-referrer".parse().expect("static header"),
+        HeaderValue::from_static("no-referrer"),
     );
 }
 
@@ -270,12 +265,13 @@ async fn challenge(
         _ => return Err(invalid_request()),
     };
     let reference = cookies::read(headers, reference_kind(operation))?;
-    let challenge = writer_budget(service.store.challenge(
-        operation,
-        reference.as_deref(),
-        body.public_jwk.as_ref().map(|value| value.get()),
-    ))
-    .await?;
+    let challenge = service
+        .challenge(
+            operation,
+            reference.as_deref(),
+            body.public_jwk.as_ref().map(|value| value.get()),
+        )
+        .await?;
     let mut response = Json(json!({
         "nonce": challenge.nonce, "key_id": challenge.key_id,
         "server_time": challenge.server_time, "expires_in": 60,
@@ -295,17 +291,6 @@ struct PasswordBody {
     return_to: Option<String>,
 }
 
-async fn consume(
-    service: &BrowserSessionUseCase,
-    headers: &HeaderMap,
-    operation: BrowserOperation,
-) -> Result<BrowserGrant, BrowserRejection> {
-    let (reference, proof) = request_proof(headers, operation)?;
-    writer_budget(service.store.consume(operation, &reference, proof))
-        .await
-        .map_err(Into::into)
-}
-
 fn request_proof(
     headers: &HeaderMap,
     operation: BrowserOperation,
@@ -317,7 +302,7 @@ fn request_proof(
     Ok((reference, proof))
 }
 
-fn reference_kind(operation: BrowserOperation) -> ReferenceKind {
+const fn reference_kind(operation: BrowserOperation) -> ReferenceKind {
     if operation.uses_pending_reference() {
         ReferenceKind::Pending
     } else {
@@ -329,14 +314,7 @@ async fn read_account(
     state: &AppState,
     user_id: uuid::Uuid,
 ) -> Result<crate::handlers::user::UserResponse, BrowserRejection> {
-    let context = CommandContext::new()
-        .with_user_id(user_id)
-        .with_metadata("operation".into(), "get_user".into());
-    let user = state
-        .command_service
-        .execute(GetUserCommand::new(user_id), context)
-        .await
-        .map_err(|_| unavailable())?;
+    let user = BrowserSessionUseCase::read_account(&state.command_service, user_id).await?;
     Ok(user.into())
 }
 
@@ -350,20 +328,26 @@ async fn password(
     let (headers, bytes) = browser_body(request).await?;
     let body: PasswordBody = object_body(&bytes)?;
     let service = &context.service;
-    let grant = consume(service, &headers, BrowserOperation::Password).await?;
-    let _permit = context
-        .limiter
-        .admit_browser_password(source, &body.email)
-        .map_err(|_| BrowserRejection::from(BrowserSessionError::Throttled))?;
+    let (reference, proof) = request_proof(&headers, BrowserOperation::Password)?;
     let outcome = service
         .password(
-            &grant,
-            &body.email,
-            &body.password,
-            body.return_to.as_deref(),
+            &state.command_service,
+            &BrowserPasswordRequest {
+                reference: &reference,
+                proof,
+                email: &body.email,
+                password: &body.password,
+                return_to: body.return_to.as_deref(),
+            },
+            || {
+                context
+                    .limiter
+                    .admit_browser_password(source, &body.email)
+                    .map_err(|_| BrowserSessionError::Throttled)
+            },
         )
         .await?;
-    finalized(service, &state, outcome).await
+    finalized(outcome)
 }
 
 async fn browser_body(request: Request) -> Result<(HeaderMap, Bytes), BrowserRejection> {
@@ -376,41 +360,26 @@ async fn browser_body(request: Request) -> Result<(HeaderMap, Bytes), BrowserRej
     Ok((parts.headers, bytes))
 }
 
-async fn finalized(
-    service: &BrowserSessionUseCase,
-    state: &AppState,
-    outcome: BrowserPasswordOutcome,
-) -> Result<Response, BrowserRejection> {
+fn finalized(outcome: BrowserCompletion) -> Result<Response, BrowserRejection> {
     match outcome {
-        BrowserPasswordOutcome::PendingFactor => Ok((
+        BrowserCompletion::PendingFactor => Ok((
             StatusCode::ACCEPTED,
             Json(json!({"state":"mfa_required","method":"totp"})),
         )
             .into_response()),
-        BrowserPasswordOutcome::Authenticated {
+        BrowserCompletion::Authenticated {
             reference,
-            user_id,
+            user,
             return_to,
-            admission,
-            expires_at,
-            password_login_email,
+            remaining,
         } => {
-            let user = read_account(state, user_id).await?;
-            writer_budget(service.store.admit_account(&admission)).await?;
+            let user: crate::handlers::user::UserResponse = user.into();
             let mut response = Json(json!({
                 "state":"authenticated", "user":user, "return_to":return_to,
             }))
             .into_response();
-            let remaining = u32::try_from((expires_at - chrono::Utc::now()).num_seconds())
-                .map_err(|_| unavailable())?;
-            if remaining == 0 {
-                return Err(unavailable());
-            }
             cookies::set(&mut response, ReferenceKind::Session, &reference, remaining)?;
             cookies::set(&mut response, ReferenceKind::Pending, "", 0)?;
-            if let Some(email) = password_login_email {
-                service.record_password_login(user_id, email).await;
-            }
             Ok(response)
         }
     }
@@ -429,9 +398,11 @@ async fn mfa(
     body: &Bytes,
 ) -> Result<Response, BrowserRejection> {
     let body: MfaBody = object_body(body)?;
-    let grant = consume(service, headers, BrowserOperation::Mfa).await?;
-    let outcome = service.mfa(&grant, &body.code).await?;
-    finalized(service, state, outcome).await
+    let (reference, proof) = request_proof(headers, BrowserOperation::Mfa)?;
+    let outcome = service
+        .mfa(&state.command_service, &reference, proof, &body.code)
+        .await?;
+    finalized(outcome)
 }
 
 struct EmptyBody {}
@@ -460,27 +431,14 @@ async fn lifecycle(
         "logout" => BrowserOperation::Logout,
         _ => return Err(invalid_request()),
     };
-    if context.replicated_account() {
-        if headers.contains_key(header::AUTHORIZATION) {
-            return Err(invalid_request());
-        }
-        let (reference, proof) = request_proof(headers, operation)?;
-        await_established_confirmation(
-            operation,
-            context
-                .service
-                .store
-                .established_lifecycle(operation, &reference, proof),
-        )
-        .await?;
-    } else {
-        let grant = consume(&context.service, headers, operation).await?;
-        if operation == BrowserOperation::Logout {
-            writer_budget(context.service.store.logout(&grant)).await?;
-        } else {
-            writer_budget(context.service.store.renew(&grant)).await?;
-        }
+    if context.replicated_account() && headers.contains_key(header::AUTHORIZATION) {
+        return Err(invalid_request());
     }
+    let (reference, proof) = request_proof(headers, operation)?;
+    context
+        .service
+        .lifecycle(operation, &reference, proof, context.replicated_account())
+        .await?;
     let mut response = StatusCode::NO_CONTENT.into_response();
     if operation == BrowserOperation::Logout {
         cookies::set(&mut response, ReferenceKind::Session, "", 0)?;
@@ -488,59 +446,29 @@ async fn lifecycle(
     Ok(response)
 }
 
-async fn await_established_confirmation(
-    operation: BrowserOperation,
-    work: impl std::future::Future<Output = Result<(), BrowserSessionError>>,
-) -> Result<(), BrowserRejection> {
-    writer_budget(work).await?;
-    if operation == BrowserOperation::Logout {
-        tokio::time::sleep(LOGOUT_CONFIRMATION_HORIZON).await;
-    }
-    Ok(())
-}
-
 async fn account(
     service: &BrowserSessionUseCase,
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Response, BrowserRejection> {
-    let grant = consume(service, headers, BrowserOperation::Account).await?;
-    let id = grant
-        .user_id
-        .ok_or_else(|| BrowserRejection::from(BrowserSessionError::SessionUnavailable))?;
-    let user = read_account(state, id).await?;
-    writer_budget(service.store.admit_account(&grant)).await?;
+    let (reference, proof) = request_proof(headers, BrowserOperation::Account)?;
+    let user = service
+        .account(&state.command_service, &reference, proof)
+        .await?;
+    let user: crate::handlers::user::UserResponse = user.into();
     Ok(Json(user).into_response())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn logout_confirmation_horizon_starts_only_after_the_writer_replies() {
-        let (entered, waiting) = tokio::sync::oneshot::channel();
-        let (commit, committed) = tokio::sync::oneshot::channel();
-        let reply = tokio::spawn(await_established_confirmation(
-            BrowserOperation::Logout,
-            async move {
-                entered.send(()).expect("signal writer entry");
-                committed.await.expect("confirm writer commit");
-                Ok(())
-            },
-        ));
-        waiting.await.expect("writer started");
-        tokio::time::advance(Duration::from_secs(2)).await;
-        assert!(!reply.is_finished());
-        let commit_time = tokio::time::Instant::now();
-        commit.send(()).expect("writer completed");
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_millis(3999)).await;
-        assert!(!reply.is_finished());
-        tokio::time::advance(Duration::from_millis(1)).await;
-        assert!(reply.await.expect("join browser response").is_ok());
-        assert_eq!(commit_time.elapsed(), Duration::from_secs(4));
-    }
+    use super::{object_body, BrowserRejection, ChallengeBody, EmptyBody, MfaBody, PasswordBody};
+    use axum::{
+        body::to_bytes,
+        http::{header, StatusCode},
+        response::IntoResponse,
+    };
+    use iam_domain::port::browser_session::BrowserSessionError;
+    use serde_json::json;
 
     #[test]
     fn browser_session_errors_are_uniform_and_never_cacheable() {
@@ -550,6 +478,8 @@ mod tests {
             BrowserSessionError::FlowUnavailable,
             BrowserSessionError::InvalidCredentials,
             BrowserSessionError::InvalidCode,
+            BrowserSessionError::ProviderCancelled,
+            BrowserSessionError::ProviderAuthenticationFailed,
             BrowserSessionError::Throttled,
             BrowserSessionError::Unavailable,
         ] {
@@ -595,8 +525,8 @@ mod tests {
         assert!(
             serde_json::from_str::<MfaBody>(r#"{"code":"123456","user_id":"client"}"#).is_err()
         );
-        assert!(serde_json::from_str::<MfaBody>(r#"{}"#).is_err());
-        assert!(serde_json::from_str::<EmptyBody>(r#"{}"#).is_ok());
+        assert!(serde_json::from_str::<MfaBody>("{}").is_err());
+        assert!(serde_json::from_str::<EmptyBody>("{}").is_ok());
         for body in [
             r#"{"user_id":"client"}"#,
             r#"{"return_to":"/status"}"#,

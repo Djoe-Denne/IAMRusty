@@ -5,7 +5,7 @@ use super::{
     browser_session_client::{
         check_status, error, no_authenticated_cookie, no_store, safe_json, BrowserSession,
     },
-    common, enroll_local_factor, fixture_cleanup, fixtures, totp_app_oracle, PASSWORD,
+    browser_tls, enroll_local_factor, fixture_cleanup, fixtures, totp_app_oracle, PASSWORD,
 };
 use anyhow::{ensure, Context as _};
 use fixtures::idp_connect::{resources, IdpConnectFixtures};
@@ -57,7 +57,7 @@ fn pending_callback(response: &Response) -> anyhow::Result<()> {
 #[tokio::test]
 #[serial_test::serial]
 async fn b05_linked_github_without_provider_email_reads_real_account() -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -144,7 +144,7 @@ async fn complete_once(browser: &mut BrowserSession) -> anyhow::Result<Response>
 #[tokio::test]
 #[serial_test::serial]
 async fn b06_github_cancellation_never_admits_or_exchanges() -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -180,7 +180,7 @@ async fn b06_github_cancellation_never_admits_or_exchanges() -> anyhow::Result<(
 #[tokio::test]
 #[serial_test::serial]
 async fn b05_unlinked_github_does_not_sign_in_by_matching_email() -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -240,7 +240,7 @@ async fn b05_unlinked_github_does_not_sign_in_by_matching_email() -> anyhow::Res
 #[tokio::test]
 #[serial_test::serial]
 async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_browser_tls()).await?;
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {

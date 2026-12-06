@@ -5,7 +5,11 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use browser_session_proof::{verify_browser_proof, BrowserProofContext, BrowserPublicKey};
 use chrono::{DateTime, Duration, Utc};
 use iam_domain::{
-    port::browser_session::*, service::password_authentication::PreparedPasswordAuthentication,
+    port::browser_session::{
+        BrowserChallenge, BrowserFactorAttempt, BrowserGrant, BrowserOperation,
+        BrowserPasswordOutcome, BrowserProviderResult, BrowserSessionError, BrowserSessionStore,
+    },
+    service::password_authentication::PreparedPasswordAuthentication,
 };
 use rand::RngCore;
 use sea_orm::{
@@ -81,7 +85,8 @@ fn valid_reference(value: &str) -> bool {
 }
 
 impl PostgresBrowserSessionStore {
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         writer: Arc<DatabaseConnection>,
         issuer: String,
         origin: String,
@@ -165,8 +170,8 @@ impl PostgresBrowserSessionStore {
         match (operation, row.kind.as_str()) {
             (BrowserOperation::Password | BrowserOperation::GithubStart, "pending")
             | (BrowserOperation::Complete, "provider_ready" | "provider_failed")
-            | (BrowserOperation::Mfa, "factor" | "provider_factor") => Ok(()),
-            (
+            | (BrowserOperation::Mfa, "factor" | "provider_factor")
+            | (
                 BrowserOperation::Account | BrowserOperation::Renew | BrowserOperation::Logout,
                 "session",
             ) => Ok(()),
@@ -567,7 +572,15 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         if grant.operation != BrowserOperation::Account {
             return Err(BrowserSessionError::SessionUnavailable);
         }
-        self.touch_session(grant, None).await
+        let tx = self.transaction().await?;
+        // Keep the user -> session lock order used by reset and renewal. This
+        // post-command fence validates liveness but must not publish activity.
+        let row = self.lock_session(&tx, &grant.reference_hash).await?;
+        if row.user_id != grant.user_id {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        self.check_state(&row, BrowserOperation::Account)?;
+        tx.commit().await.map_err(unavailable)
     }
 
     async fn pending_factor(
