@@ -5,11 +5,16 @@
 //! and recheck the final admission fences.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use challenge::{ChallengeKey, SessionBinding, VerifiedChallenge};
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+pub mod challenge;
+#[cfg(test)]
+mod challenge_tests;
 
 /// Generic and redacted: never attach proof, nonce, JWK or library errors.
 #[derive(Debug, Error)]
@@ -98,8 +103,16 @@ impl BrowserPublicKey {
     /// # Errors
     /// Returns a redacted error if serialization fails.
     pub fn thumbprint(&self) -> Result<String, BrowserProofError> {
+        Ok(URL_SAFE_NO_PAD.encode(self.thumbprint_digest()?))
+    }
+
+    /// The raw RFC 7638 thumbprint for binary challenge bindings.
+    ///
+    /// # Errors
+    /// Returns a redacted error if serialization fails.
+    pub fn thumbprint_digest(&self) -> Result<[u8; 32], BrowserProofError> {
         let canonical = serde_json::to_vec(self).map_err(|_| BrowserProofError)?;
-        Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(canonical)))
+        Ok(Sha256::digest(canonical).into())
     }
 
     /// Public-only persistence representation.
@@ -111,13 +124,19 @@ impl BrowserPublicKey {
     }
 }
 
-/// Immutable nonce context loaded from the authoritative writer, not JWT claims.
+/// Immutable pending-flow nonce context loaded from the authoritative writer.
 pub struct BrowserProofContext<'a> {
+    /// Actual HTTP method.
     pub method: &'a str,
+    /// Canonical target URI.
     pub uri: &'a str,
+    /// Digest of the nonce issued by the writer.
     pub nonce_hash: &'a [u8; 32],
+    /// Inclusive issue time.
     pub issued_at: DateTime<Utc>,
+    /// Exclusive deadline.
     pub expires_at: DateTime<Utc>,
+    /// Current server time.
     pub now: DateTime<Utc>,
 }
 
@@ -196,8 +215,6 @@ pub fn verify_browser_proof(
     key: &BrowserPublicKey,
     context: &BrowserProofContext<'_>,
 ) -> Result<VerifiedBrowserProof, BrowserProofError> {
-    key.validate()?;
-    check_compact_header(proof, key)?;
     if context.now < context.issued_at
         || context.now >= context.expires_at
         || context.expires_at <= context.issued_at
@@ -205,6 +222,46 @@ pub fn verify_browser_proof(
     {
         return Err(BrowserProofError);
     }
+    let nonce = signed_nonce(proof, key, context.method, context.uri)?;
+    if canonical_decode(&nonce)?.len() != 32 {
+        return Err(BrowserProofError);
+    }
+    let nonce_hash: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+    if nonce_hash != *context.nonce_hash {
+        return Err(BrowserProofError);
+    }
+    Ok(VerifiedBrowserProof { nonce_hash })
+}
+
+/// Verify an established session's signature and authenticated challenge together.
+///
+/// The returned challenge is proof of possession only. The caller must commit
+/// replay consumption and check final admission fences before granting access.
+///
+/// # Errors
+/// Returns a redacted error if the signature, key, challenge or binding is invalid.
+pub fn verify_established_browser_proof(
+    proof: &str,
+    key: &BrowserPublicKey,
+    challenge_key: &ChallengeKey,
+    binding: &SessionBinding<'_>,
+    now: DateTime<Utc>,
+) -> Result<VerifiedChallenge, BrowserProofError> {
+    if key.thumbprint_digest()? != *binding.key_thumbprint {
+        return Err(BrowserProofError);
+    }
+    let nonce = signed_nonce(proof, key, binding.method, binding.uri)?;
+    challenge_key.verify(binding, &nonce, now)
+}
+
+fn signed_nonce(
+    proof: &str,
+    key: &BrowserPublicKey,
+    method: &str,
+    uri: &str,
+) -> Result<String, BrowserProofError> {
+    key.validate()?;
+    check_compact_header(proof, key)?;
     let decoding_key =
         DecodingKey::from_ec_components(&key.x, &key.y).map_err(|_| BrowserProofError)?;
     let mut validation = Validation::new(Algorithm::ES256);
@@ -215,23 +272,18 @@ pub fn verify_browser_proof(
     let claims = decode::<ProofClaims>(proof, &decoding_key, &validation)
         .map_err(|_| BrowserProofError)?
         .claims;
-    if claims.htm != context.method
-        || claims.htu != context.uri
+    if claims.htm != method
+        || claims.htu != uri
         || claims.jti.len() < 16
         || claims.jti.len() > 128
         || !claims
             .jti
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        || canonical_decode(&claims.nonce)?.len() != 32
     {
         return Err(BrowserProofError);
     }
-    let nonce_hash: [u8; 32] = Sha256::digest(claims.nonce.as_bytes()).into();
-    if nonce_hash != *context.nonce_hash {
-        return Err(BrowserProofError);
-    }
-    Ok(VerifiedBrowserProof { nonce_hash })
+    Ok(claims.nonce)
 }
 
 #[cfg(test)]

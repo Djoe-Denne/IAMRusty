@@ -1,6 +1,10 @@
 //! Closed-profile unit cases. These do not qualify writer admission or browsers.
 
-use super::{check_compact_header, verify_browser_proof, BrowserProofContext, BrowserPublicKey};
+use super::{
+    challenge::{ChallengeKey, SessionBinding},
+    check_compact_header, verify_browser_proof, verify_established_browser_proof,
+    BrowserProofContext, BrowserPublicKey,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, Utc};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -81,6 +85,42 @@ fn fresh_nonce_not_client_clock_controls_freshness() {
                 .expect("writer nonce remains fresh");
         assert_eq!(verified.nonce_hash(), &fixture.nonce_hash);
     }
+}
+
+#[test]
+fn established_proof_requires_both_the_browser_signature_and_the_envelope() {
+    let fixture = Fixture::new();
+    let other = Fixture::new();
+    let challenge_key = ChallengeKey::new([2; 32], [3; 16]);
+    let context = fixture.context();
+    let binding = SessionBinding {
+        session_digest: &[4; 32],
+        auth_epoch: 7,
+        key_thumbprint: &fixture.key.thumbprint_digest().expect("public key digest"),
+        operation: "account",
+        method: context.method,
+        uri: context.uri,
+    };
+    let verify = |proof: &str| {
+        verify_established_browser_proof(proof, &fixture.key, &challenge_key, &binding, context.now)
+    };
+    let mut claims = fixture.claims();
+    assert!(verify(&fixture.sign(&claims)).is_err());
+    let challenge = challenge_key
+        .issue(&binding, fixture.now)
+        .expect("challenge");
+    claims["nonce"] = json!(challenge);
+    let signed = fixture.sign(&claims);
+    let verified = verify(&signed).expect("matching signature and envelope");
+    let digest: [u8; 32] = Sha256::digest(challenge.as_bytes()).into();
+    assert_eq!(verified.nonce_digest, digest);
+    assert!(verify(&other.sign(&claims)).is_err());
+
+    let pending = BrowserProofContext {
+        nonce_hash: &digest,
+        ..context
+    };
+    assert!(verify_browser_proof(&signed, &fixture.key, &pending).is_err());
 }
 
 #[test]
