@@ -158,10 +158,13 @@ pub(super) async fn verify_admission_grants(pg: &LogicalPostgres, advanced: Uuid
         writer,
         "SELECT NOT has_table_privilege('iam_session_replication', 'public.users', 'SELECT') \
          AND NOT has_table_privilege('iam_session_admission', 'public.users', 'SELECT') \
-         AND (SELECT count(*) = 2 FROM pg_publication_tables \
+         AND NOT has_table_privilege('iam_session_replication', 'public.iam_browser_states', 'SELECT') \
+         AND NOT has_table_privilege('iam_session_admission', 'public.iam_browser_states', 'SELECT') \
+         AND (SELECT count(*) = 3 FROM pg_publication_tables \
               WHERE pubname = 'iam_projection_publication' AND schemaname = 'public' \
-              AND tablename IN ('iam_session_liveness_epochs', 'iam_session_liveness_checkpoints')) \
-         AND (SELECT count(*) = 2 FROM pg_publication_tables \
+              AND tablename IN ('iam_session_liveness_epochs', 'iam_session_liveness_checkpoints', \
+                  'iam_browser_session_admission')) \
+         AND (SELECT count(*) = 3 FROM pg_publication_tables \
               WHERE pubname = 'iam_projection_publication') AS ok",
     )
     .await
@@ -173,6 +176,7 @@ pub(super) async fn verify_admission_grants(pg: &LogicalPostgres, advanced: Uuid
     tx.execute_unprepared(&format!(
         "SELECT auth_epoch FROM public.iam_session_liveness_epochs WHERE subject = '{advanced}'; \
          SELECT challenge FROM public.iam_session_liveness_checkpoints; \
+         SELECT reference_hash FROM public.iam_browser_session_admission; \
          SELECT configured_generation, generation FROM public.iam_session_liveness_ready"
     ))
     .await
@@ -180,6 +184,7 @@ pub(super) async fn verify_admission_grants(pg: &LogicalPostgres, advanced: Uuid
     for relation in [
         "iam_session_liveness_epochs",
         "iam_session_liveness_checkpoints",
+        "iam_browser_session_admission",
     ] {
         let update = tx.begin().await.expect("isolate expected denial");
         let error = update

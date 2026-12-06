@@ -1,5 +1,7 @@
 //! ADR-0415 browser session checks on direct IAM TLS/PostgreSQL.
 //! GitHub is simulated at the connector boundary. Envoy and browser WebCrypto are separate.
+#[path = "support/browser_admission_projection.rs"]
+mod browser_admission_projection;
 #[path = "support/browser_github_session.rs"]
 mod browser_github_session;
 #[path = "support/browser_session_client.rs"]

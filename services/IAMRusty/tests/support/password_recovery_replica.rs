@@ -8,7 +8,7 @@ use std::{panic::AssertUnwindSafe, time::Duration};
 
 #[path = "../fixtures/logical_postgres.rs"]
 mod logical_postgres;
-use logical_postgres::{epoch, scalar_bool, wait_epoch, LogicalPostgres};
+use logical_postgres::{epoch, scalar_bool, wait_bool, wait_epoch, LogicalPostgres};
 #[path = "password_recovery_replica_qualification.rs"]
 mod qualification;
 #[path = "password_recovery_projection_upgrade.rs"]
@@ -158,6 +158,39 @@ async fn verify_initial_projection(
             .as_deref(),
         Some("0"),
         "ordinary initial synchronization must include the existing epoch-zero account"
+    );
+    verify_browser_session_applies(writer, subscriber, recovery_subject).await;
+}
+
+async fn verify_browser_session_applies(
+    writer: &sea_orm::DatabaseConnection,
+    subscriber: &sea_orm::DatabaseConnection,
+    subject: uuid::Uuid,
+) {
+    // This seeded row witnesses publication and apply, not cryptographic admission.
+    let reference = format!("{:064x}", subject.as_u128());
+    writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO public.iam_browser_states
+                 (reference_hash, issuer, kind, public_jwk, user_id, auth_epoch,
+                  created_at, expires_at, idle_expires_at)
+             VALUES ($1, 'https://replica-fixture.example.invalid', 'session', '{}', $2, '0',
+                     now(), now() + interval '12 hours', now() + interval '30 minutes')",
+            [reference.clone().into(), subject.into()],
+        ))
+        .await
+        .expect("seed browser projection source");
+    let projected = format!(
+        "SELECT EXISTS (SELECT 1 FROM public.iam_browser_session_admission
+         WHERE reference_hash = '{reference}' AND user_id = '{subject}'
+           AND auth_epoch = '0' AND NOT terminated) AS ok"
+    );
+    assert!(
+        wait_bool(subscriber, &projected)
+            .await
+            .expect("read browser session projection"),
+        "the browser session must reach the production subscriber through ordinary apply"
     );
 }
 

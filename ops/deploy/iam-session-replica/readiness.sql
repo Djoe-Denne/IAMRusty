@@ -27,10 +27,11 @@ WHERE s.subenabled
   AND s.subpublications = ARRAY['iam_projection_publication']::text[]
   AND s.subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
   AND (
-      SELECT count(*) = 2 AND bool_and(
+       SELECT count(*) = 3 AND bool_and(
           r.srsubstate = 'r' AND r.srrelid IN (
               'public.iam_session_liveness_epochs'::regclass,
-              'public.iam_session_liveness_checkpoints'::regclass
+               'public.iam_session_liveness_checkpoints'::regclass,
+               'public.iam_browser_session_admission'::regclass
           ))
       FROM pg_catalog.pg_subscription_rel r WHERE r.srsubid = s.oid
   );

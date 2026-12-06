@@ -203,8 +203,8 @@ impl LogicalPostgres {
             .replace(":'generation'", "'aaac2dd2-43f4-4000-95c8-943990c12254'");
         execute_script(subscriber, &sql).await?;
         anyhow::ensure!(
-            ready(subscriber, "iam_projection", 2).await?,
-            "both production relations must complete initial synchronization"
+            ready(subscriber, "iam_projection", 3).await?,
+            "all three admission relations must complete initial synchronization"
         );
         anyhow::ensure!(
             scalar_bool(

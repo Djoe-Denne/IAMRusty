@@ -26,7 +26,8 @@ clusters; the integration fixture uses separate databases in one cluster.
    `psql -X -v ON_ERROR_STOP=1 -1 -f subscriber.sql` there as the trusted schema
    owner. The schema owner and subscription owner are never gateway identities.
 4. As the trusted PostgreSQL 15 subscription operator, outside a transaction,
-   create a single subscription for both relations. Provide the publisher
+   create a single subscription for account epochs, checkpoints and the
+   dedicated browser admission projection. Provide the publisher
    endpoint and credentials in a server-side libpq service and password file
    readable only by the PostgreSQL server identity; use `sslmode=verify-full`
    with the deployment CA. For example:
@@ -38,13 +39,13 @@ clusters; the integration fixture uses separate databases in one cluster.
        WITH (copy_data = true);
    ```
 
-5. Verify that the publication lists exactly the two projection relations and
-   that both are `ready` in `pg_subscription_rel` for `iam_projection`. Install
+5. Verify that the publication lists exactly those three relations and
+   that all are `ready` in `pg_subscription_rel` for `iam_projection`. Install
    `readiness.sql` as the trusted subscription operator with a fresh operator
    UUID (`psql -X -v ON_ERROR_STOP=1 -v generation=<uuid> -1 -f readiness.sql`).
    This exposes readiness and generation without granting access to
    subscription connection information. Confirm
-   that the gateway role can read the two relations but cannot mutate them,
+   that the gateway role can read the three relations but cannot mutate them,
    read unrelated application tables or connect to the writer. A completed
    copy only establishes bootstrap; admission also requires a fresh challenge
    observed through normal apply after readiness, as specified in the

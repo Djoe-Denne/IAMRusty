@@ -3,8 +3,9 @@
 - Status: **Proposed / Partial**, companion to [ADR-0415](../adr/0415-iam-browser-session-proof-binding.md).
 - Baseline: `f4b0132a82f70aaef1c6954dd4eb6b67af06c001`.
 - Scope: STORY-002 E1–E3; STORY-007 E1–E6 with GitHub first;
-  STORY-010.01 C1–C4 / STORY-010 E4; existing password TOTP; recovery revocation
-  compatibility only. This document fixes observable cases before dependent tests.
+  STORY-010.01 C1–C4 / STORY-010 E4; existing password TOTP and recovery
+  revocation. See [mesh admission](browser-session-edge-admission.md) for
+  replicated reads, shared replay protection and platform credential retirement.
 
 ## 1. Authority and state
 
@@ -35,7 +36,9 @@ aliases, unexpected query parameters and unsupported methods on browser APIs.
 Do not introduce a wildcard browser route.
 
 - `GET|HEAD /login` and `/login/complete`: static shell, not authenticated HTML.
-- `POST /iam/api/browser/challenge`: obtain the bounded challenge described below.
+- `POST /iam/api/browser/challenge`: obtain a pending sign-in challenge.
+- `POST /iam/api/browser/session-challenge`: obtain a challenge from the
+  admission worker for the selected established-session operation.
 - `POST /iam/api/browser/password`: JSON `{email,password,return_to?}` plus proof;
   authenticate or return `202 {state:"mfa_required",method:"totp"}`.
 - `POST /iam/api/browser/github/start`: JSON `{return_to?}` plus proof;
@@ -58,7 +61,8 @@ sets the fresh session cookie after commit. `user` has the existing safe
 `UserResponse` fields `{id,username,email,avatar_url}`. It contains no credentials.
 The account read returns that existing response shape after running the real
 `GetUserCommand` for the verified session principal. Renewal returns `204`;
-logout returns `204` only after writer-confirmed termination.
+logout returns `204` only after writer-confirmed termination and the mesh
+admission barrier.
 
 Other methods return `405`, unknown routes `404`. HEAD is permitted only for
 static shells, not for new authentication or protected account operations.
@@ -112,7 +116,7 @@ RFC 9449 OAuth token-endpoint/resource-server conformance.
 Proof JWS validation is a separate, closed profile. It must not relax or replace
 the existing platform access-JWT issuer/audience/expiry validation configuration.
 
-Challenge request JSON is `{operation,public_jwk?}`. Operations are the exact
+Pending challenge request JSON is `{operation,public_jwk?}`. Operations are the exact
 names `password`, `github_start`, `complete`, `mfa`, `account`, `renew`, `logout`.
 They map to the exact method/path pairs in section 2, not arbitrary supplied URLs.
 `password`/`github_start` create a pending flow if necessary and require a public
@@ -121,17 +125,20 @@ cookie. A new sign-in attempt may replace a pending attempt, never rebind an
 authenticated session. V1 supports one pending browser-adapter attempt per
 browser; replacing it invalidates its old challenges, not an existing session.
 
-Return `200 {nonce,key_id,server_time,expires_in:60}` with a fresh 32-byte random
-nonce. `key_id` is the public-key thumbprint used to select the local CryptoKey,
+Return `200 {nonce,key_id,server_time,expires_in}` with a fresh opaque challenge.
+Pending flows use a random nonce; established sessions use the authenticated
+envelope in the mesh contract. Both expire within 60 seconds. `key_id` is
+the public-key thumbprint used to select the local CryptoKey,
 not an authentication capability. The browser need not and cannot read the
 HttpOnly reference. Nonce rows bind its hash, public key, operation, exact method,
 canonical external URI, server issue/expiry time and consumed state. A challenge
 never prolongs a pending flow/session or proves sign-in by itself.
 
-Before application effects, IAM must:
+Before application effects, the admitting IAM handler or Check worker must:
 
 1. Apply TLS, origin, content-type and size checks, select the expected cookie
-   kind, and find its unexpired state at the authoritative writer.
+   kind, and find its unexpired state. Use the authoritative writer for
+   lifecycle operations and the mesh proof and fallback for ordinary admission.
 2. Require bounded compact JWS, `typ=dpop+jwt`, `alg=ES256`, public-only EC P-256
    JWK. Reject private JWK fields, alternate algorithms, remote key references,
    unsupported critical headers and ambiguous encodings. Verify using the JOSE
@@ -146,12 +153,12 @@ Before application effects, IAM must:
    server-nonce time to replace client `iat` comparison; the selected library
    generates `iat` from the browser clock. `server_time` is informational, not an
    instruction to override library claims or modify the browser clock.
-4. Require the nonce's reference/key/operation/method/URI context to match.
-   Atomically consume once at the writer. Nonce single use prevents proof replay
-   across replicas, even if a different `jti` is supplied. Expired/used/nonmatching
-   challenges and proofs authorize no operation and cannot extend deadlines.
-5. Recheck current session/flow state and applicable epoch/factor fences at the
-   operation's final writer boundary. A valid signature is not authorization.
+4. Require the challenge's reference/key/operation/method/URI context to match.
+   Atomically consume once in IAM for pending flows or in the shared replay
+   ledger for established sessions. Expired, used and nonmatching challenges
+   and proofs authorize no operation and cannot extend deadlines.
+5. Recheck applicable writer fences or the mesh admission deadline and
+   freshness before forwarding. A valid signature is not authorization.
 
 No nonce consumption or mutation before a valid proof. A successful consume
 followed by application failure is not retried with that proof. Challenge
@@ -211,36 +218,24 @@ identity eligibility and consume the local step atomically where required.
 Use existing TOTP storage/algorithm; extend its typed authority rather than
 fabricating a password-specific proof for provider users.
 
-The shared OAuth login issuance boundary must enforce required local factors
-for all callers. For legacy JSON callbacks that cannot complete that factor in
-this PR, return `403` in the existing error envelope with `totp_required`, no
-credentials, registration capability or persisted login session. Restarting at
-the existing START, aliases or another instance cannot bypass this check.
-Do not add another provider's UI or a new non-browser continuation API.
-
-The existing non-browser fully authenticated success DTO remains credential
-JSON; browser success never is. Existing paths, issuer/Bearer semantics, refresh
-contract and local-factor-off linked-login success remain. The newly required
-legacy factor refusal is an intentional compatibility tightening, not a claim
-that all old success outcomes are unchanged. Link/Signup policy remains separate.
-The owner approved changing the legacy OAuth behavior on 2026-12-05. The
-service is pre-production; no client or deployment transition is required.
+The shared OAuth login issuance boundary enforces required local factors
+for all callers. Restarting at an alias or another instance cannot bypass
+that check. Retire the platform user token-producing callback outcomes when
+their supported sign-in replacements are qualified. Preserve OAuth
+transactions and separate Link and Signup authority. Neither a pending
+registration credential nor an external provider token is a browser session.
 
 ## 7. Protected admission, edge and direct navigation
 
-Only exact browser adapter method/path pairs may delegate authentication from
-Envoy's Bearer filter to IAM. Configure per-route delegation before generic
-`/iam/` routing; forward Cookie, DPoP, Origin and Fetch Metadata only as required
-to that IAM adapter. The edge must strip client `x-principal-*` headers as today.
-No browser proof/header may authorize an ordinary existing Bearer-only route.
-The IAM adapter must not trust an injected principal instead of its own guard.
+Use exact routes and the trusted gateway principal boundary in the
+[mesh admission contract](browser-session-edge-admission.md). The admitting
+worker receives the cookie, proof and request metadata required for the
+decision. Exact IAM lifecycle endpoints keep their autonomous guard.
 
-For `GET /iam/api/browser/account`, guard -> writer session/epoch/proof validation
--> existing `GetUserCommand` -> safe UserResponse is the required real round trip.
-Keep the account read and its final admission fence ordered with recovery at the
-writer. It is insufficient to return cached client identity or to expose `/api/me`
-anonymously. A direct request to the adapter upstream must still fail without
-the same cookie/proof checks; network placement is not authentication.
+For `GET /iam/api/browser/account`, Check admits a replicated session and the
+destination executes `GetUserCommand` for the verified principal. Neither a
+client-supplied principal nor a cached React identity grants access. Direct
+ingress cannot bypass the mesh admission boundary.
 
 Add only the two login shell paths to static runtime and delivered edge shell
 allowlists. Keep static requests credential-stripped, assets file-only, missing
@@ -250,8 +245,8 @@ Update applicable repository Compose/Kind delivery instructions/configuration;
 an operator's copied configuration is not automatically updated by a React build.
 
 For the repository Compose mesh, the `web` service and Envoy's static route
-serve the UI. Set IAM's `IAM_JWT__PUBLIC_BASE_URL` to the exact browser-facing
-HTTPS origin and configure the GitHub login redirect on that origin at
+serve the UI. Use the exact browser-facing HTTPS origin and configure the
+GitHub login redirect on that origin at
 `/iam/api/auth/github/callback`. Use the corresponding configured platform issuer
 and trust the existing edge certificate and client-certificate policy. The Kind
 mesh overlay delegates the IAM browser API; its standard OAuth qualification
@@ -313,32 +308,32 @@ logs, traces, exceptions, snapshots and public test artifacts.
 ## 9. Lifecycle, resource bounds and failures
 
 Use server time: absolute deadline 12 hours from final authentication, idle
-deadline 30 minutes from last successful authenticated activity, pending flow
+deadline 30 minutes from issuance or the last successful renewal, pending flow
 10 minutes from creation, challenge 60 seconds. Deadlines are inclusive:
 `now >= deadline` is expired. Renewal updates idle time only, never absolute time,
 never expired/terminated state and never the immutable browser key.
 
-There is no browser access-JWT lifetime or automatic token polling. Verified
-account interaction or an explicit user-driven bound renewal can update idle
-time. Challenge fetch, failed proofs, pending MFA and background timer traffic
-cannot keep a session alive. Cookie expiry is advisory; writer state is decisive.
+There is no browser access-JWT lifetime or automatic token polling. Only
+explicit, activity-driven bound renewal updates idle time. Ordinary reads,
+challenge fetches, failed proofs, pending MFA and background timer traffic
+cannot keep a session alive. Cookie expiry is advisory.
 No persistent-session preference UI is introduced.
 
-Logout atomically ends the current row before `204` and cookie deletion, then
-the UI deletes its key. It is not an all-device logout. An uncertain/failed
-logout is shown as unconfirmed, not successful; require a fresh proof for retry.
+Logout atomically ends the current row and waits for the mesh admission
+barrier before `204` and cookie deletion. The UI then deletes its key. An
+uncertain or failed logout is shown as unconfirmed; a retry uses a fresh proof.
 Missing/lost keys permit local data clearing and normal sign-in, not server-side
 rebinding/renewal. Never delete a key before a confirmed logout if retry is needed.
 
-Every protected read/renewal checks current durable epoch and row state at the
-same writer authority used by recovery. A reset request alone changes nothing;
-successful reset commit invalidates previous epochs, including browser rows.
-Renewal/logout/finalization races have one writer-ordered result. No cached
-positive decision, replica grace or network-error fallback may restore access.
-Unavailability returns `503` without extending the session or asserting logout.
+Renewal checks current row state and epoch at the writer. A reset request alone
+changes nothing; a successful reset stops renewal immediately and new mesh
+admissions within five seconds. The mesh contract governs checkpoint
+freshness, bounded authoritative fallback and fail-closed behaviour.
+Unavailability does not extend the session or assert logout.
 
 Use a 5-second local HTTP operation deadline and at most a 3-second writer
-budget within it. Provider callback completion has a separate 30-second total
+budget within it, except for the separately bounded logout admission barrier.
+Provider callback completion has a separate 30-second total
 deadline, also respecting existing shorter connector deadlines and the pending
 lifetime. Cancellation/timeout cannot commit a late visible
 success response. If commit succeeds but response is lost, the operation stays
@@ -346,8 +341,9 @@ committed; replay creates no second session. A later fresh challenge/completion
 must report consumed state rather than repeat credential issuance.
 
 Bound body size to 16 KiB, proof to 8 KiB, JWK to 2 KiB and jti to 128 characters.
-At most eight unconsumed challenges per flow/session; a new request above that
+At most eight unconsumed pending-flow challenges; a new request above that
 limit returns `429` rather than silently discarding an active challenge.
+Established-session challenge issuance does not allocate pending rows.
 Replacing a pending flow invalidates that old flow's challenges.
 Challenge admission uses an instance-local 60/minute limit per client address.
 For authenticated mesh gateways, use the last address added by the edge to its
@@ -391,10 +387,10 @@ checks. Fixture-only Web tests cannot qualify real IAM/edge admission.
   enrollment/extra profile flags never bypass the local code. State explicitly
   that this provider has no accepted fresh-MFA evidence; do not label it verified
   provider-MFA coverage.
-- **B08 — alternate issuance:** legacy OAuth JSON callback, repeat START,
-  aliases and shared issuer calls cannot obtain credentials for a factor-required
-  account. Eligible factor-off API clients retain their original success DTO;
-  existing Bearer `/api/me` and refresh tests remain applicable.
+- **B08 — alternate issuance:** callbacks, repeat START, aliases and shared
+  finalizer calls cannot obtain sessions for a factor-required account before
+  that factor is satisfied. Retired platform Bearer and refresh credentials
+  cannot regain access; preserved organization and workload channels stay distinct.
 - **B09 — E4:** browser A's full session cookie set copied into independent B,
   with no A key, cannot read the account or renew, even with newly requested
   challenges or a B-generated key. A still succeeds. Missing/wrong/lost key,
@@ -414,8 +410,9 @@ checks. Fixture-only Web tests cannot qualify real IAM/edge admission.
   and renewal; reset request alone does not. Race reset against pending MFA and
   finalization; stale epoch/snapshot cannot issue a usable new session.
 - **B15 — edge:** direct/reloaded `/login` and `/login/complete`, real protected
-  account through HTTPS/Envoy, upstream guard denial, forged principal-header
-  refusal, unchanged Bearer API gate and unknown API/missing-asset 404.
+  account through HTTPS/Envoy without request-triggered IAM admission or
+  writer session operations, upstream and untrusted principal-header denial,
+  bounded fallback, and unknown API/missing-asset 404.
 - **B16 — UX and return:** accessible password/provider/code/error/pending/
   signed-in/logout states; unsafe return values land home, not external URLs.
   User reviews rendered pages/screens while feedback can affect the PR.

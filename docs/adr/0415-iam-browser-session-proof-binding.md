@@ -1,14 +1,15 @@
-# ADR-0415 — IAM admits browser sessions with fresh key-possession proofs through a narrow browser adapter
+# ADR-0415 — IAM owns browser sessions and the mesh admits them from verified replicas
 
 - Status: **Proposed**
-- Reality: **Partial**
-- Date: 2026-12-05
+- Reality: **Partial — direct-writer candidate only; the revised mesh path is unimplemented**
+- Date: 2026-12-06 (revises the 2026-12-05 proposal)
 - Deciders: pending the owner's recorded decision on this proposal
 - Milestone: Web sign-in / IAM; not Apparatus
 - Supersedes: none; proposes an additive browser boundary and a factor-policy tightening of existing provider login
 - Superseded by: none
 - Source baseline: `f4b0132a82f70aaef1c6954dd4eb6b67af06c001`
-- Contract: [IAM browser session](../contracts/iam-browser-session.md)
+- Contracts: [IAM browser session](../contracts/iam-browser-session.md) and
+  [browser session admission through the mesh](../contracts/browser-session-edge-admission.md).
 - Scope: STORY-002 v1 E1–E3; STORY-007 v1 E1–E6, GitHub first; STORY-010.01 C1–C4 and STORY-010 E4; reuse STORY-004's existing local TOTP and ADR-0316 revocation authority.
 
 `Proposed` records the selected engineering design. The password adapter has
@@ -56,15 +57,12 @@ authority, not a second account authority. Browser admission does not need to
 mint or retain a platform JWT: it verifies the session row, key proof, current
 account epoch and deadlines directly at IAM's writer.
 
-The protected proof is exactly `GET /iam/api/browser/account`. After verified
-admission it performs the existing `GetUserCommand` account read for the
-server-selected principal, as `/api/me` does. It is not a React echo, header
-impersonation mechanism, cross-service proxy or general cookie retrofit.
-
-Envoy delegates only the contract's exact browser method/path pairs to this
-IAM-owned guard. Those exceptions do not grant anonymous account access.
-Unmatched API routes, including existing `/iam/api/me`, retain their existing
-Bearer admission. There is no cookie-to-Bearer conversion in JavaScript.
+IAM performs authoritative browser lifecycle operations. For ordinary reads
+Envoy delegates to `ext-authz`, which verifies possession and replicated
+session state. The first mesh read, `GET /iam/api/browser/account`, performs
+the existing `GetUserCommand` for the principal admitted by Check. The
+destination trusts that principal only across the existing gateway mTLS
+boundary. Its authorization remains separate.
 
 ### 2. Require fresh proof on every use, renewal and termination
 
@@ -73,9 +71,11 @@ nonce, ES256/P-256, method/URI checks and atomic replay rejection. This is an
 explicit **cookie-session application profile**, not a claim that the existing
 OAuth API implements RFC 9449 DPoP access-token transport. No `ath` is used:
 the HttpOnly reference is not exposed as an OAuth access token. Instead, the
-single-use nonce row binds the exact session/flow reference, immutable public
+server challenge binds the exact session or pending flow, immutable public
 key, operation and method/URI. A proof for one reference cannot be substituted
-for another. See the contract for the complete validation and transport rules.
+for another. Pending challenges remain IAM-owned; established-session
+challenges use a bounded authenticated envelope and a shared replay ledger
+outside IAM's writer. See the contracts for validation and transport rules.
 
 Use browser WebCrypto and `dpop` **2.1.2** (`panva/dpop`, MIT, no runtime
 dependencies in the published manifest) for proof construction. Rust JWS
@@ -133,49 +133,41 @@ password snapshot, then consumes the factor step and writes one session
 atomically. Reset, factor activation, replay and concurrent finalization must
 not bypass that fence.
 
-The shared provider-login issuer must also fail closed for legacy JSON callers
-when local TOTP is required and not satisfied. In this PR those legacy callbacks
-return the existing error-envelope form with `403 totp_required`, no tokens and
-no session; users can restart through the browser flow. This guard applies at
-the shared issuer, not only to a GitHub HTTP handler. No additional provider UI
-or legacy API MFA-continuation protocol is introduced.
-
-Existing non-browser routes, fully authorized success DTOs, Bearer use, refresh
-and OAuth transaction validation remain. Preserving an unconditional success for
-a factor-required legacy callback is **not** compatible with E6. The intentional
-refusal must be ratified with this ADR, documented and tested; it must not be
-misreported as preserving every historical response outcome.
+Every supported producer must use factor-complete finalization. Retire
+platform user access JWTs and their opaque refresh path when their legitimate
+uses have a verified replacement. The pre-production cutover requires no
+compatibility period or data migration. Preserve OAuth/OIDC transactions,
+purpose-limited registration credentials, browser proof JWTs, and distinct
+organization, external and workload trust paths.
 
 ### 4. Use bounded server-owned lifecycle and revocation
 
 Use a fresh 256-bit opaque cookie reference, a 12-hour absolute lifetime and a
 30-minute sliding idle timeout. Renewal never extends the absolute deadline.
-Only a successful authenticated operation or explicit bound renewal updates
-activity; challenge requests and background polling do not.
+Only explicit, activity-driven bound renewal extends idle time. Ordinary
+admissions and challenges do not write session activity.
 
-Logout terminates the current browser session at the writer before clearing
-the cookie/key. Every admission and renewal checks the current durable account
-epoch and row termination state; no positive liveness cache or account-epoch
-replica is introduced for these narrow routes. Recovery commits therefore
-invalidate old browser sessions without relying on cookie deletion or UI state.
-Already admitted work follows ADR-0316's admission ordering, not retroactive
-cancellation. Other-session/device management and recovery UI are out of scope.
+IAM updates a minimal session projection atomically. Check uses the
+[ADR 0317](0317-bounded-replica-session-admission.md) verified subscriber
+and bounded fallback; no normal admission RPC or session write reaches IAM.
+New admissions cease within five seconds of a reset commit, and renewal
+ceases immediately. Logout terminates the row at the writer; success is
+acknowledged only after the serving admission horizon or an equivalent
+barrier. Already-admitted work is not cancelled retroactively.
 
 ## Consequences
 
-- One PR includes UI, IAM module/storage, exact edge/shell changes, tests and
-  evidence. The module adds writer lookups and one nonce round trip per protected
-  operation; this is proportionate for one account read, not a general API design.
-- Proposed IAM migration identifier: `m20261205_000001_browser_sessions`, covering
-  browser rows, bounded pending flows/challenges, and persisted browser delivery
-  context for OAuth transactions. Recheck availability before registration.
+- Deliver in verifiable slices: projection, gateway admission and replay,
+  producer finalization, then platform access/refresh retirement. Do not remove
+  the old path ahead of qualified replacement paths.
 - Nonces/replay consumption must work across replicas. Store only reference and
   nonce hashes; cleanup is bounded and supervised. Limits, cleanup and outage
   behavior are fixed in the contract.
 - Cookie/CSRF/origin policy, sensitive-response cache controls and trusted return
   handling are part of admission, not optional frontend hardening.
-- Deploy storage and guarded IAM routes before exposing UI/edge exceptions.
-  Rollback disables the new entry points, never re-enables factor bypass.
+- A healthy subscriber, a working shared replay ledger and a verified trusted
+  gateway are dependencies of the mesh path. A stale subscriber uses bounded
+  fallback; unavailable replay storage cannot be bypassed.
 - Browser qualification, deployed HTTPS/Envoy admission and independent security
   review are delivery gates. Static source inspection is not PASS evidence.
 
@@ -184,9 +176,9 @@ cancellation. Other-session/device management and recovery UI are out of scope.
 - **Same-origin Rust BFF in `runtime/web`:** sound if it delegates IAM authority,
   but unnecessarily makes the static server stateful and adds credential/renewal
   transport for one IAM account read.
-- **Generic proxy or broad cookie support in ext-authz:** unnecessary shared
-  surface and authorization risk for this slice. Revisit only when another
-  protected application API is approved.
+- **Generic proxy or unscoped cookie support:** a cookie must only contribute
+  to admission on explicitly supported routes with matching proof and resource
+  authorization.
 - **Cookie-only or second-cookie binding, IP/UA fingerprints, signed cookie
   contents:** copied cookies remain sufficient, or legitimate browser changes
   become authority. They do not meet E4.
@@ -201,8 +193,8 @@ cancellation. Other-session/device management and recovery UI are out of scope.
 ## Not decided here
 
 Persistent-session preference UI, additional providers/evidence policies,
-registration/linking, forgot-password UI, general authenticated navigation,
-cross-service browser admission and full profile/device-theft resistance.
+new registration/linking UI, forgot-password UI, general authenticated
+navigation and full profile/device-theft resistance.
 Timeout values are explicit engineering defaults, not a compliance claim.
 
 ## References
