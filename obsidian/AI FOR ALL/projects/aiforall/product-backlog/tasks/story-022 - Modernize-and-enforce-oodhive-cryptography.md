@@ -4,28 +4,32 @@ title: Modernize and enforce oodhive cryptography
 status: Accepted intent
 assignee: []
 created_date: '2026-12-08T17:12:10Z'
+updated_date: '2026-12-08T17:48:16Z'
 labels: []
 dependencies: []
 documentation:
   - docs/adr/0304-jwt-acces-plateforme-rs256-jwks.md
   - https://www.rfc-editor.org/rfc/rfc9964.html
   - https://www.rfc-editor.org/rfc/rfc10024.html
+  - docs/plans/story-022-security-max-qualification.md
 ordinal: 37000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-As an oodhive platform maintainer, I want all cryptography controlled by oodhive to follow one reviewed, versioned profile, so fresh deployments use current cryptographic standards and future changes cannot silently introduce weaker or unapproved choices.
+As an oodhive platform maintainer, I want one reviewed and versioned SECURITY MAX profile so cryptographic failure can be contained and the platform remains available without quietly weakening authentication. The [qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) records the current boundaries, threat model, security invariants, candidate architecture and decision matrix, reproducible experiments, capacity and user impact, residual risks, and verified standards. Approved requirements, hypotheses and evidence-gated choices are distinguished. This revision authorizes only story and experimental planning, not application implementation or deployment.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 — Current uses: Given a fresh oodhive deployment, every first-party cryptographic use and application-controlled infrastructure setting is inventoried and either conforms to the profile or has an explicit, reviewed interoperability exception with a rationale and review date.
-- [ ] #2 E2 — Passwords and hashes: New passwords use salted Argon2id with benchmarked parameters no weaker than the OWASP baseline. New unconstrained generic digests use SHA-512 or SHA3-512 per the approved profile. Protocol-mandated or explicitly reviewed interoperability choices are documented.
-- [ ] #3 E3 — JWTs: Platform access JWTs are issued and validated using ML-DSA-65 under RFC 9964, with JWKS, key rotation and claim validation verified across the issuer and all platform verifiers. Where a separate symmetric JWT is required, it uses HS512 with a dedicated random key of at least 64 bytes.
-- [ ] #4 E4 — Sessions: Opaque session credentials contain at least 256 bits of CSPRNG output and are stored only as non-reversible verifiers. Confidential session data that must be recovered is protected by AES-256-GCM with unique nonces per key and a tested key rotation procedure.
-- [ ] #5 E5 — Transport: On TLS hops controlled at both ends by oodhive, hybrid TLS 1.3 negotiates X25519MLKEM768 by default, verified per hop. Classical-only negotiation or a different approved group such as SecP384r1MLKEM1024 requires a documented exception.
-- [ ] #6 E6 — Enforcement: A repository rule applies the versioned profile to all new or changed cryptography. A required CI check demonstrably rejects an unapproved algorithm, parameter profile or configuration in the covered paths. Any exception requires an explicit security review, rationale and review date.
-- [ ] #7 E7 — Fresh installs only: A clean deployment passes applicable sign-in, refresh, revocation, key-rotation and transport checks using the target profile. No backfill, legacy-token compatibility window or production rollout is required.
+- [ ] #1 E1 - Current uses and decision policy: Inventory all first-party cryptography and application-controlled settings. Prefer standards, qualified implementations, independent cryptographic foundations and demonstrated agility; use SECURITY MAX with availability as a security gate. Every exception has explicit security review, rationale and review date.
+- [ ] #2 E2 - Passwords and hashes: Qualify Argon2id at 64, 128, 256, 512 MiB, 1 GiB and 2 GiB with optimized t and p, RFC 9106 controls, and no regression below the OWASP baseline. Require individual random salts of at least 128 bits, output of at least 256 bits, non-exportable independently keyed protection with no stored intermediate, versioned rehash and pepper rotation, bounded isolated workers and rate limits before expensive work. Use SHA3-512 for new unconstrained digests and document protocol-specific exceptions.
+- [ ] #3 E3 - Signatures and JWTs: Use ML-DSA-87 for new asymmetric uses requiring this security level. Qualify ML-DSA-87 plus SLH-DSA-SHAKE-256s under ALL with independent keys for artifacts, critical documents, trust manifests, privileged authorizations and session authorizations. For any retained distributed access JWT verify RFC 9964, JWKS, rotation, claim checks and issuer/verifier interoperability; separate symmetric issuers, if needed, use HS512 with a dedicated random key of at least 64 bytes. No unqualified composite format or multi-signature compact JWT.
+- [ ] #4 E4 - Sessions: Compare opaque sessions without a dual authorization, with both signatures verified on each use, with secure cached verification, and distributed ML-DSA-87 JWTs. Browser cookies carry only the opaque session credential of at least 256 CSPRNG bits (also evaluate 512); retain browser proof binding, use isolated HMAC-SHA-512 lookup verifiers, prove cookie and lifecycle controls, and keep signed authorizations server-side. No usable session before all its required protections succeed; AES-256-GCM protects recoverable confidential fields with nonce uniqueness and tested rotation.
+- [ ] #5 E5 - Transport: On sensitive controlled hops qualify TLS 1.3 SecP384r1MLKEM1024 and verify the actual group per hop. Other controlled hops retain X25519MLKEM768 as baseline, with reviewed exceptions. MAX refuses silent downgrade; keep purpose-separated keys, prefer hardware isolation, and track HQC without adopting an unqualified KEM.
+- [ ] #6 E6 - Enforcement and agility: Use versioned per-purpose allowlists, a required CI rule that demonstrably rejects unapproved choices, bounded progressive cutover and emergency key rotation. Retire a full profile, reject algorithms, signatures and cache entries that depend on it, and prove no algorithm confusion, signature stripping, or implicit fallback.
+- [ ] #7 E7 - Fresh installs: A clean deployment passes applicable sign-in, refresh or renewal, revocation, key rotation and transport tests. Exercise profile upgrades and retirement with disposable data; no legacy-token compatibility window, backfill, or production rollout is required.
+- [ ] #8 E8 - Availability and qualification: Reproduce password, signer and session benchmarks at the target of 60 successful eligible logins/s and check the proposed end-to-end P95 of 1,000 ms; record P50/P95/P99, CPU, peak RSS, total RAM, memory bandwidth, throughput, provider capacity and latency, storage/network and user impact, hostile-load behavior and infrastructure cost. Account for 34,419 raw signature bytes per dual authorization and document hardware sizing and standardized alternatives without silently weakening the profile.
+- [ ] #9 E9 - Failure containment: Run isolated synthetic primitive and trust-boundary failures from the qualification plan. Record which guarantees survive or disappear and the tested remediation. In particular, cover possession and bearer replay separately: a valid dual authorization is not proof that its bearer credential has not been stolen.
 <!-- AC:END -->
