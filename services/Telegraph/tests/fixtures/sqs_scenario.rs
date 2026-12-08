@@ -107,8 +107,8 @@ impl SqsEventScenario {
     ///
     /// # Errors
     ///
-    /// Returns an error if fixture setup, configuration loading, inbound queue
-    /// isolation or clearing the SMTP sink fails.
+    /// Returns an error if fixture setup, configuration loading or inbound
+    /// queue isolation fails.
     pub async fn prepare() -> Result<(TelegraphTestFixture, TelegraphConfig), Box<dyn Error>> {
         let mut fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor)).await?;
         let mut config = load_config_fresh::<TelegraphConfig>()?;
@@ -116,7 +116,6 @@ impl SqsEventScenario {
             return Err("SQS event scenario requires SQS configuration".into());
         };
         isolate_inbound(&mut fixture, sqs_config).await?;
-        fixture.smtp().clear_emails().await?;
         Ok((fixture, config))
     }
 
