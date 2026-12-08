@@ -1,17 +1,18 @@
 ---
-description: Adaptateur du contrat MCP local oodhive et du skill aiforall-mcp-workflow
+description: Routes Cursor through the oodhive MCP contract and aiforall-mcp-workflow skill
 alwaysApply: true
 ---
 
-# Adaptateur MCP — oodhive
+# oodhive MCP routing
 
-Lire et appliquer le bloc **Contrat MCP local** de `AGENTS.md` à la racine.
-Avant exploration Rust, impact ou édition symbolique, charger
-`aiforall-mcp-workflow` ; s'il n'est pas exposé, lire
-`.agents/skills/aiforall-mcp-workflow/SKILL.md` par un outil autorisé et le signaler.
+Follow the **Local MCP contract** in the root `AGENTS.md`. Load
+`aiforall-mcp-workflow` before Rust exploration, TypeScript graph queries,
+impact analysis, or symbolic editing. If the skill is unavailable, read
+`.agents/skills/aiforall-mcp-workflow/SKILL.md` with an allowed tool and report it.
 
-Rappels critiques : MCP adapté prioritaire, Rust MCP et non GrepAI ici ;
-Serena pour symboles/édition si adaptée et permise ; notes QMD/Obsidian.
+Route Rust exploration to `rust-code-mcp`, compiler-resolved TypeScript
+relationships in `web/` to `ttsc-graph`, symbolic navigation and edits to Serena,
+and knowledge or notes to QMD/Obsidian.
 Garder le **8B résident** après les tâches, sans nettoyage automatique du cache
 Rust ni arrêt backend pour la VRAM. Préserver index/graphe et réglages globaux.
 Les replis sont ceux du contrat, pas une permission d'éluder un refus d'accès.

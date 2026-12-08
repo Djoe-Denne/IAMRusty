@@ -15,3 +15,7 @@ startup_timeout_sec = 90
 [mcp_servers.rust-code-mcp]
 url = "http://127.0.0.1:3062/mcp?tags=rust-code-mcp"
 startup_timeout_sec = 150
+
+[mcp_servers.ttsc-graph]
+url = "http://127.0.0.1:3062/mcp?tags=ttsc-graph"
+startup_timeout_sec = 150

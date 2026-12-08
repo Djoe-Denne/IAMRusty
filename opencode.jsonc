@@ -24,6 +24,11 @@
         "url": "http://127.0.0.1:3062/mcp?tags=rust-code-mcp",
         "oauth": false
       },
+      "ttsc-graph": {
+        "type": "remote",
+        "url": "http://127.0.0.1:3062/mcp?tags=ttsc-graph",
+        "oauth": false
+      },
       "grepai": {
         "type": "remote",
         "url": "http://127.0.0.1:3062/mcp?tags=grepai",
