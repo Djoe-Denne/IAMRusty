@@ -1,14 +1,18 @@
 ---
 id: STORY-005
 title: Add an external provider as a sign-in method
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-11-21T17:47:31Z'
-updated_date: '2026-12-01T18:37:15Z'
+updated_date: '2026-12-08T18:41:27Z'
 labels: []
 dependencies: []
+references:
+  - https://github.com/Djoe-Denne/IAMRusty/pull/97
+  - https://github.com/Djoe-Denne/IAMRusty/actions/runs/48125431228
 documentation:
   - docs/functional/identite.md
+  - docs/contracts/web-signup-account.md
 ordinal: 5000
 ---
 
@@ -36,12 +40,18 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - With recent oodhive authentication, the person can choose and confirm an available external provider identity without another oodhive sign-in prompt. The new method appears on the same account without replacing or removing existing sign-in methods.
-- [ ] #2 E2 - If the person cancels or provider authentication fails, no new sign-in method is added and existing methods are unchanged.
-- [ ] #3 E3 - Different email addresses do not prevent explicit linking. An importable provider address is saved as a secondary address without changing the primary address.
-- [ ] #4 E4 - If the provider email belongs to a different oodhive account, refuse the entire link, explain that the address cannot be used without identifying the other account, and leave the addresses and sign-in methods of both accounts unchanged.
-- [ ] #5 E5 - If the provider identity is already linked to another oodhive account, refuse and say the provider account is already linked without identifying the other account or transferring any sign-in method.
-- [ ] #6 E6 - Mark an imported secondary address verified in oodhive if the provider confirms verification of that exact address. Otherwise it remains unverified.
+- [x] #1 E1 - With recent oodhive authentication, the person can choose and confirm an available external provider identity without another oodhive sign-in prompt. The new method appears on the same account without replacing or removing existing sign-in methods.
+- [x] #2 E2 - If the person cancels or provider authentication fails, no new sign-in method is added and existing methods are unchanged.
+- [x] #3 E3 - Different email addresses do not prevent explicit linking. An importable provider address is saved as a secondary address without changing the primary address.
+- [x] #4 E4 - If the provider email belongs to a different oodhive account, refuse the entire link, explain that the address cannot be used without identifying the other account, and leave the addresses and sign-in methods of both accounts unchanged.
+- [x] #5 E5 - If the provider identity is already linked to another oodhive account, refuse and say the provider account is already linked without identifying the other account or transferring any sign-in method.
+- [x] #6 E6 - Mark an imported secondary address verified in oodhive if the provider confirms verification of that exact address. Otherwise it remains unverified.
 - [ ] #7 E7 - If oodhive authentication is not recent, request authentication again through an established method with any required second factor. Do not add the link until that succeeds and the person confirms the provider link.
-- [ ] #8 E8 - When the person enters through I already have an oodhive account, the existing oodhive account must already have a verified email address before association. If it does not, do not add the link or create a new account.
+- [x] #8 E8 - When the person enters through I already have an oodhive account, the existing oodhive account must already have a verified email address before association. If it does not, do not add the link or create a new account.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PR #97 delivered explicit GitHub linking in Account Settings. Browser and IAM integration evidence covers confirmation, cancellation, secondary email import, both conflict types, and the guided verified-address requirement. A live Kind run persisted the GitHub association. E7 remains open for the product decision on the reauthentication window; the stale-session refusal was tested with an explicit policy, and the Kind value is specific to that lab.
+<!-- SECTION:NOTES:END -->
