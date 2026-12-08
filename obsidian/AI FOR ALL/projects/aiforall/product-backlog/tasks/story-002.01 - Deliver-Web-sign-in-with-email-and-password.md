@@ -1,13 +1,16 @@
 ---
 id: STORY-002.01
 title: Deliver Web sign-in with email and password
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-05T14:04:48Z'
+updated_date: '2026-12-08T20:08:17Z'
 labels:
   - web iam
 dependencies:
   - STORY-010.01
+references:
+  - https://github.com/Djoe-Denne/IAMRusty/pull/104
 documentation:
   - docs/guides/frontend-delivery.md
   - docs/contracts/iam-password-totp.md
@@ -25,7 +28,13 @@ Deliver STORY-002 v1 E1–E3 and the existing password TOTP requirement (STORY-0
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 W1 - A returning person can sign in from the public Web application or directly at /login; success returns to the authorized internal origin or, for a direct visit, the home page.
-- [ ] #2 W2 - Unknown email and wrong password have the same visible rejection. IAM issues no authenticated browser session for an invalid credential or an incomplete, invalid, or reused required second factor.
+- [x] #1 W1 - A returning person can sign in from the public Web application or directly at /login; success returns to the authorized internal origin or, for a direct visit, the home page.
+- [x] #2 W2 - Unknown email and wrong password have the same visible rejection. IAM issues no authenticated browser session for an invalid credential or an incomplete, invalid, or reused required second factor.
 - [ ] #3 W3 - The authenticated browser can read its own protected IAM account representation through the supported edge. Missing binding, expiration, and applicable revocation prevent access. Browser UI tests cover keyboard, focus, and reflow independently of the real IAM proof.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PR #94 delivered the shared binding; PR #104 reconfirmed direct Web password sign-in on the local HTTPS Envoy edge, separate sign-in after recovery, and a protected read for the same account. Browser fixtures cover safe return navigation; native IAM B03/B04 and browser fixtures verify the generic credential rejection and required-factor refusal. W3 stays open for deployed denial evidence covering missing binding, expiration, and revocation; the successful account read alone does not close it.
+<!-- SECTION:NOTES:END -->

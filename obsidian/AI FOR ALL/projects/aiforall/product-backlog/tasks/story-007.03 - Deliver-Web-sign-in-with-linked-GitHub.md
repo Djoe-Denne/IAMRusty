@@ -1,14 +1,17 @@
 ---
 id: STORY-007.03
 title: Deliver Web sign-in with linked GitHub
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-05T14:05:12Z'
+updated_date: '2026-12-08T20:08:17Z'
 labels:
   - web iam oauth
 dependencies:
   - STORY-010.01
   - STORY-002.01
+references:
+  - https://github.com/Djoe-Denne/IAMRusty/pull/104
 documentation:
   - docs/guides/github-sign-in-and-delegation.md
   - docs/guides/frontend-delivery.md
@@ -27,6 +30,12 @@ Deliver STORY-007 v1 E1–E6 for GitHub on the same Web sign-in page. High value
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 G1 - An already-linked GitHub identity signs in to the same oodhive account regardless of provider email. Unlinked, refused or cancelled attempts do not create an account, link or authenticated session.
-- [ ] #2 G2 - IAM verifies the required factor before issuing a session. An OAuth profile or configured GitHub factor is not evidence that adequate MFA occurred in this authentication. Use the existing oodhive factor when required and no adequate provider proof exists.
+- [x] #2 G2 - IAM verifies the required factor before issuing a session. An OAuth profile or configured GitHub factor is not evidence that adequate MFA occurred in this authentication. Use the existing oodhive factor when required and no adequate provider proof exists.
 - [ ] #3 G3 - After successful completion, the browser reaches the authorized originating page or direct-entry home. The deployed protected-account proof and safe denial cases use the same browser session as password sign-in.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PR #94 delivered the shared browser path. PR #104 reran native IAM B05-B07 with a simulated GitHub connector and real IAM factor handling, including local TOTP when required before session issuance. The simulator verifies IAM factor enforcement; G1 and G3 still need a fresh real linked-GitHub sign-in with safe return and the protected account through the deployed HTTPS edge.
+<!-- SECTION:NOTES:END -->
