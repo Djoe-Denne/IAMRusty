@@ -173,9 +173,9 @@ describe("browser proof operation wiring (synthetic binding)", () => {
   it("uses a fresh account challenge and an exact proof-bound GET with no body or bearer", async () => {
     const fetch = setup()
       .mockResolvedValueOnce(Response.json(sessionChallenge))
-      .mockResolvedValueOnce(Response.json({ ...user, email: null }));
+      .mockResolvedValueOnce(Response.json({ ...user, email: null, github_linked: true }));
     await expect(browserAccount(new AbortController().signal))
-      .resolves.toEqual({ ...user, email: null, bindingKeyId: keyId });
+      .resolves.toEqual({ ...user, email: null, github_linked: true, bindingKeyId: keyId });
     expect(mocks.binding).toHaveBeenCalledExactlyOnceWith(keyId, expect.any(AbortSignal));
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.proof).toHaveBeenCalledExactlyOnceWith(
@@ -274,7 +274,13 @@ describe("browser proof operation wiring (synthetic binding)", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it.each([{ ...user, email: 123 }, { ...user, id: "invalid" }, { state: "authenticated", user }])(
+  it.each([
+    { ...user, github_linked: false, email: 123 },
+    { ...user, github_linked: false, id: "invalid" },
+    { ...user, github_linked: "true" },
+    user,
+    { state: "authenticated", user },
+  ])(
     "rejects invalid protected-account identity (%j)", async (account) => {
       setup()
         .mockResolvedValueOnce(Response.json(sessionChallenge))

@@ -1,5 +1,6 @@
 use super::super::statement;
 use super::{storage, BrowserLinkStart, Context, Error};
+use crate::repository::user_read::github_linked;
 use chrono::{DateTime, Duration, Utc};
 use iam_domain::entity::oauth_transaction::{
     hash_oauth_bytes, ConsumedOAuthTransaction, OAuthOperation,
@@ -20,15 +21,10 @@ pub(super) struct Attempt {
 }
 
 pub(super) async fn start(context: &Context) -> Result<BrowserLinkStart, Error> {
-    let existing = context
-        .tx
-        .query_one_raw(statement(
-            "SELECT 1 FROM provider_tokens WHERE user_id=$1 AND provider='github' LIMIT 1",
-            vec![context.user_id.into()],
-        ))
+    if github_linked(&context.tx, context.user_id)
         .await
-        .map_err(storage)?;
-    if existing.is_some() {
+        .map_err(storage)?
+    {
         return Err(Error::ProviderAlreadyLinked);
     }
     super::session::invalidate(context).await?;

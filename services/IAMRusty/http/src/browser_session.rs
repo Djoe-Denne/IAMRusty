@@ -19,12 +19,13 @@ use axum::{
     Extension, Json, Router,
 };
 use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
-use iam_application::usecase::browser_session::{
-    BrowserCompletion, BrowserPasswordRequest, BrowserSessionUseCase,
+use iam_application::usecase::{
+    browser_session::{BrowserCompletion, BrowserPasswordRequest, BrowserSessionUseCase},
+    user::UserProfile,
 };
 use iam_domain::port::browser_session::{BrowserOperation, BrowserSessionError};
 use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use std::{sync::Arc, time::Duration};
 
@@ -213,8 +214,9 @@ pub(crate) async fn replicated_account(
         .await
         .map_err(|_| invalid_request())?
         .map_err(|_| invalid_request())?;
-    let user = read_account(&state, auth.principal.subject).await?;
-    Ok(Json(user).into_response())
+    let user =
+        BrowserSessionUseCase::read_account(&state.command_service, auth.principal.subject).await?;
+    Ok(account_response(user))
 }
 
 async fn boundary(
@@ -376,12 +378,19 @@ const fn reference_kind(operation: BrowserOperation) -> ReferenceKind {
     }
 }
 
-async fn read_account(
-    state: &AppState,
-    user_id: uuid::Uuid,
-) -> Result<crate::handlers::user::UserResponse, BrowserRejection> {
-    let user = BrowserSessionUseCase::read_account(&state.command_service, user_id).await?;
-    Ok(user.into())
+#[derive(Serialize)]
+struct BrowserAccountResponse {
+    #[serde(flatten)]
+    user: crate::handlers::user::UserResponse,
+    github_linked: bool,
+}
+
+fn account_response(profile: UserProfile) -> Response {
+    Json(BrowserAccountResponse {
+        github_linked: profile.github_linked,
+        user: profile.into(),
+    })
+    .into_response()
 }
 
 async fn password(
@@ -521,8 +530,7 @@ async fn account(
     let user = service
         .account(&state.command_service, &reference, proof)
         .await?;
-    let user: crate::handlers::user::UserResponse = user.into();
-    Ok(Json(user).into_response())
+    Ok(account_response(user))
 }
 
 #[cfg(test)]

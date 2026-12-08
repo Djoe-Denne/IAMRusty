@@ -62,7 +62,9 @@ required independently of decryption.
 ## Profile and GitHub linking
 
 `/account/settings` obtains saved profile values through the proof-bound account
-read. The email is displayed as read-only. Use an exact resource proof for
+read. Its `github_linked` boolean reflects the authenticated account's persisted
+GitHub sign-in method, including one created at sign-up. It contains no provider
+identifier or credential. The email is displayed as read-only. Use an exact resource proof for
 `PATCH /iam/api/me`; send only changed fields. Omitted values remain untouched,
 `avatar_url: null` clears the avatar, and cancel performs no write. Success
 replaces the saved snapshot; failure preserves it and retains correctable edits.

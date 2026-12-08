@@ -13,7 +13,7 @@ export interface BrowserAccount {
   email: string | null;
   avatar_url: string | null;
 }
-export type VerifiedBrowserAccount = BrowserAccount & { bindingKeyId: string };
+export type VerifiedBrowserAccount = BrowserAccount & { bindingKeyId: string; github_linked: boolean };
 export interface BrowserProfilePatch {
   username?: string;
   avatar_url?: string | null;
@@ -364,9 +364,10 @@ export async function resendVerification(email: string, signal: AbortSignal): Pr
 /** A guarded account read, not cached client identity or navigation admission. */
 export async function browserAccount(signal: AbortSignal): Promise<VerifiedBrowserAccount> {
   const result = await boundOperation("account", {}, signal);
-  if (result.status !== 200 || !safeUser(result.value)) return invalidResponse();
-  const { id, username, email, avatar_url } = result.value;
-  return { id, username, email, avatar_url, bindingKeyId: result.keyId };
+  const data = object(result.value);
+  if (result.status !== 200 || !safeUser(data) || typeof data.github_linked !== "boolean") return invalidResponse();
+  const { id, username, email, avatar_url, github_linked } = data;
+  return { id, username, email, avatar_url, github_linked, bindingKeyId: result.keyId };
 }
 
 /** Fresh exact resource admission, pinned to the displayed account's proof key. */
@@ -402,7 +403,7 @@ export async function browserPatchProfile(
   deadline.throwIfAborted();
   if (result.status !== 200 || !safeUser(result.value) || result.value.id !== account.id) return invalidResponse();
   const { id, username, email, avatar_url } = result.value;
-  return { id, username, email, avatar_url, bindingKeyId: account.bindingKeyId };
+  return { ...account, id, username, email, avatar_url };
 }
 
 export async function browserLogout(keyId: string, signal: AbortSignal): Promise<void> {

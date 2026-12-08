@@ -82,12 +82,15 @@ async fn enroll_local_factor(
 async fn assert_bound_account(
     browser: &mut BrowserSession,
     expected: &serde_json::Value,
+    github_linked: bool,
 ) -> anyhow::Result<()> {
     let account = browser.signed(Method::GET, "account").await?.send().await?;
     check_status(&account, StatusCode::OK, "B02 protected account read")?;
     no_store(&account)?;
+    let mut expected = expected.clone();
+    expected["github_linked"] = json!(github_linked);
     ensure!(
-        safe_json(account).await? == *expected,
+        safe_json(account).await? == expected,
         "B02 protected IAM read must return the real account, without credentials"
     );
     Ok(())
@@ -162,7 +165,7 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
                 finalized["user"] == expected,
                 "B02 finalized identity must match the verified fixture"
             );
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             // Positive admission immediately above isolates the missing-proof check.
             let unbound = browser.request(Method::GET, "account").send().await?;
             error(unbound, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
@@ -174,7 +177,7 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
                 .send()
                 .await?;
             error(wrong_key, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             Ok(())
         }),
     )
@@ -311,7 +314,7 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
                 finalized["user"] == expected && finalized["return_to"] == "/",
                 "verified response must identify the fixture and keep navigation on-site"
             );
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             assert_single_session(&fixture, owner.id()).await?;
             assert_session_evidence(&fixture, owner.id(), true).await?;
             let logins = events.get_user_logged_in_events();
@@ -426,7 +429,7 @@ async fn session_evidence_guided_password_preserves_server_owned_marker() -> any
                 result["state"] == "authenticated" && result["user"] == expected,
                 "guided navigation must retain the independently authenticated account identity"
             );
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             assert_session_evidence(&fixture, owner.id(), false).await?;
             Ok(())
         }),
@@ -667,7 +670,7 @@ async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Re
             check_status(&login, StatusCode::OK, "B14 authenticated prerequisite")?;
             browser.remember_cookies(&login)?;
             let user = safe_json(login).await?["user"].clone();
-            assert_bound_account(&mut browser, &user).await?;
+            assert_bound_account(&mut browser, &user, false).await?;
 
             let request = client
                 .post(format!("{base}/api/auth/password/reset-request"))
@@ -675,7 +678,7 @@ async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Re
                 .send()
                 .await?;
             check_status(&request, StatusCode::OK, "B14 reset request accepted")?;
-            assert_bound_account(&mut browser, &user).await?;
+            assert_bound_account(&mut browser, &user, false).await?;
 
             let account_request = browser.signed(Method::GET, "account").await?;
             let recovery = fixtures::DbFixtures::password_reset_token()

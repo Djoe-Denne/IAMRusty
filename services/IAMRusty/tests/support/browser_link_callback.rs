@@ -28,7 +28,7 @@ use iam_infra::repository::{
 use reqwest::{header, Client, Method, StatusCode};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::json;
-use std::{num::NonZeroU32, sync::Arc};
+use std::{fmt::Write as _, num::NonZeroU32, sync::Arc};
 use uuid::Uuid;
 
 struct Callback {
@@ -100,10 +100,10 @@ async fn seed_attempt(
 ) -> anyhow::Result<(PostgresBrowserSessionStore, BrowserLinkStart)> {
     let writer = fixture.db();
     let hash = hash_oauth_bytes(reference.as_bytes());
-    let reference_hash = hash
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let mut reference_hash = String::with_capacity(hash.len() * 2);
+    for byte in hash {
+        write!(reference_hash, "{byte:02x}")?;
+    }
     let attempt_id = Uuid::new_v4();
     // Seed only the protocol checkpoint produced by an already admitted START.
     // Identity/key/epoch come from the real password-authenticated session row.
@@ -223,7 +223,7 @@ async fn exercise_callback(cancelled: bool) -> anyhow::Result<()> {
         idp.reset().await;
         if !cancelled {
             let mut profile = resources::github_arthur();
-            profile.id = "876543212".to_owned();
+            "876543212".clone_into(&mut profile.id);
             profile.email = Some("callback-secondary@example.invalid".to_owned());
             idp.mock_complete_success("github", resources::success_tokens(), profile).await;
         }

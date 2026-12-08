@@ -49,6 +49,10 @@ where
         self.read_repo.find_by_id(id).await
     }
 
+    async fn github_linked(&self, id: Uuid) -> Result<bool, Self::Error> {
+        self.read_repo.github_linked(id).await
+    }
+
     async fn find_by_username(&self, username: &str) -> Result<Option<User>, Self::Error> {
         self.read_repo.find_by_username(username).await
     }

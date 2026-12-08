@@ -295,7 +295,7 @@ async fn s006_e1_e8_github_signup_confirms_chosen_username_and_first_bound_sessi
             assert_pending_without_business_writes(&browser, &db, &before).await?;
             let user = confirm_signup(&mut browser).await?;
             assert_first_signup_session(&db, &user).await?;
-            assert_bound_account(&mut browser, &user).await?;
+            assert_bound_account(&mut browser, &user, true).await?;
             ensure!(
                 idp.endpoint_counts().await == [1, 1, 0, 0, 0],
                 "signup must exchange once in callback and never authenticate with the provider again"
@@ -360,7 +360,7 @@ async fn s006_e6_missing_provider_email_saves_manual_primary_unverified_with_fir
             assert_pending_without_business_writes(&browser, &db, &before).await?;
             let user = confirm_signup_with_email(&mut browser, Some(manual_email)).await?;
             assert_first_signup_session_for(&db, &user, manual_email, false).await?;
-            assert_bound_account(&mut browser, &user).await?;
+            assert_bound_account(&mut browser, &user, true).await?;
             ensure!(
                 idp.endpoint_counts().await == [1, 1, 0, 0, 0],
                 "manual email signup must not require another provider authentication"
@@ -396,8 +396,8 @@ async fn assert_signup_conflict_without_business_writes(linked: bool) -> anyhow:
             idp.reset().await;
             idp.mock_authorize_browser_github().await;
             let mut profile = resources::github_arthur();
-            profile.id = SUBJECT.to_owned();
-            profile.username = SUGGESTION.to_owned();
+            SUBJECT.clone_into(&mut profile.id);
+            SUGGESTION.clone_into(&mut profile.username);
             // Isolate E4 identity conflict from E3's occupied-email condition.
             profile.email = Some(if linked { EMAIL } else { occupied_email }.to_owned());
             profile.email_verified = true;

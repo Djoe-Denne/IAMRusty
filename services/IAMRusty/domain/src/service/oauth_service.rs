@@ -318,6 +318,9 @@ mod missing_client_tests {
         async fn find_by_id(&self, _: Uuid) -> Result<Option<User>, Self::Error> {
             Err(StubError)
         }
+        async fn github_linked(&self, _: Uuid) -> Result<bool, Self::Error> {
+            Err(StubError)
+        }
         async fn find_by_email(&self, _: &str) -> Result<Option<User>, Self::Error> {
             Err(StubError)
         }

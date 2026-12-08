@@ -220,8 +220,8 @@ fn link_authentication(
     email: &str,
 ) -> iam_domain::port::browser_session::ProviderAuthentication {
     let mut profile = resources::github_arthur();
-    profile.id = subject.to_owned();
-    profile.username = "linkpreviewfixture".to_owned();
+    subject.clone_into(&mut profile.id);
+    "linkpreviewfixture".clone_into(&mut profile.username);
     profile.email = Some(email.to_owned());
     profile.email_verified = true;
     iam_domain::port::browser_session::ProviderAuthentication {

@@ -18,6 +18,9 @@ pub trait UserReadRepository {
     /// Find a user by ID
     async fn find_by_id(&self, id: Uuid) -> Result<Option<User>, Self::Error>;
 
+    /// Whether this account already has GitHub as a sign-in method.
+    async fn github_linked(&self, id: Uuid) -> Result<bool, Self::Error>;
+
     /// Find a user by any of their email addresses
     async fn find_by_email(&self, email: &str) -> Result<Option<User>, Self::Error>;
 

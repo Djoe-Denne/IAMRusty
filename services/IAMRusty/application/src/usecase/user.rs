@@ -13,6 +13,8 @@ pub struct UserProfile {
     pub user: iam_domain::entity::user::User,
     /// Primary email address
     pub email: Option<String>,
+    /// Whether this account has a persisted GitHub sign-in method.
+    pub github_linked: bool,
 }
 
 impl From<DomainUserProfile> for UserProfile {
@@ -20,6 +22,7 @@ impl From<DomainUserProfile> for UserProfile {
         Self {
             user: domain_profile.user,
             email: domain_profile.email,
+            github_linked: domain_profile.github_linked,
         }
     }
 }

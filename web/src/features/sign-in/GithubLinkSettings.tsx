@@ -39,8 +39,9 @@ function canRetryPreview(error: unknown) {
     || ["authentication_unavailable", "invalid_response", "too_many_attempts"].includes(error.code);
 }
 
-export function GithubLinkSettings({ bindingKeyId }: { bindingKeyId: string }) {
-  const [state, setState] = useState<LinkState>(() => ({ kind: isReturning(bindingKeyId) ? "loading" : "idle" }));
+export function GithubLinkSettings({ bindingKeyId, githubLinked }: { bindingKeyId: string; githubLinked: boolean }) {
+  const [attempt, setState] = useState<LinkState>(() => ({ kind: isReturning(bindingKeyId) ? "loading" : "idle" }));
+  const state: LinkState = githubLinked ? { kind: "linked" } : attempt;
   const active = useRef<AbortController | null>(null);
 
   const perform = useCallback(async (operation: "start" | "complete" | "confirm") => {
@@ -83,14 +84,16 @@ export function GithubLinkSettings({ bindingKeyId }: { bindingKeyId: string }) {
   useEffect(() => {
     let mounted = true;
     queueMicrotask(() => {
-      if (mounted && isReturning(bindingKeyId)) void perform("complete");
+      if (!mounted || !isReturning(bindingKeyId)) return;
+      if (githubLinked) clearReturnHint();
+      else void perform("complete");
     });
     return () => {
       mounted = false;
       active.current?.abort();
       active.current = null;
     };
-  }, [bindingKeyId, perform]);
+  }, [bindingKeyId, githubLinked, perform]);
 
   function act(operation: "start" | "complete" | "confirm") {
     if (active.current) return;

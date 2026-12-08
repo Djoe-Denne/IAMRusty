@@ -100,7 +100,7 @@ test("binding fixture: distinct password attempts rotate keys and active MFA res
       accountReads += 1;
       await route.fulfill(accountReads === 1
         ? { status: 503, json: { error: { code: "authentication_unavailable", message: "Unavailable" } } }
-        : { json: user });
+        : { json: { ...user, github_linked: false } });
     } else {
       throw new Error("Unexpected browser operation");
     }
@@ -289,7 +289,7 @@ async function openAccountSettingsFixture(page: Page,
       } });
     } else if (path === "/iam/api/browser/account") {
       counts.accountReads += 1;
-      await route.fulfill({ json: saved });
+      await route.fulfill({ json: { ...saved, github_linked: link.confirmed } });
     } else if (path === "/iam/api/browser/renew") {
       await route.fulfill({ status: 204 });
     } else if (path === "/iam/api/me") {
@@ -374,7 +374,15 @@ test("GitHub link: established proof previews provider and explicit confirmation
   await expect(main.getByRole("img", { name: /avatar/i })).toHaveAttribute("src", original.avatar_url ?? "");
   expect(fixture.saved).toEqual(original);
   expect(fixture.writes, "Linking must not PATCH the saved profile").toEqual([]);
+  await page.reload();
+  await expectGithubLinked(main);
+  expect(fixture.link.operations).toEqual(["github_link_start", "github_link_complete", "github_link_confirm"]);
 });
+
+async function expectGithubLinked(main: ReturnType<Page["getByRole"]>) {
+  await expect(main.getByRole("status").filter({ hasText: "GitHub est lié à votre compte." })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Lier GitHub", exact: true })).toHaveCount(0);
+}
 
 test("GitHub link: a temporary error and reload resume the same unconfirmed preview", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "resume");
@@ -650,7 +658,7 @@ async function githubSignupFixture(context: BrowserContext, baseURL: string, sce
     } else if (challenge.operation === "account") {
       expect(confirmed, "No account read before explicit confirmation").toBe(true);
       await accountGate;
-      await route.fulfill({ json: user });
+      await route.fulfill({ json: { ...user, github_linked: true } });
     } else {
       expect(confirmed).toBe(true);
       await route.fulfill({ status: 204 });
@@ -707,6 +715,10 @@ for (const scenario of [
       expect(operations).toContain("account");
       expect(counts.providerVisits, "Signup must not ask for a second provider login").toBe(1);
       expect(unexpected).toEqual([]);
+      await page.getByRole("link", { name: "Paramètres du compte", exact: true }).click();
+      await expectGithubLinked(main);
+      await page.reload();
+      await expectGithubLinked(main);
       const persisted = await page.evaluate(async () => {
         const values = [JSON.stringify(Object.entries(localStorage)), JSON.stringify(Object.entries(sessionStorage))];
         for (const database of await indexedDB.databases()) {
@@ -852,7 +864,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
       expect(request.postData()).toBe(null);
       expect(challenge.keyId).toBe(sessionKey);
       accountReads += 1;
-      await route.fulfill({ json: account });
+      await route.fulfill({ json: { ...account, github_linked: completions > 0 } });
     } else if (operation === "password" || operation === "complete") {
       if (operation === "complete") {
         expect(challenge.keyId).toBe(providerKey);

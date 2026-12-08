@@ -105,8 +105,15 @@ impl UserWriteRepository for UserWriteRepositoryImpl {
             .map(|row| row.email);
         let user = super::user_read::UserReadRepositoryImpl::to_domain(user)
             .map_err(profile_storage_error)?;
+        let github_linked = super::user_read::github_linked(&tx, id)
+            .await
+            .map_err(profile_storage_error)?;
         tx.commit().await.map_err(profile_storage_error)?;
-        Ok(UserProfile { user, email })
+        Ok(UserProfile {
+            user,
+            email,
+            github_linked,
+        })
     }
 
     async fn create(&self, user: DomainUser) -> Result<DomainUser, Self::Error> {

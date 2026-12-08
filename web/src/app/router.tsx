@@ -53,7 +53,7 @@ function AccountSettingsRoute() {
         onSave={saveProfile}
         onResetSave={resetSave}
         signInMethods={state.kind === "verified"
-          ? <GithubLinkSettings key={state.account.bindingKeyId} bindingKeyId={state.account.bindingKeyId} />
+          ? <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
           : null}
       />
     </UiAppearanceSurface>

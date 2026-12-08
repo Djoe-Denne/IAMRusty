@@ -16,6 +16,8 @@ pub struct UserProfile {
     pub user: User,
     /// Primary email address
     pub email: Option<String>,
+    /// Whether this account has a persisted GitHub sign-in method.
+    pub github_linked: bool,
 }
 
 /// Only profile fields that the account owner can change.
@@ -126,10 +128,16 @@ where
             .find_primary_by_user_id(id)
             .await
             .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
+        let github_linked = self
+            .user_repo
+            .github_linked(id)
+            .await
+            .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
 
         Ok(UserProfile {
             user,
             email: primary_email.map(|email| email.email),
+            github_linked,
         })
     }
 
