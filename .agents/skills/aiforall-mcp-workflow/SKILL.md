@@ -1,6 +1,6 @@
 ---
 name: aiforall-mcp-workflow
-description: Guide l'exploration, l'analyse d'impact et l'édition Rust dans oodhive avec rust-code-mcp et Serena, les connaissances QMD/Obsidian et Context Mode. À charger avant la première recherche de comportement Rust, navigation symbolique, refactorisation ou revue transverse du lot ; traite aussi les résultats vides, worktrees non indexés et pannes avec replis bornés. Propre à oodhive, sans modifier les skills globaux.
+description: Routes oodhive code exploration and impact analysis through rust-code-mcp, ttsc-graph for web TypeScript, and Serena, with QMD/Obsidian for knowledge and Context Mode for large outputs. Load before Rust behavior search, TypeScript graph queries, symbolic navigation, or cross-file review. Covers missing results, worktree scope, and bounded fallbacks.
 ---
 
 # Méthode MCP — oodhive
@@ -22,6 +22,13 @@ Pas d'invocation purement cérémonielle ; réutiliser briefing et état vérifi
 - Impact Rust : HIR `who_uses`, `who_calls`, `calls_from`, imports/signatures ou
   réexports selon la question. Recouper les frontières utiles avec Serena et
   sources ; chercher aussi tests, fixtures et cas négatifs.
+- TypeScript in `web/`: discover `inspect_typescript_graph` in the tool catalog.
+  Choose one operation: `entrypoints` or `tour` for orientation, `lookup` or
+  `details` for declarations, and `trace` for callers, callees, or a call path.
+  Keep results bounded. Check the returned provenance and truncation: a ranked
+  shortlist is not exhaustive. Use Serena or a targeted source read for omitted
+  bodies and evidence outside the graph. The shared server follows the canonical
+  `web/tsconfig.json`; use the worktree files for unmerged changes.
 - Notes/connaissances : skills QMD puis Obsidian dédiés. Pas d'indexation Rust du
   vault. Une question sur le code courant doit être vérifiée dans le code courant.
 - Chaîne littérale, nom exact, comptage : grep/Glob directement. Docs/config,
