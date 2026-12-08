@@ -1,9 +1,9 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1392,
-                  "total_pages":  273,
-                  "total_pages_scope": "markdown excluding dot/underscore files and directories; includes navigation and log; recounted 2026-11-12; includes preexisting foreign notes, not all attributed to this ingest",
+                  "total_sources_ingested":  1393,
+                  "total_pages":  321,
+                  "total_pages_scope": "tracked markdown excluding dot/underscore files and directories; includes navigation, log and managed stories; recounted 2026-12-08",
                   "last_commit_synced":  "2473baa7a54595931a4eff76a33431f56776db20"
               },
     "projects":  {
@@ -238,6 +238,17 @@
                                   }
                  },
     "sources":  {
+                    "docs/contracts/web-signup-account.md": {
+                        "ingested_at": "2026-12-08T18:45:24Z",
+                        "size_bytes": 9456,
+                        "modified_at": "2026-12-08T17:11:47Z",
+                        "content_hash": "sha256:f93d3c66fa94919f4087bfdce665e2ab7d521c36339ef285cea794fbbc711723",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "source_commit": "3e0405de961612a5dfb569068be37a9ea6bb73b0",
+                        "pages_created": ["projects/aiforall/product-evidence/web-signup-account-delivery.md"],
+                        "pages_updated": ["index.md", "log.md", "projects/aiforall/aiforall.md", "projects/aiforall/product-stories.md"]
+                    },
                     "projects/aiforall/references/session-story-003-delivery-wave-20261129.md": {
                         "ingested_at": "2026-11-29T18:35:25Z",
                         "size_bytes": 5719,

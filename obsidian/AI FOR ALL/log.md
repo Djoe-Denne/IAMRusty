@@ -3,6 +3,7 @@ title: Wiki Log
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/missions/20261108-oauth-documentation-wiki.md
 summary: >-
@@ -11,10 +12,12 @@ provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-11-29
+updated: 2026-12-08
 ---
 
 # Wiki Log
+
+- [2026-12-08T18:45:24Z] INGEST source="docs/contracts/web-signup-account.md" pages_updated=4 pages_created=1 mode=append source_commit=3e0405de961612a5dfb569068be37a9ea6bb73b0 scope="PR #97, published Backlog and CI evidence"
 
 - [2026-12-08] NOTE source="user-supplied authentication infrastructure estimate" page="projects/aiforall/references/story-022-auth-infrastructure-estimate.md" scope="indicative costs and qualification assumptions for STORY-022"
 

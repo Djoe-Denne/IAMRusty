@@ -1,3 +1,18 @@
+---
+title: Product stories
+category: navigation
+tags: [wiki, index]
+sources:
+  - docs/guides/product-story-workflow.md
+  - projects/aiforall/product-evidence/web-signup-account-delivery.md
+summary: Find the canonical oodhive Backlog.md stories, their workflow, and delivery evidence that is tracked separately from approved intent.
+provenance:
+  extracted: 1.0
+  inferred: 0.0
+  ambiguous: 0.0
+updated: 2026-12-08
+---
+
 # Product stories
 
 oodhive's approved public product stories live in `product-backlog/tasks/`
@@ -10,5 +25,9 @@ next to this note. They are the original Backlog.md files, not copies.
   reports can be found by the same story ID in `product-evidence/`. They describe
   observed behavior, not the agreed intent.
 - Workshop interview notes are private and are not kept in the vault.
+
+## Delivery evidence
+
+- [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] — PR #97, covering STORY-001, STORY-005, STORY-006, and STORY-012.
 
 [Product story workflow and local setup](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/guides/product-story-workflow.md)

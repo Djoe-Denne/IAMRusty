@@ -4,6 +4,7 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
   - docs/missions/20261112-k6-three-native-results.md
@@ -28,13 +29,13 @@ sources:
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
   - docs/adr/0007-closeout.md
 summary: >-
-  RustyCog services, runtime modes and evidence boundaries, including IAM recovery delivery and its remaining rollout requirements.
+  RustyCog services, runtime modes, and delivery evidence for IAM recovery, Web signup, and account settings.
 provenance:
   extracted: 0.91
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-11-29
+updated: 2026-12-08
 ---
 
 # oodhive
@@ -66,6 +67,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Roadmap
 
+- [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] records what PR #97 qualified and the remaining public-project and Link policy criteria.
 - [[projects/aiforall/roadmap]] still tracks Sentinel Sync tests, transactional DB load, the outbox, and IAM provider adapters. The 2026-08 wave added Sonar/Clippy policy, rustycog pinning, readiness signaling, and architecture-coherence follow-ups.
 
 ## Skills

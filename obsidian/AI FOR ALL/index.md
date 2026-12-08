@@ -4,13 +4,14 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Find oodhive architecture, runtime and testing notes, including the IAM recovery delivery, its agent reviews, and the remaining rollout limits.
+  Find oodhive architecture, runtime, and testing notes, including evidence for IAM recovery, Web signup, and account settings.
 provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
-updated: 2026-11-29
+updated: 2026-12-08
 sources:
+  - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
   - docs/history/ops-oauthconnect-20261108/README.md
@@ -37,6 +38,7 @@ sources:
 
 Central entry point for this vault. Use the area indexes for full catalogs; use project hubs for service-scoped concepts, skills, and references.
 
+- [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] — PR #97 delivery, qualified journeys, and the two open criteria. ( #iam #testing #ci)
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery, password-recovery evidence, hosted CI recovery and rollout limits.
 - [[projects/aiforall/references/session-story-003-delivery-wave-20261129]] — E3/E5/E6 Build and reviewer contributions, fixture scope correction, and post-merge evidence.
 - [[projects/aiforall/skills/testing-the-behavior-not-the-harness]] — How to keep tests tied to real failures and avoid maintaining an unreachable harness.
