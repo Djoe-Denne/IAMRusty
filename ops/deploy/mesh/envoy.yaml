@@ -202,7 +202,7 @@ static_resources:
                           match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^(/|/status/?|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/assets(/.*)?)$'
+                              regex: '^(/|/status/?|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/reset-password|/assets(/.*)?)$'
                             headers:
                               - {name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}
                           route: {cluster: web}

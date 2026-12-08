@@ -155,8 +155,15 @@ test("binding fixture: distinct password attempts rotate keys and active MFA res
   expect(accountReads).toBe(3);
 });
 
+const passwordChangeInputs = {
+  incorrect: "Synthetic-Incorrect-42!",
+  current: "Synthetic-Current-42!",
+  next: "Synthetic-New-42!",
+};
+
 async function openAccountSettingsFixture(page: Page,
-  linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required") {
+  linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required",
+  passwordChange = false) {
   const saved: { id: string; username: string; email: string; avatar_url: string | null } = {
     id: "6f31cf47-09e7-4321-9998-f97423cb57bc",
     username: "saved-profile-fixture",
@@ -168,6 +175,9 @@ async function openAccountSettingsFixture(page: Page,
   const nonces = new Map<string, { method: "POST" | "GET" | "PATCH"; target: string }>();
   const counts = { accountReads: 0, resourceChallenges: 0 };
   const writes: Record<string, unknown>[] = [];
+  const unexpected: string[] = [];
+  const password = { challenges: [] as string[], attempts: [] as Record<string, unknown>[], signIns: 0 };
+  const passwordTarget = "/iam/api/auth/password/reset-authenticated";
   const link = { operations: [] as string[], challenges: [] as string[], providerVisits: 0, confirmed: false };
   const linkPaths = new Map([
     ["github_link_start", "/iam/api/browser/github/link/start"],
@@ -190,6 +200,9 @@ async function openAccountSettingsFixture(page: Page,
   await page.route("**/iam/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (passwordChange) {
+      expect(await request.headerValue("authorization"), "Signed-in change never uses bearer transport").toBeNull();
+    }
     if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       const body: unknown = request.postDataJSON();
       if (!record(body)) throw new Error("Missing challenge body");
@@ -201,6 +214,8 @@ async function openAccountSettingsFixture(page: Page,
       const established = operation !== "password";
       expect(path.endsWith("/session-challenge")).toBe(established);
       if (!established) {
+        password.signIns += 1;
+        if (passwordChange) expect(password.signIns, "Password change must retain the existing sign-in").toBe(1);
         if (!publicJwk(body.public_jwk)) throw new Error("Missing public key");
         publicKey = await crypto.subtle.importKey("jwk", body.public_jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
         keyId = await calculateThumbprint(publicKey);
@@ -210,9 +225,16 @@ async function openAccountSettingsFixture(page: Page,
       let method: "POST" | "GET" | "PATCH" = operation === "account" ? "GET" : "POST";
       let target = `/iam/api/browser/${operation}`;
       if (operation === "request") {
-        expect(body).toEqual({ operation: "request", method: "PATCH", target: "/iam/api/me" });
-        method = "PATCH";
-        target = "/iam/api/me";
+        if (passwordChange) {
+          expect(request.method()).toBe("POST");
+          expect(body).toEqual({ operation: "request", method: "POST", target: passwordTarget });
+          method = "POST";
+          target = passwordTarget;
+        } else {
+          expect(body).toEqual({ operation: "request", method: "PATCH", target: "/iam/api/me" });
+          method = "PATCH";
+          target = "/iam/api/me";
+        }
         counts.resourceChallenges += 1;
       } else if (typeof operation === "string" && linkPaths.has(operation)) {
         expect(body).toEqual({ operation });
@@ -220,6 +242,10 @@ async function openAccountSettingsFixture(page: Page,
         link.challenges.push(operation);
       }
       const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
+      if (passwordChange && operation === "request") {
+        expect(password.challenges).not.toContain(nonce);
+        password.challenges.push(nonce);
+      }
       nonces.set(nonce, { method, target });
       await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
       return;
@@ -282,6 +308,25 @@ async function openAccountSettingsFixture(page: Page,
         link.confirmed = true;
         await route.fulfill({ status: 200, json: { state: "linked", provider: "github" } });
       }
+    } else if (passwordChange && path === passwordTarget) {
+      expect(request.method()).toBe("POST");
+      expect(new URL(request.url()).search).toBe("");
+      expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
+      const body: unknown = request.postDataJSON();
+      const attempt = password.attempts.length;
+      expect(attempt, "Only the rejected attempt and its explicit retry are allowed").toBeLessThan(2);
+      expect(body).toEqual({
+        current_password: attempt === 0 ? passwordChangeInputs.incorrect : passwordChangeInputs.current,
+        new_password: passwordChangeInputs.next,
+      });
+      if (!record(body)) throw new Error("Missing password change payload");
+      password.attempts.push(body);
+      expect(password.challenges, "Each attempt pays for exactly one fresh challenge").toHaveLength(attempt + 1);
+      await route.fulfill(attempt === 0
+        ? { status: 400, json: {
+            error: { error_code: "incorrect_current_password", message: "Current password is incorrect", status: 400 },
+          } }
+        : { status: 200, json: { message: "Password has been successfully changed" } });
     } else if (path === "/iam/api/browser/password") {
       await route.fulfill({ json: {
         state: "authenticated", return_to: "/",
@@ -314,7 +359,8 @@ async function openAccountSettingsFixture(page: Page,
       }
       await route.fulfill({ json: saved });
     } else {
-      throw new Error("Unexpected profile fixture operation");
+      unexpected.push(`${request.method()} ${path}`);
+      await route.fulfill({ status: 401 });
     }
   });
   await page.goto("/login");
@@ -326,8 +372,63 @@ async function openAccountSettingsFixture(page: Page,
   await expect(settings).toHaveAttribute("href", "/account/settings");
   await settings.click();
   await expect(page).toHaveURL(/\/account\/settings$/);
-  return { saved, counts, writes, link };
+  return { saved, counts, writes, link, password, unexpected };
 }
+
+test("STORY-003 E5: signed-in password change requires both passwords and retries with fresh existing-key proof", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, undefined, true);
+  const original = { ...fixture.saved };
+  const main = page.getByRole("main");
+  const change = main.getByRole("button", { name: "Changer le mot de passe", exact: true });
+  await expect(change).toBeVisible();
+  await change.focus();
+  await page.keyboard.press("Enter");
+  const current = main.getByLabel(/mot de passe actuel/i);
+  const next = main.getByLabel(/^nouveau mot de passe/i);
+  await expect(current).toBeVisible();
+  await expect(current).toBeFocused();
+  await expect(next).toBeVisible();
+  const submit = main.getByRole("button", { name: /changer le mot de passe|enregistrer|confirmer/i });
+  async function expectIncompleteRefused(reason: string) {
+    // Both disabled-submit and native/custom form validation satisfy this contract.
+    if (await submit.isEnabled()) await submit.click();
+    expect(fixture.password.attempts, reason).toEqual([]);
+    expect(fixture.password.challenges, reason).toEqual([]);
+  }
+  await expectIncompleteRefused("Both passwords are mandatory");
+  await current.fill(passwordChangeInputs.incorrect);
+  await expectIncompleteRefused("A new password is mandatory");
+  await current.fill("");
+  await next.fill(passwordChangeInputs.next);
+  await expectIncompleteRefused("The current password is mandatory");
+  await current.fill(passwordChangeInputs.incorrect);
+  await submit.click();
+  const error = main.getByRole("alert");
+  await expect(error).toContainText(/mot de passe actuel.*(?:incorrect|invalide)|(?:incorrect|invalide).*mot de passe actuel/i);
+  await expect(current).toBeFocused();
+  await expect(next).toHaveValue(passwordChangeInputs.next);
+  for (const input of Object.values(passwordChangeInputs)) await expect(error).not.toContainText(input);
+  expect(fixture.password.attempts).toHaveLength(1);
+  expect(fixture.password.challenges).toHaveLength(1);
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(main).toContainText(original.email);
+  await current.fill(passwordChangeInputs.current);
+  await next.fill(passwordChangeInputs.next);
+  await submit.click();
+  await expect(main.getByRole("status").or(main.getByRole("alert")).filter({
+    hasText: /mot de passe.*(?:modifi[ée]|chang[ée]|r[ée]initialis[ée])|modification.*(?:r[ée]ussi|effectu[ée])/i,
+  })).toBeVisible();
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(main).toContainText(original.username);
+  await expect(main).toContainText(original.email);
+  expect(fixture.saved, "Changing the password retains the same account").toEqual(original);
+  expect(fixture.password.signIns, "No second sign-in is required").toBe(1);
+  expect(fixture.password.attempts).toHaveLength(2);
+  expect(fixture.password.challenges).toHaveLength(2);
+  expect(fixture.writes).toEqual([]);
+  expect(fixture.link.operations).toEqual([]);
+  expect(fixture.unexpected).toEqual([]);
+});
 
 // STORY-012: the account read, not the login response, supplies saved values.
 // Simulated response fixtures do not prove real IAM admission or persistence.

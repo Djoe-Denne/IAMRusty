@@ -3,6 +3,8 @@ import { createBrowserRouter, Link, Outlet } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
+import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
+import { browserChangePassword, passwordChangeError } from "../features/sign-in/browserClient";
 import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
 import { BackendStatusPage, backendStatusLoader } from "../features/status/BackendStatusPage";
 import { UiAppearanceSurface, useUiAppearance } from "../shared/ui/UiAppearanceProvider";
@@ -52,9 +54,13 @@ function AccountSettingsRoute() {
         saveError={saveState.kind === "failed" ? saveState.error : undefined}
         onSave={saveProfile}
         onResetSave={resetSave}
-        signInMethods={state.kind === "verified"
-          ? <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
-          : null}
+        signInMethods={state.kind === "verified" ? <>
+          <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
+          <PasswordChangeSettings showError={passwordChangeError}
+            onChangePassword={(current, next, signal) =>
+              browserChangePassword(state.account.bindingKeyId, current, next, signal)}
+          />
+        </> : null}
       />
     </UiAppearanceSurface>
   );
@@ -82,6 +88,14 @@ export const router = createBrowserRouter([
     lazy: async () => {
       const { EmailVerificationPage, emailVerificationLoader } = await import("../features/sign-in/EmailVerificationPage");
       return { Component: EmailVerificationPage, loader: emailVerificationLoader };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/reset-password",
+    lazy: async () => {
+      const { PasswordRecoveryPage } = await import("../features/sign-in/PasswordRecoveryPage");
+      return { Component: PasswordRecoveryPage };
     },
     HydrateFallback: LoginRouteFallback,
   },

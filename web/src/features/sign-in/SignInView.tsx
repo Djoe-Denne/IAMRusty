@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
+import { Link as RouterLink } from "react-router";
 import {
   Alert,
   AlertTitle,
@@ -16,6 +17,7 @@ import { ActionButton } from "../../shared/ui/ActionButton";
 import { uiAppearances, type UiAppearance } from "../../shared/ui/appearance";
 import { ChoiceField } from "../../shared/ui/choices";
 import { UiAppearanceSurface } from "../../shared/ui/UiAppearanceProvider";
+import { formValue } from "../../shared/forms/formValue";
 
 import { VerificationResend } from "./VerificationResend";
 
@@ -40,11 +42,6 @@ export interface SignInViewProps {
   onGitHub: () => void | Promise<void>;
   onConfirmAccount: () => void | Promise<void>;
   onRestart: () => void;
-}
-
-function formValue(data: FormData, name: string): string {
-  const value = data.get(name);
-  return typeof value === "string" ? value : "";
 }
 
 /**
@@ -305,6 +302,7 @@ function SignInPanel({
                 <ActionButton type="submit" fullWidth size="large" disabled={busy}>
                   {verification ? "Vérifier le code" : "Se connecter"}
                 </ActionButton>
+                {!verification && <Link component={RouterLink} to="/reset-password">Mot de passe oublié ?</Link>}
               </Stack>
             </Box>}
 

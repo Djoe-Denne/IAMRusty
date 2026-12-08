@@ -1,5 +1,6 @@
 import { generateProof } from "dpop";
 import { BindingUnavailable, browserBinding, forgetBrowserBinding, newBrowserBinding } from "./browserKey";
+import { invalidNewPasswordCodes } from "./passwordRecoveryClient";
 import type { SignInState } from "./SignInView";
 
 type SignInOperation = "password" | "github_start" | "complete" | "mfa";
@@ -44,6 +45,7 @@ export const guidedExistingSignInPath = "/login?return_to=%2Faccount%2Fsettings&
 const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
 const sessionChallengePath = "/iam/api/browser/session-challenge";
 const profilePath = "/iam/api/me";
+const passwordChangePath = "/iam/api/auth/password/reset-authenticated";
 const sessionEnvelope = /^[A-Za-z0-9_-]{97}[AQgw]$/;
 /** Public key thumbprint used only to decide whether to attempt a guarded read. */
 export const sessionHintKey = "oodhive-browser-session-key";
@@ -148,6 +150,11 @@ const profileErrorCodes = new Map<number, ReadonlySet<string>>([
   [429, new Set(["too_many_attempts"])],
 ]);
 
+const passwordChangeErrorCodes = new Map<number, ReadonlySet<string>>([
+  [400, new Set(["incorrect_current_password", "validation_failed"])],
+  [422, new Set(["empty_string", "validation_error", "validation_failed", ...invalidNewPasswordCodes])],
+]);
+
 async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body: unknown, signal: AbortSignal, proof?: string): Promise<{ status: number; value: unknown }> {
   signal.throwIfAborted();
   const response = await fetch(path, {
@@ -179,14 +186,21 @@ async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body:
     if (response.status === 403) throw new BrowserSignInError("profile_forbidden");
     if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
   }
+  if (path === passwordChangePath) {
+    if (response.status === 401 || response.status === 403) throw new BrowserSignInError("session_unavailable");
+    if (response.status === 429) throw new BrowserSignInError("too_many_attempts");
+    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
+  }
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
   const text = await boundedResponseText(response);
   let value: unknown;
   try { value = JSON.parse(text) as unknown; } catch { return invalidResponse(); }
   if (!response.ok) {
     const error = object(object(value).error);
-    const code = path === profilePath ? error.error_code : error.code;
-    const allowed = path === profilePath ? profileErrorCodes : errorCodes;
+    const resourceErrors = path === profilePath ? profileErrorCodes
+      : path === passwordChangePath ? passwordChangeErrorCodes : undefined;
+    const code = resourceErrors ? error.error_code : error.code;
+    const allowed = resourceErrors ?? errorCodes;
     const pendingRegistration = path === paths.password && response.status === 409
       && (code === "registration_incomplete" || code === "email_not_verified");
     const signupUsernameTaken = path === paths.signup_complete && response.status === 409 && code === "username_taken";
@@ -370,6 +384,35 @@ export async function browserAccount(signal: AbortSignal): Promise<VerifiedBrows
   return { id, username, email, avatar_url, github_linked, bindingKeyId: result.keyId };
 }
 
+async function boundResourceMutation(
+  keyId: string,
+  path: string,
+  method: "POST" | "PATCH",
+  body: unknown,
+  signal: AbortSignal,
+) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const response = await requestJson(sessionChallengePath, "POST", {
+    operation: "request", method, target: path,
+  }, deadline);
+  if (response.status !== 200) return invalidResponse();
+  const challenge = parseChallenge(response.value, true);
+  if (challenge.keyId !== keyId) throw new BrowserSignInError("session_changed");
+  const binding = await browserBinding(challenge.keyId, deadline);
+  if (binding.keyId !== keyId) throw new BindingUnavailable();
+  deadline.throwIfAborted();
+  let proof: string;
+  try {
+    proof = await generateProof(binding.pair, new URL(path, window.location.origin).href, method, challenge.nonce);
+  } catch {
+    throw new BindingUnavailable();
+  }
+  deadline.throwIfAborted();
+  const result = await requestJson(path, method, body, deadline, proof);
+  deadline.throwIfAborted();
+  return result;
+}
+
 /** Fresh exact resource admission, pinned to the displayed account's proof key. */
 export async function browserPatchProfile(
   account: VerifiedBrowserAccount,
@@ -382,28 +425,35 @@ export async function browserPatchProfile(
     ...(changes.avatar_url !== undefined && changes.avatar_url !== account.avatar_url ? { avatar_url: changes.avatar_url } : {}),
   };
   if (Object.keys(patch).length === 0) return account;
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-  const response = await requestJson(sessionChallengePath, "POST", {
-    operation: "request", method: "PATCH", target: profilePath,
-  }, deadline);
-  if (response.status !== 200) return invalidResponse();
-  const challenge = parseChallenge(response.value, true);
-  if (challenge.keyId !== account.bindingKeyId) throw new BrowserSignInError("session_changed");
-  const binding = await browserBinding(challenge.keyId, deadline);
-  if (binding.keyId !== account.bindingKeyId) throw new BindingUnavailable();
-  deadline.throwIfAborted();
-  let proof: string;
-  try {
-    proof = await generateProof(binding.pair, new URL(profilePath, window.location.origin).href, "PATCH", challenge.nonce);
-  } catch {
-    throw new BindingUnavailable();
-  }
-  deadline.throwIfAborted();
-  const result = await requestJson(profilePath, "PATCH", patch, deadline, proof);
-  deadline.throwIfAborted();
+  const result = await boundResourceMutation(account.bindingKeyId, profilePath, "PATCH", patch, signal);
   if (result.status !== 200 || !safeUser(result.value) || result.value.id !== account.id) return invalidResponse();
   const { id, username, email, avatar_url } = result.value;
   return { ...account, id, username, email, avatar_url };
+}
+
+export async function browserChangePassword(keyId: string, current: string, next: string, signal: AbortSignal): Promise<void> {
+  const result = await boundResourceMutation(keyId, passwordChangePath, "POST", {
+    current_password: current, new_password: next,
+  }, signal);
+  if (result.status !== 200 || typeof object(result.value).message !== "string") return invalidResponse();
+}
+
+export function passwordChangeError(error: unknown): { message: string; field?: "current" | "next" } {
+  if (error instanceof BrowserSignInError) {
+    if (invalidNewPasswordCodes.has(error.code)) {
+      return { message: "Le nouveau mot de passe ne respecte pas les critères indiqués.", field: "next" };
+    }
+    switch (error.code) {
+      case "incorrect_current_password": return { message: "Le mot de passe actuel est incorrect.", field: "current" };
+      case "empty_string": return { message: "Saisis ton mot de passe actuel.", field: "current" };
+      case "validation_failed":
+      case "validation_error": return { message: "Le nouveau mot de passe ne respecte pas les critères indiqués.", field: "next" };
+      case "session_changed":
+      case "session_unavailable": return { message: "La session n’est plus disponible. Reconnecte-toi puis réessaie." };
+      case "too_many_attempts": return { message: "Trop de tentatives. Patiente un instant avant de réessayer." };
+    }
+  }
+  return { message: "La modification n’a pas pu être confirmée." };
 }
 
 export async function browserLogout(keyId: string, signal: AbortSignal): Promise<void> {

@@ -54,6 +54,17 @@ fn routes(dist: &Path) -> Router {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         ))
+        .merge(
+            Router::new()
+                .route(
+                    "/reset-password",
+                    get_service(ServeFile::new(dist.join("index.html"))),
+                )
+                .layer(SetResponseHeaderLayer::overriding(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("no-store"),
+                )),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(WEB_CSP),
@@ -124,6 +135,12 @@ mod tests {
             ("/signup/complete", StatusCode::OK, Some("no-cache")),
             ("/verify-email", StatusCode::OK, Some("no-cache")),
             (
+                "/reset-password?token=synthetic-fixture",
+                StatusCode::OK,
+                Some("no-store"),
+            ),
+            ("/reset-password/other", StatusCode::NOT_FOUND, None),
+            (
                 "/assets/app-fingerprint.js",
                 StatusCode::OK,
                 Some("public, max-age=31536000, immutable"),
@@ -144,7 +161,7 @@ mod tests {
                 cache,
                 "{path}",
             );
-            if cache == Some("no-cache") {
+            if matches!(cache, Some("no-cache" | "no-store")) {
                 let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
                     .to_str()
                     .unwrap();
