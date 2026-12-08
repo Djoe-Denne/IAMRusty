@@ -33,17 +33,16 @@ impl RecognizedAuthority {
             traits::PublicKeyParts,
         };
         use rustycog::testing::http::jwt::CanonicalJwk;
-        let private =
-            rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("local test RSA key");
-        let public = rsa::RsaPublicKey::from(&private);
+        let private = rsa::PrivateKey::new(&mut rand_10::rng(), 2048).expect("local test RSA key");
+        let public = private.to_public_key();
         let canonical = organization.map_or_else(
             || CanonicalJwk::platform(issuer),
             |id| CanonicalJwk::organization(issuer, id),
         );
         let kid = canonical.kid().to_owned();
         let mut jwk = serde_json::to_value(canonical).unwrap();
-        jwk["n"] = URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()).into();
-        jwk["e"] = URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()).into();
+        jwk["n"] = URL_SAFE_NO_PAD.encode(public.n_bytes()).into();
+        jwk["e"] = URL_SAFE_NO_PAD.encode(public.e_bytes()).into();
         let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap();
         let encoding = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
         Self {

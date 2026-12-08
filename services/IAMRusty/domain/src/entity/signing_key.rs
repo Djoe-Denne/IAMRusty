@@ -284,15 +284,14 @@ pub const fn admission_denied(reason: SigningKeyAdmissionReason) -> crate::error
 
 /// RSA SPKI public parser with an explicit 8192-bit backend limit.
 ///
-/// rsa 0.9's `DecodePublicKey` default silently caps at 4096. Legacy small
-/// valid keys remain readable for auth; the NEW-material 2048 floor is
-/// enforced by admission only.
+/// Legacy small valid keys remain readable for auth; admission enforces the
+/// 2048-bit minimum for new key material.
 ///
 /// # Errors
 ///
 /// Returns an error if the PEM is not a valid RSA SPKI public key, or if the
 /// modulus exceeds the backend size bound.
-pub fn parse_signing_public_key(pem: &str) -> Result<rsa::RsaPublicKey, crate::error::DomainError> {
+pub fn parse_signing_public_key(pem: &str) -> Result<rsa::PublicKey, crate::error::DomainError> {
     let invalid = || crate::error::DomainError::InvalidSigningKeyMaterial;
     let (label, document) = rsa::pkcs8::Document::from_pem(pem).map_err(|_| invalid())?;
     if label != "PUBLIC KEY" {
@@ -311,14 +310,14 @@ pub fn parse_signing_public_key(pem: &str) -> Result<rsa::RsaPublicKey, crate::e
         .subject_public_key
         .as_bytes()
         .ok_or(crate::error::DomainError::InvalidSigningKeyMaterial)?;
-    let key = rsa::pkcs1::RsaPublicKey::try_from(der).map_err(|_| invalid())?;
+    let key = rsa::pkcs1::RsaPublicKeyRef::try_from(der).map_err(|_| invalid())?;
     if key.modulus.as_bytes().len() > 1024 || key.public_exponent.as_bytes().len() > 8 {
         return Err(invalid());
     }
-    rsa::RsaPublicKey::new_with_max_size(
-        rsa::BigUint::from_bytes_be(key.modulus.as_bytes()),
-        rsa::BigUint::from_bytes_be(key.public_exponent.as_bytes()),
-        8192,
+    rsa::PublicKey::new_with_size_limits(
+        rsa::BoxedUint::from_be_slice_vartime(key.modulus.as_bytes()),
+        rsa::BoxedUint::from_be_slice_vartime(key.public_exponent.as_bytes()),
+        0..=8192,
     )
     .map_err(|_| invalid())
 }
@@ -767,11 +766,17 @@ mod admission_tests {
         }
     }
     fn public_bits(bits: usize) -> String {
-        let n = (rsa::BigUint::from(1u8) << (bits - 1)) + rsa::BigUint::from(3u8);
-        rsa::RsaPublicKey::new_with_max_size(n, rsa::BigUint::from(65_537u32), 16_384)
-            .unwrap()
-            .to_public_key_pem(LineEnding::LF)
-            .unwrap()
+        let mut n = vec![0; bits.div_ceil(8)];
+        n[0] = 1 << ((bits - 1) % 8);
+        *n.last_mut().expect("nonempty modulus") |= 3;
+        rsa::PublicKey::new_with_size_limits(
+            rsa::BoxedUint::from_be_slice_vartime(&n),
+            rsa::BoxedUint::from(65_537u32),
+            0..=16_384,
+        )
+        .unwrap()
+        .to_public_key_pem(LineEnding::LF)
+        .unwrap()
     }
 
     #[test]
@@ -962,9 +967,12 @@ mod admission_tests {
         dto.trust_scope = Some(k.trust_scope.clone());
         assert!(serde_json::to_vec(&dto).unwrap().len() > 4096);
         assert!(p.validate_new_key(&k).is_err());
-        let public = rsa::RsaPublicKey::new_unchecked(
-            (rsa::BigUint::from(1u8) << 2047) + rsa::BigUint::from(3u8),
-            (rsa::BigUint::from(1u8) << 64) + rsa::BigUint::from(1u8),
+        let mut modulus = [0; 256];
+        modulus[0] = 0x80;
+        modulus[255] = 3;
+        let public = rsa::PublicKey::new_unchecked(
+            rsa::BoxedUint::from_be_slice_vartime(&modulus),
+            rsa::BoxedUint::from_be_slice_vartime(&[1, 0, 0, 0, 0, 0, 0, 0, 1]),
         );
         k = key(None);
         k.public_key = public.to_public_key_pem(LineEnding::LF).unwrap();

@@ -88,14 +88,13 @@ async fn remote_accepts_rsa8192_public_material() {
     use rsa::{
         pkcs8::{EncodePublicKey, LineEnding},
         traits::PublicKeyParts,
-        BigUint, RsaPublicKey,
+        BoxedUint, PublicKey,
     };
     // Public-format/size witness only: not proof that a vendor possesses a
     // matching private key, nor an RSA signature qualification.
-    let key = RsaPublicKey::new_with_max_size(
-        BigUint::from_bytes_be(&[0xa5; 1024]),
-        BigUint::from(65537u32),
-        8192,
+    let key = PublicKey::new(
+        BoxedUint::from_be_slice_vartime(&[0xa5; 1024]),
+        BoxedUint::from(65537u32),
     )
     .unwrap();
     let public = key.to_public_key_pem(LineEnding::LF).unwrap();
@@ -104,7 +103,7 @@ async fn remote_accepts_rsa8192_public_material() {
     mock.mock_get_public_key_ok(&public).await;
     let received = local_provider(&mock.base_url()).public_key().await.unwrap();
     assert_eq!(received.trim(), public.trim());
-    assert_eq!(key.n().bits(), 8192);
+    assert_eq!(key.n().bit_width_vartime(), 8192);
 }
 
 #[tokio::test]

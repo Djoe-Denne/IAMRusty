@@ -12,7 +12,7 @@ use manifesto_infra::apparatus_runtime::{
         RuntimeMaintenanceChannel, RuntimeMaintenanceProfile, SqlRuntimeMaintenance,
     },
 };
-use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts, RsaPublicKey};
+use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts, PublicKey};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
@@ -181,10 +181,10 @@ async fn read_pinned_public_key(path: String) -> anyhow::Result<String> {
         .map_err(|_| anyhow::anyhow!("pinned admission public key unavailable"))
 }
 
-fn parse_pinned_public_key(pem: &str, expected_kid: &str) -> anyhow::Result<RsaPublicKey> {
-    let public_key = RsaPublicKey::from_public_key_pem(pem)
+fn parse_pinned_public_key(pem: &str, expected_kid: &str) -> anyhow::Result<PublicKey> {
+    let public_key = PublicKey::from_public_key_pem(pem)
         .map_err(|_| anyhow::anyhow!("pinned admission public key malformed"))?;
-    let n = URL_SAFE_NO_PAD.encode(public_key.n().to_bytes_be());
+    let n = URL_SAFE_NO_PAD.encode(public_key.n_bytes());
     let jwk = format!("{{\"e\":\"AQAB\",\"kty\":\"RSA\",\"n\":\"{n}\"}}");
     let kid = format!(
         "ara-v1-{}",

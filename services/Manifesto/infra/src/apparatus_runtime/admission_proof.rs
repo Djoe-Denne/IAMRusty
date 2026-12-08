@@ -11,12 +11,7 @@ use apparatus_contracts::runtime::{
     MAX_ADMISSION_PROOF_BYTES,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use rsa::{
-    pkcs1v15::{Signature, VerifyingKey},
-    signature::Verifier as _,
-    traits::PublicKeyParts,
-    RsaPublicKey,
-};
+use rsa::{traits::PublicKeyParts, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
@@ -81,7 +76,7 @@ impl RuntimeAdmissionProofVerifier for RejectRuntimeAdmissionProofVerifier {
 pub struct PinnedRuntimeAdmissionKey {
     pub authority_id: Uuid,
     pub installation_id: Uuid,
-    pub public_key: RsaPublicKey,
+    pub public_key: PublicKey,
 }
 
 pub struct PinnedRuntimeAdmissionProofVerifier {
@@ -132,12 +127,12 @@ impl PinnedRuntimeAdmissionProofVerifier {
         for key in keys {
             if key.authority_id.is_nil()
                 || key.installation_id.is_nil()
-                || key.public_key.n().bits() != 3072
-                || key.public_key.e().to_bytes_be() != [1, 0, 1]
+                || key.public_key.n().bit_width_vartime() != 3072
+                || key.public_key.e_bytes().as_ref() != [1, 0, 1]
             {
                 return Err(unavailable);
             }
-            let n = URL_SAFE_NO_PAD.encode(key.public_key.n().to_bytes_be());
+            let n = URL_SAFE_NO_PAD.encode(key.public_key.n_bytes());
             // RFC7638 canonical RSA public JWK, exact lexicographic member order.
             let thumbprint = format!("{{\"e\":\"AQAB\",\"kty\":\"RSA\",\"n\":\"{n}\"}}");
             let kid = format!(
@@ -230,10 +225,10 @@ impl RuntimeAdmissionProofVerifier for PinnedRuntimeAdmissionProofVerifier {
         {
             return Err(invalid);
         }
-        let signature = Signature::try_from(decode(parts[2])?.as_slice()).map_err(|_| invalid)?;
+        let signature = decode(parts[2])?;
         let signed = format!("{}.{}", parts[0], parts[1]);
-        VerifyingKey::<Sha256>::new(key.public_key.clone())
-            .verify(signed.as_bytes(), &signature)
+        key.public_key
+            .pkcs1v15_verify::<rsa::sha2::Sha256>(signed.as_bytes(), &signature)
             .map_err(|_| invalid)?;
         let payload = decode(parts[1])?;
         let claims: RuntimeAdmissionAttestationV1 =

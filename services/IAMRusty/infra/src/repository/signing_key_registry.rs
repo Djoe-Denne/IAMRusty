@@ -2914,7 +2914,7 @@ mod tests {
             &SigningProviderType::RemoteHttp
         )
         .is_err());
-        let alternate = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 1024)
+        let alternate = rsa::PrivateKey::new(&mut rand_10::rng(), 1024)
             .unwrap()
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)

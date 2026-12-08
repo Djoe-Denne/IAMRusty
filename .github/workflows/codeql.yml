@@ -1,10 +1,9 @@
 name: CodeQL Rust
 
 on:
-  # Run full Rust scans on the default branch, not on each pull request.
   push:
     branches: [master]
-    paths:
+    paths: &rust_scan_paths
       - '**/*.rs'
       - '**/Cargo.toml'
       - '**/Cargo.lock'
@@ -17,6 +16,9 @@ on:
       - 'rustycog'
       - '.github/codeql/**'
       - '.github/workflows/codeql.yml'
+  pull_request:
+    branches: [master]
+    paths: *rust_scan_paths
   schedule:
     - cron: '43 3 * * 3'
   workflow_dispatch:
@@ -25,7 +27,7 @@ permissions: {}
 
 concurrency:
   group: codeql-rust-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:

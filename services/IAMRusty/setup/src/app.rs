@@ -2163,7 +2163,7 @@ mod tests {
             Ok(_) => panic!("expected fail-closed boot"),
             Err(err) => assert!(
                 err.to_string().contains("illegal IdP connector id"),
-                "unexpected error: {err}"
+                "expected an illegal connector ID error"
             ),
         }
     }
@@ -2179,7 +2179,7 @@ mod tests {
             Ok(_) => panic!("expected fail-closed boot"),
             Err(err) => assert!(
                 err.to_string().contains("at least 16"),
-                "unexpected error: {err}"
+                "expected a minimum HMAC length error"
             ),
         }
     }
@@ -2193,7 +2193,7 @@ mod tests {
             Ok(_) => panic!("expected fail-closed boot"),
             Err(err) => assert!(
                 err.to_string().contains("must not be empty"),
-                "unexpected error: {err}"
+                "expected an empty connector registry error"
             ),
         }
     }

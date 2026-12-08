@@ -19,11 +19,11 @@ use oauth_connect_configuration::{
     OidcProfile, ProviderConfig, ProviderProfile, SecretsMode, TokenAuthMethod,
     VendorTransportSecurity,
 };
-use rand::{rngs::StdRng, SeedableRng};
+use rand_10::{rngs::StdRng, SeedableRng};
 use rsa::{
     pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding},
     traits::PublicKeyParts,
-    RsaPrivateKey, RsaPublicKey,
+    PrivateKey,
 };
 use rustycog::{config::secrets::SecretValue, testing::wiremock::MockServerFixture};
 use serde_json::{json, Value};
@@ -128,17 +128,17 @@ pub struct TestKey {
     jwk: Value,
 }
 
-fn from_private(private: &RsaPrivateKey) -> TestKey {
+fn from_private(private: &PrivateKey) -> TestKey {
     let pem = must(
         private.to_pkcs8_pem(LineEnding::LF),
         "synthetic private PEM",
     );
-    let public = RsaPublicKey::from(private);
+    let public = private.to_public_key();
     TestKey {
         encoding: must(EncodingKey::from_rsa_pem(pem.as_bytes()), "RSA encoder"),
         jwk: json!({"kty": "RSA", "use": "sig", "alg": "RS256", "kid": KID,
-            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
-            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}),
+            "n": URL_SAFE_NO_PAD.encode(public.n_bytes()),
+            "e": URL_SAFE_NO_PAD.encode(public.e_bytes())}),
     }
 }
 
@@ -146,7 +146,7 @@ pub fn key_a() -> &'static TestKey {
     static KEY: OnceLock<TestKey> = OnceLock::new();
     KEY.get_or_init(|| {
         let private = must(
-            RsaPrivateKey::from_pkcs8_pem(include_str!(
+            PrivateKey::from_pkcs8_pem(include_str!(
                 "../../../../IAMRusty/config/keys/test-platform.pem"
             )),
             "existing IAM synthetic RSA fixture",
@@ -159,7 +159,7 @@ pub fn key_b() -> &'static TestKey {
     static KEY: OnceLock<TestKey> = OnceLock::new();
     KEY.get_or_init(|| {
         let private = must(
-            RsaPrivateKey::new(&mut StdRng::seed_from_u64(0x01DC_2026), 2048),
+            PrivateKey::new(&mut StdRng::seed_from_u64(0x01DC_2026), 2048),
             "second deterministic synthetic RSA fixture",
         );
         from_private(&private)

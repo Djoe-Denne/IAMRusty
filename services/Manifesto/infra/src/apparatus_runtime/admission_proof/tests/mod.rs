@@ -9,7 +9,7 @@ use apparatus_contracts::runtime::{
     RuntimeAdmissionChallengeV1, RuntimeErrorCodeV1, RuntimeUnixMsV1, MAX_ADMISSION_PROOF_BYTES,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use rsa::{traits::PublicKeyParts, BigUint, RsaPublicKey};
+use rsa::{traits::PublicKeyParts, BoxedUint, PublicKey};
 use serde_json::Value;
 use std::{
     future::Future as _,
@@ -30,7 +30,7 @@ fn vectors() -> Value {
 
 fn pin(fixture: &Value) -> PinnedRuntimeAdmissionKey {
     let integer = |field: &str| {
-        BigUint::from_bytes_be(
+        BoxedUint::from_be_slice_vartime(
             &URL_SAFE_NO_PAD
                 .decode(fixture["public_jwk"][field].as_str().expect("JWK integer"))
                 .expect("public base64url integer"),
@@ -41,7 +41,7 @@ fn pin(fixture: &Value) -> PinnedRuntimeAdmissionKey {
             .expect("authority UUID"),
         installation_id: serde_json::from_value(fixture["installation_id"].clone())
             .expect("installation UUID"),
-        public_key: RsaPublicKey::new(integer("n"), integer("e")).expect("public RSA key"),
+        public_key: PublicKey::new(integer("n"), integer("e")).expect("public RSA key"),
     }
 }
 
@@ -262,8 +262,11 @@ fn nil_authority_nil_installation_and_wrong_rsa_exponent_close_configuration() {
             "nil authority" => key.authority_id = Uuid::nil(),
             "nil installation" => key.installation_id = Uuid::nil(),
             _ => {
-                key.public_key = RsaPublicKey::new(key.public_key.n().clone(), BigUint::from(3_u8))
-                    .expect("structurally valid RSA public key with non-profile exponent");
+                key.public_key = PublicKey::new(
+                    BoxedUint::from_be_slice_vartime(&key.public_key.n_bytes()),
+                    BoxedUint::from(3_u8),
+                )
+                .expect("structurally valid RSA public key with non-profile exponent");
             }
         }
         assert_eq!(

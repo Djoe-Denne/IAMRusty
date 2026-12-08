@@ -35,6 +35,6 @@ rustycog = { package = "rustycog-framework", version = "0.1.1", default-features
 flate2 = "=1.1.11"
 jsonwebtoken = { workspace = true }
 rsa = { workspace = true }
-rand = { workspace = true }
+rand_10 = { workspace = true }
 sha2 = { workspace = true }
 toml = { workspace = true }

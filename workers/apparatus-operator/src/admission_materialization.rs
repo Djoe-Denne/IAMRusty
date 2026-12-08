@@ -20,12 +20,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use rsa::{
-    pkcs1v15::{Signature, VerifyingKey},
-    signature::Verifier as _,
-    traits::PublicKeyParts,
-    RsaPublicKey,
-};
+use rsa::{traits::PublicKeyParts, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -458,7 +453,7 @@ pub struct AdmissionMaterializationExporter {
     client: reqwest::Client,
     endpoint: reqwest::Url,
     token: String,
-    public_key: RsaPublicKey,
+    public_key: PublicKey,
     kid: String,
     installation_id: Uuid,
     target: AdmitTarget,
@@ -475,7 +470,7 @@ impl AdmissionMaterializationExporter {
         endpoint: &reqwest::Url,
         token: String,
         key_name: &str,
-        public_key: RsaPublicKey,
+        public_key: PublicKey,
         installation_id: Uuid,
         target: AdmitTarget,
     ) -> Result<Self, Failure> {
@@ -492,12 +487,12 @@ impl AdmissionMaterializationExporter {
             || !key_name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || public_key.n().bits() != 3072
-            || public_key.e().to_bytes_be() != [1, 0, 1]
+            || public_key.n().bit_width_vartime() != 3072
+            || public_key.e_bytes().as_ref() != [1, 0, 1]
         {
             return Err(Failure::RuntimeKeyUnavailable);
         }
-        let n = URL_SAFE_NO_PAD.encode(public_key.n().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(public_key.n_bytes());
         let jwk = format!("{{\"e\":\"AQAB\",\"kty\":\"RSA\",\"n\":\"{n}\"}}");
         let kid = format!(
             "ara-v1-{}",
@@ -645,8 +640,8 @@ impl AdmissionMaterializationExporter {
             let signature = response["data"]["signature"].as_str().and_then(|value| value.strip_prefix("vault:v1:"))
                 .ok_or(Failure::RuntimeAuthorityUnavailable)?;
             let bytes = STANDARD.decode(signature).map_err(|_| Failure::RuntimeInvalidProof)?;
-            let signature = Signature::try_from(bytes.as_slice()).map_err(|_| Failure::RuntimeInvalidProof)?;
-            VerifyingKey::<Sha256>::new(self.public_key.clone()).verify(signed.as_bytes(), &signature).map_err(|_| Failure::RuntimeInvalidProof)?;
+            self.public_key.pkcs1v15_verify::<rsa::sha2::Sha256>(signed.as_bytes(), &bytes)
+                .map_err(|_| Failure::RuntimeInvalidProof)?;
             Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(bytes)))
         }).await.map_err(|_| Failure::RuntimeAuthorityUnavailable)??;
         Ok(compact)

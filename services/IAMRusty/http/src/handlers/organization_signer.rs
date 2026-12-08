@@ -1154,13 +1154,13 @@ mod tests {
 
     #[tokio::test]
     async fn rotate_http_promotes_active_and_retires_previous() {
-        use rand::{rngs::StdRng, SeedableRng};
+        use rand_10::{rngs::StdRng, SeedableRng};
         use rsa::pkcs8::{EncodePublicKey, LineEnding};
 
         let org_id = Uuid::new_v4();
         let old_pub = include_str!("../../../config/keys/test-platform.pub");
         // Admission requires valid RSA material; the old literal was truncated.
-        let next = rsa::RsaPrivateKey::new(&mut StdRng::seed_from_u64(857), 2048).unwrap();
+        let next = rsa::PrivateKey::new(&mut StdRng::seed_from_u64(857), 2048).unwrap();
         let new_pub = next
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)

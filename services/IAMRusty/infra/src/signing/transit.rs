@@ -267,7 +267,7 @@ impl TransitSigningProvider {
         Ok(public)
     }
 
-    fn confirm_supplied_public(&self, public: &rsa::RsaPublicKey) -> Result<(), DomainError> {
+    fn confirm_supplied_public(&self, public: &rsa::PublicKey) -> Result<(), DomainError> {
         if let Some(pem) = &self.public_key_pem {
             if iam_domain::entity::signing_key::parse_signing_public_key(pem)? != *public {
                 return Err(DomainError::InvalidSigningKeyMaterial);
@@ -336,10 +336,10 @@ fn require_versionable_rsa2048(data: &TransitReadKeyData) -> Result<(), DomainEr
 fn require_rsa_enrollment(
     data: &TransitReadKeyData,
     version: u32,
-    public: &rsa::RsaPublicKey,
+    public: &rsa::PublicKey,
 ) -> Result<(), DomainError> {
     use rsa::traits::PublicKeyParts;
-    let bits = public.n().bits();
+    let bits = public.n().bit_width_vartime() as usize;
     if !(2048..=8192).contains(&bits)
         || data.key_type.as_deref() != Some(format!("rsa-{bits}").as_str())
         || data.exportable != Some(false)
@@ -569,10 +569,10 @@ mod tests {
             let mut modulus = vec![0u8; bits / 8];
             modulus[0] = 0x80;
             *modulus.last_mut().unwrap() = 1;
-            let public = rsa::RsaPublicKey::new_with_max_size(
-                rsa::BigUint::from_bytes_be(&modulus),
-                rsa::BigUint::from(65537u32),
-                bits,
+            let public = rsa::PublicKey::new_with_size_limits(
+                rsa::BoxedUint::from_be_slice_vartime(&modulus),
+                rsa::BoxedUint::from(65537u32),
+                0..=bits,
             )
             .unwrap();
             let data: TransitReadKeyData =

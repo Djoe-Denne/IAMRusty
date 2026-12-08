@@ -154,6 +154,9 @@ impl BrowserEdge {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
         self.check_origin(headers, true)?;
+        if body.len() > CHALLENGE_BODY_LIMIT {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
         let request: ChallengeRequest =
             serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
         let digest = request_digest(headers)?.ok_or(DENIED)?;
@@ -583,6 +586,20 @@ mod tests {
         let consumed = Arc::new(Mutex::new(HashSet::new()));
         let check = account_check_fixture(&fallback, user_id, &jwk, &reference, consumed.clone());
         let cookie = format!("{SESSION_COOKIE}={reference}");
+        let padded_challenge = |size| {
+            let mut body = br#"{"operation":"account"}"#.to_vec();
+            body.resize(size, b' ');
+            check
+                .post(CHALLENGE_PATH)
+                .add_header(header::COOKIE, &cookie)
+                .add_header("sec-fetch-site", "same-origin")
+                .add_header("origin", "https://browser.example.invalid")
+                .content_type("application/json")
+                .bytes(body.into())
+        };
+        padded_challenge(2049)
+            .await
+            .assert_status(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
         for origins in [
             &[][..],
             &["https://foreign.example.invalid"][..],
@@ -597,10 +614,7 @@ mod tests {
                 .await
                 .assert_status(axum::http::StatusCode::FORBIDDEN);
         }
-        let challenge = account_challenge_request(&check, &cookie)
-            .add_header("sec-fetch-site", "same-origin")
-            .add_header("origin", "https://browser.example.invalid")
-            .await;
+        let challenge = padded_challenge(2048).await;
         challenge.assert_status_ok();
         let issued = challenge.json::<Value>();
         let signed = signed_account_proof(

@@ -101,8 +101,8 @@ impl PreparedSigningPublicKey {
     pub fn prepare(key: &SigningKey) -> Result<Self, DomainError> {
         validate_metadata(key)?;
         let public = parse_signing_public_key(&key.public_key)?;
-        let n = URL_SAFE_NO_PAD.encode(public.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(public.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(public.n_bytes());
+        let e = URL_SAFE_NO_PAD.encode(public.e_bytes());
         Self::from_components(key, n, e)
     }
 
@@ -230,7 +230,7 @@ fn validate_components(n: &str, e: &str) -> Result<(), DomainError> {
     if !(2048..=8192).contains(&bits)
         || exponent < 3
         || exponent % 2 == 0
-        || exponent > rsa::RsaPublicKey::MAX_PUB_EXPONENT
+        || exponent > rsa::PublicKey::MAX_PUB_EXPONENT
     {
         return Err(invalid());
     }
@@ -615,10 +615,9 @@ mod tests {
         let mut n = vec![0; 1024];
         n[0] = 0x80;
         n[1023] = 1;
-        rsa::RsaPublicKey::new_with_max_size(
-            rsa::BigUint::from_bytes_be(&n),
-            rsa::BigUint::from(rsa::RsaPublicKey::MAX_PUB_EXPONENT),
-            8192,
+        rsa::PublicKey::new(
+            rsa::BoxedUint::from_be_slice_vartime(&n),
+            rsa::BoxedUint::from(rsa::PublicKey::MAX_PUB_EXPONENT),
         )
         .unwrap()
         .to_public_key_pem(LineEnding::LF)
@@ -670,7 +669,7 @@ mod tests {
         let mut maximum = entry(TrustScope::Organization);
         maximum.n = URL_SAFE_NO_PAD.encode(vec![255; 1024]);
         maximum.e = URL_SAFE_NO_PAD.encode(
-            rsa::RsaPublicKey::MAX_PUB_EXPONENT
+            rsa::PublicKey::MAX_PUB_EXPONENT
                 .to_be_bytes()
                 .into_iter()
                 .skip_while(|b| *b == 0)
