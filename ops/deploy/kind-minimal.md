@@ -137,7 +137,20 @@ Accès HTTPS au premier plan après le lancement :
 kubectl --context kind-aiforall-local-full -n aiforall-local-full port-forward --address 127.0.0.1 service/envoy-mesh 18443:10000
 ```
 
-`local-up` appelle cette même entrée. Pilotage quotidien sans ID manuel :
+For a provisioned browser lab, run `just local-up`. It starts the existing
+lab, restores missing queues, and keeps the HTTPS site at
+`https://127.0.0.1:18443/signup` and MailHog at `http://127.0.0.1:8025/`
+available while the command runs. Ctrl+C closes the two loopback connections.
+This command requires the Web, IAM, Check, OAuthConnect, Telegraph, MailHog
+and Envoy deployments to be configured and enabled; it does not provision
+them or rebuild their images. Use `just kind-local` for the native rebuild.
+
+The optional machine-local `%LOCALAPPDATA%/AIForAll/kind-local-browser.json`
+can specify the same absolute tool and private input paths listed below,
+including `AIFORALL_HELM`. Explicit environment variables take precedence.
+Store paths only in this profile. OAuth secrets belong in OpenBao.
+
+Daily lifecycle commands:
 
 ```powershell
 just local-status      # Nœuds Docker et déploiements/Pods/PVC/Jobs

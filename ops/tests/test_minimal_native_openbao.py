@@ -12,13 +12,15 @@ CHART = ROOT / "ops/deploy/charts/kind-minimal"
 
 
 class NativeOpenBaoDeclarationsTests(unittest.TestCase):
-    def render(self, *settings, expected=0):
+    def render(self, *settings, expected=0, inventory=False):
         self.assertTrue((CHART / "Chart.yaml").is_file(), "native profile is not implemented")
         helm = os.environ.get("AIFORALL_HELM") or shutil.which("helm")
         if not helm:
             self.skipTest("qualified Helm CLI unavailable (NOT RUN)")
         env = dict(os.environ, KUBECONFIG="nonexistent-offline-sentinel")
         args = [helm, "template", "kind-local", str(CHART), "--namespace", "aiforall-local-full"]
+        if inventory:
+            args += ["-f", str(ROOT / "ops/deploy/build/targets.json")]
         for setting in settings:
             args += ["--set-string" if setting.endswith("=not-a-boolean") else "--set", setting]
         result = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True, timeout=30, check=False)

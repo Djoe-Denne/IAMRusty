@@ -2,6 +2,7 @@
 {{- $root := .root -}}
 {{- $app := .app -}}
 {{- $name := .name -}}
+{{- $oauthOpenBao := and $app.enabled (eq $name "oauth-connect") $root.Values.applications.oauthOpenBao -}}
 {{- $image := $root.Values.applications.envoyImage -}}
 {{- if ne $app.target "envoy" -}}
 {{- $inventory := $root.Values.variable.inventory.default -}}
@@ -30,6 +31,11 @@ spec:
         aiforall.dev/kind-minimal: "true"
     spec:
       automountServiceAccountToken: false
+      {{- if $oauthOpenBao }}
+      # Service-generated OAUTH_CONNECT_* variables are not application settings.
+      enableServiceLinks: false
+      serviceAccountName: oauth-connect
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: {{ $app.user }}
@@ -49,6 +55,9 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
+        {{- if $oauthOpenBao }}
+        - {{ include "kind-minimal.oauth-agent" $root | nindent 10 | trim }}
+        {{- end }}
       containers:
         - name: {{ $name }}
           image: {{ $image | quote }}
@@ -63,6 +72,13 @@ spec:
             - {name: RUN_ENV, value: development}
             - {name: SSL_CERT_FILE, value: /app/trust/ca-bundle.crt}
             - {name: SSL_CERT_DIR, value: /etc/ssl/certs}
+            {{- if and (eq $name "telegraph") $root.Values.applications.mailhog }}
+            - {name: TELEGRAPH_COMMUNICATION__EMAIL__ENABLED, value: "true"}
+            - {name: TELEGRAPH_COMMUNICATION__EMAIL__PROVIDER, value: smtp}
+            - {name: TELEGRAPH_COMMUNICATION__EMAIL__SMTP__HOST, value: mailhog.{{ $root.Release.Namespace }}.svc.cluster.local}
+            - {name: TELEGRAPH_COMMUNICATION__EMAIL__SMTP__PORT, value: "1025"}
+            - {name: TELEGRAPH_COMMUNICATION__EMAIL__SMTP__USE_TLS, value: "false"}
+            {{- end }}
             {{- if $app.prefix }}
             - name: {{ $app.prefix }}_OPENFGA__STORE_ID
               valueFrom: {configMapKeyRef: {name: local-full-fga, key: store-id}}
@@ -121,6 +137,9 @@ spec:
             - {name: identity-ca, mountPath: /app/identity-ca, readOnly: true}
             {{- end }}
             - {name: openbao-ca, mountPath: /run/openbao-ca, readOnly: true}
+            {{- if $oauthOpenBao }}
+            - {name: oauth-openbao, mountPath: /run/oauth-openbao, readOnly: true}
+            {{- end }}
       volumes:
         - {name: trust, emptyDir: {medium: Memory}}
         {{- if $app.configPath }}
@@ -135,6 +154,18 @@ spec:
         {{- end }}
         - name: openbao-ca
           secret: {secretName: kind-local-openbao-client-ca, defaultMode: 0440}
+        {{- if $oauthOpenBao }}
+        - {name: oauth-openbao, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+        - name: oauth-openbao-agent
+          configMap: {name: kind-local-oauth-openbao-agent}
+        - name: oauth-openbao-jwt
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao-oauth-connect
+                  expirationSeconds: 600
+                  path: jwt
+        {{- end }}
 {{- end -}}
 {{- if .Values.applications.enabled -}}
 {{- $items := list -}}
@@ -146,6 +177,16 @@ spec:
 {{- end -}}
 {{- if .Values.applications.web.enabled -}}
 {{- range (include "kind-minimal.web" $ | fromYamlArray) -}}
+{{- $items = append $items . -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.applications.oauthOpenBao (index .Values.applications.services "oauth-connect").enabled -}}
+{{- range (include "kind-minimal.oauth-agent-resources" $ | fromYamlArray) -}}
+{{- $items = append $items . -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.applications.mailhog -}}
+{{- range (include "kind-minimal.mailhog" $ | fromYamlArray) -}}
 {{- $items = append $items . -}}
 {{- end -}}
 {{- end -}}
