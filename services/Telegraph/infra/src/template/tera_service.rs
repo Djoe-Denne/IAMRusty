@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use iam_events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED};
+use reqwest::Url;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +14,24 @@ use tracing::{debug, error, info, warn};
 use crate::environment::template_env_service::TemplateEnvironmentService;
 use telegraph_configuration::TemplateConfig;
 use telegraph_domain::{CommunicationMode, DomainError, RenderedTemplate, TemplateService};
+
+fn password_reset_destination(configured: Option<&str>) -> Result<String, DomainError> {
+    let invalid =
+        || DomainError::template_render_error("Invalid password reset destination".to_owned());
+    let url = Url::parse(configured.unwrap_or("https://www.oodhive.org/reset-password"))
+        .map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/reset-password"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url.into())
+}
 
 /// File-based template service using Tera template engine
 pub struct TeraTemplateService {
@@ -264,11 +283,24 @@ impl TemplateService for TeraTemplateService {
         }
 
         // Merge event variables with environment template variables
-        let env_variables = self.env_service.get_template_variables();
-        let mut merged_variables = env_variables;
+        let mut merged_variables = self.env_service.get_template_variables();
+        let reset_destination =
+            if matches!(mode, CommunicationMode::Email) && variables.contains_key("reset_token") {
+                Some(password_reset_destination(
+                    merged_variables
+                        .get("reset_password_url")
+                        .map(String::as_str),
+                )?)
+            } else {
+                None
+            };
         // Event variables override environment variables
         for (key, value) in variables {
             merged_variables.insert(key.clone(), value.clone());
+        }
+        if let Some(destination) = reset_destination {
+            // Only deployment configuration may choose where a recovery token is delivered.
+            merged_variables.insert("reset_password_url".to_owned(), destination);
         }
 
         let private_link = matches!(
@@ -335,5 +367,31 @@ impl TemplateService for TeraTemplateService {
         mode: &CommunicationMode,
     ) -> Result<bool, DomainError> {
         Ok(self.template_files_exist(name, mode).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::password_reset_destination;
+
+    #[test]
+    fn reset_email_uses_only_a_bare_https_recovery_page() {
+        assert_eq!(
+            password_reset_destination(None).unwrap(),
+            "https://www.oodhive.org/reset-password"
+        );
+        let local = "https://127.0.0.1:18443/reset-password";
+        assert_eq!(password_reset_destination(Some(local)).unwrap(), local);
+        for invalid in [
+            "http://example.test/reset-password",
+            "https://example.test/",
+            "https://example.test/reset-password?mode=extra",
+            "https://example.test/reset-password#extra",
+            "https://user@example.test/reset-password",
+            "https://user:example@example.test/reset-password",
+            "/reset-password",
+        ] {
+            assert!(password_reset_destination(Some(invalid)).is_err());
+        }
     }
 }

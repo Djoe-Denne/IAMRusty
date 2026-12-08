@@ -46,3 +46,13 @@ test("asset misses and API errors do not return the application shell", async ({
   expect(api.headers()["content-type"]).toContain("application/json");
   expect(await api.json()).toEqual({ error: "fixture_not_found" });
 });
+
+test("the password recovery shell is an exact read-only route with private headers", async ({ request }) => {
+  for (const response of [await request.get("/reset-password"), await request.head("/reset-password")]) {
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+    expect(response.headers()["referrer-policy"]).toBe("no-referrer");
+  }
+  expect((await request.post("/reset-password")).status()).toBe(404);
+  expect((await request.get("/reset-password/other")).status()).toBe(404);
+});

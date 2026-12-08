@@ -1,7 +1,7 @@
-//! STORY-001: actual event extraction, Tera renderer and checked-in signup templates.
+//! STORY-001 and STORY-003: actual event extraction, Tera renderer and IAM email templates.
 //! In-process proof only; no SMTP, queue, database or local runtime.
 use anyhow::{ensure, Context as _};
-use iam_events::{IamDomainEvent, UserSignedUpEvent};
+use iam_events::{IamDomainEvent, PasswordResetRequestedEvent, UserSignedUpEvent};
 use rustycog::events::event::BaseEvent;
 use std::{
     collections::BTreeMap,
@@ -82,6 +82,56 @@ fn html_links(body: &str) -> anyhow::Result<Vec<String>> {
                 .replace("&amp;", "&"))
         })
         .collect()
+}
+
+#[tokio::test]
+async fn password_reset_delivers_the_same_fragment_link_in_html_and_text() -> anyhow::Result<()> {
+    let user_id = Uuid::new_v4();
+    let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent {
+        base: BaseEvent::new("password_reset_requested".to_owned(), user_id),
+        user_id,
+        email: EMAIL.to_owned(),
+        reset_token: TOKEN.to_owned(),
+        expires_at: chrono::Utc::now(),
+    });
+    let mut variables = JsonEventExtractor::new().extract_variables(&event).await?;
+    variables.insert("subject".to_owned(), "Password reset requested".to_owned());
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/templates");
+    let service = TeraTemplateService::new(TemplateConfig {
+        template_dir: directory.to_string_lossy().into_owned(),
+        ..TemplateConfig::default()
+    })?;
+    let RenderedTemplate::Email {
+        text_body,
+        html_body,
+        ..
+    } = service
+        .render_template(
+            "password_reset_requested",
+            &CommunicationMode::Email,
+            &variables,
+        )
+        .await?
+    else {
+        anyhow::bail!("password reset must render an email");
+    };
+    let plain = text_links(&text_body);
+    let html = html_links(&html_body.context("password reset must render HTML")?)?;
+    ensure!(
+        plain.len() == 1 && html.len() == 1,
+        "both reset formats must provide a link"
+    );
+    ensure!(
+        plain[0] == html[0],
+        "both reset formats must use the same destination"
+    );
+    let url = Url::parse(plain[0]).context("reset destination must be a URL")?;
+    ensure!(url.scheme() == "https" && url.path() == "/reset-password" && url.query().is_none());
+    let fields = url::form_urlencoded::parse(url.fragment().unwrap_or("").as_bytes())
+        .into_owned()
+        .collect::<Vec<_>>();
+    ensure!(fields.as_slice() == [("token".to_owned(), TOKEN.to_owned())]);
+    Ok(())
 }
 
 fn assert_verification_destination(link: &str) -> anyhow::Result<Url> {

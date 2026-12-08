@@ -39,7 +39,6 @@ impl TemplateEnvironmentService {
                 debug!(
                     env_var = %key,
                     template_key = %normalized_key,
-                    value = %value,
                     "Found template environment variable"
                 );
 
@@ -82,7 +81,6 @@ impl TemplateEnvironmentService {
                 debug!(
                     key = %key,
                     env_key = %env_key,
-                    value = %value,
                     "Found template environment variable"
                 );
                 Some(value)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserAccount, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
+import { browserAccount, browserChangePassword, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
 
 const mocks = vi.hoisted(() => ({ binding: vi.fn(), create: vi.fn(), discard: vi.fn(), proof: vi.fn() }));
 vi.mock("./browserKey", () => ({
@@ -115,6 +115,15 @@ describe("browser proof operation wiring (synthetic binding)", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(mocks.proof).not.toHaveBeenCalled();
     expect(mocks.binding).not.toHaveBeenCalled();
+  });
+
+  it("does not submit a password change for a different account binding", async () => {
+    const fetch = setup().mockResolvedValueOnce(Response.json({ ...sessionChallenge, key_id: "c".repeat(43) }));
+    await expect(browserChangePassword(keyId, "synthetic-old", "synthetic-new", new AbortController().signal))
+      .rejects.toMatchObject({ code: "session_changed" });
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual(["/iam/api/browser/session-challenge"]);
+    expect(mocks.binding).not.toHaveBeenCalled();
+    expect(mocks.proof).not.toHaveBeenCalled();
   });
 
   it("restores rather than creates a key for completion and never sends return navigation to it", async () => {

@@ -180,10 +180,6 @@ impl TelegraphTestFixture {
 /// # Errors
 ///
 /// Returns an error if the test fixture, SMTP container, or HTTP server fails to start.
-///
-/// # Panics
-///
-/// Panics if clearing `MailHog` emails fails.
 pub async fn setup_test_server(
 ) -> Result<(TelegraphTestFixture, String, Client, TestOpenFga), Box<dyn std::error::Error>> {
     // Bring up the OpenFGA testcontainer + database first so the env
@@ -191,11 +187,6 @@ pub async fn setup_test_server(
     let descriptor = Arc::new(TelegraphTestDescriptor);
     let fixture = TelegraphTestFixture::new(descriptor.clone()).await?;
     let openfga = fixture.openfga().clone();
-    fixture
-        .smtp()
-        .clear_emails()
-        .await
-        .expect("Failed to clear emails");
     // Start the Telegraph server
     let (server_url, client) = rustycog::testing::setup_test_server::<
         TelegraphTestDescriptor,

@@ -282,12 +282,6 @@ async fn test_event_type_support_verification() {
         "Welcome email should be sent for UserSignedUp event"
     );
 
-    // Clear emails for next test
-    smtp_container
-        .clear_emails()
-        .await
-        .expect("Failed to clear emails");
-
     // 2. UserLoggedIn event - should be processed but no welcome email
     let login_event = iam_events::UserLoggedInEvent {
         base: BaseEvent::new("user_logged_in".to_string(), user_id),
@@ -309,8 +303,8 @@ async fn test_event_type_support_verification() {
     // Verify no email was sent for UserLoggedIn event
     assert_eq!(
         smtp_container.email_count().await,
-        0,
-        "No email should be sent for UserLoggedIn event"
+        1,
+        "UserLoggedIn must not add another email"
     );
     scenario.stop().await.unwrap();
 }

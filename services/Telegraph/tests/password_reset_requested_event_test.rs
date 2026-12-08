@@ -280,7 +280,7 @@ async fn reset_email_template_does_not_log_the_recipient_or_token() {
     let RenderedTemplate::Email { text_body, .. } = rendered else {
         panic!("expected reset email");
     };
-    assert!(text_body.contains(address) && text_body.contains(token));
+    assert!(text_body.contains(address) && has_reset_link(&text_body, token));
     let bytes = capture.0.lock().expect("capture lock").clone();
     let logs = std::str::from_utf8(&bytes).expect("UTF-8 logs");
     assert!(
@@ -289,6 +289,29 @@ async fn reset_email_template_does_not_log_the_recipient_or_token() {
     );
     assert!(!logs.contains(address), "reset recipient appeared in logs");
     assert!(!logs.contains(token), "reset token appeared in logs");
+    assert!(
+        !has_reset_link(logs, token),
+        "encoded reset link appeared in logs"
+    );
+}
+
+fn has_reset_link(body: &str, token: &str) -> bool {
+    let decoded = body
+        .replace("=\r\n", "")
+        .replace("=3D", "=")
+        .replace("&#x2F;", "/");
+    decoded
+        .split("/reset-password#")
+        .skip(1)
+        .filter_map(|suffix| {
+            suffix
+                .split(|ch: char| ch.is_whitespace() || ch == '"')
+                .next()
+        })
+        .any(|fragment| {
+            url::form_urlencoded::parse(fragment.as_bytes())
+                .any(|(key, value)| key == "token" && value == token)
+        })
 }
 
 #[tokio::test]
@@ -495,8 +518,8 @@ async fn observe_fresh_reset_after_replay_window(
             );
             anyhow::ensure!(
                 emails.iter().any(|message| message.id != first_receipt_id
-                    && (message.text.contains("synthetic-fresh-probe")
-                        || message.html.contains("synthetic-fresh-probe"))),
+                    && (has_reset_link(&message.text, "synthetic-fresh-probe")
+                        || has_reset_link(&message.html, "synthetic-fresh-probe"))),
                 "the new acceptance did not correspond to the fresh intent"
             );
             break;
@@ -1140,7 +1163,7 @@ async fn verify_smtp_receipt(
         .ok_or_else(|| anyhow::anyhow!("missing published reset intent"))?;
     let token = row.try_get::<String>("", "reset_token")?;
     anyhow::ensure!(
-        !token.is_empty() && receipt.message.replace("=\r\n", "").contains(&token),
+        !token.is_empty() && has_reset_link(&receipt.message, &token),
         "SMTP receipt does not match the newest published reset event"
     );
     let event_id = row.try_get::<Uuid>("", "event_id")?;

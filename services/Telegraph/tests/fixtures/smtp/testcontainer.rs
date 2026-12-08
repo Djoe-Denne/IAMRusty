@@ -3,9 +3,11 @@
 //! This module provides a `MailHog` SMTP container specifically for Telegraph integration tests
 //! to verify email sending functionality.
 
-use reqwest::Client;
+use reqwest::{redirect::Policy, Client};
 use rustycog::config::load_config_part;
-use rustycog::testing::testcontainers::{self, runners::AsyncRunner, GenericImage, ImageExt};
+use rustycog::testing::testcontainers::{
+    self, core::ContainerPort, runners::AsyncRunner, GenericImage, ImageExt,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -91,12 +93,20 @@ impl TestSmtp {
         let smtp_config = load_config_part::<SmtpConfig>("communication.email.smtp")?;
         let owned = Self::get_or_create_smtp_container(&smtp_config).await?;
 
-        // Use the configured ports directly since we mapped them
-        let smtp_port = smtp_config.port;
-        let api_port = 8025_u16;
+        let smtp_port = owned
+            .container
+            .mapped_port(ContainerPort::Tcp(1025))
+            .await?;
+        let api_port = owned
+            .container
+            .mapped_port(ContainerPort::Tcp(8025))
+            .await?;
         let host = "127.0.0.1".to_string();
 
-        let client = Client::new();
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .build()?;
 
         let container = Arc::new(Self {
             container: owned,
@@ -108,6 +118,9 @@ impl TestSmtp {
 
         // Wait for MailHog to be ready
         container.wait_for_ready().await?;
+        if !container.get_emails().await?.is_empty() {
+            return Err("the newly created MailHog fixture must be empty".into());
+        }
         container.container.container.ready()?;
 
         info!(
@@ -122,6 +135,10 @@ impl TestSmtp {
         smtp_config: &SmtpConfig,
     ) -> Result<Arc<TestSmtpContainer>, Box<dyn std::error::Error>> {
         Self::cleanup_container().await?;
+        // Docker can publish an IPv6 listener while a port-forward takes
+        // precedence for the same IPv4 port used by the SMTP client.
+        std::net::TcpListener::bind(("127.0.0.1", smtp_config.port))
+            .map_err(|_| "the fixture SMTP port already has an IPv4 listener")?;
 
         // A prior test process may retain a diagnostic Exited(nonzero) fixture.
         // Do not adopt/remove it by name: isolate this new, independently owned
@@ -129,11 +146,9 @@ impl TestSmtp {
         let container_name = format!("telegraph_test-smtp-{}", uuid::Uuid::new_v4().simple());
         let image = GenericImage::new("mailhog/mailhog", "latest")
             .with_container_name(&container_name)
-            .with_mapped_port(
-                smtp_config.port,
-                testcontainers::core::ContainerPort::Tcp(1025),
-            )
-            .with_mapped_port(8025, testcontainers::core::ContainerPort::Tcp(8025));
+            // Read only from the administration port assigned to this fixture.
+            .with_mapped_port(0, ContainerPort::Tcp(8025))
+            .with_mapped_port(smtp_config.port, ContainerPort::Tcp(1025));
 
         let owned = {
             let container_mutex = TEST_SMTP_CONTAINER.get_or_init(|| Arc::new(Mutex::new(None)));
@@ -249,17 +264,6 @@ impl TestSmtp {
 
         info!("📧 Email found: {}", found);
         found
-    }
-
-    /// Clear all emails from `MailHog`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the `MailHog` delete request fails.
-    pub async fn clear_emails(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let api_url = format!("http://{}:{}/api/v1/messages", self.host, self.api_port);
-        self.client.delete(&api_url).send().await?;
-        Ok(())
     }
 
     /// Get SMTP configuration for Telegraph
