@@ -616,16 +616,32 @@ jobs:
           merge-multiple: true
 
       - name: Install LCOV tools
+        timeout-minutes: 5
         run: |
-          sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu*' -delete
-          # Bounded mirror connections: a stalled apt mirror (observed 6h hang
-          # on azure.archive.ubuntu.com) must fail fast and let the healthy
-          # mirrors serve the index instead of blocking until the job timeout.
-          sudo apt-get update \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30 \
-            -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends lcov
+          # Runner-provided cloud mirrors have stalled on package downloads.
+          # Use Ubuntu's signed archive directly for both index and packages.
+          sources="$RUNNER_TEMP/lcov.sources"
+          cat >"$sources" <<'EOF'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu/
+          Suites: noble-security
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$sources"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=1
+          )
+          sudo apt-get "${apt_options[@]}" update --error-on=any
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends lcov
 
       - name: Merge LCOV reports
         id: merge

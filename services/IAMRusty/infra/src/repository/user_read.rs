@@ -2,7 +2,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use iam_domain::entity::{provider::Provider, user::User as DomainUser};
 use iam_domain::port::repository::UserReadRepository;
-use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, QueryFilter,
+    Statement,
+};
 use std::sync::Arc;
 use tracing::debug;
 use uuid::Uuid;
@@ -11,6 +14,17 @@ use super::entity::{
     prelude::ProviderTokens as ProviderTokensEntity, prelude::UserEmails, prelude::Users,
     provider_tokens, user_emails, users,
 };
+
+pub(super) async fn github_linked(db: &impl ConnectionTrait, id: Uuid) -> Result<bool, DbErr> {
+    let link = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT 1 FROM provider_tokens WHERE user_id=$1 AND provider='github' LIMIT 1",
+            [id.into()],
+        ))
+        .await?;
+    Ok(link.is_some())
+}
 
 /// `SeaORM` implementation of `UserReadRepository`
 #[derive(Clone)]
@@ -48,6 +62,10 @@ impl UserReadRepository for UserReadRepositoryImpl {
         let user = Users::find_by_id(id).one(self.db.as_ref()).await?;
 
         user.map(Self::to_domain).transpose()
+    }
+
+    async fn github_linked(&self, id: Uuid) -> Result<bool, Self::Error> {
+        github_linked(self.db.as_ref(), id).await
     }
 
     async fn find_by_email(&self, email: &str) -> Result<Option<DomainUser>, Self::Error> {

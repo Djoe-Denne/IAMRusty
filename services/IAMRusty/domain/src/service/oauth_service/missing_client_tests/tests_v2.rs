@@ -46,6 +46,7 @@ mock! {
     impl UserReadRepository for Users {
         type Error = std::io::Error;
         async fn find_by_id(&self, id: Uuid) -> Result<Option<User>, std::io::Error>;
+        async fn github_linked(&self, id: Uuid) -> Result<bool, std::io::Error>;
         async fn find_by_email(&self, email: &str) -> Result<Option<User>, std::io::Error>;
         async fn find_by_username(&self, username: &str) -> Result<Option<User>, std::io::Error>;
         async fn find_by_provider_user_id(&self, provider: &Provider, id: &str) -> Result<Option<User>, std::io::Error>;

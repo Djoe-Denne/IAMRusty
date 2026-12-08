@@ -210,8 +210,9 @@ kind-local-build build_tag:
 kind-local-import build_tag:
     & ./ops/deploy/kind-local-images.ps1 -Action import -BuildTag "{{build_tag}}"
 
-# Daily entry now uses the same native rebuild/keep-data path.
-local-up: kind-local
+# Start the configured browser lab and keep its loopback endpoints open.
+local-up:
+    & ./ops/deploy/kind-local-browser-up.ps1
 
 local-stop:
     & ./ops/deploy/kind-local-runtime.ps1 -Action stop

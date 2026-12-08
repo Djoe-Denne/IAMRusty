@@ -19,6 +19,6 @@ impl UrlUtils {
     /// Build a verification URL from email and token
     #[must_use]
     pub fn build_verification_url() -> String {
-        "/api/auth/verify".to_string()
+        "/verify-email".to_string()
     }
 }

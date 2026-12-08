@@ -654,6 +654,7 @@ where
         &db_write,
         (platform_issuer, rate_limiter, oauth),
         usecases.login_auth.clone(),
+        usecases.registration.clone(),
         totp_store,
     )?;
     let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
@@ -695,6 +696,7 @@ fn setup_browser_http_security(
     writer: &Arc<sea_orm::DatabaseConnection>,
     identity: (PlatformIssuer, Arc<AuthRateLimiter>, Arc<OAuthRouteContext>),
     login: Arc<dyn LoginUseCase>,
+    registration: Arc<dyn RegistrationUseCase>,
     totp: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
 ) -> Result<(IamHttpSecurityContext, Arc<SeaOrmSessionLivenessChecker>)> {
     let (issuer, limiter, oauth) = identity;
@@ -716,12 +718,16 @@ fn setup_browser_http_security(
     let store =
         PostgresBrowserSessionStore::new(writer.clone(), issuer.as_str().to_owned(), origin, totp);
     let (store, edge) = configure_browser_edge(config, store)?;
+    let store = Arc::new(store);
     let browser = iam_http_server::browser_session::BrowserHttpContext::new(
         Arc::new(
             iam_application::usecase::browser_session::BrowserSessionUseCase::new(
-                Arc::new(store),
+                store.clone(),
                 login.clone(),
-            ),
+            )
+            .with_registration(registration)
+            .with_link_store(store)
+            .with_link_recency(config.browser.link.policy()?),
         ),
         &config.jwt.public_base_url,
         limiter.clone(),

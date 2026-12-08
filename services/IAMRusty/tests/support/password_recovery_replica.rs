@@ -17,6 +17,8 @@ mod logical_postgres;
 use logical_postgres::{epoch, scalar_bool, wait_epoch, LogicalPostgres};
 #[path = "browser_established_lifecycle.rs"]
 mod established_lifecycle;
+#[path = "browser_link_writer.rs"]
+mod link_writer;
 #[path = "password_recovery_replica_qualification.rs"]
 mod qualification;
 #[path = "browser_replay_ledger.rs"]

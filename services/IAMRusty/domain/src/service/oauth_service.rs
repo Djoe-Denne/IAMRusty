@@ -159,6 +159,23 @@ where
         self.authenticate(consumed, code).await
     }
 
+    /// Authenticate a staged Link without importing an address or updating a method.
+    ///
+    /// # Errors
+    /// Rejects missing staging, another intent, or provider authentication failure.
+    pub async fn authenticate_browser_link(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        code: &str,
+    ) -> Result<ProviderAuthentication, DomainError> {
+        if !matches!(consumed.operation(), OAuthOperation::Link { .. })
+            || consumed.browser_flow_hash().is_none()
+        {
+            return Err(DomainError::InvalidToken);
+        }
+        self.authenticate(consumed, code).await
+    }
+
     async fn authenticate(
         &self,
         consumed: &ConsumedOAuthTransaction,
@@ -299,6 +316,9 @@ mod missing_client_tests {
     impl UserReadRepository for StubUser {
         type Error = StubError;
         async fn find_by_id(&self, _: Uuid) -> Result<Option<User>, Self::Error> {
+            Err(StubError)
+        }
+        async fn github_linked(&self, _: Uuid) -> Result<bool, Self::Error> {
             Err(StubError)
         }
         async fn find_by_email(&self, _: &str) -> Result<Option<User>, Self::Error> {

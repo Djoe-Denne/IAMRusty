@@ -36,6 +36,15 @@ Backlog.md. Read it in Obsidian or QMD, but change it only through the Backlog
 CLI, not wiki ingestion, link normalization, or direct edits. Keep private
 workshop notes outside the vault.
 
+## Compatibility and data migrations
+
+Implement the current product contract directly. Unless explicitly required
+for the task, do not preserve legacy behavior, add backwards-compatibility
+paths, or write data migrations solely to upgrade previous versions. Keep
+the schema definitions and initialization steps needed to run the current
+version. This does not authorize resetting existing environments or deleting
+data.
+
 ## Native OpenCode workflow
 
 The primary session works directly and owns product workshops with the user.

@@ -3,14 +3,21 @@ import { BindingUnavailable, browserBinding, forgetBrowserBinding, newBrowserBin
 import type { SignInState } from "./SignInView";
 
 type SignInOperation = "password" | "github_start" | "complete" | "mfa";
-type Operation = SignInOperation | "account" | "renew" | "logout";
+type SignupOperation = "signup" | "signup_complete";
+type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
+type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
+type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | "account" | "renew" | "logout";
 export interface BrowserAccount {
   id: string;
   username: string;
   email: string | null;
   avatar_url: string | null;
 }
-export type VerifiedBrowserAccount = BrowserAccount & { bindingKeyId: string };
+export type VerifiedBrowserAccount = BrowserAccount & { bindingKeyId: string; github_linked: boolean };
+export interface BrowserProfilePatch {
+  username?: string;
+  avatar_url?: string | null;
+}
 export type SignInResult =
   | { kind: "authenticated"; userId: string; returnTo: string }
   | { kind: "verification" }
@@ -23,10 +30,20 @@ const paths: Record<Operation, string> = {
   account: "/iam/api/browser/account",
   renew: "/iam/api/browser/renew",
   logout: "/iam/api/browser/logout",
+  signup: "/iam/api/browser/signup",
+  signup_complete: "/iam/api/browser/signup/complete",
+  github_signup_start: "/iam/api/browser/github/signup/start",
+  github_signup_complete: "/iam/api/browser/github/signup/complete",
+  github_signup_confirm: "/iam/api/browser/github/signup/confirm",
+  github_link_start: "/iam/api/browser/github/link/start",
+  github_link_complete: "/iam/api/browser/github/link/complete",
+  github_link_confirm: "/iam/api/browser/github/link/confirm",
 };
-const returnRoutes = new Set(["/", "/status", "/status/"]);
+const returnRoutes = new Set(["/", "/status", "/status/", "/account/settings"]);
+export const guidedExistingSignInPath = "/login?return_to=%2Faccount%2Fsettings&guided_existing=1";
 const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
 const sessionChallengePath = "/iam/api/browser/session-challenge";
+const profilePath = "/iam/api/me";
 const sessionEnvelope = /^[A-Za-z0-9_-]{97}[AQgw]$/;
 /** Public key thumbprint used only to decide whether to attempt a guarded read. */
 export const sessionHintKey = "oodhive-browser-session-key";
@@ -118,27 +135,35 @@ const errorCodes = new Map<number, ReadonlySet<string>>([
   [400, new Set(["invalid_request", "provider_cancelled", "provider_authentication_failed", "invalid_code"])],
   [401, new Set(["invalid_credentials", "session_unavailable"])],
   [403, new Set(["csrf_rejected"])],
-  [409, new Set(["flow_unavailable"])],
+  [409, new Set(["flow_unavailable", "existing_account", "provider_sign_in_required",
+    "reauthentication_required", "verified_address_required", "provider_already_linked", "provider_email_conflict"])],
   [429, new Set(["too_many_attempts"])],
   [503, new Set(["authentication_unavailable"])],
 ]);
 
-async function requestJson(path: string, method: "POST" | "GET", body: unknown, signal: AbortSignal, proof?: string): Promise<{ status: number; value: unknown }> {
+const profileErrorCodes = new Map<number, ReadonlySet<string>>([
+  [400, new Set(["invalid_request", "validation_error", "validation_failed"])],
+  [409, new Set(["username_taken"])],
+  [422, new Set(["invalid_username", "invalid_avatar_url"])],
+  [429, new Set(["too_many_attempts"])],
+]);
+
+async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body: unknown, signal: AbortSignal, proof?: string): Promise<{ status: number; value: unknown }> {
   signal.throwIfAborted();
   const response = await fetch(path, {
     method,
     mode: "same-origin",
-    // Keep the browser-generated Origin for POST while omitting the document path.
+    // Keep the browser-generated Origin for mutations while omitting the document path.
     referrerPolicy: "strict-origin",
     credentials: "same-origin",
     cache: "no-store",
     redirect: "error",
     headers: {
       Accept: "application/json",
-      ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+      ...(method !== "GET" ? { "Content-Type": "application/json" } : {}),
       ...(proof ? { DPoP: proof } : {}),
     },
-    ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
+    ...(method !== "GET" ? { body: JSON.stringify(body) } : {}),
     signal,
   });
   if ((path === paths.renew || path === paths.logout) && response.status === 204) {
@@ -149,15 +174,25 @@ async function requestJson(path: string, method: "POST" | "GET", body: unknown, 
     if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
     if (response.status === 403) throw new BrowserSignInError("session_unavailable");
   }
+  if (path === profilePath) {
+    if (response.status === 401) throw new BrowserSignInError("session_unavailable");
+    if (response.status === 403) throw new BrowserSignInError("profile_forbidden");
+    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
+  }
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
   const text = await boundedResponseText(response);
   let value: unknown;
   try { value = JSON.parse(text) as unknown; } catch { return invalidResponse(); }
   if (!response.ok) {
     const error = object(object(value).error);
-    if (typeof error.code === "string" && errorCodes.get(response.status)?.has(error.code)
+    const code = path === profilePath ? error.error_code : error.code;
+    const allowed = path === profilePath ? profileErrorCodes : errorCodes;
+    const pendingRegistration = path === paths.password && response.status === 409
+      && (code === "registration_incomplete" || code === "email_not_verified");
+    const signupUsernameTaken = path === paths.signup_complete && response.status === 409 && code === "username_taken";
+    if (typeof code === "string" && (pendingRegistration || signupUsernameTaken || allowed.get(response.status)?.has(code))
       && typeof error.message === "string") {
-      throw new BrowserSignInError(error.code);
+      throw new BrowserSignInError(code);
     }
     return invalidResponse();
   }
@@ -195,10 +230,13 @@ async function boundOperation(
   body: Record<string, string>,
   signal: AbortSignal,
   expectedKeyId?: string,
+  guidedExisting = false,
 ): Promise<{ status: number; value: unknown; keyId: string }> {
-  const established = operation === "account" || operation === "renew" || operation === "logout";
+  const established = operation === "account" || operation === "renew" || operation === "logout"
+    || operation.startsWith("github_link_");
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(operation === "logout" ? 10_000 : 5_000)]);
-  const starting = operation === "password" || operation === "github_start";
+  const starting = operation === "password" || operation === "github_start" || operation === "signup"
+    || operation === "github_signup_start";
   const created = starting ? await newBrowserBinding(deadline) : undefined;
   try { deadline.throwIfAborted(); }
   catch (error) {
@@ -213,6 +251,7 @@ async function boundOperation(
   const challengeResponse = await requestJson(challengePath, "POST", {
     operation,
     ...(created ? { public_jwk: created.publicJwk } : {}),
+    ...(created && guidedExisting ? { guided_existing: true } : {}),
   }, deadline);
   if (challengeResponse.status !== 200) return invalidResponse();
   const challenge = parseChallenge(challengeResponse.value, established);
@@ -240,8 +279,9 @@ export async function browserSignIn(
   operation: SignInOperation,
   body: Record<string, string>,
   signal: AbortSignal,
+  guidedExisting = false,
 ): Promise<SignInResult> {
-  const result = await boundOperation(operation, body, signal);
+  const result = await boundOperation(operation, body, signal, undefined, guidedExisting);
   if (operation === "github_start") {
     if (result.status !== 200) return invalidResponse();
     return { kind: "provider", authorizationUrl: parseProviderUrl(result.value) };
@@ -251,12 +291,119 @@ export async function browserSignIn(
   return parsed;
 }
 
+/** Registration continues with its pending key and never opens a browser session. */
+export async function browserSignup(
+  operation: SignupOperation,
+  body: Record<string, string>,
+  signal: AbortSignal,
+  expectedKeyId?: string,
+): Promise<{ kind: "username_required" | "verification_required"; bindingKeyId: string }> {
+  if (operation === "signup_complete" && !expectedKeyId) {
+    throw new BrowserSignInError("flow_unavailable");
+  }
+  const result = await boundOperation(operation, body, signal, expectedKeyId);
+  const data = object(result.value);
+  const expectedState = operation === "signup" ? "username_required" : "verification_required";
+  if (result.status !== 202 || data.state !== expectedState) return invalidResponse();
+  return { kind: expectedState, bindingKeyId: result.keyId };
+}
+
+export async function startGithubSignup(signal: AbortSignal): Promise<string> {
+  const result = await boundOperation("github_signup_start", {}, signal);
+  if (result.status !== 200) return invalidResponse();
+  return parseProviderUrl(result.value);
+}
+
+export async function readGithubSignup(signal: AbortSignal) {
+  const result = await boundOperation("github_signup_complete", {}, signal);
+  const data = object(result.value);
+  if (result.status !== 200 || data.state !== "signup_required"
+    || typeof data.username_suggestion !== "string"
+    || (data.email !== null && typeof data.email !== "string")
+    || data.email_required !== (data.email === null)) return invalidResponse();
+  return { username: data.username_suggestion, email: data.email, bindingKeyId: result.keyId };
+}
+
+export async function confirmGithubSignup(body: Record<string, string>, signal: AbortSignal, keyId: string) {
+  const result = await boundOperation("github_signup_confirm", body, signal, keyId);
+  const parsed = parseSignInResult(result.status, result.value);
+  if (parsed.kind !== "authenticated") return invalidResponse();
+  updateSessionHint(result.keyId, true);
+  return parsed;
+}
+
+export async function startGithubLink(signal: AbortSignal, keyId: string): Promise<string> {
+  const result = await boundOperation("github_link_start", {}, signal, keyId);
+  if (result.status !== 200) return invalidResponse();
+  return parseProviderUrl(result.value);
+}
+
+export async function readGithubLink(signal: AbortSignal, keyId: string) {
+  const result = await boundOperation("github_link_complete", {}, signal, keyId);
+  const data = object(result.value);
+  if (result.status !== 200 || data.state !== "link_confirmation_required" || data.provider !== "github"
+    || (data.provider_login !== null && typeof data.provider_login !== "string")
+    || (data.email !== null && typeof data.email !== "string")) return invalidResponse();
+  return { login: data.provider_login, email: data.email };
+}
+
+export async function confirmGithubLink(signal: AbortSignal, keyId: string): Promise<void> {
+  const result = await boundOperation("github_link_confirm", {}, signal, keyId);
+  const data = object(result.value);
+  if (result.status !== 200 || data.state !== "linked" || data.provider !== "github") return invalidResponse();
+}
+
+/** Anonymous, generic feedback only; no account lookup or authentication. */
+export async function resendVerification(email: string, signal: AbortSignal): Promise<void> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const result = await requestJson("/iam/api/auth/resend-verification", "POST", { email }, deadline);
+  deadline.throwIfAborted();
+  if (result.status !== 200 || typeof object(result.value).message !== "string") return invalidResponse();
+}
+
 /** A guarded account read, not cached client identity or navigation admission. */
 export async function browserAccount(signal: AbortSignal): Promise<VerifiedBrowserAccount> {
   const result = await boundOperation("account", {}, signal);
-  if (result.status !== 200 || !safeUser(result.value)) return invalidResponse();
+  const data = object(result.value);
+  if (result.status !== 200 || !safeUser(data) || typeof data.github_linked !== "boolean") return invalidResponse();
+  const { id, username, email, avatar_url, github_linked } = data;
+  return { id, username, email, avatar_url, github_linked, bindingKeyId: result.keyId };
+}
+
+/** Fresh exact resource admission, pinned to the displayed account's proof key. */
+export async function browserPatchProfile(
+  account: VerifiedBrowserAccount,
+  changes: BrowserProfilePatch,
+  signal: AbortSignal,
+): Promise<VerifiedBrowserAccount> {
+  // Copy the explicit allowlist only; absent and null have different meanings.
+  const patch: BrowserProfilePatch = {
+    ...(changes.username !== undefined && changes.username !== account.username ? { username: changes.username } : {}),
+    ...(changes.avatar_url !== undefined && changes.avatar_url !== account.avatar_url ? { avatar_url: changes.avatar_url } : {}),
+  };
+  if (Object.keys(patch).length === 0) return account;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const response = await requestJson(sessionChallengePath, "POST", {
+    operation: "request", method: "PATCH", target: profilePath,
+  }, deadline);
+  if (response.status !== 200) return invalidResponse();
+  const challenge = parseChallenge(response.value, true);
+  if (challenge.keyId !== account.bindingKeyId) throw new BrowserSignInError("session_changed");
+  const binding = await browserBinding(challenge.keyId, deadline);
+  if (binding.keyId !== account.bindingKeyId) throw new BindingUnavailable();
+  deadline.throwIfAborted();
+  let proof: string;
+  try {
+    proof = await generateProof(binding.pair, new URL(profilePath, window.location.origin).href, "PATCH", challenge.nonce);
+  } catch {
+    throw new BindingUnavailable();
+  }
+  deadline.throwIfAborted();
+  const result = await requestJson(profilePath, "PATCH", patch, deadline, proof);
+  deadline.throwIfAborted();
+  if (result.status !== 200 || !safeUser(result.value) || result.value.id !== account.id) return invalidResponse();
   const { id, username, email, avatar_url } = result.value;
-  return { id, username, email, avatar_url, bindingKeyId: result.keyId };
+  return { ...account, id, username, email, avatar_url };
 }
 
 export async function browserLogout(keyId: string, signal: AbortSignal): Promise<void> {

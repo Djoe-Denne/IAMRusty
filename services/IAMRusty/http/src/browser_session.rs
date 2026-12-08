@@ -3,8 +3,11 @@
 #[cfg(test)]
 mod account_tests;
 mod cookies;
+pub(crate) mod github_signup;
 mod guard;
+pub(crate) mod link;
 pub(crate) mod provider;
+mod signup;
 
 use axum::{
     body::{to_bytes, Bytes},
@@ -16,12 +19,13 @@ use axum::{
     Extension, Json, Router,
 };
 use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
-use iam_application::usecase::browser_session::{
-    BrowserCompletion, BrowserPasswordRequest, BrowserSessionUseCase,
+use iam_application::usecase::{
+    browser_session::{BrowserCompletion, BrowserPasswordRequest, BrowserSessionUseCase},
+    user::UserProfile,
 };
 use iam_domain::port::browser_session::{BrowserOperation, BrowserSessionError};
 use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
 use std::{sync::Arc, time::Duration};
 
@@ -46,11 +50,22 @@ impl IntoResponse for BrowserRejection {
                 "csrf_rejected" => "The request origin was rejected.",
                 "session_unavailable" => "The session is unavailable.",
                 "flow_unavailable" => "The sign-in attempt is unavailable.",
+                "registration_incomplete" => "Complete registration before signing in.",
+                "username_taken" => "That username is already taken. Choose another username.",
+                "email_not_verified" => "Confirm your email address before signing in.",
+                "existing_account" => "Use your existing account to continue.",
+                "provider_sign_in_required" => "Use provider sign-in to continue.",
                 "too_many_attempts" => "Too many attempts. Please try again later.",
                 "invalid_code" => "The authenticator code is invalid.",
                 "provider_cancelled" => "Provider sign-in was cancelled.",
                 "provider_authentication_failed" => "Provider sign-in did not complete.",
                 "authentication_unavailable" => "Authentication is temporarily unavailable.",
+                "reauthentication_required" => "Sign in again before linking GitHub.",
+                "verified_address_required" => {
+                    "Verify an existing account email address before linking GitHub."
+                }
+                "provider_already_linked" => "This GitHub method cannot be linked.",
+                "provider_email_conflict" => "The provider email address cannot be added.",
                 _ => "The browser request is invalid.",
             }
         };
@@ -77,6 +92,11 @@ impl From<BrowserSessionError> for BrowserRejection {
             E::SessionUnavailable => Self(StatusCode::UNAUTHORIZED, "session_unavailable"),
             E::FlowUnavailable => Self(StatusCode::CONFLICT, "flow_unavailable"),
             E::InvalidCredentials => Self(StatusCode::UNAUTHORIZED, "invalid_credentials"),
+            E::RegistrationIncomplete => Self(StatusCode::CONFLICT, "registration_incomplete"),
+            E::UsernameTaken => Self(StatusCode::CONFLICT, "username_taken"),
+            E::EmailNotVerified => Self(StatusCode::CONFLICT, "email_not_verified"),
+            E::ExistingAccount => Self(StatusCode::CONFLICT, "existing_account"),
+            E::ProviderSignInRequired => Self(StatusCode::CONFLICT, "provider_sign_in_required"),
             E::InvalidCode => Self(StatusCode::BAD_REQUEST, "invalid_code"),
             E::ProviderCancelled => Self(StatusCode::BAD_REQUEST, "provider_cancelled"),
             E::ProviderAuthenticationFailed => {
@@ -122,7 +142,10 @@ pub(crate) async fn response_policy(request: Request, next: Next) -> Response {
         || path.starts_with("/iam/api/browser/")
         || matches!(
             path,
-            "/api/auth/github/callback" | "/iam/api/auth/github/callback"
+            "/api/auth/github/callback"
+                | "/iam/api/auth/github/callback"
+                | "/api/auth/github/signup-callback"
+                | "/iam/api/auth/github/signup-callback"
         );
     let mut response = next.run(request).await;
     if browser {
@@ -135,8 +158,25 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
     let mut router = Router::new()
         .route("/api/browser/challenge", any(dispatch))
         .route("/api/browser/password", any(password))
+        .route("/api/browser/signup", any(signup::start))
+        .route("/api/browser/signup/complete", any(signup::complete))
         .route("/api/browser/github/start", any(provider::start))
+        .route(
+            "/api/browser/github/signup/start",
+            any(github_signup::start),
+        )
+        .route(
+            "/api/browser/github/signup/complete",
+            any(github_signup::complete),
+        )
+        .route(
+            "/api/browser/github/signup/confirm",
+            any(github_signup::confirm),
+        )
         .route("/api/browser/complete", any(dispatch))
+        .route("/api/browser/github/link/start", any(link::start))
+        .route("/api/browser/github/link/complete", any(link::complete))
+        .route("/api/browser/github/link/confirm", any(link::confirm))
         .route("/api/browser/mfa", any(dispatch))
         .route("/api/browser/renew", any(dispatch))
         .route("/api/browser/logout", any(dispatch));
@@ -174,8 +214,9 @@ pub(crate) async fn replicated_account(
         .await
         .map_err(|_| invalid_request())?
         .map_err(|_| invalid_request())?;
-    let user = read_account(&state, auth.principal.subject).await?;
-    Ok(Json(user).into_response())
+    let user =
+        BrowserSessionUseCase::read_account(&state.command_service, auth.principal.subject).await?;
+    Ok(account_response(user))
 }
 
 async fn boundary(
@@ -246,6 +287,12 @@ async fn dispatch(
 struct ChallengeBody {
     operation: String,
     public_jwk: Option<Box<RawValue>>,
+    #[serde(default, deserialize_with = "guided_flag")]
+    guided_existing: Option<bool>,
+}
+
+fn guided_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
 }
 
 async fn challenge(
@@ -262,16 +309,37 @@ async fn challenge(
         "logout" => BrowserOperation::Logout,
         "github_start" => BrowserOperation::GithubStart,
         "complete" => BrowserOperation::Complete,
+        "signup" => BrowserOperation::Signup,
+        "signup_complete" => BrowserOperation::SignupComplete,
+        "github_signup_start" => BrowserOperation::GithubSignupStart,
+        "github_signup_complete" => BrowserOperation::GithubSignupComplete,
+        "github_signup_confirm" => BrowserOperation::GithubSignupConfirm,
         _ => return Err(invalid_request()),
     };
     let reference = cookies::read(headers, reference_kind(operation))?;
-    let challenge = service
-        .challenge(
-            operation,
-            reference.as_deref(),
-            body.public_jwk.as_ref().map(|value| value.get()),
-        )
-        .await?;
+    let public_jwk = body.public_jwk.as_ref().map(|value| value.get());
+    let challenge = if matches!(
+        operation,
+        BrowserOperation::Password | BrowserOperation::GithubStart
+    ) {
+        let session = cookies::read(headers, ReferenceKind::Session)?;
+        service
+            .challenge_for_auth(
+                operation,
+                reference.as_deref(),
+                public_jwk,
+                body.guided_existing.unwrap_or(false),
+                session.as_deref(),
+            )
+            .await?
+    } else {
+        if body.guided_existing.is_some() {
+            return Err(invalid_request());
+        }
+        service
+            .challenge(operation, reference.as_deref(), public_jwk)
+            .await?
+    };
     let mut response = Json(json!({
         "nonce": challenge.nonce, "key_id": challenge.key_id,
         "server_time": challenge.server_time, "expires_in": 60,
@@ -310,12 +378,19 @@ const fn reference_kind(operation: BrowserOperation) -> ReferenceKind {
     }
 }
 
-async fn read_account(
-    state: &AppState,
-    user_id: uuid::Uuid,
-) -> Result<crate::handlers::user::UserResponse, BrowserRejection> {
-    let user = BrowserSessionUseCase::read_account(&state.command_service, user_id).await?;
-    Ok(user.into())
+#[derive(Serialize)]
+struct BrowserAccountResponse {
+    #[serde(flatten)]
+    user: crate::handlers::user::UserResponse,
+    github_linked: bool,
+}
+
+fn account_response(profile: UserProfile) -> Response {
+    Json(BrowserAccountResponse {
+        github_linked: profile.github_linked,
+        user: profile.into(),
+    })
+    .into_response()
 }
 
 async fn password(
@@ -455,8 +530,7 @@ async fn account(
     let user = service
         .account(&state.command_service, &reference, proof)
         .await?;
-    let user: crate::handlers::user::UserResponse = user.into();
-    Ok(Json(user).into_response())
+    Ok(account_response(user))
 }
 
 #[cfg(test)]

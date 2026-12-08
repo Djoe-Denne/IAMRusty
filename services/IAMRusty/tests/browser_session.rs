@@ -4,8 +4,14 @@
 mod browser_account_idle;
 #[path = "support/browser_admission_projection.rs"]
 mod browser_admission_projection;
+#[path = "support/browser_email_signup.rs"]
+mod browser_email_signup;
 #[path = "support/browser_github_session.rs"]
 mod browser_github_session;
+#[path = "support/browser_github_signup.rs"]
+mod browser_github_signup;
+#[path = "support/browser_link_callback.rs"]
+mod browser_link_callback;
 #[path = "support/browser_session_client.rs"]
 mod browser_session_client;
 #[path = "support/browser_tls.rs"]
@@ -76,12 +82,15 @@ async fn enroll_local_factor(
 async fn assert_bound_account(
     browser: &mut BrowserSession,
     expected: &serde_json::Value,
+    github_linked: bool,
 ) -> anyhow::Result<()> {
     let account = browser.signed(Method::GET, "account").await?.send().await?;
     check_status(&account, StatusCode::OK, "B02 protected account read")?;
     no_store(&account)?;
+    let mut expected = expected.clone();
+    expected["github_linked"] = json!(github_linked);
     ensure!(
-        safe_json(account).await? == *expected,
+        safe_json(account).await? == expected,
         "B02 protected IAM read must return the real account, without credentials"
     );
     Ok(())
@@ -156,7 +165,7 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
                 finalized["user"] == expected,
                 "B02 finalized identity must match the verified fixture"
             );
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             // Positive admission immediately above isolates the missing-proof check.
             let unbound = browser.request(Method::GET, "account").send().await?;
             error(unbound, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
@@ -168,7 +177,7 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
                 .send()
                 .await?;
             error(wrong_key, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             Ok(())
         }),
     )
@@ -253,7 +262,7 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
             events.clear_events(); // Enrollment used the legacy authenticated fixture path.
             let mut browser = BrowserSession::new(client, &base)?;
             let pending = browser
-                .signed(Method::POST, "password")
+                .signed_guided(Method::POST, "password")
                 .await?
                 .json(&json!({
                     "email": email, "password": PASSWORD, "return_to": "https://outside.example.invalid",
@@ -305,13 +314,123 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
                 finalized["user"] == expected && finalized["return_to"] == "/",
                 "verified response must identify the fixture and keep navigation on-site"
             );
-            assert_bound_account(&mut browser, &expected).await?;
+            assert_bound_account(&mut browser, &expected, false).await?;
             assert_single_session(&fixture, owner.id()).await?;
+            assert_session_evidence(&fixture, owner.id(), true).await?;
             let logins = events.get_user_logged_in_events();
             ensure!(
                 matches!(logins.as_slice(), [event] if event.aggregate_id == owner.id()),
                 "B04 emits one login event for the verified owner after finalization"
             );
+            Ok(())
+        }),
+    )
+    .await
+}
+
+async fn assert_session_evidence(
+    fixture: &common::TestFixture,
+    owner: uuid::Uuid,
+    requires_factor: bool,
+) -> anyhow::Result<()> {
+    let columns = fixture
+        .db()
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT \
+             COUNT(*) FILTER (WHERE column_name='guided_existing') AS guided, \
+             COUNT(*) FILTER (WHERE column_name='local_factor_enrollment_id') AS factor \
+             FROM information_schema.columns \
+             WHERE table_schema='public' AND table_name='iam_browser_states'"
+                .to_owned(),
+        ))
+        .await?
+        .context("missing session evidence schema witness")?;
+    ensure!(
+        columns.try_get::<i64>("", "guided")? == 1
+            && columns.try_get::<i64>("", "factor")? == 1,
+        "session schema must expose guided_existing and local_factor_enrollment_id by those exact names"
+    );
+    let rows = fixture
+        .db()
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT s.guided_existing, s.local_factor_enrollment_id, \
+             t.enrollment_id AS active_enrollment_id \
+             FROM iam_browser_states s \
+             LEFT JOIN totp_credentials t \
+               ON t.user_id=s.user_id AND t.last_used_step IS NOT NULL \
+             WHERE s.user_id=$1 AND s.kind='session'",
+            [owner.into()],
+        ))
+        .await?;
+    ensure!(
+        rows.len() == 1,
+        "evidence must belong to exactly one established session"
+    );
+    let row = rows
+        .first()
+        .context("missing established session evidence")?;
+    ensure!(
+        row.try_get::<bool>("", "guided_existing")?,
+        "the server must preserve the restrictive bootstrap marker through authentication"
+    );
+    let evidence: Option<uuid::Uuid> = row.try_get("", "local_factor_enrollment_id")?;
+    let active: Option<uuid::Uuid> = row.try_get("", "active_enrollment_id")?;
+    if requires_factor {
+        ensure!(
+            active.is_some() && evidence == active,
+            "the established session must attest the exact local enrollment that satisfied MFA"
+        );
+    } else {
+        ensure!(
+            active.is_none() && evidence.is_none(),
+            "password-only authentication must not invent local-factor evidence"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn session_evidence_guided_password_preserves_server_owned_marker() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let email = "guided-session-evidence@example.invalid";
+            let owner = fixtures::DbFixtures::create_user_with_email_password(
+                &fixture.db(),
+                email,
+                PASSWORD,
+                Some("guidedsession"),
+            )
+            .await?;
+            let mut browser = BrowserSession::new(client, &base)?;
+            let login = browser
+                .signed_guided(Method::POST, "password")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            check_status(&login, StatusCode::OK, "guided established-method sign-in")?;
+            no_store(&login)?;
+            browser.remember_cookies(&login)?;
+            ensure!(
+                browser.has_session(),
+                "correct password must establish the session"
+            );
+            let result = safe_json(login).await?;
+            let expected = json!({
+                "id": owner.id().to_string(), "username": "guidedsession",
+                "email": email, "avatar_url": null,
+            });
+            ensure!(
+                result["state"] == "authenticated" && result["user"] == expected,
+                "guided navigation must retain the independently authenticated account identity"
+            );
+            assert_bound_account(&mut browser, &expected, false).await?;
+            assert_session_evidence(&fixture, owner.id(), false).await?;
             Ok(())
         }),
     )
@@ -551,7 +670,7 @@ async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Re
             check_status(&login, StatusCode::OK, "B14 authenticated prerequisite")?;
             browser.remember_cookies(&login)?;
             let user = safe_json(login).await?["user"].clone();
-            assert_bound_account(&mut browser, &user).await?;
+            assert_bound_account(&mut browser, &user, false).await?;
 
             let request = client
                 .post(format!("{base}/api/auth/password/reset-request"))
@@ -559,7 +678,7 @@ async fn b14_password_recovery_revokes_the_prior_browser_session() -> anyhow::Re
                 .send()
                 .await?;
             check_status(&request, StatusCode::OK, "B14 reset request accepted")?;
-            assert_bound_account(&mut browser, &user).await?;
+            assert_bound_account(&mut browser, &user, false).await?;
 
             let account_request = browser.signed(Method::GET, "account").await?;
             let recovery = fixtures::DbFixtures::password_reset_token()

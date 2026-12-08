@@ -21,6 +21,7 @@ class NativePostgresDeclarationsTests(unittest.TestCase):
         self.assertIn("postgres:15.12-alpine3.21@sha256:", container["image"])
         self.assertIn("ssl=on", container["args"])
         self.assertIn("ssl_min_protocol_version=TLSv1.2", container["args"])
+        self.assertNotIn("wal_level=logical", container["args"], "browser admission must be explicitly enabled")
         env = {item["name"]: item["value"] for item in container["env"]}
         self.assertEqual(env["POSTGRES_PASSWORD_FILE"], "/run/postgres/password")
         self.assertNotIn("POSTGRES_PASSWORD", env)
@@ -65,6 +66,18 @@ class NativePostgresDeclarationsTests(unittest.TestCase):
     def test_native_postgres_schema_rejects_sql_injection_and_unpinned_image(self):
         self.render("postgres.initialize=true", "postgres.databases[0]=bad'name", expected=1)
         self.render("postgres.create=true", "postgres.image=postgres:latest", expected=1)
+
+    def test_manual_browser_lab_requests_logical_wal_on_new_postgres(self):
+        objects = self.render("postgres.create=true", "postgres.browserAdmission=true")
+        deployment = next(obj for obj in objects if obj["kind"] == "Deployment")
+        args = deployment["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertIn("wal_level=logical", args)
+        config = next(obj["data"]["pg_hba.conf"] for obj in objects if obj["kind"] == "ConfigMap")
+        allowed = "hostssl iam_browser_admission iam_session_admission,iam_session_replay all scram-sha-256"
+        denied = "hostssl all iam_session_admission,iam_session_replay all reject"
+        fallback = "hostssl all all 0.0.0.0/0 scram-sha-256"
+        self.assertLess(config.index(allowed), config.index(denied))
+        self.assertLess(config.index(denied), config.index(fallback))
 
 
 if __name__ == "__main__":

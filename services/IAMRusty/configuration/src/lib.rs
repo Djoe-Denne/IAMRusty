@@ -24,7 +24,7 @@ use tracing::debug;
 
 mod browser;
 mod idp;
-pub use browser::{BrowserSecret, BrowserSessionConfig};
+pub use browser::{BrowserLinkConfig, BrowserSecret, BrowserSessionConfig};
 pub use idp::{IdpConfig, IdpConnectorConfig, IdpRedirectFlow};
 pub mod security;
 pub use security::{

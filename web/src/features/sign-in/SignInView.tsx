@@ -17,6 +17,8 @@ import { uiAppearances, type UiAppearance } from "../../shared/ui/appearance";
 import { ChoiceField } from "../../shared/ui/choices";
 import { UiAppearanceSurface } from "../../shared/ui/UiAppearanceProvider";
 
+import { VerificationResend } from "./VerificationResend";
+
 export type SignInState = (
   | { kind: "credentials" }
   | { kind: "verification"; source: "password" | "github" }
@@ -24,13 +26,15 @@ export type SignInState = (
 ) & {
   pending?: boolean;
   navigating?: boolean;
-  error?: "rejected" | "provider-rejected" | "expired" | "throttled" | "unavailable" | "secure-session-unavailable";
+  error?: "rejected" | "provider-rejected" | "expired" | "throttled" | "unavailable"
+    | "secure-session-unavailable" | "registration_incomplete" | "email_not_verified";
 };
 
 export interface SignInViewProps {
   appearance: UiAppearance;
   onAppearanceChange: (id: string) => void;
   state: SignInState;
+  unconfirmedEmail?: string | undefined;
   onCredentials: (credentials: { email: string; password: string }) => void | Promise<void>;
   onVerification: (code: string) => void | Promise<void>;
   onGitHub: () => void | Promise<void>;
@@ -63,6 +67,7 @@ function SignInPanel({
   appearance,
   onAppearanceChange,
   state,
+  unconfirmedEmail,
   onCredentials,
   onVerification,
   onGitHub,
@@ -93,6 +98,8 @@ function SignInPanel({
     "provider-rejected": "La connexion avec GitHub n’a pas abouti. Réessayez ou utilisez votre adresse e-mail.",
     expired: "Cette tentative de connexion n’est plus valide. Recommencez la connexion.",
     throttled: "Trop de tentatives de connexion. Patientez avant de réessayer.",
+    registration_incomplete: "Terminez votre inscription en choisissant un nom d’utilisateur.",
+    email_not_verified: "Confirmez votre adresse e-mail avant de vous connecter.",
     rejected: verification
       ? "La vérification n’a pas abouti. Vérifiez votre code et réessayez."
       : "L’adresse e-mail ou le mot de passe est incorrect. Réessayez.",
@@ -207,6 +214,9 @@ function SignInPanel({
                 </AlertTitle>
                 {errorMessages[error]}
               </Alert>
+            )}
+            {error === "email_not_verified" && unconfirmedEmail && (
+              <VerificationResend key={unconfirmedEmail} email={unconfirmedEmail} disabled={busy} />
             )}
 
             {confirmation ? (
@@ -330,6 +340,7 @@ function SignInPanel({
                 >
                   Continuer avec GitHub
                 </ActionButton>
+                <Link href="/signup" sx={{ textAlign: "center" }}>Créer un compte</Link>
               </Stack>
             )}
           </Stack>

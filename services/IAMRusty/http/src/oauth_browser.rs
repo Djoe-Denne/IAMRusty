@@ -276,18 +276,24 @@ impl OAuthRouteContext {
             .browser
             .callback_nonce(headers)
             .map_err(|_| AuthError::oauth_invalid_state("callback"))?;
-        self.use_case
-            .consume_oauth_transaction(ConsumeOAuthTransaction {
-                nonce_hash: Sha256::digest(state.nonce.as_bytes()).into(),
-                state_hash: Sha256::digest(signed.as_bytes()).into(),
-                browser_nonce_hash: nonce.hash(),
-                provider,
-                operation: state.operation.clone(),
-                redirect_uri,
-                expires_at: state.exp,
-            })
-            .await
-            .map_err(|error| transaction_error("callback", &error))
+        let input = ConsumeOAuthTransaction {
+            nonce_hash: Sha256::digest(state.nonce.as_bytes()).into(),
+            state_hash: Sha256::digest(signed.as_bytes()).into(),
+            browser_nonce_hash: nonce.hash(),
+            provider,
+            operation: state.operation.clone(),
+            redirect_uri,
+            expires_at: state.exp,
+        };
+        let result = if matches!(
+            state.operation,
+            OAuthOperation::Login | OAuthOperation::Link { .. }
+        ) {
+            self.use_case.consume_login_or_link_transaction(input).await
+        } else {
+            self.use_case.consume_oauth_transaction(input).await
+        };
+        result.map_err(|error| transaction_error("callback", &error))
     }
 }
 

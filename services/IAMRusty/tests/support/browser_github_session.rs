@@ -111,7 +111,7 @@ async fn b05_linked_github_without_provider_email_reads_real_account() -> anyhow
                     && result.get("refresh_token").is_none(),
                 "B05 must return the exact linked owner and no credentials"
             );
-            assert_bound_account(&mut browser, user).await?;
+            assert_bound_account(&mut browser, user, true).await?;
             ensure!(
                 idp.endpoint_counts().await == [1, 1, 0, 0, 0],
                 "B05 exchanges only in callback"
@@ -308,7 +308,7 @@ async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> 
                 body["user"]["id"] == owner.id().to_string(),
                 "B07 retains the bound account"
             );
-            assert_bound_account(&mut browser, &body["user"]).await?;
+            assert_bound_account(&mut browser, &body["user"], true).await?;
             ensure!(
                 idp.endpoint_counts().await == [1, 1, 0, 0, 0],
                 "B07 never re-exchanges the OAuth code"

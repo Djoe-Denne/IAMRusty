@@ -280,7 +280,11 @@ fn fixture_config_with_security(
     writer_config(&database.database_url, security)
 }
 
-fn writer_config(
+/// Load IAM settings for an isolated fixture writer.
+///
+/// # Errors
+/// Returns an error if the URL or the fixture's security configuration is invalid.
+pub fn writer_config(
     database_url: &str,
     security: Option<iam_configuration::security::SecurityConfig>,
 ) -> anyhow::Result<AppConfig> {

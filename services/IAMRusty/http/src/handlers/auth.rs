@@ -429,6 +429,18 @@ fn replace_oauth_state(url: &mut url::Url, state: &str) {
         .append_pair("state", state);
 }
 
+fn reject_legacy_browser_provider_start(
+    headers: &HeaderMap,
+    operation: &str,
+) -> Result<(), AuthError> {
+    // Browser sessions need the staged policy and explicit confirmation.
+    // Bearer-authorized callers retain the legacy authority and response contract.
+    if headers.contains_key(browser_session_proof::reference::ADMITTED_BROWSER_SESSION) {
+        return Err(AuthError::oauth_invalid_state(operation));
+    }
+    Ok(())
+}
+
 /// Handle OAuth link start - redirects to provider for linking (authenticated users)
 ///
 /// # Errors
@@ -443,6 +455,7 @@ pub async fn oauth_link_start(
     auth_user: PlatformUser,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Redirect), AuthError> {
+    reject_legacy_browser_provider_start(&headers, "link_start")?;
     debug!(
         "OAuth link start for provider: {} and user: {}",
         provider_path.provider_name, auth_user.user_id
@@ -574,6 +587,13 @@ pub async fn oauth_callback(
         )
         .await?;
     if let Some(flow_hash) = consumed.browser_flow_hash() {
+        if matches!(consumed.operation(), OAuthOperation::Link { .. }) {
+            return Ok(
+                crate::browser_session::link::callback(&request, &oauth, &consumed, &query)
+                    .await
+                    .unwrap_or_else(IntoResponse::into_response),
+            );
+        }
         return Ok(crate::browser_session::provider::callback(
             &request, &oauth, &consumed, flow_hash, &query,
         )
@@ -666,16 +686,10 @@ pub async fn oauth_signup_callback(
     Extension(idp): Extension<Arc<IdpConfig>>,
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
     Path(provider_path): Path<ProviderPath>,
-    headers: HeaderMap,
     Valid(Query(query)): Valid<Query<OAuthCallbackQuery>>,
-) -> Result<
-    (
-        StatusCode,
-        [(header::HeaderName, &'static str); 1],
-        Json<ProviderSignupPreparation>,
-    ),
-    AuthError,
-> {
+    request: Request,
+) -> Result<Response, AuthError> {
+    let (request, _) = request.into_parts();
     let operation = "signup_callback";
     let (provider, redirect) = resolve_provider_redirect(
         &idp,
@@ -688,8 +702,21 @@ pub async fn oauth_signup_callback(
         .as_deref()
         .ok_or_else(|| AuthError::oauth_missing_state(operation))?;
     let consumed = oauth
-        .consume_callback(signed, &headers, provider, redirect, CallbackIntent::Signup)
+        .consume_callback(
+            signed,
+            &request.headers,
+            provider,
+            redirect,
+            CallbackIntent::Signup,
+        )
         .await?;
+    if let Some(flow_hash) = consumed.browser_flow_hash() {
+        return Ok(crate::browser_session::github_signup::callback(
+            &request, &oauth, &consumed, flow_hash, &query,
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response));
+    }
     if query.error.is_some() {
         return Err(provider_signup_error(
             operation,
@@ -712,7 +739,8 @@ pub async fn oauth_signup_callback(
             operation: "signup_prepared",
             preparation_token,
         }),
-    ))
+    )
+        .into_response())
 }
 
 /// Confirm a browser-bound provider Signup and return the committed first session.
@@ -1542,6 +1570,7 @@ pub async fn generate_relink_provider_start_url(
     auth_user: PlatformUser,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<OAuthStartResponse>), AuthError> {
+    reject_legacy_browser_provider_start(&headers, "relink_start")?;
     debug!(
         "Generate relink provider start URL for provider: {}",
         provider_path.provider_name
@@ -1654,6 +1683,45 @@ mod credential_debug_tests {
         assert_eq!(
             serde_json::to_value(start).unwrap()["auth_url"],
             "https://vendor/authorize?state=SENTINEL-STATE"
+        );
+    }
+}
+
+#[cfg(test)]
+mod legacy_browser_start_policy_tests {
+    use super::reject_legacy_browser_provider_start;
+    use axum::http::{header, HeaderMap, HeaderValue};
+    use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
+
+    #[test]
+    fn s1_legacy_method_guard_denies_admitted_browser_principals() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            ADMITTED_BROWSER_SESSION,
+            HeaderValue::from_static("verified"),
+        );
+        for operation in ["link_start", "relink_start"] {
+            assert!(
+                reject_legacy_browser_provider_start(&headers, operation).is_err(),
+                "legacy Link/Relink must apply the admitted-browser refusal guard"
+            );
+        }
+    }
+
+    #[test]
+    fn s1_legacy_method_guard_preserves_unmarked_callers() {
+        assert!(
+            reject_legacy_browser_provider_start(&HeaderMap::new(), "link_start").is_ok(),
+            "the guard must not itself authorize or reject ordinary unmarked callers"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer synthetic-policy-fixture"),
+        );
+        assert!(
+            reject_legacy_browser_provider_start(&headers, "relink_start").is_ok(),
+            "established bearer authentication remains the responsibility of the existing auth boundary"
         );
     }
 }

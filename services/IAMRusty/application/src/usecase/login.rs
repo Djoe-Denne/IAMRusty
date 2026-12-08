@@ -35,6 +35,10 @@ pub enum LoginError {
     #[error("Invalid credentials")]
     InvalidCredentials,
 
+    /// Browser-only pending stage; legacy login still returns its own continuation.
+    #[error("Registration incomplete")]
+    RegistrationIncomplete,
+
     #[error(transparent)]
     Totp(TotpError),
 
@@ -69,6 +73,7 @@ impl From<AuthError> for LoginError {
             AuthError::UserAlreadyExists => Self::UserAlreadyExists,
             AuthError::UserNotFound => Self::UserNotFound,
             AuthError::InvalidCredentials => Self::InvalidCredentials,
+            AuthError::RegistrationIncomplete => Self::RegistrationIncomplete,
             AuthError::Totp(error) => Self::Totp(error),
             AuthError::WeakPassword => Self::WeakPassword,
             AuthError::InvalidEmail => Self::InvalidEmail,

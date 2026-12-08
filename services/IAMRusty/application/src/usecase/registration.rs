@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use iam_domain::error::DomainError;
 use iam_domain::port::repository::IdentityRepository;
+use iam_domain::service::registration_service::RegistrationCompletionMode;
 use iam_domain::service::RegistrationService;
 use std::sync::Arc;
 
@@ -25,6 +26,15 @@ pub trait RegistrationUseCase: Send + Sync {
         &self,
         request: CompleteRegistrationRequest,
     ) -> Result<CompleteRegistrationResponse, RegistrationError>;
+
+    /// Complete a browser draft without issuing any authentication credentials.
+    async fn complete_browser_registration(
+        &self,
+        _registration_token: &str,
+        _username: String,
+    ) -> Result<(), RegistrationError> {
+        Err(DomainError::InvalidToken.into())
+    }
 
     /// Check username availability
     async fn check_username(
@@ -65,6 +75,25 @@ impl<RS> RegistrationUseCase for RegistrationUseCaseImpl<RS>
 where
     RS: RegistrationService + Send + Sync,
 {
+    async fn complete_browser_registration(
+        &self,
+        registration_token: &str,
+        username: String,
+    ) -> Result<(), RegistrationError> {
+        let result = self
+            .registration_service
+            .complete_registration_with_mode(
+                registration_token,
+                username,
+                RegistrationCompletionMode::BrowserVerificationOnly,
+            )
+            .await?;
+        self.identity_repo
+            .ensure_platform_identity(result.user.id, &self.platform_issuer)
+            .await?;
+        Ok(())
+    }
+
     async fn complete_registration(
         &self,
         request: CompleteRegistrationRequest,

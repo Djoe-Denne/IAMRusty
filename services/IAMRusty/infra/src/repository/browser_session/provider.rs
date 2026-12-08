@@ -173,11 +173,19 @@ impl PostgresBrowserSessionStore {
         let tx = self.transaction().await?;
         let (row, user, details) = self.lock_provider_factor(&tx, grant).await?;
         let auth_epoch = read_epoch(&user.auth_epoch).map_err(unavailable)?;
+        let verified_enrollment = proof.enrollment_id;
         consume_totp_step(&tx, user.id, proof, Utc::now())
             .await
             .map_err(|error| map_factor_error(&error))?;
         let (reference, expires_at) = self
-            .insert_session(&tx, &row, user.id, auth_epoch, &details.return_to)
+            .insert_session_with_factor(
+                &tx,
+                &row,
+                user.id,
+                auth_epoch,
+                &details.return_to,
+                Some(verified_enrollment),
+            )
             .await?;
         self.check_state(&row, BrowserOperation::Mfa)?;
         tx.commit().await.map_err(unavailable)?;

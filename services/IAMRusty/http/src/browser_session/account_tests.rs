@@ -41,6 +41,7 @@ impl UserUseCase for AccountFixture {
         Ok(UserProfile {
             user: self.user.clone(),
             email: Some("command@example.invalid".into()),
+            github_linked: true,
         })
     }
 
@@ -121,7 +122,7 @@ async fn replicated_account_executes_registered_get_user_and_returns_safe_profil
         actual,
         json!({
             "id": fixture.user.id.to_string(), "username": "meshaccount",
-            "email": "command@example.invalid", "avatar_url": null,
+            "email": "command@example.invalid", "avatar_url": null, "github_linked": true,
         })
     );
 }

@@ -13,6 +13,10 @@ mod m20261128_000002_password_reset_delivery;
 mod m20261129_000001_password_sign_in_state;
 mod m20261205_000001_browser_sessions;
 mod m20261205_000010_oauth_browser_flow;
+mod m20261206_000001_browser_email_registration;
+mod m20261206_000002_browser_github_signup;
+mod m20261206_000003_browser_authentication_evidence;
+mod m20261206_000004_browser_link_attempts;
 
 pub struct Migrator;
 
@@ -33,6 +37,10 @@ impl MigratorTrait for Migrator {
             Box::new(m20261129_000001_password_sign_in_state::Migration),
             Box::new(m20261205_000001_browser_sessions::Migration),
             Box::new(m20261205_000010_oauth_browser_flow::Migration),
+            Box::new(m20261206_000001_browser_email_registration::Migration),
+            Box::new(m20261206_000002_browser_github_signup::Migration),
+            Box::new(m20261206_000003_browser_authentication_evidence::Migration),
+            Box::new(m20261206_000004_browser_link_attempts::Migration),
         ]
     }
 }

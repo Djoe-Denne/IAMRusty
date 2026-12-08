@@ -224,7 +224,10 @@ where
         redirect_uri: String,
         consumed: ConsumedOAuthTransaction,
     ) -> Result<LinkProviderResponse, LinkProviderError> {
-        if consumed.operation() != &(OAuthOperation::Link { user_id }) {
+        if consumed.operation() != &(OAuthOperation::Link { user_id })
+            || consumed.browser_flow_hash().is_some()
+        {
+            // Staged browser Link can only prepare/confirm through its own writer.
             return Err(DomainError::InvalidToken.into());
         }
         let (tokens, profile) = self

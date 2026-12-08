@@ -4,6 +4,9 @@ applications:
   enabled: false
   web:
     enabled: false
+  oauthOpenBao: false
+  # Capture development mail in the lab instead of sending it externally.
+  mailhog: false
   services:
     iam: {target: iam, enabled: true, port: 8443, prefix: IAM, ready: /iam/ready, configPath: /app/config/development.toml, user: 1000, mtls: true}
     hive: {target: hive, enabled: true, port: 8443, prefix: HIVE, ready: /hive/ready, configPath: /app/config/development.toml, user: 1000, mtls: true}
@@ -12,7 +15,7 @@ applications:
     lazaret: {target: lazaret, enabled: true, port: 8080, prefix: LAZARET, ready: /lazaret/ready, configPath: /app/config/development.toml, user: 1000, mtls: false}
     sentinel-sync: {target: sentinel, enabled: true, port: 0, prefix: SENTINEL_SYNC, ready: "", configPath: /app/config/sentinel-sync.toml, user: 1000, mtls: false}
     ext-authz: {target: ext-authz, enabled: true, port: 8090, prefix: "", ready: /check, configPath: "", user: 65534, mtls: true, allowHttpErrors: true}
-    oauth-connect: {target: oauth, enabled: false, port: 8443, prefix: "", ready: /health, configPath: /app/config/development.toml, user: 1000, mtls: false}
+    oauth-connect: {target: oauth, enabled: false, port: 8443, prefix: "", ready: /oauth-connect/ready, configPath: /app/config/development.toml, user: 1000, mtls: false}
     envoy-mesh: {target: envoy, enabled: true, port: 10000, prefix: "", ready: /iam/health, configPath: /etc/envoy/envoy.yaml, user: 101, mtls: false}
   envoyImage: envoyproxy/envoy:v1.31.2@sha256:c56804e9fc8d5184c45862ad851173a925ff383151cb94156f86bed047da29bc
 network:
@@ -39,6 +42,8 @@ openfga:
   datastoreSecret: openfga-datastore
 
 postgres:
+  # Opt-in until the browser admission subscriber is provisioned.
+  browserAdmission: false
   # Separate missing-server creation and explicit missing-database initialization.
   # Neither is a detector or permission to reconfigure a running data service.
   create: false

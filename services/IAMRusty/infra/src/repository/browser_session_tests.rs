@@ -59,6 +59,7 @@ fn pending() -> BTreeMap<String, Value> {
             (now + Duration::minutes(10)).into(),
         ),
         ("terminated".into(), false.into()),
+        ("guided_existing".into(), false.into()),
     ])
 }
 

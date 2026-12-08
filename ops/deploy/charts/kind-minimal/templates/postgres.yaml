@@ -25,6 +25,14 @@ data:
     local all all trust
     hostnossl all all 0.0.0.0/0 reject
     hostnossl all all ::/0 reject
+    {{- if .Values.postgres.browserAdmission }}
+    # Admission and replay logins are confined to the subscriber database.
+    # The publisher connection originates in this same PostgreSQL pod.
+    hostssl iam_browser_admission iam_session_admission,iam_session_replay all scram-sha-256
+    hostssl all iam_session_admission,iam_session_replay all reject
+    hostssl iam_dev iam_session_replication 127.0.0.1/32 scram-sha-256
+    hostssl all iam_session_replication all reject
+    {{- end }}
     hostssl all all 0.0.0.0/0 scram-sha-256
     hostssl all all ::/0 scram-sha-256
 ---
@@ -92,6 +100,10 @@ spec:
             - ssl_min_protocol_version=TLSv1.2
             - -c
             - password_encryption=scram-sha-256
+            {{- if .Values.postgres.browserAdmission }}
+            - -c
+            - wal_level=logical
+            {{- end }}
             - -c
             - hba_file=/etc/postgresql/pg_hba.conf
           env:

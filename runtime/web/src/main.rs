@@ -10,10 +10,11 @@ use tower_http::{
     set_header::SetResponseHeaderLayer,
 };
 
-// Apply this to every entry document: the router can reach sign-in without a reload.
+// Client-side navigation preserves the policy from the original entry document.
 const WEB_CSP: &str = concat!(
     "default-src 'self'; script-src 'self'; ",
     "style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' https:; ",
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 );
 
@@ -34,6 +35,19 @@ fn routes(dist: &Path) -> Router {
         )
         .route(
             "/login/complete",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
+            "/account/settings",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route("/signup", get_service(ServeFile::new(dist.join("index.html"))))
+        .route(
+            "/signup/complete",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
+            "/verify-email",
             get_service(ServeFile::new(dist.join("index.html"))),
         )
         .layer(SetResponseHeaderLayer::overriding(
@@ -104,6 +118,11 @@ mod tests {
             ("/status", StatusCode::OK, Some("no-cache")),
             ("/login", StatusCode::OK, Some("no-cache")),
             ("/login/complete", StatusCode::OK, Some("no-cache")),
+            ("/account/settings", StatusCode::OK, Some("no-cache")),
+            ("/account/settings/other", StatusCode::NOT_FOUND, None),
+            ("/signup", StatusCode::OK, Some("no-cache")),
+            ("/signup/complete", StatusCode::OK, Some("no-cache")),
+            ("/verify-email", StatusCode::OK, Some("no-cache")),
             (
                 "/assets/app-fingerprint.js",
                 StatusCode::OK,
@@ -130,6 +149,8 @@ mod tests {
                     .to_str()
                     .unwrap();
                 assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
+                assert!(csp.split("; ").any(|rule| rule == "default-src 'self'"));
+                assert!(csp.split("; ").any(|rule| rule == "img-src 'self' https:"));
                 assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
             } else {
                 assert!(

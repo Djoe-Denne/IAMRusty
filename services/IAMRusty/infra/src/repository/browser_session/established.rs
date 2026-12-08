@@ -59,7 +59,7 @@ impl EstablishedLifecycle {
         }
     }
 
-    async fn authorize(
+    pub(super) async fn authorize(
         &self,
         store: &PostgresBrowserSessionStore,
         operation: BrowserOperation,

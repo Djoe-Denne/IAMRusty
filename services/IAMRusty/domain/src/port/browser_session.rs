@@ -3,6 +3,7 @@
 
 use super::super::service::password_authentication::PreparedPasswordAuthentication;
 use async_trait::async_trait;
+pub use idp_connect_contract::ProviderAuthentication;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -15,6 +16,14 @@ pub enum BrowserOperation {
     Logout,
     GithubStart,
     Complete,
+    Signup,
+    SignupComplete,
+    GithubSignupStart,
+    GithubSignupComplete,
+    GithubSignupConfirm,
+    GithubLinkStart,
+    GithubLinkComplete,
+    GithubLinkConfirm,
 }
 
 impl BrowserOperation {
@@ -28,6 +37,14 @@ impl BrowserOperation {
             Self::Logout => "logout",
             Self::GithubStart => "github_start",
             Self::Complete => "complete",
+            Self::Signup => "signup",
+            Self::SignupComplete => "signup_complete",
+            Self::GithubSignupStart => "github_signup_start",
+            Self::GithubSignupComplete => "github_signup_complete",
+            Self::GithubSignupConfirm => "github_signup_confirm",
+            Self::GithubLinkStart => "github_link_start",
+            Self::GithubLinkComplete => "github_link_complete",
+            Self::GithubLinkConfirm => "github_link_confirm",
         }
     }
 
@@ -43,13 +60,28 @@ impl BrowserOperation {
     pub const fn route(self) -> &'static str {
         match self {
             Self::GithubStart => "github/start",
+            Self::SignupComplete => "signup/complete",
+            Self::GithubSignupStart => "github/signup/start",
+            Self::GithubSignupComplete => "github/signup/complete",
+            Self::GithubSignupConfirm => "github/signup/confirm",
+            Self::GithubLinkStart => "github/link/start",
+            Self::GithubLinkComplete => "github/link/complete",
+            Self::GithubLinkConfirm => "github/link/confirm",
             _ => self.name(),
         }
     }
 
     #[must_use]
     pub const fn uses_pending_reference(self) -> bool {
-        !matches!(self, Self::Account | Self::Renew | Self::Logout)
+        !matches!(
+            self,
+            Self::Account
+                | Self::Renew
+                | Self::Logout
+                | Self::GithubLinkStart
+                | Self::GithubLinkComplete
+                | Self::GithubLinkConfirm
+        )
     }
 }
 
@@ -63,6 +95,16 @@ pub enum BrowserSessionError {
     FlowUnavailable,
     #[error("Invalid credentials")]
     InvalidCredentials,
+    #[error("Registration incomplete")]
+    RegistrationIncomplete,
+    #[error("Username already taken")]
+    UsernameTaken,
+    #[error("Email not verified")]
+    EmailNotVerified,
+    #[error("Existing account")]
+    ExistingAccount,
+    #[error("Provider sign-in required")]
+    ProviderSignInRequired,
     #[error("Invalid authenticator code")]
     InvalidCode,
     #[error("Provider sign-in cancelled")]
@@ -90,6 +132,14 @@ pub struct BrowserGrant {
     pub user_id: Option<Uuid>,
 }
 
+/// Exclusive private completion capability. Never serialize or log its token.
+pub struct BrowserSignupClaim {
+    pub claim_id: Uuid,
+    pub registration_token: String,
+    pub public_jwk: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
 pub enum BrowserPasswordOutcome {
     PendingFactor,
     Authenticated {
@@ -114,6 +164,18 @@ pub enum BrowserProviderResult {
     Unavailable,
 }
 
+pub struct BrowserSignupMetadata {
+    pub username_suggestion: String,
+    pub email: Option<String>,
+}
+
+pub enum BrowserSignupProviderResult {
+    Authenticated(ProviderAuthentication),
+    Cancelled,
+    Rejected,
+    Unavailable,
+}
+
 pub enum BrowserFactorAttempt {
     Password(PreparedPasswordAuthentication),
     Github,
@@ -121,12 +183,114 @@ pub enum BrowserFactorAttempt {
 
 #[async_trait]
 pub trait BrowserSessionStore: Send + Sync {
+    async fn start_github_signup(
+        &self,
+        _grant: &BrowserGrant,
+        _return_to: &str,
+    ) -> Result<[u8; 32], BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    async fn check_github_signup_callback(
+        &self,
+        _reference: &str,
+        _flow_hash: [u8; 32],
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    async fn record_github_signup(
+        &self,
+        _reference: &str,
+        _consumed: &crate::entity::oauth_transaction::ConsumedOAuthTransaction,
+        _browser_hash: [u8; 32],
+        _result: BrowserSignupProviderResult,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    async fn github_signup_metadata(
+        &self,
+        _grant: &BrowserGrant,
+        _reference: &str,
+        _browser_hash: [u8; 32],
+    ) -> Result<BrowserSignupMetadata, BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    async fn confirm_github_signup(
+        &self,
+        _grant: &BrowserGrant,
+        _reference: &str,
+        _browser_hash: [u8; 32],
+        _username: String,
+        _email: Option<String>,
+    ) -> Result<BrowserPasswordOutcome, BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Exclusively reserve a pending flow before registration work begins.
+    async fn begin_signup(&self, _grant: &BrowserGrant) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Keep only a purpose-limited completion token, never the submitted password.
+    async fn save_signup(
+        &self,
+        _grant: &BrowserGrant,
+        _registration_token: &str,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Reserve completion exclusively; uncertainty must leave the claim blocked.
+    async fn claim_signup(
+        &self,
+        _grant: &BrowserGrant,
+    ) -> Result<BrowserSignupClaim, BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Release only this claim after a definite, mutation-free username collision.
+    async fn release_signup_username(
+        &self,
+        _grant: &BrowserGrant,
+        _claim: &BrowserSignupClaim,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    /// Burn the continuation after confirmed registration completion.
+    async fn finish_signup(
+        &self,
+        _grant: &BrowserGrant,
+        _claim: &BrowserSignupClaim,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
     async fn challenge(
         &self,
         operation: BrowserOperation,
         reference: Option<&str>,
         public_jwk: Option<&str>,
     ) -> Result<BrowserChallenge, BrowserSessionError>;
+
+    /// Bootstrap an existing-account attempt with a restriction, never a principal.
+    /// Implementations unable to preserve either supplied reference fail closed.
+    async fn challenge_for_auth(
+        &self,
+        operation: BrowserOperation,
+        reference: Option<&str>,
+        public_jwk: Option<&str>,
+        guided_existing: bool,
+        session_reference: Option<&str>,
+    ) -> Result<BrowserChallenge, BrowserSessionError> {
+        if guided_existing || session_reference.is_some() {
+            return Err(BrowserSessionError::Unavailable);
+        }
+        self.challenge(operation, reference, public_jwk).await
+    }
 
     async fn consume(
         &self,

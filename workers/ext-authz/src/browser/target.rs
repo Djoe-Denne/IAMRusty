@@ -10,6 +10,9 @@ const API_PREFIXES: [&str; 4] = [
     "/telegraph/api/",
 ];
 const MAX_TARGET_BYTES: usize = 1800;
+const LINK_START: &str = "/iam/api/browser/github/link/start";
+const LINK_COMPLETE: &str = "/iam/api/browser/github/link/complete";
+const LINK_CONFIRM: &str = "/iam/api/browser/github/link/confirm";
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "lowercase", deny_unknown_fields)]
@@ -17,7 +20,16 @@ pub(super) enum ChallengeRequest {
     Account {},
     Renew {},
     Logout {},
-    Request { method: String, target: String },
+    #[serde(rename = "github_link_start")]
+    GithubLinkStart {},
+    #[serde(rename = "github_link_complete")]
+    GithubLinkComplete {},
+    #[serde(rename = "github_link_confirm")]
+    GithubLinkConfirm {},
+    Request {
+        method: String,
+        target: String,
+    },
 }
 
 pub(super) struct Target<'a> {
@@ -41,6 +53,9 @@ impl ChallengeRequest {
                 path_and_query: "/iam/api/browser/logout",
             },
             Self::Request { method, target } => Target::api(method, target)?,
+            Self::GithubLinkStart {} => Target::link(LINK_START).ok_or(DENIED)?,
+            Self::GithubLinkComplete {} => Target::link(LINK_COMPLETE).ok_or(DENIED)?,
+            Self::GithubLinkConfirm {} => Target::link(LINK_CONFIRM).ok_or(DENIED)?,
         })
     }
 }
@@ -55,6 +70,13 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn from_check(method: &'a Method, uri: &'a Uri) -> Result<Self, StatusCode> {
+        if let Some(target) = Self::link(uri.path()) {
+            return if *method == Method::POST && uri.query().is_none() {
+                Ok(target)
+            } else {
+                Err(DENIED)
+            };
+        }
         if uri.path() == ACCOUNT_PATH {
             return if *method == Method::GET && uri.query().is_none() {
                 Ok(Self::account())
@@ -77,6 +99,7 @@ impl<'a> Target<'a> {
         if raw != target.as_str()
             || !API_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
             || path.starts_with("/iam/api/browser/")
+            || legacy_provider_start(path)
             || path.contains("//")
             || path.contains('\\')
             || path.split('/').any(|segment| matches!(segment, "." | ".."))
@@ -87,6 +110,20 @@ impl<'a> Target<'a> {
             operation: "request",
             method,
             path_and_query: raw,
+        })
+    }
+
+    fn link(path: &str) -> Option<Target<'static>> {
+        let (operation, path_and_query) = match path {
+            LINK_START => ("github_link_start", LINK_START),
+            LINK_COMPLETE => ("github_link_complete", LINK_COMPLETE),
+            LINK_CONFIRM => ("github_link_confirm", LINK_CONFIRM),
+            _ => return None,
+        };
+        Some(Target {
+            operation,
+            method: "POST",
+            path_and_query,
         })
     }
 
@@ -112,10 +149,122 @@ impl<'a> Target<'a> {
     }
 }
 
+fn legacy_provider_start(path: &str) -> bool {
+    path.strip_prefix("/iam/api/auth/").is_some_and(|suffix| {
+        suffix.split_once('/').is_some_and(|(provider, action)| {
+            !provider.is_empty() && matches!(action, "link" | "relink-start")
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ChallengeRequest, Target};
-    use axum::http::{Method, Uri};
+    use axum::http::{Method, StatusCode, Uri};
+
+    #[test]
+    fn s1_browser_policy_denies_legacy_link_and_relink_start_targets() {
+        for provider in ["github", "gitlab"] {
+            for action in ["link", "relink-start"] {
+                let path = format!("/iam/api/auth/{provider}/{action}");
+                let request = ChallengeRequest::Request {
+                    method: "GET".to_owned(),
+                    target: path.clone(),
+                };
+                assert!(
+                    matches!(request.target(), Err(StatusCode::FORBIDDEN)),
+                    "browser resource challenges must deny legacy {action} START"
+                );
+                let uri: Uri = path
+                    .parse()
+                    .unwrap_or_else(|_| panic!("fixed legacy START fixture URI"));
+                assert!(
+                    matches!(
+                        Target::from_check(&Method::GET, &uri),
+                        Err(StatusCode::FORBIDDEN)
+                    ),
+                    "Check must deny legacy {action} START for browser admission"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn s1_browser_policy_keeps_ordinary_resources_and_staged_link_available() {
+        let ordinary: Uri = "/iam/api/me"
+            .parse()
+            .unwrap_or_else(|_| panic!("fixed ordinary resource fixture URI"));
+        let target = Target::from_check(&Method::GET, &ordinary)
+            .unwrap_or_else(|_| panic!("ordinary browser account resources must remain allowed"));
+        assert_eq!(target.operation, "request");
+        assert_eq!(target.path_and_query, "/iam/api/me");
+        let staged: Uri = "/iam/api/browser/github/link/start"
+            .parse()
+            .unwrap_or_else(|_| panic!("fixed staged Link fixture URI"));
+        let target = Target::from_check(&Method::POST, &staged)
+            .unwrap_or_else(|_| panic!("the explicit staged Link START must remain allowed"));
+        assert_eq!(target.operation, "github_link_start");
+        assert_eq!(target.method, "POST");
+    }
+
+    #[test]
+    fn github_link_challenge_operations_bind_exact_post_targets() {
+        // STORY-005: the session supplies account identity; these names select
+        // exact Link operations, not a caller-provided resource or account.
+        for (operation, path) in [
+            ("github_link_start", "/iam/api/browser/github/link/start"),
+            (
+                "github_link_complete",
+                "/iam/api/browser/github/link/complete",
+            ),
+            (
+                "github_link_confirm",
+                "/iam/api/browser/github/link/confirm",
+            ),
+        ] {
+            let request: ChallengeRequest =
+                serde_json::from_value(serde_json::json!({"operation": operation})).unwrap_or_else(
+                    |_| panic!("the exact {operation} challenge operation must deserialize"),
+                );
+            let issued = request
+                .target()
+                .unwrap_or_else(|_| panic!("{operation} must select its established Link target"));
+            assert_eq!(issued.operation, operation, "Link operation binding");
+            assert_eq!(issued.method, "POST", "Link method binding");
+            assert_eq!(issued.path_and_query, path, "Link exact path binding");
+            let actual: Uri = path.parse().expect("fixed Link fixture URI");
+            let checked = Target::from_check(&Method::POST, &actual)
+                .expect("the corresponding exact Link POST must be admitted");
+            assert_eq!(checked.operation, issued.operation);
+            assert_eq!(checked.method, issued.method);
+            assert_eq!(checked.path_and_query, issued.path_and_query);
+        }
+    }
+
+    #[test]
+    fn github_link_challenges_reject_account_selectors_and_target_overrides() {
+        for operation in [
+            "github_link_start",
+            "github_link_complete",
+            "github_link_confirm",
+        ] {
+            for injected in [
+                serde_json::json!({
+                    "operation": operation,
+                    "user_id": "6f31cf47-09e7-4321-9998-f97423cb57bc",
+                }),
+                serde_json::json!({
+                    "operation": operation,
+                    "target": "/iam/api/me",
+                }),
+            ] {
+                assert!(
+                    serde_json::from_value::<ChallengeRequest>(injected).is_err(),
+                    "{operation} must reject extra account or target selectors"
+                );
+            }
+        }
+    }
 
     #[test]
     fn challenge_and_actual_request_bind_the_same_exact_target_across_services() {

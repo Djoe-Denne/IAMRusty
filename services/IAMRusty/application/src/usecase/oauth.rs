@@ -61,6 +61,30 @@ pub trait OAuthUseCase: Send + Sync {
         &self,
         input: ConsumeOAuthTransaction,
     ) -> Result<ConsumedOAuthTransaction, OAuthError>;
+
+    /// Single route consumer. Legacy-only adapters retain their existing authority.
+    async fn consume_login_or_link_transaction(
+        &self,
+        input: ConsumeOAuthTransaction,
+    ) -> Result<ConsumedOAuthTransaction, OAuthError> {
+        self.consume_oauth_transaction(input).await
+    }
+
+    /// Dedicated staged-Link consumer; never fall back to legacy after refusal.
+    async fn consume_browser_link_transaction(
+        &self,
+        _input: ConsumeOAuthTransaction,
+    ) -> Result<ConsumedOAuthTransaction, OAuthError> {
+        Err(OAuthTransactionError::Storage.into())
+    }
+
+    async fn authenticate_browser_link(
+        &self,
+        _code: &str,
+        _consumed: &ConsumedOAuthTransaction,
+    ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, OAuthError> {
+        Err(OAuthTransactionError::Storage.into())
+    }
     /// Generate OAuth authorization URL for login flow
     ///
     /// # Errors
@@ -97,6 +121,16 @@ pub trait OAuthUseCase: Send + Sync {
         _code: String,
         _consumed: ConsumedOAuthTransaction,
     ) -> Result<String, ProviderSignupError> {
+        Err(ProviderSignupError::Storage)
+    }
+
+    /// Authenticate a browser Signup without creating business rows or credentials.
+    async fn authenticate_browser_signup(
+        &self,
+        _code: &str,
+        _consumed: &ConsumedOAuthTransaction,
+    ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, ProviderSignupError>
+    {
         Err(ProviderSignupError::Storage)
     }
 
@@ -203,6 +237,39 @@ where
         Ok(ConsumedOAuthTransaction::consume(writer.as_ref(), input).await?)
     }
 
+    async fn consume_browser_link_transaction(
+        &self,
+        input: ConsumeOAuthTransaction,
+    ) -> Result<ConsumedOAuthTransaction, OAuthError> {
+        let writer = self
+            .oauth_transaction_writer
+            .as_ref()
+            .ok_or(OAuthTransactionError::Storage)?;
+        Ok(ConsumedOAuthTransaction::consume_browser_link(writer.as_ref(), input).await?)
+    }
+
+    async fn consume_login_or_link_transaction(
+        &self,
+        input: ConsumeOAuthTransaction,
+    ) -> Result<ConsumedOAuthTransaction, OAuthError> {
+        let writer = self
+            .oauth_transaction_writer
+            .as_ref()
+            .ok_or(OAuthTransactionError::Storage)?;
+        Ok(ConsumedOAuthTransaction::consume_login_or_link(writer.as_ref(), input).await?)
+    }
+
+    async fn authenticate_browser_link(
+        &self,
+        code: &str,
+        consumed: &ConsumedOAuthTransaction,
+    ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, OAuthError> {
+        self.oauth
+            .authenticate_browser_link(consumed, code)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn generate_start_url(
         &self,
         provider: Provider,
@@ -302,6 +369,23 @@ where
             .await
             .map_err(|_| ProviderSignupError::Authentication)?;
         writer.prepare_signup(&consumed, authentication).await
+    }
+
+    async fn authenticate_browser_signup(
+        &self,
+        code: &str,
+        consumed: &ConsumedOAuthTransaction,
+    ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, ProviderSignupError>
+    {
+        self.oauth
+            .authenticate_signup(consumed, code)
+            .await
+            .map_err(|error| match error {
+                DomainError::RepositoryError(_) | DomainError::ConnectorNotConfigured(_) => {
+                    ProviderSignupError::Storage
+                }
+                _ => ProviderSignupError::Authentication,
+            })
     }
 
     async fn confirm_signup(

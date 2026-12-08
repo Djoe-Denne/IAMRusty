@@ -7,7 +7,8 @@
     "buildTag": {"type": "string", "pattern": "^([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$"},
     "variable": {"type": "object"},
     "applications": {"type": "object", "required": ["enabled", "services", "envoyImage"], "properties": {
-      "enabled": {"type": "boolean"}, "services": {"type": "object"}, "envoyImage": {"type": "string"}
+      "enabled": {"type": "boolean"}, "services": {"type": "object"}, "envoyImage": {"type": "string"},
+      "oauthOpenBao": {"type": "boolean"}, "mailhog": {"type": "boolean"}
     }},
     "network": {"type": "object", "required": ["create"], "properties": {"create": {"type": "boolean"}}},
     "zot": {"type": "object", "required": ["create", "image", "configSecret", "tlsSecret", "storageClass", "storageSize"], "properties": {
@@ -39,6 +40,7 @@
       "properties": {
         "create": {"type": "boolean"},
         "initialize": {"type": "boolean"},
+        "browserAdmission": {"type": "boolean"},
         "image": {"type": "string", "pattern": "^postgres:15\\.12-alpine3\\.21@sha256:[a-f0-9]{64}$"},
         "tlsSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},
         "caSecret": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$"},

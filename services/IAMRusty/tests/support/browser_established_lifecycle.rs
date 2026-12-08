@@ -22,18 +22,18 @@ use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const ORIGIN: &str = "https://lifecycle.example.invalid";
+pub(super) const ORIGIN: &str = "https://lifecycle.example.invalid";
 const SECRET: [u8; 32] = [0x71; 32];
 
-struct Signer {
-    public_jwk: String,
+pub(super) struct Signer {
+    pub(super) public_jwk: String,
     header: Header,
     key: EncodingKey,
     thumbprint: [u8; 32],
 }
 
 impl Signer {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         // Same native ES256 recipe as support/browser_session_client.rs.
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .unwrap_or_else(|_| panic!("lifecycle fixture key generation failed"));
@@ -67,7 +67,7 @@ impl Signer {
         }
     }
 
-    fn proof(
+    pub(super) fn proof(
         &self,
         challenge_key: &ChallengeKey,
         reference: &str,
@@ -77,12 +77,17 @@ impl Signer {
         // Challenge epoch is the actual session row's epoch, even after reset.
         let digest = session_digest(reference)
             .unwrap_or_else(|_| panic!("lifecycle fixture reference digest failed"));
-        let operation_name = match operation {
-            BrowserOperation::Renew => "renew",
-            BrowserOperation::Logout => "logout",
-            _ => panic!("lifecycle witness supports only renewal and logout"),
+        let (operation_name, route) = match operation {
+            BrowserOperation::Renew => ("renew", "renew"),
+            BrowserOperation::Logout => ("logout", "logout"),
+            BrowserOperation::GithubLinkStart => ("github_link_start", "github/link/start"),
+            BrowserOperation::GithubLinkComplete => {
+                ("github_link_complete", "github/link/complete")
+            }
+            BrowserOperation::GithubLinkConfirm => ("github_link_confirm", "github/link/confirm"),
+            _ => panic!("established writer witness received an unsupported operation"),
         };
-        let uri = format!("{ORIGIN}/iam/api/browser/{operation_name}");
+        let uri = format!("{ORIGIN}/iam/api/browser/{route}");
         let binding = SessionBinding {
             session_digest: &digest,
             auth_epoch: session_epoch,

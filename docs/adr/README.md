@@ -197,6 +197,7 @@ Wiki (pointeurs, pas canon) : `obsidian/AI FOR ALL/projects/iamrusty/decisions/`
 | [0413](0413-oauthconnect-multi-instances-profils.md) | One OAuthConnect service; [multi-instance contract](../contracts/oauthconnect-multi-instances.md). Standalone GitHubConnect and GitLabConnect were [removed from the repository](../contracts/legacy-connect-retirement.md) on 2026-11-15; live cutover and identity equivalence are not established. | Accepted | Partial |
 | [0414](0414-oauth-provider-intents.md) | Separate provider Login, Signup, and Link without replacing OAuthConnect or browser-bound transactions | Proposed | Unimplemented |
 | [0415](0415-iam-browser-session-proof-binding.md) | IAM-owned proof-bound browser sessions, narrow protected account adapter, and required provider factor gate; [observable contract](../contracts/iam-browser-session.md) | Proposed | Partial |
+| [0416](0416-iam-browser-signup-and-link-finalization.md) | IAM-owned browser signup and explicit provider linking; [observable contract](../contracts/web-signup-account.md) | Proposed | Partial |
 
 **0413 was accepted on 2026-11-06** after the user chose « Valider v2 et nonce
 (Recommandé) » and « Email primaire seul ». The v2 authorize/complete API,

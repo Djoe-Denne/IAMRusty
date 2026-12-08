@@ -32,6 +32,9 @@ impl IamOutboxUnitOfWorkImpl {
         token: &PasswordResetToken,
         event: PasswordResetRequestedEvent,
     ) -> Result<PasswordResetRequestOutcome, DomainError> {
+        if !eligible_reset_recipient(txn, normalized_email, token, &event).await? {
+            return Ok(PasswordResetRequestOutcome::Suppressed);
+        }
         let claim = txn
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -88,6 +91,42 @@ impl IamOutboxUnitOfWorkImpl {
         .map_err(|_| reset_issue_error("register delivery event"))?;
         Ok(PasswordResetRequestOutcome::Issued)
     }
+}
+
+async fn eligible_reset_recipient(
+    txn: &DatabaseTransaction,
+    normalized_email: &str,
+    token: &PasswordResetToken,
+    event: &PasswordResetRequestedEvent,
+) -> Result<bool, DomainError> {
+    if token.user_id != event.user_id || normalized_email != event.email.trim().to_lowercase() {
+        return Ok(false);
+    }
+    // Follow IAM's account -> address -> cooldown order on the primary writer.
+    // Replica lookups in the application are hints, never issuance authority.
+    let account = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT id FROM users WHERE id=$1 AND password_hash IS NOT NULL FOR UPDATE",
+            [token.user_id.into()],
+        ))
+        .await
+        .map_err(|_| reset_issue_error("lock eligible account"))?;
+    if account.is_none() {
+        return Ok(false);
+    }
+    // Exact stored recipient and owner, not the normalized cooldown identity.
+    // This also fences address deletion, reassignment and verification changes
+    // until the token and its delivery intent have committed together.
+    let address = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT id FROM user_emails WHERE user_id=$1 AND email=$2 AND is_verified FOR UPDATE",
+            [token.user_id.into(), event.email.as_str().into()],
+        ))
+        .await
+        .map_err(|_| reset_issue_error("lock eligible recipient"))?;
+    Ok(address.is_some())
 }
 
 fn reset_issue_error(stage: &str) -> DomainError {

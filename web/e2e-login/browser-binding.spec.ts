@@ -1,4 +1,4 @@
-import { expect, test, type Request as BrowserRequest } from "@playwright/test";
+import { expect, test, type Request as BrowserRequest, type BrowserContext, type Page } from "@playwright/test";
 import { calculateThumbprint } from "dpop";
 
 // Local response fixtures only: neither real IAM admission nor HTTPS cookies.
@@ -14,7 +14,7 @@ function publicJwk(value: unknown): value is JsonWebKey {
     && typeof value.x === "string" && typeof value.y === "string" && !("d" in value);
 }
 
-async function assertProof(request: BrowserRequest, publicKey: CryptoKey, nonce: string, method: "POST" | "GET") {
+async function assertProof(request: BrowserRequest, publicKey: CryptoKey, nonce: string, method: "POST" | "GET" | "PATCH") {
   expect("authorization" in request.headers(), "No bearer transport").toBe(false);
   const proof = request.headers().dpop;
   if (!proof) throw new Error("Missing bound proof");
@@ -100,7 +100,7 @@ test("binding fixture: distinct password attempts rotate keys and active MFA res
       accountReads += 1;
       await route.fulfill(accountReads === 1
         ? { status: 503, json: { error: { code: "authentication_unavailable", message: "Unavailable" } } }
-        : { json: user });
+        : { json: { ...user, github_linked: false } });
     } else {
       throw new Error("Unexpected browser operation");
     }
@@ -155,6 +155,391 @@ test("binding fixture: distinct password attempts rotate keys and active MFA res
   expect(accountReads).toBe(3);
 });
 
+async function openAccountSettingsFixture(page: Page,
+  linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required") {
+  const saved: { id: string; username: string; email: string; avatar_url: string | null } = {
+    id: "6f31cf47-09e7-4321-9998-f97423cb57bc",
+    username: "saved-profile-fixture",
+    email: "saved-profile@example.invalid",
+    avatar_url: "https://avatar.example.invalid/saved-profile.svg",
+  };
+  let publicKey: CryptoKey | undefined;
+  let keyId = "";
+  const nonces = new Map<string, { method: "POST" | "GET" | "PATCH"; target: string }>();
+  const counts = { accountReads: 0, resourceChallenges: 0 };
+  const writes: Record<string, unknown>[] = [];
+  const link = { operations: [] as string[], challenges: [] as string[], providerVisits: 0, confirmed: false };
+  const linkPaths = new Map([
+    ["github_link_start", "/iam/api/browser/github/link/start"],
+    ["github_link_complete", "/iam/api/browser/github/link/complete"],
+    ["github_link_confirm", "/iam/api/browser/github/link/confirm"],
+  ]);
+  const providerURL = "https://provider.example.invalid/link-fixture";
+  let settingsURL = "";
+  if (linkScenario) {
+    await page.route(providerURL, async (route) => {
+      if (!settingsURL) throw new Error("Missing Link return destination");
+      link.providerVisits += 1;
+      await route.fulfill({ status: 303, headers: { location: settingsURL } });
+    });
+  }
+  await page.route("https://avatar.example.invalid/**", (route) => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="blue"/></svg>',
+  }));
+  await page.route("**/iam/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
+      const body: unknown = request.postDataJSON();
+      if (!record(body)) throw new Error("Missing challenge body");
+      const { operation } = body;
+      if (operation !== "password" && operation !== "account" && operation !== "renew" && operation !== "request"
+        && !(linkScenario && typeof operation === "string" && linkPaths.has(operation))) {
+        throw new Error("Unexpected profile challenge operation");
+      }
+      const established = operation !== "password";
+      expect(path.endsWith("/session-challenge")).toBe(established);
+      if (!established) {
+        if (!publicJwk(body.public_jwk)) throw new Error("Missing public key");
+        publicKey = await crypto.subtle.importKey("jwk", body.public_jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+        keyId = await calculateThumbprint(publicKey);
+      } else {
+        expect(body).not.toHaveProperty("public_jwk");
+      }
+      let method: "POST" | "GET" | "PATCH" = operation === "account" ? "GET" : "POST";
+      let target = `/iam/api/browser/${operation}`;
+      if (operation === "request") {
+        expect(body).toEqual({ operation: "request", method: "PATCH", target: "/iam/api/me" });
+        method = "PATCH";
+        target = "/iam/api/me";
+        counts.resourceChallenges += 1;
+      } else if (typeof operation === "string" && linkPaths.has(operation)) {
+        expect(body).toEqual({ operation });
+        target = linkPaths.get(operation) ?? "";
+        link.challenges.push(operation);
+      }
+      const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
+      nonces.set(nonce, { method, target });
+      await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
+      return;
+    }
+    const proof = await request.headerValue("dpop");
+    const claimsPart = proof?.split(".")[1];
+    if (!claimsPart || !publicKey) throw new Error("Missing bound key or proof");
+    const claims: unknown = JSON.parse(Buffer.from(claimsPart, "base64url").toString("utf8"));
+    if (!record(claims) || typeof claims.nonce !== "string") throw new Error("Missing proof nonce");
+    const challenge = nonces.get(claims.nonce);
+    if (!challenge) throw new Error("Missing or consumed profile challenge");
+    nonces.delete(claims.nonce);
+    expect(path).toBe(challenge.target);
+    await assertProof(request, publicKey, claims.nonce, challenge.method);
+    const linkOperation = [...linkPaths.entries()].find(([, target]) => target === path)?.[0];
+    if (linkOperation && linkScenario) {
+      expect(request.method()).toBe("POST");
+      expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
+      expect(request.postDataJSON()).toEqual({});
+      if (linkOperation === "github_link_start") {
+        expect(link.operations).toEqual([]);
+        link.operations.push(linkOperation);
+        if (linkScenario === "reauthentication") {
+          await route.fulfill({ status: 409, json: { error: {
+            code: "reauthentication_required", message: "Sign in again with an established method",
+          } } });
+        } else if (linkScenario === "verified-address-required") {
+          await route.fulfill({ status: 409, json: { error: {
+            code: "verified_address_required", message: "An already verified address is required",
+          } } });
+        } else {
+          settingsURL = new URL("/account/settings", request.url()).href;
+          await route.fulfill({ status: 200, json: { authorization_url: providerURL } });
+        }
+      } else if (linkOperation === "github_link_complete") {
+        expect(["success", "resume"]).toContain(linkScenario);
+        const reads = link.operations.length - 1;
+        const maximumReads = linkScenario === "resume" ? 3 : 1;
+        expect(reads).toBeLessThan(maximumReads);
+        const previews = Array.from({ length: reads }, () => "github_link_complete");
+        expect(link.operations).toEqual(["github_link_start", ...previews]);
+        expect(link.providerVisits).toBe(1);
+        link.operations.push(linkOperation);
+        if (linkScenario === "resume" && reads === 0) {
+          await route.fulfill({ status: 503, json: { error: {
+            code: "authentication_unavailable", message: "Temporary unavailability",
+          } } });
+        } else {
+          await route.fulfill({ status: 200, json: {
+            state: "link_confirmation_required", provider: "github",
+            provider_login: "linked-preview-fixture", email: null,
+          } });
+        }
+      } else {
+        expect(["success", "resume"]).toContain(linkScenario);
+        const reads = linkScenario === "resume" ? 3 : 1;
+        const previews = Array.from({ length: reads }, () => "github_link_complete");
+        expect(link.operations).toEqual(["github_link_start", ...previews]);
+        link.operations.push(linkOperation);
+        link.confirmed = true;
+        await route.fulfill({ status: 200, json: { state: "linked", provider: "github" } });
+      }
+    } else if (path === "/iam/api/browser/password") {
+      await route.fulfill({ json: {
+        state: "authenticated", return_to: "/",
+        user: { ...saved, username: "login-response-fixture", email: "login-response@example.invalid", avatar_url: null },
+      } });
+    } else if (path === "/iam/api/browser/account") {
+      counts.accountReads += 1;
+      await route.fulfill({ json: { ...saved, github_linked: link.confirmed } });
+    } else if (path === "/iam/api/browser/renew") {
+      await route.fulfill({ status: 204 });
+    } else if (path === "/iam/api/me") {
+      expect(request.method()).toBe("PATCH");
+      const patch: unknown = request.postDataJSON();
+      if (!record(patch)) throw new Error("Missing profile patch");
+      expect(Object.keys(patch).every((field) => field === "username" || field === "avatar_url")).toBe(true);
+      writes.push(patch);
+      if (patch.username === "occupiedprofile") {
+        await route.fulfill({ status: 409, json: {
+          error: { error_code: "username_taken", message: "Username is already taken", status: 409 },
+        } });
+        return;
+      }
+      if ("username" in patch) {
+        if (typeof patch.username !== "string") throw new Error("Invalid profile username");
+        saved.username = patch.username;
+      }
+      if ("avatar_url" in patch) {
+        if (patch.avatar_url !== null && typeof patch.avatar_url !== "string") throw new Error("Invalid profile avatar");
+        saved.avatar_url = patch.avatar_url;
+      }
+      await route.fulfill({ json: saved });
+    } else {
+      throw new Error("Unexpected profile fixture operation");
+    }
+  });
+  await page.goto("/login");
+  await page.locator('input[name="email"]').fill("fixture@example.invalid");
+  await page.locator('input[name="password"]').fill("synthetic-fixture-only");
+  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  const settings = page.getByRole("link", { name: "Paramètres du compte", exact: true });
+  await expect(settings).toHaveAttribute("href", "/account/settings");
+  await settings.click();
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  return { saved, counts, writes, link };
+}
+
+// STORY-012: the account read, not the login response, supplies saved values.
+// Simulated response fixtures do not prove real IAM admission or persistence.
+test("account settings read: authenticated entry displays saved profile with text-only email", async ({ page }) => {
+  const { saved, counts } = await openAccountSettingsFixture(page);
+  const main = page.getByRole("main");
+  await expect(main).toContainText(saved.username);
+  await expect(main).toContainText(saved.email);
+  const avatar = main.getByRole("img", { name: /avatar/i });
+  await expect(avatar).toBeVisible();
+  await expect(avatar).toHaveAttribute("src", saved.avatar_url ?? "");
+  await expect(main).not.toContainText("login-response-fixture");
+  await expect(main).not.toContainText("login-response@example.invalid");
+  await expect(main.locator('input[type="email"], input[name="email"], textarea[name="email"]')).toHaveCount(0);
+  expect(counts.accountReads, "Saved profile is obtained through the bound account read").toBeGreaterThan(0);
+});
+
+test("GitHub link: established proof previews provider and explicit confirmation preserves current profile", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, "success");
+  const original = { ...fixture.saved };
+  const main = page.getByRole("main");
+  await expect(main).toContainText(original.email);
+  await main.getByRole("button", { name: /lier github/i }).click();
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(page.getByText("linked-preview-fixture")).toBeVisible();
+  const confirmation = page.getByRole("button", { name: /confirmer|lier ce compte/i });
+  await expect(confirmation).toBeEnabled();
+  expect(fixture.link.operations).toEqual(["github_link_start", "github_link_complete"]);
+  expect(fixture.link.challenges).toEqual(["github_link_start", "github_link_complete"]);
+  expect(fixture.link.confirmed, "Provider authentication alone must not add the method").toBe(false);
+  expect(fixture.writes).toEqual([]);
+  await confirmation.click();
+  await expect(page.getByRole("status").or(page.getByRole("alert")).filter({
+    hasText: /github.*(?:li[ée]|associ)|(?:li[ée]|associ).*github/i,
+  })).toBeVisible();
+  expect(fixture.link.operations).toEqual(["github_link_start", "github_link_complete", "github_link_confirm"]);
+  expect(fixture.link.challenges, "Every Link step needs its own established challenge")
+    .toEqual(["github_link_start", "github_link_complete", "github_link_confirm"]);
+  expect(fixture.link.confirmed).toBe(true);
+  expect(fixture.link.providerVisits).toBe(1);
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(main).toContainText(original.username);
+  await expect(main).toContainText(original.email);
+  await expect(main.getByRole("img", { name: /avatar/i })).toHaveAttribute("src", original.avatar_url ?? "");
+  expect(fixture.saved).toEqual(original);
+  expect(fixture.writes, "Linking must not PATCH the saved profile").toEqual([]);
+  await page.reload();
+  await expectGithubLinked(main);
+  expect(fixture.link.operations).toEqual(["github_link_start", "github_link_complete", "github_link_confirm"]);
+});
+
+async function expectGithubLinked(main: ReturnType<Page["getByRole"]>) {
+  await expect(main.getByRole("status").filter({ hasText: "GitHub est lié à votre compte." })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Lier GitHub", exact: true })).toHaveCount(0);
+}
+
+test("GitHub link: a temporary error and reload resume the same unconfirmed preview", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, "resume");
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: /lier github/i }).click();
+  await main.getByRole("button", { name: "Réafficher le compte GitHub", exact: true }).click();
+  const confirmation = main.getByRole("button", { name: "Confirmer la liaison", exact: true });
+  await expect(confirmation).toBeEnabled();
+  await page.reload();
+  await expect(confirmation).toBeEnabled();
+  expect(fixture.link.confirmed).toBe(false);
+  expect(fixture.link.providerVisits).toBe(1);
+  await confirmation.click();
+  await expect(main.getByRole("status")).toContainText("GitHub est lié");
+  expect(fixture.link.challenges).toEqual([
+    "github_link_start", "github_link_complete", "github_link_complete", "github_link_complete", "github_link_confirm",
+  ]);
+});
+
+test("GitHub link: guided refusal explains the verified oodhive address requirement", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, "verified-address-required");
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: /lier github/i }).click();
+  await expect(main.getByRole("alert")).toContainText("Vérifiez d’abord une adresse e-mail de votre compte oodhive");
+  await expect(main.getByRole("button", { name: /lier github/i })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  expect(fixture.link.operations).toEqual(["github_link_start"]);
+  expect(fixture.link.providerVisits).toBe(0);
+  expect(fixture.link.confirmed).toBe(false);
+});
+
+test("GitHub link: insufficient authentication offers established sign-in with settings return and no provider visit", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, "reauthentication");
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: /lier github/i }).click();
+  await expect(main.getByRole("alert").or(main.getByRole("status")).filter({
+    hasText: /authentif|reconnect|connectez.*(?:nouveau|m[ée]thode)|connexion.*(?:r[ée]cente|n[ée]cessaire)/i,
+  })).toBeVisible();
+  const signIn = main.getByRole("link", { name: /se connecter|connexion|r[ée]authentifier/i });
+  await expect(signIn).toBeVisible();
+  const href = await signIn.getAttribute("href");
+  if (!href) throw new Error("Missing established sign-in destination");
+  const destination = new URL(href, page.url());
+  expect(destination.origin).toBe(new URL(page.url()).origin);
+  expect(destination.pathname).toBe("/login");
+  expect(destination.searchParams.get("return_to")).toBe("/account/settings");
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(main).toContainText(fixture.saved.username);
+  await expect(main).toContainText(fixture.saved.email);
+  await expect(main.getByRole("heading", { name: "Paramètres du compte", exact: true })).toBeVisible();
+  expect(fixture.link.operations).toEqual(["github_link_start"]);
+  expect(fixture.link.challenges).toEqual(["github_link_start"]);
+  expect(fixture.link.providerVisits).toBe(0);
+  expect(fixture.link.confirmed).toBe(false);
+  expect(fixture.writes).toEqual([]);
+});
+
+test("account settings edit: saving changed fields replaces the snapshot and cancel makes no request", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page);
+  const main = page.getByRole("main");
+  const originalEmail = fixture.saved.email;
+  const originalAvatar = fixture.saved.avatar_url;
+  const edit = main.getByRole("button", { name: /modifier/i });
+  await edit.click();
+  const username = main.getByRole("textbox", { name: /utilisateur|pseudo/i });
+  const avatar = main.getByRole("textbox", { name: /avatar/i });
+  const save = main.getByRole("button", { name: /enregistrer|sauvegarder/i });
+  const cancel = main.getByRole("button", { name: /annuler/i });
+  await username.fill("updatedprofile");
+  await save.click();
+  await expect(main).toContainText("updatedprofile");
+  await expect(edit).toBeVisible();
+  expect(fixture.writes).toEqual([{ username: "updatedprofile" }]);
+  expect(fixture.saved.avatar_url).toBe(originalAvatar);
+  await expect(main).toContainText(originalEmail);
+  await expect(main.locator('input[type="email"], input[name="email"], textarea[name="email"]')).toHaveCount(0);
+
+  await edit.click();
+  await avatar.fill("https://avatar.example.invalid/updated-profile.svg");
+  await save.click();
+  await expect(main.locator('img[src="https://avatar.example.invalid/updated-profile.svg"]')).toBeVisible();
+  await expect(edit).toBeVisible();
+  expect(fixture.writes).toEqual([
+    { username: "updatedprofile" },
+    { avatar_url: "https://avatar.example.invalid/updated-profile.svg" },
+  ]);
+  expect(fixture.saved.username).toBe("updatedprofile");
+  expect(fixture.saved.email).toBe(originalEmail);
+
+  await edit.click();
+  await expect(username).toHaveValue("updatedprofile");
+  await expect(avatar).toHaveValue("https://avatar.example.invalid/updated-profile.svg");
+  await username.fill("discardedprofile");
+  await avatar.fill("https://avatar.example.invalid/discarded-profile.svg");
+  const writesBeforeCancel = fixture.writes.length;
+  const challengesBeforeCancel = fixture.counts.resourceChallenges;
+  await cancel.click();
+  await expect(edit).toBeVisible();
+  await expect(main).toContainText("updatedprofile");
+  await expect(main.locator('img[src="https://avatar.example.invalid/updated-profile.svg"]')).toBeVisible();
+  await edit.click();
+  await expect(username).toHaveValue("updatedprofile");
+  await expect(avatar).toHaveValue("https://avatar.example.invalid/updated-profile.svg");
+  expect(fixture.writes).toHaveLength(writesBeforeCancel);
+  expect(fixture.counts.resourceChallenges, "Cancel must not request resource admission").toBe(challengesBeforeCancel);
+});
+
+test("account settings edit: duplicate username explains correction and preserves saved values and pending edits", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page);
+  const original = { ...fixture.saved };
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: /modifier/i }).click();
+  const username = main.getByRole("textbox", { name: /utilisateur|pseudo/i });
+  const avatar = main.getByRole("textbox", { name: /avatar/i });
+  await username.fill("occupiedprofile");
+  await avatar.fill("https://avatar.example.invalid/pending-profile.svg");
+  await main.getByRole("button", { name: /enregistrer|sauvegarder/i }).click();
+  await expect(main.getByRole("alert")).toContainText(/(?:nom|pseudo).*(?:utilis[ée]|pris|indisponible)|(?:utilis[ée]|pris|indisponible).*(?:nom|pseudo)/i);
+  await expect(username).toHaveValue("occupiedprofile");
+  await expect(avatar).toHaveValue("https://avatar.example.invalid/pending-profile.svg");
+  await expect(main.getByRole("button", { name: /enregistrer|sauvegarder/i })).toBeEnabled();
+  await expect(main).toContainText(original.email);
+  await expect(main.locator('input[type="email"], input[name="email"]')).toHaveCount(0);
+  expect(fixture.writes).toEqual([{
+    username: "occupiedprofile", avatar_url: "https://avatar.example.invalid/pending-profile.svg",
+  }]);
+  expect(fixture.saved, "A refused update must not alter the persisted fixture snapshot").toEqual(original);
+  await main.getByRole("button", { name: /annuler/i }).click();
+  await expect(main).toContainText(original.username);
+  const savedAvatar = main.getByRole("img", { name: /avatar/i });
+  await expect(savedAvatar).toBeVisible();
+  await expect(savedAvatar).toHaveAttribute("src", original.avatar_url ?? "");
+  expect(fixture.writes).toHaveLength(1);
+});
+
+test("account settings read: anonymous direct access offers sign-in with settings return target and no profile", async ({ page }) => {
+  await page.route("**/iam/api/browser/**", (route) => route.fulfill({
+    status: 401,
+    json: { error: { code: "session_unavailable", message: "Unavailable" } },
+  }));
+  await page.goto("/account/settings");
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  const main = page.getByRole("main");
+  const signIn = main.getByRole("link", { name: "Se connecter", exact: true });
+  await expect(signIn).toBeVisible();
+  const href = await signIn.getAttribute("href");
+  if (!href) throw new Error("Missing settings sign-in destination");
+  const destination = new URL(href, page.url());
+  expect(destination.pathname).toBe("/login");
+  expect(destination.searchParams.get("return_to")).toBe("/account/settings");
+  await expect(main).not.toContainText("saved-profile-fixture");
+  await expect(main).not.toContainText("saved-profile@example.invalid");
+  await expect(main.locator('img[src="https://avatar.example.invalid/saved-profile.svg"]')).toHaveCount(0);
+  await signIn.click();
+  await expect(page).toHaveURL(destination.href);
+});
+
 test("binding fixture: unavailable IndexedDB never submits credentials or falls back", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(globalThis, "indexedDB", { get() { throw new Error("Synthetic storage refusal"); } });
@@ -168,6 +553,257 @@ test("binding fixture: unavailable IndexedDB never submits credentials or falls 
   await expect(page.getByRole("alert", { name: "Connexion impossible" })).toContainText("session sécurisée");
   expect(requests).toBe(0);
 });
+
+type GithubSignupScenario =
+  | { kind: "signup"; emailRequired: boolean; suggestion: string }
+  | { kind: "conflict"; code: "existing_account" | "provider_sign_in_required" };
+
+async function githubSignupFixture(context: BrowserContext, baseURL: string, scenario: GithubSignupScenario) {
+  const providerURL = "https://provider.example.invalid/signup-fixture";
+  const user = {
+    id: "6f31cf47-09e7-4321-9998-f97423cb57bc",
+    username: "chosengithubsignup",
+    email: scenario.kind === "signup" && scenario.emailRequired
+      ? "manual+github-signup@example.invalid" : "github-signup@example.invalid",
+    avatar_url: null,
+  };
+  const paths = new Map([
+    ["github_signup_start", "/iam/api/browser/github/signup/start"],
+    ["github_signup_complete", "/iam/api/browser/github/signup/complete"],
+    ["github_signup_confirm", "/iam/api/browser/github/signup/confirm"],
+    ["account", "/iam/api/browser/account"],
+    ["renew", "/iam/api/browser/renew"],
+  ]);
+  let publicKey: CryptoKey | undefined;
+  let keyId = "";
+  let confirmed = false;
+  const counts = { providerVisits: 0 };
+  const operations: string[] = [];
+  const challengeOperations: string[] = [];
+  const challenges = new Map<string, { operation: string; method: "POST" | "GET" }>();
+  const unexpected: string[] = [];
+  let releaseAccount = () => {};
+  const accountGate = new Promise<void>((resolve) => { releaseAccount = resolve; });
+  await context.route(providerURL, async (route) => {
+    counts.providerVisits += 1;
+    await route.fulfill({ status: 302, headers: { location: new URL("/signup/complete", baseURL).href } });
+  });
+  await context.route("**/iam/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    expect(await request.headerValue("authorization"), "Signup must not use legacy bearer transport").toBeNull();
+    if (request.method() === "POST") {
+      expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
+    }
+    if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
+      const body: unknown = request.postDataJSON();
+      if (!record(body) || typeof body.operation !== "string" || !paths.has(body.operation)) {
+        throw new Error("Unexpected GitHub signup challenge");
+      }
+      const operation = body.operation;
+      challengeOperations.push(operation);
+      const established = operation === "account" || operation === "renew";
+      expect(path.endsWith("/session-challenge")).toBe(established);
+      if (operation === "github_signup_start") {
+        expect(publicKey, "Creation must start a single provider attempt").toBeUndefined();
+        if (!publicJwk(body.public_jwk)) throw new Error("Missing signup public key");
+        publicKey = await crypto.subtle.importKey("jwk", body.public_jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+        keyId = await calculateThumbprint(publicKey);
+      } else {
+        expect(body).not.toHaveProperty("public_jwk");
+      }
+      if (!publicKey) throw new Error("Missing original signup signer");
+      const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
+      challenges.set(nonce, { operation, method: operation === "account" ? "GET" : "POST" });
+      await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
+      return;
+    }
+    if (![...paths.values()].includes(path)) {
+      unexpected.push(path);
+      await route.fulfill({ status: 401, json: { error: { code: "session_unavailable", message: "Unavailable" } } });
+      return;
+    }
+    const proof = await request.headerValue("dpop");
+    const claimsPart = proof?.split(".")[1];
+    if (!claimsPart || !publicKey) throw new Error("Missing retained signup key or proof");
+    const claims: unknown = JSON.parse(Buffer.from(claimsPart, "base64url").toString("utf8"));
+    if (!record(claims) || typeof claims.nonce !== "string") throw new Error("Missing signup proof nonce");
+    const challenge = challenges.get(claims.nonce);
+    if (!challenge) throw new Error("Unknown or reused signup challenge");
+    challenges.delete(claims.nonce);
+    expect(path).toBe(paths.get(challenge.operation));
+    await assertProof(request, publicKey, claims.nonce, challenge.method);
+    operations.push(challenge.operation);
+    if (challenge.operation === "github_signup_start") {
+      await route.fulfill({ json: { authorization_url: providerURL } });
+    } else if (challenge.operation === "github_signup_complete") {
+      expect(request.postDataJSON()).toEqual({});
+      if (scenario.kind === "conflict") {
+        await route.fulfill({ status: 409, json: { error: {
+          code: scenario.code,
+          message: scenario.code === "existing_account" ? "An account already uses this email" : "Provider identity already linked",
+        } } });
+      } else {
+        await route.fulfill({ status: 200, json: {
+          state: "signup_required", username_suggestion: scenario.suggestion,
+          email: scenario.emailRequired ? null : user.email, email_required: scenario.emailRequired,
+        } });
+      }
+    } else if (challenge.operation === "github_signup_confirm") {
+      if (scenario.kind !== "signup") throw new Error("Conflict guidance must not confirm signup");
+      expect(request.postDataJSON()).toEqual(scenario.emailRequired
+        ? { username: user.username, email: user.email } : { username: user.username });
+      confirmed = true;
+      await route.fulfill({ json: { state: "authenticated", user, return_to: "/" } });
+    } else if (challenge.operation === "account") {
+      expect(confirmed, "No account read before explicit confirmation").toBe(true);
+      await accountGate;
+      await route.fulfill({ json: { ...user, github_linked: true } });
+    } else {
+      expect(confirmed).toBe(true);
+      await route.fulfill({ status: 204 });
+    }
+  });
+  return { user, counts, operations, challengeOperations, unexpected, releaseAccount };
+}
+
+async function chooseGithubCreation(page: Page, baseURL: string) {
+  await page.goto("/signup");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("link", { name: /se connecter|connexion|compte existant/i })
+    .or(main.getByRole("button", { name: /se connecter|connexion|compte existant/i }))).toBeVisible();
+  await main.getByRole("button", { name: /github/i }).click();
+  await expect(page).toHaveURL(new URL("/signup/complete", baseURL).href);
+}
+
+for (const scenario of [
+  { name: "GitHub signup E1 E8: editable suggestion confirms once and guarded account read precedes navigation", emailRequired: false, suggestion: "githubsuggestion" },
+  { name: "GitHub signup E6: missing provider email and empty suggestion accept manually chosen values", emailRequired: true, suggestion: "" },
+]) {
+  test(scenario.name, async ({ page, context, baseURL }) => {
+    if (!baseURL) throw new Error("Missing local fixture origin");
+    const { user, counts, operations, unexpected, releaseAccount } =
+      await githubSignupFixture(context, baseURL, { kind: "signup", ...scenario });
+    try {
+      await chooseGithubCreation(page, baseURL);
+      const main = page.getByRole("main");
+      const username = main.getByRole("textbox", { name: /utilisateur|pseudo/i });
+      await expect(username).toHaveValue(scenario.suggestion);
+      await expect(username).toBeEditable();
+      if (scenario.emailRequired) {
+        const email = main.getByRole("textbox", { name: /e.?mail/i });
+        await expect(email).toBeEditable();
+        await expect(email).toHaveValue("");
+        await email.fill(user.email);
+      } else {
+        await expect(main).toContainText(user.email);
+      }
+      await expect(page.getByRole("button", { name: /se d[ée]connecter/i })).toHaveCount(0);
+      await username.fill(user.username);
+      await main.locator('form button[type="submit"]').click();
+      await expect.poll(() => operations.includes("account"), {
+        message: "Confirmation must perform a bound account read before navigation",
+      }).toBe(true);
+      expect(new URL(page.url()).pathname, "Authentication response alone cannot navigate").toBe("/signup/complete");
+      await expect(page.getByRole("link", { name: "Paramètres du compte", exact: true })).toHaveCount(0);
+      releaseAccount();
+      await expect(page).toHaveURL(new URL("/", baseURL).href);
+      await expect(page.getByText(`Connecté en tant que ${user.username}`)).toBeVisible();
+      expect(operations.filter((operation) => operation.startsWith("github_signup_"))).toEqual([
+        "github_signup_start", "github_signup_complete", "github_signup_confirm",
+      ]);
+      expect(operations).toContain("account");
+      expect(counts.providerVisits, "Signup must not ask for a second provider login").toBe(1);
+      expect(unexpected).toEqual([]);
+      await page.getByRole("link", { name: "Paramètres du compte", exact: true }).click();
+      await expectGithubLinked(main);
+      await page.reload();
+      await expectGithubLinked(main);
+      const persisted = await page.evaluate(async () => {
+        const values = [JSON.stringify(Object.entries(localStorage)), JSON.stringify(Object.entries(sessionStorage))];
+        for (const database of await indexedDB.databases()) {
+          const name = database.name;
+          if (!name) continue;
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open(name);
+            request.onsuccess = () => { resolve(request.result); };
+            request.onerror = () => { reject(new Error("Cannot inspect signup fixture storage")); };
+          });
+          try {
+            for (const store of db.objectStoreNames) {
+              values.push(await new Promise<string>((resolve, reject) => {
+                const transaction = db.transaction(store);
+                const keys = transaction.objectStore(store).getAllKeys();
+                const records = transaction.objectStore(store).getAll();
+                transaction.oncomplete = () => { resolve(JSON.stringify([keys.result, records.result])); };
+                transaction.onabort = () => { reject(new Error("Cannot inspect signup fixture records")); };
+                transaction.onerror = () => { reject(new Error("Cannot inspect signup fixture records")); };
+              }));
+            }
+          } finally { db.close(); }
+        }
+        return values.join("\n");
+      });
+      expect(persisted, "Only browser key material/public hints, not platform bearer credentials, may persist")
+        .not.toMatch(/access[_-]?token|refresh[_-]?token|bearer\s/i);
+    } finally {
+      releaseAccount();
+    }
+  });
+}
+
+for (const scenario of [
+  {
+    name: "GitHub signup E3: occupied email guides to an existing account without confirmation",
+    code: "existing_account" as const,
+    guidance: /(?:adresse|mail).*(?:d[ée]j[àa]|utilis|associ|compte)|compte.*(?:existe|existant)/i,
+  },
+  {
+    name: "GitHub signup E4: already linked identity guides to provider sign-in without confirmation",
+    code: "provider_sign_in_required" as const,
+    guidance: /github.*(?:d[ée]j[àa]|li[ée]|associ)|(?:li[ée]|associ).*github/i,
+  },
+]) {
+  test(scenario.name, async ({ page, context, baseURL }) => {
+    if (!baseURL) throw new Error("Missing local fixture origin");
+    const fixture = await githubSignupFixture(context, baseURL, { kind: "conflict", code: scenario.code });
+    try {
+      await chooseGithubCreation(page, baseURL);
+      const main = page.getByRole("main");
+      await expect(main.getByRole("alert").or(main.getByRole("status")).filter({
+        hasText: scenario.guidance,
+      })).toBeVisible();
+      await expect(main.getByRole("link", { name: /se connecter|connexion/i })
+        .or(main.getByRole("button", { name: /se connecter|connexion/i }))).toBeVisible();
+      await expect(main.locator('form button[type="submit"]:enabled')).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /se d[ée]connecter/i })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Paramètres du compte", exact: true })).toHaveCount(0);
+      expect(fixture.operations).toEqual(["github_signup_start", "github_signup_complete"]);
+      expect(fixture.challengeOperations, "Guidance must not prepare confirmation or account admission")
+        .toEqual(["github_signup_start", "github_signup_complete"]);
+      expect(fixture.counts.providerVisits).toBe(1);
+      expect(fixture.unexpected).toEqual([]);
+      if (scenario.code === "existing_account") {
+        const signIn = main.getByRole("link", { name: /se connecter|connexion/i });
+        await expect(signIn).toHaveAttribute("href", /\/login\?.*return_to=%2Faccount%2Fsettings/);
+        const challengeRequest = page.waitForRequest(request =>
+          new URL(request.url()).pathname === "/iam/api/browser/challenge");
+        await page.route("**/iam/api/browser/challenge", route => route.fulfill({
+          status: 503,
+          json: { error: { code: "authentication_unavailable", message: "Unavailable" } },
+        }));
+        await signIn.click();
+        await page.locator('input[name="email"]').fill("existing-account@example.invalid");
+        await page.locator('input[name="password"]').fill("Synthetic-guide-only-42!");
+        await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+        const request = await challengeRequest;
+        expect(request.postDataJSON()).toMatchObject({ operation: "password", guided_existing: true });
+      }
+    } finally {
+      fixture.releaseAccount();
+    }
+  });
+}
 
 test("binding fixture: provider continuation and logout keep their exact signer", async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
@@ -228,7 +864,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
       expect(request.postData()).toBe(null);
       expect(challenge.keyId).toBe(sessionKey);
       accountReads += 1;
-      await route.fulfill({ json: account });
+      await route.fulfill({ json: { ...account, github_linked: completions > 0 } });
     } else if (operation === "password" || operation === "complete") {
       if (operation === "complete") {
         expect(challenge.keyId).toBe(providerKey);

@@ -1,5 +1,6 @@
 //! Ports (interfaces) for the domain layer
 
+pub mod browser_link;
 pub mod browser_session;
 pub mod repository;
 pub mod reset_delivery;
