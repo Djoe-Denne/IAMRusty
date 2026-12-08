@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use iam_domain::entity::signing_key::{SigningKey, SigningProviderType};
 use iam_domain::error::DomainError;
 use iam_domain::port::{OrganizationSignerProbe, SigningProvider};
-use rsa::pkcs1v15::Pkcs1v15Sign;
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -32,7 +31,7 @@ impl OrganizationSignerProbe for ProviderBindingProbe {
         let digest = Sha256::digest(CHALLENGE_BYTES);
         let signature = self.0.sign_digest_for(key, &digest).await?;
         iam_domain::entity::signing_key::parse_signing_public_key(&key.public_key)?
-            .verify(Pkcs1v15Sign::new::<Sha256>(), &digest, &signature)
+            .pkcs1v15_verify_prehash::<rsa::sha2::Sha256>(&digest, &signature)
             .map_err(|_| DomainError::InvalidSigningKeyMaterial)
     }
 }
@@ -246,7 +245,7 @@ async fn verify_challenge_signature(
     let signature = provider.sign_digest(&digest).await?;
     let public = iam_domain::entity::signing_key::parse_signing_public_key(public_key_pem)?;
     public
-        .verify(Pkcs1v15Sign::new::<Sha256>(), &digest, &signature)
+        .pkcs1v15_verify_prehash::<rsa::sha2::Sha256>(&digest, &signature)
         .map_err(|e| {
             DomainError::TokenValidationFailed(format!("org-signer challenge verify failed: {e}"))
         })?;
@@ -557,11 +556,11 @@ mod tests {
     }
 
     fn seeded_pair(bits: usize, seed: u64) -> (String, String) {
-        use rand::{rngs::StdRng, SeedableRng};
+        use rand_10::{rngs::StdRng, SeedableRng};
         use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
-        use rsa::RsaPrivateKey;
+        use rsa::PrivateKey;
         let mut rng = StdRng::seed_from_u64(seed);
-        let private = RsaPrivateKey::new(&mut rng, bits).expect("rsa keygen");
+        let private = PrivateKey::new(&mut rng, bits).expect("rsa keygen");
         let encoded = private.to_pkcs8_pem(LineEnding::LF).expect("pkcs8 encode");
         let private_pem = encoded.to_string();
         let public_pem = private
@@ -608,10 +607,10 @@ mod tests {
                 .expect("IAMRUSTY_TEST_RSA8192_PEM_B64 must be valid base64");
         let private = String::from_utf8(pem_bytes)
             .expect("IAMRUSTY_TEST_RSA8192_PEM_B64 must decode to a UTF-8 private PEM");
-        let private_key = rsa::RsaPrivateKey::from_pkcs8_pem(&private)
+        let private_key = rsa::PrivateKey::from_pkcs8_pem(&private)
             .expect("IAMRUSTY_TEST_RSA8192_PEM_B64 must contain a PKCS#8 private PEM");
         assert_eq!(
-            private_key.n().bits(),
+            private_key.n().bit_width_vartime() as usize,
             8192,
             "RSA8192 probe requires an 8192-bit key"
         );

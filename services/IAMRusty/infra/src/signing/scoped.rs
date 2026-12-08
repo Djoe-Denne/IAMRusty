@@ -174,23 +174,22 @@ mod tests {
     async fn transport_is_shared_across_operations_and_versions_but_credentials_and_binding_stay_fresh(
     ) {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        use rsa::{
-            pkcs8::DecodePrivateKey,
-            signature::{hazmat::PrehashSigner, SignatureEncoding},
-        };
+        use rsa::pkcs8::DecodePrivateKey;
         use wiremock::{
             matchers::{body_partial_json, header, method, path},
             Mock, MockServer, ResponseTemplate,
         };
         let server = MockServer::start().await;
         let public = include_str!("../../../config/keys/test-platform.pub");
-        let private = rsa::RsaPrivateKey::from_pkcs8_pem(include_str!(
-            "../../../config/keys/test-platform.pem"
-        ))
-        .unwrap();
-        let signer = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(private);
+        let private =
+            rsa::PrivateKey::from_pkcs8_pem(include_str!("../../../config/keys/test-platform.pem"))
+                .unwrap();
         let digest = [3u8; 32];
-        let signature = STANDARD.encode(signer.sign_prehash(&digest).unwrap().to_vec());
+        let signature = STANDARD.encode(
+            private
+                .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(&digest)
+                .unwrap(),
+        );
         Mock::given(method("GET")).and(path("/v1/transit/keys/platform"))
             .and(header("X-Vault-Token","nonproduction-unit-credential"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{"type":"rsa-2048","exportable":false,"supports_signing":true,"latest_version":99,"keys":{"7":{"public_key":public},"8":{"public_key":public}}}}))).expect(4).mount(&server).await;

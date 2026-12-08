@@ -326,7 +326,7 @@ async fn supplied_public_is_confronted_with_exact_provider_version() {
         "cached public cannot hide missing provider version"
     );
     fixture.reset().await;
-    let different = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048)
+    let different = rsa::PrivateKey::new(&mut rand_10::rng(), 2048)
         .unwrap()
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)
@@ -350,7 +350,7 @@ async fn supplied_public_is_confronted_with_exact_provider_version() {
 async fn rotation_uses_same_key_name_and_rejects_ambiguous_successor_without_retry() {
     use rsa::pkcs8::{EncodePublicKey, LineEnding};
     use std::sync::atomic::{AtomicBool, Ordering};
-    let next_public = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048)
+    let next_public = rsa::PrivateKey::new(&mut rand_10::rng(), 2048)
         .unwrap()
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)
@@ -425,19 +425,14 @@ async fn returned_wrong_version_is_rejected_even_if_the_signature_is_mathematica
     use sha2::{Digest, Sha256};
     let fixture = TransitMockService::new().await;
     let private =
-        rsa::RsaPrivateKey::from_pkcs8_pem(include_str!("../config/keys/test-platform.pem"))
-            .unwrap();
+        rsa::PrivateKey::from_pkcs8_pem(include_str!("../config/keys/test-platform.pem")).unwrap();
     let digest = Sha256::digest(b"version-pinned input");
     let signature = private
-        .sign(rsa::pkcs1v15::Pkcs1v15Sign::new::<Sha256>(), &digest)
+        .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(&digest)
         .unwrap();
     private
         .to_public_key()
-        .verify(
-            rsa::pkcs1v15::Pkcs1v15Sign::new::<Sha256>(),
-            &digest,
-            &signature,
-        )
+        .pkcs1v15_verify_prehash::<rsa::sha2::Sha256>(&digest, &signature)
         .unwrap();
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, signature);
     fixture

@@ -313,7 +313,7 @@ mod tests {
     use iam_domain::entity::signing_key::TrustScope;
     use iam_domain::entity::token::JwkSet;
     use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey, LineEnding};
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -651,7 +651,6 @@ mod tests {
     ) {
         use base64::Engine;
         use rsa::pkcs8::DecodePrivateKey;
-        use sha2::Sha256;
         use std::sync::atomic::{AtomicBool, Ordering};
         use wiremock::{
             matchers::{method, path},
@@ -669,10 +668,10 @@ mod tests {
             |org| format!("org-{org}-fixture-credential"),
         );
         let old_private =
-            RsaPrivateKey::from_pkcs8_pem(include_str!("../../../config/keys/test-platform.pem"))
+            PrivateKey::from_pkcs8_pem(include_str!("../../../config/keys/test-platform.pem"))
                 .unwrap();
         // Crypto succession is the object of this test; not ordinary boot keygen.
-        let next_private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let next_private = PrivateKey::new(&mut rand_10::rng(), 2048).unwrap();
         let next_public = next_private
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)
@@ -713,7 +712,9 @@ mod tests {
                 assert_eq!(body["prehashed"], true);
                 let digest = base64::engine::general_purpose::STANDARD.decode(body["input"].as_str().unwrap()).unwrap();
                 let private = match version {7=>&old_private,8=>&next_private,_=>panic!("unregistered pin")};
-                let signature = private.sign(rsa::pkcs1v15::Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap();
+                let signature = private
+                    .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(&digest)
+                    .unwrap();
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{
                     "signature":format!("vault:v{version}:{}",base64::engine::general_purpose::STANDARD.encode(signature))
                 }}))
@@ -801,7 +802,6 @@ mod tests {
         pending: PendingRotation,
     ) {
         use base64::Engine;
-        use sha2::Sha256;
         assert_eq!(pending.pending.provider_key_ref, key_name);
         assert_eq!(pending.pending.provider_key_version, Some(8));
         assert_ne!(pending.pending.public_key, active.public_key);
@@ -845,10 +845,10 @@ mod tests {
         // Both distinct versions remain cryptographically usable offline
         // during overlap; rotating Transit does not revoke an old signature.
         let old_private =
-            RsaPrivateKey::from_pkcs8_pem(include_str!("../../../config/keys/test-platform.pem"))
+            PrivateKey::from_pkcs8_pem(include_str!("../../../config/keys/test-platform.pem"))
                 .unwrap();
         let old_signature = old_private
-            .sign(rsa::pkcs1v15::Pkcs1v15Sign::new::<Sha256>(), digest)
+            .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(digest)
             .unwrap();
         for (key, signature) in [
             (active.clone(), old_signature),
@@ -862,11 +862,7 @@ mod tests {
             let public =
                 iam_domain::entity::signing_key::parse_signing_public_key(&key.public_key).unwrap();
             public
-                .verify(
-                    rsa::pkcs1v15::Pkcs1v15Sign::new::<Sha256>(),
-                    digest,
-                    &signature,
-                )
+                .pkcs1v15_verify_prehash::<rsa::sha2::Sha256>(digest, &signature)
                 .unwrap();
         }
     }
@@ -875,14 +871,14 @@ mod tests {
     async fn transit_rotation_pins_distinct_successor_and_proves_it_before_pending_insert() {
         use base64::Engine;
         use sha2::{Digest, Sha256};
-        let next_private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+        let next_private = PrivateKey::new(&mut rand_10::rng(), 2048).unwrap();
         let next_public = next_private
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)
             .unwrap();
         let digest = Sha256::digest(b"aiforall-org-signer-challenge");
         let signature = next_private
-            .sign(rsa::pkcs1v15::Pkcs1v15Sign::new::<Sha256>(), &digest)
+            .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(&digest)
             .unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(signature);
         for returned_version in [8, 9] {

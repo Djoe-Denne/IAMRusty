@@ -48,7 +48,6 @@ use rustycog::testing::{
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serial_test::serial;
-use sha2::Digest;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -114,8 +113,9 @@ async fn missing_and_other_org_credentials_never_resolve_or_touch_vendor_but_val
                     "keys": { "1": { "public_key": test_rs256_public_pem() }, "2": { "public_key": test_rs256_public_pem() } } }
             })))
             .mount(&vendor).await;
-        let private = rsa::RsaPrivateKey::from_pkcs8_pem(test_rs256_private_pem()).expect("fixed matching RSA pair");
-        let signature = private.sign(rsa::pkcs1v15::Pkcs1v15Sign::new::<sha2::Sha256>(), &sha2::Sha256::digest(b"aiforall-org-signer-challenge"))
+        let private =
+            rsa::PrivateKey::from_pkcs8_pem(test_rs256_private_pem()).expect("fixed matching RSA pair");
+        let signature = private.pkcs1v15_sign::<rsa::sha2::Sha256>(b"aiforall-org-signer-challenge")
             .expect("fixed fixture response signature");
         let signature = base64::engine::general_purpose::STANDARD.encode(signature);
         wiremock::Mock::given(wiremock::matchers::method("POST"))

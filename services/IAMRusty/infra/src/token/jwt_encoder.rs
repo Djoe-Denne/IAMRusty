@@ -14,7 +14,7 @@ use iam_domain::port::service::{AuthTokenService, JwtTokenEncoder};
 use iam_domain::port::SigningProvider;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rand::Rng;
-use rsa::{pkcs1v15::Pkcs1v15Sign, traits::PublicKeyParts};
+use rsa::traits::PublicKeyParts;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use thiserror::Error;
@@ -344,8 +344,8 @@ impl JwtTokenService {
     pub fn extract_rsa_components(public_key_pem: &str) -> Result<(String, String), String> {
         let rsa_pub = iam_domain::entity::signing_key::parse_signing_public_key(public_key_pem)
             .map_err(|_| "invalid RSA public key".to_string())?;
-        let n_b64 = URL_SAFE_NO_PAD.encode(rsa_pub.n().to_bytes_be());
-        let e_b64 = URL_SAFE_NO_PAD.encode(rsa_pub.e().to_bytes_be());
+        let n_b64 = URL_SAFE_NO_PAD.encode(rsa_pub.n_bytes());
+        let e_b64 = URL_SAFE_NO_PAD.encode(rsa_pub.e_bytes());
         Ok((n_b64, e_b64))
     }
 
@@ -385,11 +385,7 @@ impl JwtTokenService {
             iam_domain::entity::signing_key::parse_signing_public_key(&expected.public_key)
                 .map_err(|_| error())?;
         public
-            .verify(
-                Pkcs1v15Sign::new::<Sha256>(),
-                &Sha256::digest(input.as_bytes()),
-                &signature,
-            )
+            .pkcs1v15_verify::<rsa::sha2::Sha256>(input.as_bytes(), &signature)
             .map_err(|_| error())
     }
 
@@ -879,12 +875,12 @@ mod emission_fence_tests {
     }
 
     fn distinct_pair() -> &'static (String, String) {
-        use rand::SeedableRng;
+        use rand_10::SeedableRng;
         use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
         static PAIR: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
         PAIR.get_or_init(|| {
             // Non-secret deterministic test key, not a production key/fixture.
-            let key = rsa::RsaPrivateKey::new(&mut rand::rngs::StdRng::seed_from_u64(1313), 2048)
+            let key = rsa::PrivateKey::new(&mut rand_10::rngs::StdRng::seed_from_u64(1313), 2048)
                 .unwrap();
             (
                 key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
@@ -1692,11 +1688,10 @@ mod emission_fence_tests {
                 "latest_version": 8, "keys": {"7":{"public_key":old_public}, "8":{"public_key":next_for_get}}
             }}))).mount(server).await;
         let observed = signatures.clone();
-        let old_private = rsa::RsaPrivateKey::from_pkcs8_pem(include_str!(
-            "../../../config/keys/test-platform.pem"
-        ))
-        .unwrap();
-        let next_private = rsa::RsaPrivateKey::from_pkcs8_pem(next_private_pem).unwrap();
+        let old_private =
+            rsa::PrivateKey::from_pkcs8_pem(include_str!("../../../config/keys/test-platform.pem"))
+                .unwrap();
+        let next_private = rsa::PrivateKey::from_pkcs8_pem(next_private_pem).unwrap();
         Mock::given(method("POST")).and(path("/v1/transit/sign/platform-fixture"))
             .respond_with(move |request: &wiremock::Request| {
                 let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
@@ -1705,7 +1700,9 @@ mod emission_fence_tests {
                 let digest = base64::engine::general_purpose::STANDARD.decode(body["input"].as_str().unwrap()).unwrap();
                 assert_eq!(digest.len(), 32);
                 let private = match version { 7 => &old_private, 8 => &next_private, _ => panic!("unexpected pin") };
-                let signature = private.sign(rsa::pkcs1v15::Pkcs1v15Sign::new::<sha2::Sha256>(), &digest).unwrap();
+                let signature = private
+                    .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(&digest)
+                    .unwrap();
                 observed.fetch_add(1, Ordering::SeqCst);
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{"signature":format!("vault:v{version}:{}",base64::engine::general_purpose::STANDARD.encode(signature))}}))
             }).mount(server).await;

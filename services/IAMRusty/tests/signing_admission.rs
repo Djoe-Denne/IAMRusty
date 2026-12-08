@@ -260,7 +260,7 @@ async fn configure_full_binding_noop_preserves_epoch_but_credential_and_material
             .expect("same n/e but changed credential must admit");
         assert_ne!(second.kid, initial.kid);
         // A genuine second RSA public key, not malformed fake n/e.
-        let private = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048)
+        let private = rsa::PrivateKey::new(&mut rand_10::rng(), 2048)
             .expect("isolated alternate RSA material");
         let mut material = second.clone();
         material.id = Uuid::new_v4();

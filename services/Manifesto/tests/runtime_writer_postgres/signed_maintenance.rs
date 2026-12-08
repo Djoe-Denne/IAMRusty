@@ -24,28 +24,28 @@ use manifesto_infra::apparatus_runtime::{
 };
 use rsa::{
     pkcs1v15::SigningKey,
-    sha2::{Digest as _, Sha256},
     signature::{SignatureEncoding as _, Signer as _},
     traits::PublicKeyParts as _,
-    RsaPrivateKey, RsaPublicKey,
+    PrivateKey,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
+use sha2::{Digest as _, Sha256};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 const ENVELOPE: &str = "fixture.example.test/runtime/envelopes";
 const IMAGE: &str = "fixture.example.test/runtime/images";
 
-fn private_key() -> &'static RsaPrivateKey {
-    static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| RsaPrivateKey::new(&mut rand::rngs::OsRng, 3072).expect("fixture RSA key"))
+fn private_key() -> &'static PrivateKey {
+    static KEY: OnceLock<PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| PrivateKey::new(&mut rand_10::rng(), 3072).expect("fixture RSA key"))
 }
 
 struct Admission {
     kid: String,
-    signing_key: SigningKey<Sha256>,
+    signing_key: SigningKey<rsa::sha2::Sha256>,
     verifier: Arc<PinnedRuntimeAdmissionProofVerifier>,
     record: Uuid,
 }
@@ -53,8 +53,8 @@ struct Admission {
 impl Admission {
     fn new(cutover: &Cutover) -> Self {
         let key = private_key();
-        let public = RsaPublicKey::from(key);
-        let n = URL_SAFE_NO_PAD.encode(public.n().to_bytes_be());
+        let public = key.to_public_key();
+        let n = URL_SAFE_NO_PAD.encode(public.n_bytes());
         let thumbprint = format!(r#"{{"e":"AQAB","kty":"RSA","n":"{n}"}}"#);
         let kid = format!(
             "ara-v1-{}",

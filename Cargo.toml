@@ -135,7 +135,7 @@ validator = { version = "0.20", features = ["derive"] }
 indexmap = { version = "2.10.0", features = ["serde"] }
 
 # Crypto
-rsa = { version = "0.9", features = ["pem"] }
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 pem = "3.0"
 # Apparatus P0 : digest SHA-256 déterministe du descripteur canonique (ADR-0002).
 sha2 = "0.10.8"
@@ -154,6 +154,7 @@ kube = { version = "4.2.0", default-features = false }
 k8s-openapi = { version = "0.28.0", default-features = false }
 
 # Testing dependencies
+rand_10 = { package = "rand", version = "0.10" }
 tokio-test = "0.4.4"
 axum-test = "17.3.0"
 wiremock = "0.6.0"
@@ -201,4 +202,6 @@ incremental = true
 
 # rustycog/ is the Djoe-Denne/rustycog git submodule. crates.io 0.1.1 still pulls rdkafka via events/full.
 [patch.crates-io]
+# Upstream fix for RUSTSEC-2023-0071, pending the next openidconnect release.
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "b2ed575efc89cce89a7e6dfc8a51362d9fa98fd4" }
 rustycog-framework = { path = "rustycog" }

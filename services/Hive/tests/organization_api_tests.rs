@@ -86,15 +86,15 @@ fn recognized_oracle_authority(issuer: &str, user: Uuid) -> (serde_json::Value, 
     // Same independent-key and canonical issuer binding as the signer IT, not
     // two unrecognized JWTs whose authentication failures could hide a leak.
     let organization = Uuid::new_v4();
-    let private = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-    let public = rsa::RsaPublicKey::from(&private);
+    let private = rsa::PrivateKey::new(&mut rand_10::rng(), 2048).unwrap();
+    let public = private.to_public_key();
     let canonical = CanonicalJwk::organization(issuer, organization);
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
     header.kid = Some(canonical.kid().to_owned());
     header.typ = Some(rustycog::http::ACCESS_TOKEN_TYP.to_owned());
     let mut jwk = serde_json::to_value(canonical).unwrap();
-    jwk["n"] = URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()).into();
-    jwk["e"] = URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()).into();
+    jwk["n"] = URL_SAFE_NO_PAD.encode(public.n_bytes()).into();
+    jwk["e"] = URL_SAFE_NO_PAD.encode(public.e_bytes()).into();
     let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap();
     let encoding = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
     let now = chrono::Utc::now().timestamp();

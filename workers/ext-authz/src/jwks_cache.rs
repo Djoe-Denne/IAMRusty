@@ -300,12 +300,15 @@ fn build_http_client() -> Result<reqwest::Client, String> {
     match (ca, cert, key) {
         (None, None, None) => {}
         (Some(ca_path), Some(cert_path), Some(key_path)) => {
-            let ca_pem = std::fs::read(&ca_path).map_err(|err| format!("read {ca_path}: {err}"))?;
-            let mut identity =
-                std::fs::read(&cert_path).map_err(|err| format!("read {cert_path}: {err}"))?;
+            let ca_pem = std::fs::read(ca_path)
+                .map_err(|err| format!("read EXT_AUTHZ_TLS_CA: {}", err.kind()))?;
+            let mut identity = std::fs::read(cert_path)
+                .map_err(|err| format!("read EXT_AUTHZ_TLS_CERT: {}", err.kind()))?;
             identity.push(b'\n');
-            identity
-                .extend(std::fs::read(&key_path).map_err(|err| format!("read {key_path}: {err}"))?);
+            identity.extend(
+                std::fs::read(key_path)
+                    .map_err(|err| format!("read EXT_AUTHZ_TLS_KEY: {}", err.kind()))?,
+            );
             let root = reqwest::Certificate::from_pem(&ca_pem)
                 .map_err(|err| format!("parse CA: {err}"))?;
             let id = reqwest::Identity::from_pem(&identity)

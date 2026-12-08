@@ -9,7 +9,7 @@ use manifesto_infra::apparatus_runtime::admission_proof::{
     PinnedRuntimeAdmissionKey, PinnedRuntimeAdmissionProofVerifier,
     RejectRuntimeAdmissionProofVerifier, RuntimeAdmissionProofVerifier,
 };
-use rsa::{BigUint, RsaPublicKey};
+use rsa::{BoxedUint, PublicKey};
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -18,15 +18,15 @@ fn vectors() -> Value {
         .expect("G-7 independent Node RSA/JCS vectors")
 }
 
-fn public_key(jwk: &Value) -> RsaPublicKey {
+fn public_key(jwk: &Value) -> PublicKey {
     let integer = |field: &str| {
-        BigUint::from_bytes_be(
+        BoxedUint::from_be_slice_vartime(
             &URL_SAFE_NO_PAD
                 .decode(jwk[field].as_str().expect("public JWK integer"))
                 .expect("canonical base64url integer"),
         )
     };
-    RsaPublicKey::new(integer("n"), integer("e")).expect("RSA test public key")
+    PublicKey::new(integer("n"), integer("e")).expect("RSA test public key")
 }
 
 fn pin(fixture: &Value, jwk: &Value) -> PinnedRuntimeAdmissionKey {

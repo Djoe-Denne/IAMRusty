@@ -108,22 +108,20 @@ async fn transit_public_key_fetched_when_absent() {
 #[tokio::test]
 #[serial]
 async fn transit_probe_signs_and_verifies_challenge() {
-    use rsa::pkcs1v15::Pkcs1v15Sign;
     use rsa::pkcs8::DecodePrivateKey;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rustycog::testing::wiremock::MockServerFixture;
     use wiremock::{
         matchers::{method, path},
         Mock, ResponseTemplate,
     };
 
-    let private =
-        RsaPrivateKey::from_pkcs8_pem(include_str!("../../config/keys/test-platform.pem"))
-            .expect("priv");
+    let private = PrivateKey::from_pkcs8_pem(include_str!("../../config/keys/test-platform.pem"))
+        .expect("priv");
     let public = include_str!("../../config/keys/test-platform.pub");
     let digest = Sha256::digest(b"aiforall-org-signer-challenge");
     let signature = private
-        .sign(Pkcs1v15Sign::new::<Sha256>(), &digest)
+        .pkcs1v15_sign_prehash::<rsa::sha2::Sha256>(&digest)
         .expect("sign");
     let sig_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &signature);
 

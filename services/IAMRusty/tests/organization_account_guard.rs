@@ -155,7 +155,8 @@ async fn post_boot_published_kid_resolves_through_live_url_refresh() {
         let (writer, _) = common::fixture_signing_registry(&fixture).expect("same primary writer");
         // Generate and admit AFTER boot: neither kid nor RSA material can be in
         // the boot seed. No warmup bearer or arbitrary 60-second wait is used.
-        let private = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("distinct post-boot RSA");
+        let private =
+            rsa::PrivateKey::new(&mut rand_10::rng(), 2048).expect("distinct post-boot RSA");
         let mut organization = registry::registry_key(SigningKeyStatus::Active, Some(Uuid::new_v4()));
         organization.kid = iam_domain::entity::signing_key::opaque_kid();
         organization.public_key = private.to_public_key().to_public_key_pem(LineEnding::LF).expect("new SPKI");

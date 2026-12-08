@@ -9,7 +9,7 @@ use idp_connect_contract::{
 };
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use oauth_connect_configuration::{AppConfig, ProviderConfig, ServerConfig};
-use rsa::{pkcs8::DecodePrivateKey, traits::PublicKeyParts, RsaPrivateKey, RsaPublicKey};
+use rsa::{pkcs8::DecodePrivateKey, traits::PublicKeyParts, PrivateKey};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -98,10 +98,10 @@ const fn pem() -> &'static str {
 pub fn jwks() -> Value {
     static PUBLIC: OnceLock<Value> = OnceLock::new();
     PUBLIC.get_or_init(|| {
-        let private = must(RsaPrivateKey::from_pkcs8_pem(pem()), "existing synthetic RSA key");
-        let public = RsaPublicKey::from(&private);
+        let private = must(PrivateKey::from_pkcs8_pem(pem()), "existing synthetic RSA key");
+        let public = private.to_public_key();
         json!({"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "service-key",
-            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()), "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}]})
+            "n": URL_SAFE_NO_PAD.encode(public.n_bytes()), "e": URL_SAFE_NO_PAD.encode(public.e_bytes())}]})
     }).clone()
 }
 pub fn claims(issuer: &str) -> Value {
