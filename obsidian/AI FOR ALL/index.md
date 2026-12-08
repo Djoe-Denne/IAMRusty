@@ -60,6 +60,7 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 - [[projects/oauthconnect/concepts/oidc-jwks-and-key-rotation]] ; [[projects/oauthconnect/concepts/tls-hmac-and-signatures]] — du modèle mental aux mécanismes concrets.
 
 - [[projects/aiforall/references/auth-security-closure-20261029]] — qualification locale OAuth et Envoy, revues et limites ; pas validation production/HA/HSM.
+- [[projects/aiforall/references/story-022-auth-infrastructure-estimate]] — STORY-022 launch budget, staged authentication deployment and assumptions to validate.
 - [[projects/aiforall/concepts/k6-functional-linux]] — Windows natif le12novembre puis Ubuntu CI le13 ; E2E/Pages qualifiés, CI globale rouge sur une IT Manifesto.
 - [[projects/iamrusty/decisions/0412-oauth-transaction-browser-binding]] — Accepted/Implemented pour le laboratoire local, après preuve Chrome/Envoy finale.
 
