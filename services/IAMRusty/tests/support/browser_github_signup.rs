@@ -342,6 +342,13 @@ async fn s006_e6_missing_provider_email_saves_manual_primary_unverified_with_fir
         Box::pin(async {
             let manual_email = "manual+browser-signup@example.invalid";
             let db = fixture.db();
+            DbFixtures::create_user_with_email_password(
+                &db,
+                "existing-username@example.invalid",
+                crate::PASSWORD,
+                Some("chosentaken"),
+            )
+            .await?;
             let idp = IdpConnectFixtures::service().await;
             idp.reset().await;
             idp.mock_authorize_browser_github().await;
@@ -357,7 +364,21 @@ async fn s006_e6_missing_provider_email_saves_manual_primary_unverified_with_fir
             let mut browser = BrowserSession::new(client, &base)?;
             signup_callback_without_business_writes(&mut browser, &base, &db, &before).await?;
             complete_preparation_for(&mut browser, None, SUGGESTION).await?;
-            assert_pending_without_business_writes(&browser, &db, &before).await?;
+            for input in [
+                json!({"username": CHOSEN}),
+                json!({"username": CHOSEN, "email": "not-an-email"}),
+                json!({"username": "not a username", "email": manual_email}),
+                json!({"username": "chosentaken", "email": manual_email}),
+            ] {
+                let response = browser
+                    .signed(Method::POST, "github/signup/confirm")
+                    .await?
+                    .json(&input)
+                    .send()
+                    .await?;
+                error(response, StatusCode::BAD_REQUEST, "invalid_request").await?;
+                assert_pending_without_business_writes(&browser, &db, &before).await?;
+            }
             let user = confirm_signup_with_email(&mut browser, Some(manual_email)).await?;
             assert_first_signup_session_for(&db, &user, manual_email, false).await?;
             assert_bound_account(&mut browser, &user, true).await?;
@@ -444,4 +465,71 @@ async fn s006_e3_occupied_provider_email_returns_existing_account_without_busine
 async fn s006_e4_linked_provider_identity_returns_sign_in_required_without_business_writes(
 ) -> anyhow::Result<()> {
     assert_signup_conflict_without_business_writes(true).await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn github_signup_callback_refusals_do_not_create_accounts_or_sessions() -> anyhow::Result<()>
+{
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let before = business_snapshot(&db).await?;
+            let idp = IdpConnectFixtures::service().await;
+            idp.reset().await;
+            idp.mock_authorize_browser_github().await;
+            idp.mock_complete_failure("github", 401).await;
+            for (provider_parameter, provider_value, expected) in [
+                ("error", "access_denied", "provider_cancelled"),
+                ("error", "server_error", "provider_authentication_failed"),
+                ("code", "", "provider_authentication_failed"),
+                (
+                    "code",
+                    "fixture-rejected-code",
+                    "provider_authentication_failed",
+                ),
+            ] {
+                let mut browser = BrowserSession::new(client.clone(), &base)?;
+                let state = start_signup(&mut browser, &base).await?;
+                let callback = browser
+                    .github_signup_callback(&[
+                        ("state", &state),
+                        (provider_parameter, provider_value),
+                    ])?
+                    .send()
+                    .await?;
+                check_status(
+                    &callback,
+                    StatusCode::SEE_OTHER,
+                    "GitHub signup refusal callback",
+                )?;
+                no_store(&callback)?;
+                no_authenticated_cookie(&callback)?;
+                ensure!(
+                    callback
+                        .headers()
+                        .get(header::LOCATION)
+                        .is_some_and(|location| location == "/signup/complete"),
+                    "the callback must convey the refusal through a bound COMPLETE request"
+                );
+                browser.remember_cookies(&callback)?;
+                let complete = browser
+                    .signed(Method::POST, "github/signup/complete")
+                    .await?
+                    .json(&json!({}))
+                    .send()
+                    .await?;
+                error(complete, StatusCode::BAD_REQUEST, expected).await?;
+                assert_pending_without_business_writes(&browser, &db, &before).await?;
+            }
+            ensure!(
+                idp.endpoint_counts().await == [4, 1, 0, 0, 0],
+                "only a callback with a code may attempt an exchange"
+            );
+            Ok(())
+        }),
+    )
+    .await
 }

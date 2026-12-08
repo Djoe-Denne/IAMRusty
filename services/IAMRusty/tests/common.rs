@@ -280,7 +280,7 @@ fn fixture_config_with_security(
     writer_config(&database.database_url, security)
 }
 
-fn writer_config(
+pub(super) fn writer_config(
     database_url: &str,
     security: Option<iam_configuration::security::SecurityConfig>,
 ) -> anyhow::Result<AppConfig> {

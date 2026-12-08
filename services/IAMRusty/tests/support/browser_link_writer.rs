@@ -1,4 +1,4 @@
-//! STORY-005 adapter witness: real writer and TLS replay ledger, not composed HTTP.
+//! STORY-005 Link witness on a real writer and TLS replay ledger.
 use super::{
     established_lifecycle::{Signer, ORIGIN},
     logical_postgres::LogicalPostgres,
@@ -33,6 +33,9 @@ use sha2::{Digest as _, Sha256};
 use std::{num::NonZeroU32, panic::AssertUnwindSafe, sync::Arc};
 use uuid::Uuid;
 
+#[path = "browser_link_http.rs"]
+mod http_witness;
+
 const SECRET: [u8; 32] = [0x73; 32];
 const SECONDARY: &str = "secondary-linkwriter@example.invalid";
 const SUBJECT: &str = "876543210";
@@ -43,6 +46,7 @@ struct Witness {
     store: PostgresBrowserSessionStore,
     signer: Signer,
     key: ChallengeKey,
+    generation: Uuid,
     policy: BrowserLinkRecency,
 }
 
@@ -83,20 +87,25 @@ async fn witness(pg: &LogicalPostgres, replay_password: &str) -> anyhow::Result<
         store,
         signer: Signer::new(),
         key: ChallengeKey::new(SECRET, *generation.as_bytes()),
+        generation,
         // Explicit fixture policy only; this is not the product recency decision.
         policy: BrowserLinkRecency::new(NonZeroU32::new(600).context("positive fixture policy")?),
     })
-}
-
-async fn seed_session(witness: &Witness, stale: bool) -> anyhow::Result<Session> {
-    let suffix = if stale { "stale" } else { "recent" };
-    seed_session_named(witness, stale, suffix).await
 }
 
 async fn seed_session_named(
     witness: &Witness,
     stale: bool,
     suffix: &str,
+) -> anyhow::Result<Session> {
+    seed_session_for_issuer(witness, stale, suffix, ORIGIN).await
+}
+
+async fn seed_session_for_issuer(
+    witness: &Witness,
+    stale: bool,
+    suffix: &str,
+    issuer: &str,
 ) -> anyhow::Result<Session> {
     let email = format!("linkwriter-{suffix}@example.invalid");
     let username = format!("linkwriter{suffix}");
@@ -116,7 +125,7 @@ async fn seed_session_named(
          (reference_hash,issuer,kind,public_jwk,user_id,auth_epoch,created_at,expires_at,idle_expires_at,guided_existing) \
          VALUES ($1,$2,'session',$3,$4,'0',$5,clock_timestamp()+INTERVAL '12 hours', \
                  clock_timestamp()+INTERVAL '1 hour',false)",
-        [reference_hash.into(), ORIGIN.into(), witness.signer.public_jwk.clone().into(),
+        [reference_hash.into(), issuer.into(), witness.signer.public_jwk.clone().into(),
          owner.id().into(), authenticated_at.into()],
     )).await?;
     ensure!(
@@ -230,21 +239,6 @@ fn link_authentication(
     }
 }
 
-async fn bind_and_prepare(witness: &Witness, session: &Session) -> anyhow::Result<[u8; 32]> {
-    let (consumed, browser_hash) = bind_callback(witness, session).await?;
-    witness
-        .store
-        .prepare_link(
-            &session.reference,
-            &consumed,
-            browser_hash,
-            link_authentication(SUBJECT, SECONDARY),
-            Some(witness.policy),
-        )
-        .await?;
-    Ok(browser_hash)
-}
-
 async fn assert_committed_link(witness: &Witness, session: &Session) -> anyhow::Result<()> {
     let reference_hash = format!("{:x}", Sha256::digest(session.reference.as_bytes()));
     let row = witness.writer.query_one_raw(Statement::from_sql_and_values(
@@ -299,64 +293,8 @@ async fn assert_committed_link(witness: &Witness, session: &Session) -> anyhow::
     Ok(())
 }
 
-async fn happy_path(witness: &Witness) -> anyhow::Result<()> {
-    let session = seed_session(witness, false).await?;
-    let before = snapshot(&witness.writer, session.owner).await?;
-    let browser_hash = bind_and_prepare(witness, &session).await?;
-    ensure!(
-        snapshot(&witness.writer, session.owner).await? == before,
-        "START and callback preparation must not change account, email, provider or session rows"
-    );
-    for _ in 0..2 {
-        let complete = witness.signer.proof(
-            &witness.key,
-            &session.reference,
-            0,
-            BrowserOperation::GithubLinkComplete,
-        );
-        let preview = witness
-            .store
-            .preview_link(
-                &session.reference,
-                &complete,
-                browser_hash,
-                Some(witness.policy),
-            )
-            .await?;
-        ensure!(
-            preview.provider_login.as_deref() == Some("linkpreviewfixture")
-                && preview.email.as_deref() == Some(SECONDARY),
-            "each COMPLETE must return the same prepared provider display values"
-        );
-        ensure!(
-            snapshot(&witness.writer, session.owner).await? == before,
-            "COMPLETE must preserve all business rows until explicit confirmation"
-        );
-    }
-    let confirm = witness.signer.proof(
-        &witness.key,
-        &session.reference,
-        0,
-        BrowserOperation::GithubLinkConfirm,
-    );
-    witness
-        .store
-        .confirm_link(
-            &session.reference,
-            &confirm,
-            browser_hash,
-            Some(witness.policy),
-        )
-        .await?;
-    ensure!(
-        snapshot(&witness.writer, session.owner).await?.0 == before.0,
-        "confirmation must preserve the original primary address, profile, methods and session"
-    );
-    assert_committed_link(witness, &session).await
-}
-
 async fn stale_authentication(witness: &Witness) -> anyhow::Result<()> {
-    let session = seed_session(witness, true).await?;
+    let session = seed_session_named(witness, true, "stale").await?;
     let before = snapshot(&witness.writer, session.owner).await?;
     let proof = witness.signer.proof(
         &witness.key,
@@ -467,7 +405,7 @@ async fn exercise(pg: &mut LogicalPostgres) -> anyhow::Result<()> {
     let (password, _) = provision_roles(ledger).await;
     install_if_present(ledger).await;
     let witness = witness(pg, &password).await?;
-    happy_path(&witness).await?;
+    Box::pin(http_witness::exercise(&witness, pg, &password)).await?;
     stale_authentication(&witness).await?;
     guided_requires_preexisting_verified_address(&witness).await
 }
