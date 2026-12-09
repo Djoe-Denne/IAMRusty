@@ -657,6 +657,25 @@ test("STORY-011 protected logout: a late confirmation cannot clear a replacement
   }
 });
 
+test("STORY-011 protected logout: a replacement-key challenge refreshes settings without submitting logout", async ({ page, context }) => {
+  const replacement = await context.newPage();
+  const next = await openAccountSettingsFixture(replacement, undefined, false, "retry", undefined, true);
+  const original = await openAccountSettingsFixture(page, undefined, false, "retry");
+  const main = page.getByRole("main");
+  await expect(main.getByText(original.saved.email, { exact: true })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Activer la double authentification", exact: true })).toBeEnabled();
+  // Model a cookie change that reaches IAM before the tab sees a storage hint.
+  await page.route("**/iam/api/**", next.handleSettingsRequest);
+  await main.getByRole("button", { name: "Se déconnecter", exact: true }).click();
+  await expect(main.getByText(next.saved.email, { exact: true })).toBeVisible();
+  await expect(main.getByRole("alert")).toHaveCount(0);
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  expect(next.logout.challenges).toHaveLength(1);
+  expect(next.logout.attempts).toBe(0);
+  expect(original.logout.attempts).toBe(0);
+  expect(next.unexpected).toEqual([]);
+});
+
 test("STORY-003 E5: signed-in password change requires both passwords and retries with fresh existing-key proof", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, true);
   const original = { ...fixture.saved };
