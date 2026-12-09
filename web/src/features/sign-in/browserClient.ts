@@ -512,8 +512,8 @@ export async function browserConfirmTotp(
   if (result.status !== 204) return invalidResponse();
 }
 
-export async function browserCancelTotp(keyId: string, enrollment: BrowserTotpEnrollment, signal: AbortSignal): Promise<void> {
-  const result = await boundResourceRequest(keyId, `${totpEnrollmentPath}/${enrollment.id}`, "DELETE", {}, signal);
+export async function browserCancelTotp(keyId: string, enrollmentId: string, signal: AbortSignal): Promise<void> {
+  const result = await boundResourceRequest(keyId, `${totpEnrollmentPath}/${enrollmentId}`, "DELETE", {}, signal);
   if (result.status !== 204) return invalidResponse();
 }
 

@@ -60,14 +60,14 @@ export function AccountSettingsView({
           <Stack direction="row" sx={{ flexWrap: "wrap" }} spacing={1}>
             <Button component={Link} to="/">oodhive</Button>
             {state.kind === "verified" && (
-              <Button type="button" onClick={onSignOut} disabled={saving || logoutState === "pending"}>
+              <Button type="button" onClick={onSignOut} disabled={saving} aria-disabled={logoutState === "pending"}>
                 {logoutState === "pending" ? "Déconnexion en cours…" : "Se déconnecter"}
               </Button>
             )}
           </Stack>
         </nav>
         {logoutState === "failed" && (
-          <Alert severity="warning">Déconnexion non confirmée. Réessaie.</Alert>
+          <Alert severity="warning">Impossible de confirmer ta déconnexion. Utilise « Se déconnecter » pour réessayer.</Alert>
         )}
         <Typography variant="h4" component="h1">Paramètres du compte</Typography>
         {state.kind === "pending" && <Typography role="status">Chargement du compte…</Typography>}

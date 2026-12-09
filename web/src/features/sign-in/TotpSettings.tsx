@@ -17,10 +17,13 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
   const heading = useId();
   const messageId = useId();
   const active = useRef<AbortController | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const setupInstructions = useRef<HTMLParagraphElement>(null);
   const activationStatus = useRef<HTMLDivElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const startButton = useRef<HTMLButtonElement>(null);
-  const focusAfterAction = useRef(false);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const focusAfterAction = useRef<"setup" | "result" | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [enrollment, setEnrollment] = useState<BrowserTotpEnrollment>();
   const [password, setPassword] = useState("");
@@ -50,8 +53,9 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
 
   useEffect(() => {
     if (pending || status.kind === "loading" || !focusAfterAction.current) return;
-    focusAfterAction.current = false;
-    (passwordInput.current ?? activationStatus.current ?? startButton.current)?.focus();
+    const formTarget = focusAfterAction.current === "setup" ? setupInstructions.current : passwordInput.current;
+    focusAfterAction.current = null;
+    (formTarget ?? activationStatus.current ?? startButton.current ?? retryButton.current ?? headingRef.current)?.focus();
   }, [enrollment, pending, status]);
 
   async function run(action: "begin" | "confirm" | "cancel") {
@@ -59,9 +63,11 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
     const request = new AbortController();
     active.current = request;
     const { signal } = request;
-    focusAfterAction.current = true;
+    focusAfterAction.current = action === "begin" ? "setup" : "result";
     setMessage("");
     setPending(true);
+    setPassword("");
+    setCode("");
     try {
       if (action === "begin") {
         const setup = await browserBeginTotp(bindingKeyId, signal);
@@ -74,7 +80,7 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
         }
       } else if (enrollment) {
         setEnrollment(undefined);
-        await browserCancelTotp(bindingKeyId, enrollment, signal);
+        await browserCancelTotp(bindingKeyId, enrollment.id, signal);
         if (!signal.aborted) {
           setStatus({ kind: "loading" });
           await readStatus(signal);
@@ -84,7 +90,7 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
       if (signal.aborted) return;
       const reason = errorCode(error);
       if (action === "confirm" && (reason === "invalid_credentials" || reason === "invalid_totp_confirmation")) {
-        setMessage("Le mot de passe ou le code de l’application est incorrect. Réessaie.");
+        setMessage("Le mot de passe ou le code est incorrect. Saisis à nouveau ton mot de passe actuel et le code à 6 chiffres affiché dans ton application.");
       } else if (action === "confirm" && reason === "totp_throttled") {
         setMessage("Trop de tentatives. Patiente un instant avant de réessayer.");
       } else {
@@ -99,8 +105,6 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
     } finally {
       if (!signal.aborted) {
         active.current = null;
-        setPassword("");
-        setCode("");
         setPending(false);
       }
     }
@@ -114,12 +118,13 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
   return (
     <Paper component="section" aria-labelledby={heading} variant="outlined" sx={{ p: 2 }}>
       <Stack spacing={2} sx={{ alignItems: "flex-start" }}>
-        <Typography id={heading} variant="h6" component="h2">Double authentification</Typography>
+        <Typography id={heading} ref={headingRef} tabIndex={-1} variant="h6" component="h2">Double authentification</Typography>
         {message && <Alert id={messageId} severity="warning">{message}</Alert>}
         {status.kind === "loading" && <Typography role="status">Vérification de la double authentification…</Typography>}
         {status.kind === "unavailable" && <>
           <Typography role="status">L’état de la double authentification n’a pas pu être vérifié.</Typography>
-          <Button type="button" disabled={pending} onClick={() => {
+          <Button ref={retryButton} type="button" disabled={pending} onClick={() => {
+            focusAfterAction.current = "result";
             setStatus({ kind: "loading" });
             refresh();
           }}>Réessayer</Button>
@@ -140,7 +145,7 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
         </>}
         {enrollment && (
           <Stack component="form" onSubmit={confirm} spacing={2} aria-describedby={message ? messageId : undefined}>
-            <Typography>
+            <Typography ref={setupInstructions} tabIndex={-1}>
               Dans ton application d’authentification, ajoute un compte à partir d’une clé de configuration.
               Utilise le nom {enrollment.issuer} — {username}, puis choisis un code basé sur le temps
               (6 chiffres, 30 secondes, SHA-1).

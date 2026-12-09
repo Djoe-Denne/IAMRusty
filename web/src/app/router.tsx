@@ -1,5 +1,6 @@
 import { Button, Container, Stack, Typography } from "@mui/material";
-import { createBrowserRouter, Link, Outlet, useNavigate } from "react-router";
+import { useEffect, useRef } from "react";
+import { createBrowserRouter, Link, Outlet, useLocation, useNavigate } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
@@ -47,7 +48,7 @@ function AccountSettingsRoute() {
   const { state, retry, saveState, saveProfile, resetSave, logoutState, signOut } = useBrowserAccount();
 
   async function endSession() {
-    if (await signOut()) await navigate("/", { replace: true });
+    if (await signOut()) await navigate("/", { replace: true, state: "confirmed-settings-logout" });
   }
   return (
     <UiAppearanceSurface appearance={appearance}>
@@ -72,6 +73,30 @@ function AccountSettingsRoute() {
         </> : null}
       />
     </UiAppearanceSurface>
+  );
+}
+
+function HomePage() {
+  const focusHeading = useLocation().state === "confirmed-settings-logout";
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusHeading) heading.current?.focus();
+  }, [focusHeading]);
+
+  return (
+    <Container
+      component="main"
+      maxWidth="sm"
+      sx={{ display: "grid", placeItems: "center", minHeight: "100svh", py: 4 }}
+    >
+      <Stack spacing={2} sx={{ textAlign: "center" }}>
+        <Typography ref={heading} tabIndex={-1} variant="h3" component="h1">oodhive is coming</Typography>
+        <Typography variant="body1" color="text.secondary">
+          We’re building a place to discover and collaborate on projects.
+        </Typography>
+        <AccountEntry signInPath="/login" />
+      </Stack>
+    </Container>
   );
 }
 
@@ -131,21 +156,7 @@ export const router = createBrowserRouter([
   }] : []),
   {
     path: "/",
-    element: (
-      <Container
-        component="main"
-        maxWidth="sm"
-        sx={{ display: "grid", placeItems: "center", minHeight: "100svh", py: 4 }}
-      >
-        <Stack spacing={2} sx={{ textAlign: "center" }}>
-          <Typography variant="h3" component="h1">oodhive is coming</Typography>
-          <Typography variant="body1" color="text.secondary">
-            We’re building a place to discover and collaborate on projects.
-          </Typography>
-          <AccountEntry signInPath="/login" />
-        </Stack>
-      </Container>
-    ),
+    Component: HomePage,
   },
   {
     Component: Layout,

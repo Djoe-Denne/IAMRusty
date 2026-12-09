@@ -322,8 +322,8 @@ cannot keep a session alive. Cookie expiry is advisory.
 No persistent-session preference UI is introduced.
 
 Logout atomically ends the current row and waits for the mesh admission
-barrier before `204` and cookie deletion. The UI then deletes its key. An
-uncertain or failed logout is shown as unconfirmed; a retry uses a fresh proof.
+barrier before `204`. An uncertain or failed logout is shown as unconfirmed;
+a retry uses a fresh proof.
 The logout response does not write or clear the session cookie: a delayed
 response from an ended session must not erase a replacement cookie. The old
 reference is inert after confirmed termination, until expiry or a new sign-in.

@@ -1,4 +1,4 @@
-import { expect, test, type Request as BrowserRequest, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type Request as BrowserRequest, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { calculateThumbprint } from "dpop";
 
 // Local response fixtures only: neither real IAM admission nor HTTPS cookies.
@@ -173,11 +173,12 @@ async function openAccountSettingsFixture(page: Page,
   linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required",
   passwordChange = false,
   logoutScenario?: "retry" | "replacement",
-  totpScenario?: "wrong-code") {
+  totpScenario?: "wrong-code" | "delayed-cancel",
+  replacementAccount = false) {
   const saved: { id: string; username: string; email: string; avatar_url: string | null } = {
     id: "6f31cf47-09e7-4321-9998-f97423cb57bc",
-    username: "saved-profile-fixture",
-    email: "saved-profile@example.invalid",
+    username: replacementAccount ? "replacement-profile-fixture" : "saved-profile-fixture",
+    email: replacementAccount ? "replacement-profile@example.invalid" : "saved-profile@example.invalid",
     avatar_url: "https://avatar.example.invalid/saved-profile.svg",
   };
   let publicKey: CryptoKey | undefined;
@@ -193,10 +194,13 @@ async function openAccountSettingsFixture(page: Page,
   const passwordTarget = "/iam/api/auth/password/reset-authenticated";
   const totpTarget = "/iam/api/me/totp";
   const enrollmentTarget = `${totpTarget}/enrollment`;
+  let releaseCancellation = () => {};
+  const cancellationGate = new Promise<void>(resolve => { releaseCancellation = resolve; });
   const totp = {
     enabled: false, pending: null as string | null, reads: 0,
     begins: [] as string[], confirmations: [] as string[], cancellations: [] as string[],
     challenges: [] as { method: string; target: string; nonce: string }[],
+    releaseCancellation,
   };
   const totpResources = new Map<string, "GET" | "POST" | "DELETE">([
     [totpTarget, "GET"], [enrollmentTarget, "POST"], [`${enrollmentTarget}/confirm`, "POST"],
@@ -220,7 +224,7 @@ async function openAccountSettingsFixture(page: Page,
     contentType: "image/svg+xml",
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16" fill="blue"/></svg>',
   }));
-  await page.route("**/iam/api/**", async (route) => {
+  async function handleSettingsRequest(route: Route) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     expect(await request.headerValue("authorization"), "Account settings never uses bearer transport").toBeNull();
@@ -344,6 +348,7 @@ async function openAccountSettingsFixture(page: Page,
           expect(path).toBe(`${enrollmentTarget}/${pending}`);
           expect(totp.enabled).toBe(false);
           totp.cancellations.push(path);
+          if (totpScenario === "delayed-cancel") await cancellationGate;
           totp.pending = null;
           await route.fulfill({ status: 204 });
         }
@@ -462,7 +467,8 @@ async function openAccountSettingsFixture(page: Page,
       unexpected.push(`${request.method()} ${path}`);
       await route.fulfill({ status: 401 });
     }
-  });
+  }
+  await page.route("**/iam/api/**", handleSettingsRequest);
   await page.goto("/login");
   await page.locator('input[name="email"]').fill("fixture@example.invalid");
   await page.locator('input[name="password"]').fill("synthetic-fixture-only");
@@ -472,7 +478,7 @@ async function openAccountSettingsFixture(page: Page,
   await expect(settings).toHaveAttribute("href", "/account/settings");
   await settings.click();
   await expect(page).toHaveURL(/\/account\/settings$/);
-  return { saved, counts, writes, link, password, logout, totp, unexpected };
+  return { saved, counts, writes, link, password, logout, totp, unexpected, handleSettingsRequest };
 }
 
 test("STORY-004 TOTP: manual setup preserves a leading-zero code and authoritative active status survives reload", async ({ page }) => {
@@ -481,6 +487,7 @@ test("STORY-004 TOTP: manual setup preserves a leading-zero code and authoritati
   await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
   await main.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
   await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  await expect(main.getByText(/^Dans ton application d’authentification/)).toBeFocused();
   await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
   const code = main.getByLabel("Code de l’application", { exact: true });
   await code.fill(totpInputs.code);
@@ -512,6 +519,7 @@ test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an
   await main.getByLabel("Code de l’application", { exact: true }).fill("654321");
   await main.getByRole("button", { name: "Activer", exact: true }).click();
   await expect(main.getByRole("alert")).toContainText(/code|mot de passe/i);
+  await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toBeFocused();
   await expect(page).toHaveURL(/\/account\/settings$/);
   await expect(main).toContainText(fixture.saved.email);
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
@@ -529,7 +537,7 @@ test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an
 });
 
 test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned setup never resumes or activates it", async ({ page }) => {
-  const fixture = await openAccountSettingsFixture(page);
+  const fixture = await openAccountSettingsFixture(page, undefined, false, undefined, "delayed-cancel");
   const main = page.getByRole("main");
   const start = main.getByRole("button", { name: "Activer la double authentification", exact: true });
   await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
@@ -537,11 +545,17 @@ test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned s
   await expect(main.getByText(manualTotpSecret)).toBeVisible();
   await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
   await main.getByLabel("Code de l’application", { exact: true }).fill(totpInputs.code);
-  await main.getByRole("button", { name: "Annuler", exact: true }).click();
+  try {
+    await main.getByRole("button", { name: "Annuler", exact: true }).click();
+    await expect.poll(() => fixture.totp.cancellations.length).toBe(1);
+    await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+    await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
+    await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
+  } finally {
+    fixture.totp.releaseCancellation();
+  }
   await expect(start).toBeEnabled();
-  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
-  await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
-  await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
+  await expect(start).toBeFocused();
   const cancelled = fixture.totp.begins[0];
   if (!cancelled) throw new Error("Missing started enrollment");
   expect(fixture.totp.cancellations).toEqual([`/iam/api/me/totp/enrollment/${cancelled}`]);
@@ -549,6 +563,8 @@ test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned s
 
   await start.click();
   await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveValue("");
+  await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveValue("");
   expect(fixture.totp.begins).toHaveLength(2);
   const reads = fixture.totp.reads;
   await page.reload();
@@ -572,20 +588,24 @@ test("STORY-011 protected logout: failure stays on account and retry navigates o
   const logout = page.getByRole("button", { name: "Se déconnecter", exact: true });
   try {
     await expect(logout, "A verified protected account exposes logout").toBeVisible();
-    await logout.click();
-    await expect(main.getByRole("alert")).toContainText("Déconnexion non confirmée");
+    await logout.focus();
+    await page.keyboard.press("Enter");
+    await expect(main.getByRole("alert")).toContainText("Impossible de confirmer ta déconnexion");
+    await expect(logout).toBeFocused();
     await expect(page).toHaveURL(/\/account\/settings$/);
     await expect(main.getByText(fixture.saved.email, { exact: true })).toBeVisible();
     await expect(logout).toBeEnabled();
     expect(fixture.logout.attempts).toBe(1);
 
-    await logout.click();
+    await page.keyboard.press("Enter");
     await expect.poll(() => fixture.logout.attempts).toBe(2);
+    await expect(main.getByRole("button", { name: "Déconnexion en cours…" })).toBeFocused();
     await expect(page).toHaveURL(/\/account\/settings$/);
     await expect(main.getByText(fixture.saved.email, { exact: true })).toBeVisible();
     expect(fixture.logout.challenges).toHaveLength(2);
     fixture.logout.release();
     await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("heading", { name: "oodhive is coming" })).toBeFocused();
     await expect(page.getByRole("link", { name: "Se connecter", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Paramètres du compte", exact: true })).toHaveCount(0);
     expect(fixture.unexpected).toEqual([]);
@@ -600,6 +620,8 @@ test("STORY-011 protected logout: a late confirmation cannot clear a replacement
   try {
     const logout = page.getByRole("button", { name: "Se déconnecter", exact: true });
     await expect(logout, "A verified protected account exposes logout").toBeVisible();
+    await page.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
+    await expect(page.getByText(manualTotpSecret)).toBeVisible();
     await logout.click();
     await expect.poll(() => fixture.logout.attempts).toBe(1);
     await expect(page).toHaveURL(/\/account\/settings$/);
@@ -607,12 +629,19 @@ test("STORY-011 protected logout: a late confirmation cannot clear a replacement
     // Same browser profile, independent sign-in and signer, while the old
     // protected page remains alive to receive its delayed logout response.
     replacement = await context.newPage();
-    const next = await openAccountSettingsFixture(replacement);
+    const next = await openAccountSettingsFixture(replacement, undefined, false, undefined, undefined, true);
     await expect(replacement.getByRole("main").getByText(next.saved.email, { exact: true })).toBeVisible();
+    await expect(page.getByText(manualTotpSecret)).toHaveCount(0);
+    // Future requests in either tab now see the replacement's IAM session.
+    // The old response is still held by its original route callback.
+    await page.route("**/iam/api/**", next.handleSettingsRequest);
     const confirmation = page.waitForResponse((response) =>
       new URL(response.url()).pathname === "/iam/api/browser/logout" && response.status() === 204);
     fixture.logout.release();
     await confirmation;
+    await expect(page.getByRole("main").getByText(next.saved.email, { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/account\/settings$/);
+    await expect(page.getByRole("main").getByText(fixture.saved.email, { exact: true })).toHaveCount(0);
     await replacement.reload();
     await expect(replacement).toHaveURL(/\/account\/settings$/);
     await expect(replacement.getByRole("main").getByText(next.saved.email, { exact: true })).toBeVisible();
