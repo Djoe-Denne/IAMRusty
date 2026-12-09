@@ -324,6 +324,12 @@ No persistent-session preference UI is introduced.
 Logout atomically ends the current row and waits for the mesh admission
 barrier before `204` and cookie deletion. The UI then deletes its key. An
 uncertain or failed logout is shown as unconfirmed; a retry uses a fresh proof.
+The logout response does not write or clear the session cookie: a delayed
+response from an ended session must not erase a replacement cookie. The old
+reference is inert after confirmed termination, until expiry or a new sign-in.
+The initiating browser clears only the ended session's local binding and hint.
+Confirmed logout leaves public pages open and replaces protected settings with
+the public home, unless a newer session has replaced the one being ended.
 Missing/lost keys permit local data clearing and normal sign-in, not server-side
 rebinding/renewal. Never delete a key before a confirmed logout if retry is needed.
 

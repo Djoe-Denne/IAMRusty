@@ -2,7 +2,7 @@
 
 use crate::{platform_user::PlatformUser, AuthError};
 use axum::{
-    extract::{rejection::JsonRejection, Path},
+    extract::{rejection::JsonRejection, OriginalUri, Path},
     http::{header::CACHE_CONTROL, StatusCode},
     response::IntoResponse,
     Extension, Json,
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub const STATUS: &str = "/api/me/totp";
 pub const ENROLLMENT: &str = "/api/me/totp/enrollment";
 pub const CONFIRM: &str = "/api/me/totp/enrollment/confirm";
 pub const CANCEL: &str = "/api/me/totp/enrollment/{enrollment_id}";
@@ -21,6 +22,32 @@ pub const CANCEL: &str = "/api/me/totp/enrollment/{enrollment_id}";
 struct EnrollmentResponse {
     enrollment_id: Uuid,
     otpauth_uri: String,
+}
+
+#[derive(Serialize)]
+struct StatusResponse {
+    enabled: bool,
+    enrollment_available: bool,
+}
+
+pub async fn status(
+    owner: PlatformUser,
+    OriginalUri(uri): OriginalUri,
+    Extension(login): Extension<Arc<dyn LoginUseCase>>,
+) -> impl IntoResponse {
+    let response = if uri.query().is_some() {
+        StatusCode::BAD_REQUEST.into_response()
+    } else {
+        match login.totp_status(owner.user_id).await {
+            Ok(status) => Json(StatusResponse {
+                enabled: status.enabled,
+                enrollment_available: status.enrollment_available,
+            })
+            .into_response(),
+            Err(error) => enrollment_error(&error).into_response(),
+        }
+    };
+    ([(CACHE_CONTROL, "no-store")], response)
 }
 
 #[derive(Deserialize)]

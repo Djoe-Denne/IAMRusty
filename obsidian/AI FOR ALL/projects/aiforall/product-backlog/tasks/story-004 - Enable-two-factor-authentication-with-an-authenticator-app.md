@@ -1,9 +1,10 @@
 ---
 id: STORY-004
 title: Enable two-factor authentication with an authenticator app
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-11-21T16:33:16Z'
+updated_date: '2026-12-09T12:23:57Z'
 labels: []
 dependencies: []
 documentation:

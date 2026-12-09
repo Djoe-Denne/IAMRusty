@@ -514,11 +514,9 @@ async fn lifecycle(
         .service
         .lifecycle(operation, &reference, proof, context.replicated_account())
         .await?;
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    if operation == BrowserOperation::Logout {
-        cookies::set(&mut response, ReferenceKind::Session, "", 0)?;
-    }
-    Ok(response)
+    // Termination is authoritative; a delayed response must not overwrite
+    // the same-name cookie issued by a newer sign-in in another tab.
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn account(

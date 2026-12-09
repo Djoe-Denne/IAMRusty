@@ -1,0 +1,165 @@
+import { Alert, Button, Paper, Stack, TextField, Typography } from "@mui/material";
+import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
+import {
+  BrowserSignInError, browserBeginTotp, browserCancelTotp, browserConfirmTotp, browserTotpStatus,
+  type BrowserTotpEnrollment, type BrowserTotpStatus,
+} from "./browserClient";
+
+type Status =
+  | { kind: "loading" | "unavailable" }
+  | { kind: "ready"; factor: BrowserTotpStatus };
+
+function errorCode(error: unknown) {
+  return error instanceof BrowserSignInError ? error.code : undefined;
+}
+
+export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string; username: string }) {
+  const heading = useId();
+  const messageId = useId();
+  const active = useRef<AbortController | null>(null);
+  const activationStatus = useRef<HTMLDivElement>(null);
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const startButton = useRef<HTMLButtonElement>(null);
+  const focusAfterAction = useRef(false);
+  const [status, setStatus] = useState<Status>({ kind: "loading" });
+  const [enrollment, setEnrollment] = useState<BrowserTotpEnrollment>();
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const readStatus = useCallback((signal: AbortSignal) =>
+    browserTotpStatus(bindingKeyId, signal).then(
+      factor => { if (!signal.aborted) setStatus({ kind: "ready", factor }); },
+      () => { if (!signal.aborted) setStatus({ kind: "unavailable" }); },
+    ), [bindingKeyId]);
+
+  const refresh = useCallback(() => {
+    active.current?.abort();
+    const request = new AbortController();
+    active.current = request;
+    void readStatus(request.signal).finally(() => {
+      if (active.current === request) active.current = null;
+    });
+  }, [readStatus]);
+
+  useEffect(() => {
+    refresh();
+    return () => active.current?.abort();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (pending || status.kind === "loading" || !focusAfterAction.current) return;
+    focusAfterAction.current = false;
+    (passwordInput.current ?? activationStatus.current ?? startButton.current)?.focus();
+  }, [enrollment, pending, status]);
+
+  async function run(action: "begin" | "confirm" | "cancel") {
+    if (active.current) return;
+    const request = new AbortController();
+    active.current = request;
+    const { signal } = request;
+    focusAfterAction.current = true;
+    setMessage("");
+    setPending(true);
+    try {
+      if (action === "begin") {
+        const setup = await browserBeginTotp(bindingKeyId, signal);
+        if (!signal.aborted) setEnrollment(setup);
+      } else if (enrollment && action === "confirm") {
+        await browserConfirmTotp(bindingKeyId, enrollment, password, code, signal);
+        if (!signal.aborted) {
+          setEnrollment(undefined);
+          setStatus({ kind: "ready", factor: { enabled: true, enrollmentAvailable: false } });
+        }
+      } else if (enrollment) {
+        setEnrollment(undefined);
+        await browserCancelTotp(bindingKeyId, enrollment, signal);
+        if (!signal.aborted) {
+          setStatus({ kind: "loading" });
+          await readStatus(signal);
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const reason = errorCode(error);
+      if (action === "confirm" && (reason === "invalid_credentials" || reason === "invalid_totp_confirmation")) {
+        setMessage("Le mot de passe ou le code de l’application est incorrect. Réessaie.");
+      } else if (action === "confirm" && reason === "totp_throttled") {
+        setMessage("Trop de tentatives. Patiente un instant avant de réessayer.");
+      } else {
+        setEnrollment(undefined);
+        setMessage(reason === "enrollment_not_found" ? "Cette configuration n’est plus disponible."
+          : action === "cancel" ? "Annulation non confirmée."
+          : action === "confirm" ? "Activation non confirmée."
+          : "Impossible de démarrer la configuration.");
+        setStatus({ kind: "loading" });
+        await readStatus(signal);
+      }
+    } finally {
+      if (!signal.aborted) {
+        active.current = null;
+        setPassword("");
+        setCode("");
+        setPending(false);
+      }
+    }
+  }
+
+  function confirm(event: SyntheticEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (password.trim() && /^[0-9]{6}$/.test(code)) void run("confirm");
+  }
+
+  return (
+    <Paper component="section" aria-labelledby={heading} variant="outlined" sx={{ p: 2 }}>
+      <Stack spacing={2} sx={{ alignItems: "flex-start" }}>
+        <Typography id={heading} variant="h6" component="h2">Double authentification</Typography>
+        {message && <Alert id={messageId} severity="warning">{message}</Alert>}
+        {status.kind === "loading" && <Typography role="status">Vérification de la double authentification…</Typography>}
+        {status.kind === "unavailable" && <>
+          <Typography role="status">L’état de la double authentification n’a pas pu être vérifié.</Typography>
+          <Button type="button" disabled={pending} onClick={() => {
+            setStatus({ kind: "loading" });
+            refresh();
+          }}>Réessayer</Button>
+        </>}
+        {status.kind === "ready" && status.factor.enabled && (
+          <Alert ref={activationStatus} tabIndex={-1} severity="success" role="status">
+            La double authentification est activée.
+          </Alert>
+        )}
+        {status.kind === "ready" && !status.factor.enabled && !status.factor.enrollmentAvailable && (
+          <Typography>La configuration n’est pas disponible pour ce compte.</Typography>
+        )}
+        {status.kind === "ready" && status.factor.enrollmentAvailable && !enrollment && <>
+          <Typography>Ajoute un code temporaire à tes prochaines connexions par mot de passe.</Typography>
+          <Button ref={startButton} variant="outlined" type="button" disabled={pending} onClick={() => { void run("begin"); }}>
+            Activer la double authentification
+          </Button>
+        </>}
+        {enrollment && (
+          <Stack component="form" onSubmit={confirm} spacing={2} aria-describedby={message ? messageId : undefined}>
+            <Typography>
+              Dans ton application d’authentification, ajoute un compte à partir d’une clé de configuration.
+              Utilise le nom {enrollment.issuer} — {username}, puis choisis un code basé sur le temps
+              (6 chiffres, 30 secondes, SHA-1).
+            </Typography>
+            <Typography sx={{ overflowWrap: "anywhere" }}>Clé de configuration : <code>{enrollment.key}</code></Typography>
+            <Typography>Saisis ton mot de passe actuel et le code affiché pour terminer l’activation.</Typography>
+            <TextField inputRef={passwordInput} name="current-password" label="Mot de passe actuel"
+              type="password" autoComplete="current-password" value={password} disabled={pending}
+              onChange={event => { setPassword(event.target.value); }} slotProps={{ htmlInput: { required: true } }} />
+            <TextField name="totp-code" label="Code de l’application" autoComplete="one-time-code" value={code}
+              disabled={pending} onChange={event => { setCode(event.target.value); }}
+              slotProps={{ htmlInput: { required: true, inputMode: "numeric", maxLength: 6, pattern: "[0-9]{6}" } }} />
+            <Stack direction="row" spacing={1}>
+              <Button variant="contained" type="submit" disabled={pending}>Activer</Button>
+              <Button type="button" disabled={pending} onClick={() => { void run("cancel"); }}>Annuler</Button>
+            </Stack>
+          </Stack>
+        )}
+      </Stack>
+    </Paper>
+  );
+}

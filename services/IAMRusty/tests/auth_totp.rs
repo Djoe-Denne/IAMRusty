@@ -18,6 +18,7 @@ use totp_app_oracle::{code, seed_from_uri, usable_step};
 use uuid::Uuid;
 
 const ENROLLMENT: &str = "/api/me/totp/enrollment";
+const FACTOR_STATUS: &str = "/api/me/totp";
 const EMAIL: &str = "totp-enrollment@example.com";
 const PASSWORD: &str = "IsolatedTotpTest123!";
 const WRONG_PASSWORD: &str = "IsolatedWrongPassword123!";
@@ -50,7 +51,23 @@ async fn exercise_enrollment(
     .await?;
     let endpoint = format!("{base}{ENROLLMENT}");
     let access = password_session(client, base, owner.id()).await?;
+    let unauthorized = client.get(format!("{base}{FACTOR_STATUS}")).send().await?;
+    ensure!(unauthorized.status() == StatusCode::UNAUTHORIZED);
+    let head = client
+        .head(format!("{base}{FACTOR_STATUS}"))
+        .bearer_auth(&access)
+        .send()
+        .await?;
+    ensure!(head.status() == StatusCode::METHOD_NOT_ALLOWED);
+    let alias = client
+        .get(format!("{base}{FACTOR_STATUS}?alias=1"))
+        .bearer_auth(&access)
+        .send()
+        .await?;
+    ensure!(alias.status() == StatusCode::BAD_REQUEST);
+    check_factor_status(client, base, &access, false).await?;
     let (id, seed) = begin_enrollment(client, &endpoint, &access).await?;
+    check_factor_status(client, base, &access, false).await?;
 
     let response = client.post(&endpoint).send().await?;
     ensure!(
@@ -68,6 +85,7 @@ async fn exercise_enrollment(
         rejected.status()
     );
     let _after_invalid = password_session(client, base, owner.id()).await?;
+    check_factor_status(client, base, &access, false).await?;
 
     let valid = code(&seed, usable_step(None).await?);
     let rejected = confirm(client, &endpoint, &access, id, WRONG_PASSWORD, &valid).await?;
@@ -104,6 +122,34 @@ async fn exercise_enrollment(
         cancelled.status()
     );
     let _after_cancel = password_session(client, base, owner.id()).await?;
+    check_factor_status(client, base, &access, false).await?;
+    Ok(())
+}
+
+async fn check_factor_status(
+    client: &Client,
+    base: &str,
+    access: &str,
+    enabled: bool,
+) -> anyhow::Result<()> {
+    let response = client
+        .get(format!("{base}{FACTOR_STATUS}"))
+        .bearer_auth(access)
+        .send()
+        .await?;
+    ensure!(
+        response.status() == StatusCode::OK,
+        "factor status request failed"
+    );
+    ensure!(response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .is_some_and(|value| value == "no-store"));
+    ensure!(
+        response.json::<Value>().await?
+            == json!({"enabled": enabled, "enrollment_available": !enabled}),
+        "factor status must report active state without exposing provisioning material"
+    );
     Ok(())
 }
 
@@ -156,6 +202,7 @@ async fn exercise_session_gate(
         "E1: correct current password and independently generated first code must activate TOTP (got {})",
         activated.status()
     );
+    check_factor_status(client, base, &access, true).await?;
     let _ = rejected_login(login(&replica_client, &replica, PASSWORD, Some(&first_code)).await?)
         .await?;
 

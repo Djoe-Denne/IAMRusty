@@ -14,7 +14,7 @@ function publicJwk(value: unknown): value is JsonWebKey {
     && typeof value.x === "string" && typeof value.y === "string" && !("d" in value);
 }
 
-async function assertProof(request: BrowserRequest, publicKey: CryptoKey, nonce: string, method: "POST" | "GET" | "PATCH") {
+async function assertProof(request: BrowserRequest, publicKey: CryptoKey, nonce: string, method: "POST" | "GET" | "PATCH" | "DELETE") {
   expect("authorization" in request.headers(), "No bearer transport").toBe(false);
   const proof = request.headers().dpop;
   if (!proof) throw new Error("Missing bound proof");
@@ -161,9 +161,19 @@ const passwordChangeInputs = {
   next: "Synthetic-New-42!",
 };
 
+// Public, synthetic provisioning data; never a real account seed.
+const totpInputs = {
+  secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+  password: "Synthetic-Totp-Current-42!",
+  code: "012345",
+};
+const manualTotpSecret = totpInputs.secret;
+
 async function openAccountSettingsFixture(page: Page,
   linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required",
-  passwordChange = false) {
+  passwordChange = false,
+  logoutScenario?: "retry" | "replacement",
+  totpScenario?: "wrong-code") {
   const saved: { id: string; username: string; email: string; avatar_url: string | null } = {
     id: "6f31cf47-09e7-4321-9998-f97423cb57bc",
     username: "saved-profile-fixture",
@@ -172,12 +182,25 @@ async function openAccountSettingsFixture(page: Page,
   };
   let publicKey: CryptoKey | undefined;
   let keyId = "";
-  const nonces = new Map<string, { method: "POST" | "GET" | "PATCH"; target: string }>();
+  const nonces = new Map<string, { method: "POST" | "GET" | "PATCH" | "DELETE"; target: string; publicKey: CryptoKey }>();
+  let releaseLogout = () => {};
+  const logoutGate = new Promise<void>((resolve) => { releaseLogout = resolve; });
+  const logout = { challenges: [] as string[], attempts: 0, release: releaseLogout };
   const counts = { accountReads: 0, resourceChallenges: 0 };
   const writes: Record<string, unknown>[] = [];
   const unexpected: string[] = [];
   const password = { challenges: [] as string[], attempts: [] as Record<string, unknown>[], signIns: 0 };
   const passwordTarget = "/iam/api/auth/password/reset-authenticated";
+  const totpTarget = "/iam/api/me/totp";
+  const enrollmentTarget = `${totpTarget}/enrollment`;
+  const totp = {
+    enabled: false, pending: null as string | null, reads: 0,
+    begins: [] as string[], confirmations: [] as string[], cancellations: [] as string[],
+    challenges: [] as { method: string; target: string; nonce: string }[],
+  };
+  const totpResources = new Map<string, "GET" | "POST" | "DELETE">([
+    [totpTarget, "GET"], [enrollmentTarget, "POST"], [`${enrollmentTarget}/confirm`, "POST"],
+  ]);
   const link = { operations: [] as string[], challenges: [] as string[], providerVisits: 0, confirmed: false };
   const linkPaths = new Map([
     ["github_link_start", "/iam/api/browser/github/link/start"],
@@ -200,14 +223,13 @@ async function openAccountSettingsFixture(page: Page,
   await page.route("**/iam/api/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (passwordChange) {
-      expect(await request.headerValue("authorization"), "Signed-in change never uses bearer transport").toBeNull();
-    }
+    expect(await request.headerValue("authorization"), "Account settings never uses bearer transport").toBeNull();
     if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       const body: unknown = request.postDataJSON();
       if (!record(body)) throw new Error("Missing challenge body");
       const { operation } = body;
       if (operation !== "password" && operation !== "account" && operation !== "renew" && operation !== "request"
+        && !(logoutScenario && operation === "logout")
         && !(linkScenario && typeof operation === "string" && linkPaths.has(operation))) {
         throw new Error("Unexpected profile challenge operation");
       }
@@ -222,10 +244,16 @@ async function openAccountSettingsFixture(page: Page,
       } else {
         expect(body).not.toHaveProperty("public_jwk");
       }
-      let method: "POST" | "GET" | "PATCH" = operation === "account" ? "GET" : "POST";
+      let method: "POST" | "GET" | "PATCH" | "DELETE" = operation === "account" ? "GET" : "POST";
       let target = `/iam/api/browser/${operation}`;
       if (operation === "request") {
-        if (passwordChange) {
+        const totpMethod = typeof body.target === "string" ? totpResources.get(body.target) : undefined;
+        if (totpMethod && typeof body.target === "string") {
+          expect(request.method()).toBe("POST");
+          expect(body).toEqual({ operation: "request", method: totpMethod, target: body.target });
+          method = totpMethod;
+          target = body.target;
+        } else if (passwordChange) {
           expect(request.method()).toBe("POST");
           expect(body).toEqual({ operation: "request", method: "POST", target: passwordTarget });
           method = "POST";
@@ -235,18 +263,28 @@ async function openAccountSettingsFixture(page: Page,
           method = "PATCH";
           target = "/iam/api/me";
         }
-        counts.resourceChallenges += 1;
+        if (!totpMethod) counts.resourceChallenges += 1;
       } else if (typeof operation === "string" && linkPaths.has(operation)) {
         expect(body).toEqual({ operation });
         target = linkPaths.get(operation) ?? "";
         link.challenges.push(operation);
       }
       const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
-      if (passwordChange && operation === "request") {
+      if (passwordChange && operation === "request" && target === passwordTarget) {
         expect(password.challenges).not.toContain(nonce);
         password.challenges.push(nonce);
       }
-      nonces.set(nonce, { method, target });
+      if (!publicKey) throw new Error("Missing challenge signer");
+      if (operation === "request" && totpResources.has(target)) {
+        expect(totp.challenges.map((challenge) => challenge.nonce)).not.toContain(nonce);
+        totp.challenges.push({ method, target, nonce });
+      }
+      if (operation === "logout") {
+        expect(body).toEqual({ operation: "logout" });
+        expect(logout.challenges).not.toContain(nonce);
+        logout.challenges.push(nonce);
+      }
+      nonces.set(nonce, { method, target, publicKey });
       await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
       return;
     }
@@ -259,9 +297,58 @@ async function openAccountSettingsFixture(page: Page,
     if (!challenge) throw new Error("Missing or consumed profile challenge");
     nonces.delete(claims.nonce);
     expect(path).toBe(challenge.target);
-    await assertProof(request, publicKey, claims.nonce, challenge.method);
+    await assertProof(request, challenge.publicKey, claims.nonce, challenge.method);
     const linkOperation = [...linkPaths.entries()].find(([, target]) => target === path)?.[0];
-    if (linkOperation && linkScenario) {
+    if (totpResources.has(path)) {
+      expect(new URL(request.url()).search).toBe("");
+      expect(request.method()).toBe(totpResources.get(path));
+      if (request.method() === "GET") {
+        expect(request.postData()).toBeNull();
+        totp.reads += 1;
+        await route.fulfill({ json: { enabled: totp.enabled, enrollment_available: !totp.enabled } });
+      } else {
+        expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
+        if (path === enrollmentTarget) {
+          expect(request.postDataJSON()).toEqual({});
+          expect(totp.enabled, "Starting setup must not replace an active factor").toBe(false);
+          const id = `b7bafc20-01ea-4ecf-941a-${String(totp.begins.length + 1).padStart(12, "0")}`;
+          totp.pending = id;
+          totp.begins.push(id);
+          totpResources.set(`${enrollmentTarget}/${id}`, "DELETE");
+          await route.fulfill({ status: 201, json: {
+            enrollment_id: id,
+            otpauth_uri: `otpauth://totp/oodhive:${encodeURIComponent(saved.email)}?secret=${totpInputs.secret}&issuer=oodhive&algorithm=SHA1&digits=6&period=30`,
+          } });
+        } else if (path === `${enrollmentTarget}/confirm`) {
+          expect(totp.pending).not.toBeNull();
+          const invalid = totpScenario === "wrong-code" && totp.confirmations.length === 0;
+          expect(request.postDataJSON()).toEqual({
+            enrollment_id: totp.pending,
+            current_password: totpInputs.password,
+            code: invalid ? "654321" : totpInputs.code,
+          });
+          totp.confirmations.push(invalid ? "654321" : totpInputs.code);
+          if (invalid) {
+            await route.fulfill({ status: 401, json: { error: {
+              error_code: "invalid_credentials", message: "Invalid credentials", status: 401,
+            } } });
+          } else {
+            totp.enabled = true;
+            totp.pending = null;
+            await route.fulfill({ status: 204 });
+          }
+        } else {
+          expect(request.postDataJSON()).toEqual({});
+          const pending = totp.pending;
+          if (!pending) throw new Error("Missing pending enrollment to cancel");
+          expect(path).toBe(`${enrollmentTarget}/${pending}`);
+          expect(totp.enabled).toBe(false);
+          totp.cancellations.push(path);
+          totp.pending = null;
+          await route.fulfill({ status: 204 });
+        }
+      }
+    } else if (linkOperation && linkScenario) {
       expect(request.method()).toBe("POST");
       expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
       expect(request.postDataJSON()).toEqual({});
@@ -327,6 +414,19 @@ async function openAccountSettingsFixture(page: Page,
             error: { error_code: "incorrect_current_password", message: "Current password is incorrect", status: 400 },
           } }
         : { status: 200, json: { message: "Password has been successfully changed" } });
+    } else if (logoutScenario && path === "/iam/api/browser/logout") {
+      expect(request.method()).toBe("POST");
+      expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
+      expect(request.postDataJSON()).toEqual({});
+      logout.attempts += 1;
+      if (logoutScenario === "retry" && logout.attempts === 1) {
+        await route.fulfill({ status: 503, json: { error: {
+          code: "authentication_unavailable", message: "Unavailable",
+        } } });
+      } else {
+        await logoutGate;
+        await route.fulfill({ status: 204 });
+      }
     } else if (path === "/iam/api/browser/password") {
       await route.fulfill({ json: {
         state: "authenticated", return_to: "/",
@@ -372,8 +472,161 @@ async function openAccountSettingsFixture(page: Page,
   await expect(settings).toHaveAttribute("href", "/account/settings");
   await settings.click();
   await expect(page).toHaveURL(/\/account\/settings$/);
-  return { saved, counts, writes, link, password, unexpected };
+  return { saved, counts, writes, link, password, logout, totp, unexpected };
 }
+
+test("STORY-004 TOTP: manual setup preserves a leading-zero code and authoritative active status survives reload", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page);
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
+  await main.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
+  await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
+  const code = main.getByLabel("Code de l’application", { exact: true });
+  await code.fill(totpInputs.code);
+  await expect(code).toHaveValue("012345");
+  await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
+  await main.getByRole("button", { name: "Activer", exact: true }).click();
+  await expect(main.getByText("La double authentification est activée.", { exact: true })).toBeVisible();
+  await expect(code).toHaveCount(0);
+  await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
+  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  expect(fixture.totp.confirmations).toEqual(["012345"]);
+  expect(fixture.totp.begins).toHaveLength(1);
+  const reads = fixture.totp.reads;
+  await page.reload();
+  await expect(main.getByText("La double authentification est activée.", { exact: true })).toBeVisible();
+  expect(fixture.totp.reads).toBeGreaterThan(reads);
+  expect(fixture.totp.begins).toHaveLength(1);
+  await expect(main.getByRole("button", { name: "Activer la double authentification", exact: true })).toHaveCount(0);
+  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an explicit fresh-proof retry", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, undefined, false, undefined, "wrong-code");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
+  await main.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
+  await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
+  await main.getByLabel("Code de l’application", { exact: true }).fill("654321");
+  await main.getByRole("button", { name: "Activer", exact: true }).click();
+  await expect(main.getByRole("alert")).toContainText(/code|mot de passe/i);
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(main).toContainText(fixture.saved.email);
+  await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
+  expect(fixture.totp.confirmations).toEqual(["654321"]);
+  expect(fixture.totp.begins).toHaveLength(1);
+  await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
+  await main.getByLabel("Code de l’application", { exact: true }).fill(totpInputs.code);
+  await main.getByRole("button", { name: "Activer", exact: true }).click();
+  await expect(main.getByText("La double authentification est activée.", { exact: true })).toBeVisible();
+  expect(fixture.totp.confirmations).toEqual(["654321", "012345"]);
+  expect(fixture.totp.begins).toHaveLength(1);
+  expect(fixture.totp.challenges.filter(({ target }) => target.endsWith("/confirm"))).toHaveLength(2);
+  expect(fixture.password.signIns).toBe(1);
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned setup never resumes or activates it", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page);
+  const main = page.getByRole("main");
+  const start = main.getByRole("button", { name: "Activer la double authentification", exact: true });
+  await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
+  await start.click();
+  await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
+  await main.getByLabel("Code de l’application", { exact: true }).fill(totpInputs.code);
+  await main.getByRole("button", { name: "Annuler", exact: true }).click();
+  await expect(start).toBeEnabled();
+  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
+  await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
+  const cancelled = fixture.totp.begins[0];
+  if (!cancelled) throw new Error("Missing started enrollment");
+  expect(fixture.totp.cancellations).toEqual([`/iam/api/me/totp/enrollment/${cancelled}`]);
+  expect(fixture.totp.confirmations).toEqual([]);
+
+  await start.click();
+  await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  expect(fixture.totp.begins).toHaveLength(2);
+  const reads = fixture.totp.reads;
+  await page.reload();
+  await expect(start).toBeEnabled();
+  expect(fixture.totp.reads).toBeGreaterThan(reads);
+  expect(fixture.totp.begins).toHaveLength(2);
+  expect(fixture.totp.confirmations).toEqual([]);
+  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
+  await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
+  const storage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
+  for (const value of [totpInputs.secret, totpInputs.password, ...fixture.totp.begins]) {
+    expect(storage.includes(value), "Provisioning and password must not be persisted in Web Storage").toBe(false);
+  }
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test("STORY-011 protected logout: failure stays on account and retry navigates only after confirmation", async ({ page }) => {
+  const fixture = await openAccountSettingsFixture(page, undefined, false, "retry");
+  const main = page.getByRole("main");
+  const logout = page.getByRole("button", { name: "Se déconnecter", exact: true });
+  try {
+    await expect(logout, "A verified protected account exposes logout").toBeVisible();
+    await logout.click();
+    await expect(main.getByRole("alert")).toContainText("Déconnexion non confirmée");
+    await expect(page).toHaveURL(/\/account\/settings$/);
+    await expect(main.getByText(fixture.saved.email, { exact: true })).toBeVisible();
+    await expect(logout).toBeEnabled();
+    expect(fixture.logout.attempts).toBe(1);
+
+    await logout.click();
+    await expect.poll(() => fixture.logout.attempts).toBe(2);
+    await expect(page).toHaveURL(/\/account\/settings$/);
+    await expect(main.getByText(fixture.saved.email, { exact: true })).toBeVisible();
+    expect(fixture.logout.challenges).toHaveLength(2);
+    fixture.logout.release();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole("link", { name: "Se connecter", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Paramètres du compte", exact: true })).toHaveCount(0);
+    expect(fixture.unexpected).toEqual([]);
+  } finally {
+    fixture.logout.release();
+  }
+});
+
+test("STORY-011 protected logout: a late confirmation cannot clear a replacement session", async ({ page, context }) => {
+  const fixture = await openAccountSettingsFixture(page, undefined, false, "replacement");
+  let replacement: Page | undefined;
+  try {
+    const logout = page.getByRole("button", { name: "Se déconnecter", exact: true });
+    await expect(logout, "A verified protected account exposes logout").toBeVisible();
+    await logout.click();
+    await expect.poll(() => fixture.logout.attempts).toBe(1);
+    await expect(page).toHaveURL(/\/account\/settings$/);
+
+    // Same browser profile, independent sign-in and signer, while the old
+    // protected page remains alive to receive its delayed logout response.
+    replacement = await context.newPage();
+    const next = await openAccountSettingsFixture(replacement);
+    await expect(replacement.getByRole("main").getByText(next.saved.email, { exact: true })).toBeVisible();
+    const confirmation = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/iam/api/browser/logout" && response.status() === 204);
+    fixture.logout.release();
+    await confirmation;
+    await replacement.reload();
+    await expect(replacement).toHaveURL(/\/account\/settings$/);
+    await expect(replacement.getByRole("main").getByText(next.saved.email, { exact: true })).toBeVisible();
+    await expect(replacement.getByRole("button", { name: "Se déconnecter", exact: true })).toBeVisible();
+    expect(next.password.signIns).toBe(1);
+    expect(next.counts.accountReads).toBeGreaterThan(1);
+    expect(fixture.logout.attempts).toBe(1);
+    expect(fixture.unexpected).toEqual([]);
+    expect(next.unexpected).toEqual([]);
+  } finally {
+    fixture.logout.release();
+    await replacement?.close();
+  }
+});
 
 test("STORY-003 E5: signed-in password change requires both passwords and retries with fresh existing-key proof", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, true);
@@ -683,6 +936,7 @@ async function githubSignupFixture(context: BrowserContext, baseURL: string, sce
   const challengeOperations: string[] = [];
   const challenges = new Map<string, { operation: string; method: "POST" | "GET" }>();
   const unexpected: string[] = [];
+  const factorStatusPath = "/iam/api/me/totp";
   let releaseAccount = () => {};
   const accountGate = new Promise<void>((resolve) => { releaseAccount = resolve; });
   await context.route(providerURL, async (route) => {
@@ -698,12 +952,18 @@ async function githubSignupFixture(context: BrowserContext, baseURL: string, sce
     }
     if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       const body: unknown = request.postDataJSON();
-      if (!record(body) || typeof body.operation !== "string" || !paths.has(body.operation)) {
+      if (!record(body) || typeof body.operation !== "string") {
         throw new Error("Unexpected GitHub signup challenge");
       }
-      const operation = body.operation;
+      const factorStatus = body.operation === "request";
+      if (factorStatus) {
+        expect(body).toEqual({ operation: "request", method: "GET", target: factorStatusPath });
+      } else if (!paths.has(body.operation)) {
+        throw new Error("Unexpected GitHub signup challenge");
+      }
+      const operation = factorStatus ? "totp_status" : body.operation;
       challengeOperations.push(operation);
-      const established = operation === "account" || operation === "renew";
+      const established = factorStatus || operation === "account" || operation === "renew";
       expect(path.endsWith("/session-challenge")).toBe(established);
       if (operation === "github_signup_start") {
         expect(publicKey, "Creation must start a single provider attempt").toBeUndefined();
@@ -715,11 +975,11 @@ async function githubSignupFixture(context: BrowserContext, baseURL: string, sce
       }
       if (!publicKey) throw new Error("Missing original signup signer");
       const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
-      challenges.set(nonce, { operation, method: operation === "account" ? "GET" : "POST" });
+      challenges.set(nonce, { operation, method: factorStatus || operation === "account" ? "GET" : "POST" });
       await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
       return;
     }
-    if (![...paths.values()].includes(path)) {
+    if (path !== factorStatusPath && ![...paths.values()].includes(path)) {
       unexpected.push(path);
       await route.fulfill({ status: 401, json: { error: { code: "session_unavailable", message: "Unavailable" } } });
       return;
@@ -732,7 +992,7 @@ async function githubSignupFixture(context: BrowserContext, baseURL: string, sce
     const challenge = challenges.get(claims.nonce);
     if (!challenge) throw new Error("Unknown or reused signup challenge");
     challenges.delete(claims.nonce);
-    expect(path).toBe(paths.get(challenge.operation));
+    expect(path).toBe(challenge.operation === "totp_status" ? factorStatusPath : paths.get(challenge.operation));
     await assertProof(request, publicKey, claims.nonce, challenge.method);
     operations.push(challenge.operation);
     if (challenge.operation === "github_signup_start") {
@@ -760,6 +1020,9 @@ async function githubSignupFixture(context: BrowserContext, baseURL: string, sce
       expect(confirmed, "No account read before explicit confirmation").toBe(true);
       await accountGate;
       await route.fulfill({ json: { ...user, github_linked: true } });
+    } else if (challenge.operation === "totp_status") {
+      expect(confirmed).toBe(true);
+      await route.fulfill({ json: { enabled: false, enrollment_available: false } });
     } else {
       expect(confirmed).toBe(true);
       await route.fulfill({ status: 204 });
@@ -818,6 +1081,7 @@ for (const scenario of [
       expect(unexpected).toEqual([]);
       await page.getByRole("link", { name: "Paramètres du compte", exact: true }).click();
       await expectGithubLinked(main);
+      await expect(main.getByText("La configuration n’est pas disponible pour ce compte.", { exact: true })).toBeVisible();
       await page.reload();
       await expectGithubLinked(main);
       const persisted = await page.evaluate(async () => {

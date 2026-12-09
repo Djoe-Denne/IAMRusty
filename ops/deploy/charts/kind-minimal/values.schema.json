@@ -8,7 +8,8 @@
     "variable": {"type": "object"},
     "applications": {"type": "object", "required": ["enabled", "services", "envoyImage"], "properties": {
       "enabled": {"type": "boolean"}, "services": {"type": "object"}, "envoyImage": {"type": "string"},
-      "oauthOpenBao": {"type": "boolean"}, "mailhog": {"type": "boolean"}
+      "oauthOpenBao": {"type": "boolean"}, "mailhog": {"type": "boolean"},
+      "iamTotpSecret": {"type": "string"}
     }},
     "network": {"type": "object", "required": ["create"], "properties": {"create": {"type": "boolean"}}},
     "zot": {"type": "object", "required": ["create", "image", "configSecret", "tlsSecret", "storageClass", "storageSize"], "properties": {

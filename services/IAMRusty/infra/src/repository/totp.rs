@@ -9,11 +9,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use iam_domain::{
     entity::token::RefreshToken,
-    port::totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStore, VerifiedTotpStep},
+    port::totp::{
+        PasswordFactorProof, TotpEnrollment, TotpError, TotpStatus, TotpStore, VerifiedTotpStep,
+    },
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
-    QueryFilter, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    DbBackend, DbErr, EntityTrait, QueryFilter, Set, Statement, TransactionTrait,
 };
 use std::{path::Path, sync::Arc};
 use uuid::Uuid;
@@ -175,6 +177,28 @@ pub(crate) async fn consume_totp_step(
 
 #[async_trait]
 impl TotpStore for SeaOrmTotpStore {
+    async fn status(&self, user_id: Uuid) -> Result<TotpStatus, TotpError> {
+        let row = self
+            .writer
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT factor.last_used_step IS NOT NULL AS enabled, \
+                 account.password_hash IS NOT NULL AND account.username IS NOT NULL AS eligible \
+                 FROM users AS account LEFT JOIN totp_credentials AS factor \
+                 ON account.id = factor.user_id WHERE account.id = $1",
+                [user_id.into()],
+            ))
+            .await
+            .map_err(storage_error)?
+            .ok_or(TotpError::Unavailable)?;
+        let enabled: bool = row.try_get("", "enabled").map_err(storage_error)?;
+        let eligible: bool = row.try_get("", "eligible").map_err(storage_error)?;
+        Ok(TotpStatus {
+            enabled,
+            enrollment_available: eligible && !enabled && self.cipher.is_some(),
+        })
+    }
+
     async fn begin(&self, user_id: Uuid) -> Result<TotpEnrollment, TotpError> {
         let cipher = self.cipher()?;
         let tx = self.writer.begin().await.map_err(storage_error)?;

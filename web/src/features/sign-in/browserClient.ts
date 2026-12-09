@@ -8,6 +8,7 @@ type SignupOperation = "signup" | "signup_complete";
 type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
 type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | "account" | "renew" | "logout";
+type RequestMethod = "GET" | "POST" | "PATCH" | "DELETE";
 export interface BrowserAccount {
   id: string;
   username: string;
@@ -46,6 +47,8 @@ const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
 const sessionChallengePath = "/iam/api/browser/session-challenge";
 const profilePath = "/iam/api/me";
 const passwordChangePath = "/iam/api/auth/password/reset-authenticated";
+const totpPath = "/iam/api/me/totp";
+const totpEnrollmentPath = `${totpPath}/enrollment`;
 const sessionEnvelope = /^[A-Za-z0-9_-]{97}[AQgw]$/;
 /** Public key thumbprint used only to decide whether to attempt a guarded read. */
 export const sessionHintKey = "oodhive-browser-session-key";
@@ -55,6 +58,15 @@ export function hasSessionHint(): boolean {
     return publicIdentifier.test(window.localStorage.getItem(sessionHintKey) ?? "");
   } catch {
     return true; // An unavailable hint cannot suppress restoration of an existing session.
+  }
+}
+
+export function hasReplacementSessionHint(keyId: string): boolean {
+  try {
+    const hint = window.localStorage.getItem(sessionHintKey);
+    return hint !== null && hint !== keyId && publicIdentifier.test(hint);
+  } catch {
+    return false;
   }
 }
 
@@ -155,7 +167,16 @@ const passwordChangeErrorCodes = new Map<number, ReadonlySet<string>>([
   [422, new Set(["empty_string", "validation_error", "validation_failed", ...invalidNewPasswordCodes])],
 ]);
 
-async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body: unknown, signal: AbortSignal, proof?: string): Promise<{ status: number; value: unknown }> {
+const totpErrorCodes = new Map<number, ReadonlySet<string>>([
+  [401, new Set(["invalid_credentials"])],
+  [404, new Set(["enrollment_not_found"])],
+  [409, new Set(["enrollment_not_available"])],
+  [422, new Set(["invalid_totp_confirmation"])],
+  [429, new Set(["totp_throttled"])],
+  [503, new Set(["totp_unavailable"])],
+]);
+
+async function requestJson(path: string, method: RequestMethod, body: unknown, signal: AbortSignal, proof?: string): Promise<{ status: number; value: unknown }> {
   signal.throwIfAborted();
   const response = await fetch(path, {
     method,
@@ -173,7 +194,10 @@ async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body:
     ...(method !== "GET" ? { body: JSON.stringify(body) } : {}),
     signal,
   });
-  if ((path === paths.renew || path === paths.logout) && response.status === 204) {
+  const totpResource = path === totpPath || path === totpEnrollmentPath || path.startsWith(`${totpEnrollmentPath}/`);
+  if ((path === paths.renew || path === paths.logout
+    || path === `${totpEnrollmentPath}/confirm` || (totpResource && method === "DELETE"))
+    && response.status === 204) {
     return { status: 204, value: undefined };
   }
   if (path === paths.account || path === sessionChallengePath) {
@@ -191,6 +215,7 @@ async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body:
     if (response.status === 429) throw new BrowserSignInError("too_many_attempts");
     if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
   }
+  if (totpResource && response.status === 403) throw new BrowserSignInError("session_unavailable");
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
   const text = await boundedResponseText(response);
   let value: unknown;
@@ -198,7 +223,8 @@ async function requestJson(path: string, method: "POST" | "GET" | "PATCH", body:
   if (!response.ok) {
     const error = object(object(value).error);
     const resourceErrors = path === profilePath ? profileErrorCodes
-      : path === passwordChangePath ? passwordChangeErrorCodes : undefined;
+      : path === passwordChangePath ? passwordChangeErrorCodes
+      : totpResource ? totpErrorCodes : undefined;
     const code = resourceErrors ? error.error_code : error.code;
     const allowed = resourceErrors ?? errorCodes;
     const pendingRegistration = path === paths.password && response.status === 409
@@ -384,10 +410,10 @@ export async function browserAccount(signal: AbortSignal): Promise<VerifiedBrows
   return { id, username, email, avatar_url, github_linked, bindingKeyId: result.keyId };
 }
 
-async function boundResourceMutation(
+async function boundResourceRequest(
   keyId: string,
   path: string,
-  method: "POST" | "PATCH",
+  method: RequestMethod,
   body: unknown,
   signal: AbortSignal,
 ) {
@@ -425,17 +451,70 @@ export async function browserPatchProfile(
     ...(changes.avatar_url !== undefined && changes.avatar_url !== account.avatar_url ? { avatar_url: changes.avatar_url } : {}),
   };
   if (Object.keys(patch).length === 0) return account;
-  const result = await boundResourceMutation(account.bindingKeyId, profilePath, "PATCH", patch, signal);
+  const result = await boundResourceRequest(account.bindingKeyId, profilePath, "PATCH", patch, signal);
   if (result.status !== 200 || !safeUser(result.value) || result.value.id !== account.id) return invalidResponse();
   const { id, username, email, avatar_url } = result.value;
   return { ...account, id, username, email, avatar_url };
 }
 
 export async function browserChangePassword(keyId: string, current: string, next: string, signal: AbortSignal): Promise<void> {
-  const result = await boundResourceMutation(keyId, passwordChangePath, "POST", {
+  const result = await boundResourceRequest(keyId, passwordChangePath, "POST", {
     current_password: current, new_password: next,
   }, signal);
   if (result.status !== 200 || typeof object(result.value).message !== "string") return invalidResponse();
+}
+
+export interface BrowserTotpStatus {
+  enabled: boolean;
+  enrollmentAvailable: boolean;
+}
+
+export interface BrowserTotpEnrollment {
+  id: string;
+  key: string;
+  issuer: string;
+}
+
+export async function browserTotpStatus(keyId: string, signal: AbortSignal): Promise<BrowserTotpStatus> {
+  const result = await boundResourceRequest(keyId, totpPath, "GET", undefined, signal);
+  const { enabled, enrollment_available } = object(result.value);
+  if (result.status !== 200 || typeof enabled !== "boolean" || typeof enrollment_available !== "boolean"
+    || (enabled && enrollment_available)) return invalidResponse();
+  return { enabled, enrollmentAvailable: enrollment_available };
+}
+
+export async function browserBeginTotp(keyId: string, signal: AbortSignal): Promise<BrowserTotpEnrollment> {
+  const result = await boundResourceRequest(keyId, totpEnrollmentPath, "POST", {}, signal);
+  const { enrollment_id, otpauth_uri } = object(result.value);
+  if (result.status !== 201 || typeof enrollment_id !== "string"
+    || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(enrollment_id)
+    || typeof otpauth_uri !== "string") return invalidResponse();
+  let uri: URL;
+  try { uri = new URL(otpauth_uri); } catch { return invalidResponse(); }
+  const params = uri.searchParams;
+  const key = params.get("secret");
+  const issuer = params.get("issuer");
+  if (uri.protocol !== "otpauth:" || uri.host !== "totp" || uri.username || uri.password || uri.hash
+    || !/^\/[^/]+$/.test(uri.pathname) || params.size !== 5 || !key || !/^[A-Z2-7]{32}$/.test(key)
+    || !issuer || !/^[A-Za-z0-9 ._-]{1,64}$/.test(issuer)
+    || params.get("algorithm") !== "SHA1" || params.get("digits") !== "6" || params.get("period") !== "30") {
+    return invalidResponse();
+  }
+  return { id: enrollment_id, key, issuer };
+}
+
+export async function browserConfirmTotp(
+  keyId: string, enrollment: BrowserTotpEnrollment, password: string, code: string, signal: AbortSignal,
+): Promise<void> {
+  const result = await boundResourceRequest(keyId, `${totpEnrollmentPath}/confirm`, "POST", {
+    enrollment_id: enrollment.id, current_password: password, code,
+  }, signal);
+  if (result.status !== 204) return invalidResponse();
+}
+
+export async function browserCancelTotp(keyId: string, enrollment: BrowserTotpEnrollment, signal: AbortSignal): Promise<void> {
+  const result = await boundResourceRequest(keyId, `${totpEnrollmentPath}/${enrollment.id}`, "DELETE", {}, signal);
+  if (result.status !== 204) return invalidResponse();
 }
 
 export function passwordChangeError(error: unknown): { message: string; field?: "current" | "next" } {

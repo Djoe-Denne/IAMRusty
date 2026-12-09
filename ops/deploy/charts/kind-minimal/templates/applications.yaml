@@ -3,6 +3,7 @@
 {{- $app := .app -}}
 {{- $name := .name -}}
 {{- $oauthOpenBao := and $app.enabled (eq $name "oauth-connect") $root.Values.applications.oauthOpenBao -}}
+{{- $iamTotpSecret := and $app.enabled (eq $name "iam") $root.Values.applications.iamTotpSecret -}}
 {{- $image := $root.Values.applications.envoyImage -}}
 {{- if ne $app.target "envoy" -}}
 {{- $inventory := $root.Values.variable.inventory.default -}}
@@ -72,6 +73,9 @@ spec:
             - {name: RUN_ENV, value: development}
             - {name: SSL_CERT_FILE, value: /app/trust/ca-bundle.crt}
             - {name: SSL_CERT_DIR, value: /etc/ssl/certs}
+            {{- if $iamTotpSecret }}
+            - {name: IAM_TOTP_KEY_FILE, value: /run/iam-totp/key}
+            {{- end }}
             {{- if and (eq $name "telegraph") $root.Values.applications.mailhog }}
             - {name: TELEGRAPH_COMMUNICATION__EMAIL__ENABLED, value: "true"}
             - {name: TELEGRAPH_COMMUNICATION__EMAIL__PROVIDER, value: smtp}
@@ -137,6 +141,9 @@ spec:
             - {name: identity-ca, mountPath: /app/identity-ca, readOnly: true}
             {{- end }}
             - {name: openbao-ca, mountPath: /run/openbao-ca, readOnly: true}
+            {{- if $iamTotpSecret }}
+            - {name: iam-totp, mountPath: /run/iam-totp, readOnly: true}
+            {{- end }}
             {{- if $oauthOpenBao }}
             - {name: oauth-openbao, mountPath: /run/oauth-openbao, readOnly: true}
             {{- end }}
@@ -154,6 +161,13 @@ spec:
         {{- end }}
         - name: openbao-ca
           secret: {secretName: kind-local-openbao-client-ca, defaultMode: 0440}
+        {{- if $iamTotpSecret }}
+        - name: iam-totp
+          secret:
+            secretName: {{ $iamTotpSecret | quote }}
+            defaultMode: 0440
+            items: [{key: key, path: key}]
+        {{- end }}
         {{- if $oauthOpenBao }}
         - {name: oauth-openbao, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
         - name: oauth-openbao-agent

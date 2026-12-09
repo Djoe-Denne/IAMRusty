@@ -11,6 +11,11 @@ pub struct TotpEnrollment {
     pub otpauth_uri: String,
 }
 
+pub struct TotpStatus {
+    pub enabled: bool,
+    pub enrollment_available: bool,
+}
+
 /// Internal proof, revalidated against the writer's current state at issuance.
 pub enum PasswordFactorProof {
     NotEnrolled,
@@ -43,6 +48,8 @@ pub enum TotpError {
 
 #[async_trait]
 pub trait TotpStore: Send + Sync {
+    async fn status(&self, user_id: Uuid) -> Result<TotpStatus, TotpError>;
+
     async fn begin(&self, user_id: Uuid) -> Result<TotpEnrollment, TotpError>;
 
     async fn confirm(

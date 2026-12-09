@@ -30,11 +30,13 @@ interface AccountSettingsViewProps {
   saveError: string | undefined;
   onSave: (changes: ProfileChanges) => Promise<boolean>;
   onResetSave: () => void;
+  logoutState: "idle" | "pending" | "failed";
+  onSignOut: () => void;
   signInMethods?: ReactNode;
 }
 
 export function AccountSettingsView({
-  state, onRetry, saving, saved, saveError, onSave, onResetSave, signInMethods,
+  state, onRetry, saving, saved, saveError, onSave, onResetSave, logoutState, onSignOut, signInMethods,
 }: AccountSettingsViewProps) {
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -55,8 +57,18 @@ export function AccountSettingsView({
     <Container maxWidth="sm" sx={{ py: 4 }}>
       <Stack spacing={3}>
         <nav aria-label="Navigation principale">
-          <Button component={Link} to="/">oodhive</Button>
+          <Stack direction="row" sx={{ flexWrap: "wrap" }} spacing={1}>
+            <Button component={Link} to="/">oodhive</Button>
+            {state.kind === "verified" && (
+              <Button type="button" onClick={onSignOut} disabled={saving || logoutState === "pending"}>
+                {logoutState === "pending" ? "Déconnexion en cours…" : "Se déconnecter"}
+              </Button>
+            )}
+          </Stack>
         </nav>
+        {logoutState === "failed" && (
+          <Alert severity="warning">Déconnexion non confirmée. Réessaie.</Alert>
+        )}
         <Typography variant="h4" component="h1">Paramètres du compte</Typography>
         {state.kind === "pending" && <Typography role="status">Chargement du compte…</Typography>}
         {state.kind === "unavailable" && (

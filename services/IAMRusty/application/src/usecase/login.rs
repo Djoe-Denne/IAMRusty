@@ -7,7 +7,7 @@ use iam_domain::port::{
         EmailVerificationRepository, IdentityRepository, UserEmailRepository, UserRepository,
     },
     service::{AuthTokenService, RegistrationTokenService},
-    totp::{TotpEnrollment, TotpError},
+    totp::{TotpEnrollment, TotpError, TotpStatus},
 };
 use iam_domain::service::auth_service::{AuthError, AuthService};
 use iam_domain::service::password_authentication::PreparedPasswordAuthentication;
@@ -111,6 +111,8 @@ pub trait LoginUseCase: Send + Sync {
     }
     async fn publish_browser_password_login(&self, _user_id: Uuid, _email: String) {}
 
+    async fn totp_status(&self, user_id: Uuid) -> Result<TotpStatus, TotpError>;
+
     async fn begin_totp(&self, user_id: Uuid) -> Result<TotpEnrollment, TotpError>;
     async fn confirm_totp(
         &self,
@@ -194,6 +196,10 @@ where
                 .map_err(|e| LoginError::AuthServiceError(e.to_string()))?;
         }
         Ok(response)
+    }
+
+    async fn totp_status(&self, user_id: Uuid) -> Result<TotpStatus, TotpError> {
+        self.auth_service.totp_status(user_id).await
     }
 
     async fn begin_totp(&self, user_id: Uuid) -> Result<TotpEnrollment, TotpError> {
