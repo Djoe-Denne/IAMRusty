@@ -95,6 +95,30 @@ def read_failed_summary(path, run_id, case):
         return {"summary_status": "invalid"}
 
 
+def read_san_response(path, run_id, case):
+    """Project only a bounded status and known IAM error category."""
+    try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            raw = stream.read(513)
+        if len(raw) > 512:
+            return None
+        value = evidence.strict_json(raw)
+        if (type(value) is not dict or set(value) != {"case", "run_id", "status", "error"}
+                or value["case"] != case or value["run_id"] != run_id
+                or type(value["status"]) is not int
+                or (value["status"] != 0 and not 100 <= value["status"] <= 599)
+                or value["error"] not in (
+                    "other", "connector_not_configured", "state_encoding_failed", "invalid_state",
+                    "oauth_transaction_unavailable", "url_generation_failed", "invalid_url",
+                )):
+            return None
+        return {"status": value["status"], "error": value["error"]}
+    except (OSError, evidence.EvidenceError):
+        return None
+
+
 class Campaign:
     def __init__(self, runtime):
         self.r = runtime
@@ -407,7 +431,11 @@ class Campaign:
                 "sandbox": child.sandbox if is_browser else None, "renderer_observed": child.renderer_observed if is_browser else None}
             if case not in self.state["completed_cases"]:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
-                               if child.cleanup is True else {"summary_status": "not_collected"})
+                                if child.cleanup is True else {"summary_status": "not_collected"})
+                if record["lifecycle"] == "san" and child.cleanup is True:
+                    observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
+                    if observed is not None:
+                        process["san_response"] = observed
             self.state["process_evidence"][case] = process
             self.r.save()
             self.publish("processes.json", self.state["process_evidence"])

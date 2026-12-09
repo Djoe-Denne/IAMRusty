@@ -21,6 +21,23 @@ import yaml
 SHA, SDK, H = "a" * 40, "b" * 40, "c" * 40
 
 
+class SanResponseTests(unittest.TestCase):
+    def test_only_run_bound_closed_response_data_is_retained(self):
+        run = "a" * 32
+        case = "auth-envoy-san-good"
+        receipt = {"run_id": run, "case": case, "status": 503, "error": "oauth_transaction_unavailable"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.san.json"
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            self.assertEqual(c.read_san_response(path, run, case),
+                             {"status": 503, "error": "oauth_transaction_unavailable"})
+            for delta in ({"run_id": "b" * 32}, {"case": "auth-envoy-san-bad"}, {"status": False},
+                          {"status": 600}, {"error": "arbitrary"}, {"location": "not-allowed"}):
+                with self.subTest(delta=delta):
+                    path.write_text(json.dumps(receipt | delta), encoding="utf-8")
+                    self.assertIsNone(c.read_san_response(path, run, case))
+
+
 def provenance():
     return dict(schema="aiforall.k6-images/v1", target_sha=SHA, harness_sha=H, sdk_sha=SDK,
                 cargo_profile="dev", instrumentation="none", qualification="PACKAGING_AND_ABI_ONLY_NOT_E2E",
