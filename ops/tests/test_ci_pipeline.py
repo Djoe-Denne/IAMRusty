@@ -756,6 +756,18 @@ class ReportTests(unittest.TestCase):
             with self.subTest(event=event), self.assertRaisesRegex(ValueError, "Out-of-scope dependency-review"):
                 reports.status(needs, event=event, ref="refs/heads/master")
 
+    def test_sonar_runs_after_qualified_coverage_even_when_other_lanes_are_skipped(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        sonar = workflow["jobs"]["sonar"]
+        self.assertEqual(set(sonar["needs"]), {"merge-coverage", "clippy", "plan"})
+        clause = " ".join(sonar["if"].split())
+        self.assertEqual(clause, " ".join((
+            "${{ !cancelled() && needs.merge-coverage.result == 'success' &&",
+            "needs.clippy.result == 'success' && needs.plan.result == 'success' &&",
+            "(needs.merge-coverage.outputs.authoritative == 'true' ||",
+            "(github.event_name == 'pull_request' && needs.merge-coverage.outputs.pr_ready == 'true')) }}",
+        )))
+
     def test_sonar_scanner_waits_for_the_quality_gate_only_on_pull_requests(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         sonar = workflow["jobs"]["sonar"]
