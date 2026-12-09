@@ -585,11 +585,17 @@ test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned s
 test("STORY-011 protected logout: failure stays on account and retry navigates only after confirmation", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, false, "retry");
   const main = page.getByRole("main");
-  const logout = page.getByRole("button", { name: "Se déconnecter", exact: true });
+  // The home page also offers logout and can remain visible during navigation.
+  const settingsNavigation = main.getByRole("navigation", { name: "Navigation principale", exact: true });
+  const logout = settingsNavigation.getByRole("button", { name: "Se déconnecter", exact: true });
   try {
     await expect(logout, "A verified protected account exposes logout").toBeVisible();
-    await logout.focus();
-    await page.keyboard.press("Enter");
+    const [rejection] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/iam/api/browser/logout" && response.request().method() === "POST"),
+      logout.press("Enter"),
+    ]);
+    expect(rejection.status()).toBe(503);
     await expect(main.getByRole("alert")).toContainText("Impossible de confirmer ta déconnexion");
     await expect(logout).toBeFocused();
     await expect(page).toHaveURL(/\/account\/settings$/);
@@ -599,7 +605,7 @@ test("STORY-011 protected logout: failure stays on account and retry navigates o
 
     await page.keyboard.press("Enter");
     await expect.poll(() => fixture.logout.attempts).toBe(2);
-    await expect(main.getByRole("button", { name: "Déconnexion en cours…" })).toBeFocused();
+    await expect(settingsNavigation.getByRole("button", { name: "Déconnexion en cours…" })).toBeFocused();
     await expect(page).toHaveURL(/\/account\/settings$/);
     await expect(main.getByText(fixture.saved.email, { exact: true })).toBeVisible();
     expect(fixture.logout.challenges).toHaveLength(2);
