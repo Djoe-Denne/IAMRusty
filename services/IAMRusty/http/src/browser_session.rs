@@ -448,7 +448,7 @@ fn finalized(outcome: BrowserCompletion) -> Result<Response, BrowserRejection> {
             return_to,
             remaining,
         } => {
-            let user: crate::handlers::user::UserResponse = user.into();
+            let user: crate::handlers::user::UserResponse = (*user).into();
             let mut response = Json(json!({
                 "state":"authenticated", "user":user, "return_to":return_to,
             }))

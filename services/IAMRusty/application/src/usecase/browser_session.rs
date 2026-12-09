@@ -31,7 +31,7 @@ pub enum BrowserCompletion {
     PendingFactor,
     Authenticated {
         reference: String,
-        user: UserProfile,
+        user: Box<UserProfile>,
         return_to: String,
         remaining: u32,
     },
@@ -305,7 +305,7 @@ impl BrowserSessionUseCase {
         }
         Ok(BrowserCompletion::Authenticated {
             reference,
-            user,
+            user: Box::new(user),
             return_to,
             remaining,
         })
