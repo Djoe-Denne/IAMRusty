@@ -34,6 +34,10 @@ static_resources:
                     - name: iam
                       domains: ['*']
                       request_headers_to_remove: [x-iam-session-fallback-token]
+                      typed_per_filter_config:
+                        oodhive.browser_authz:
+                          '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                          disabled: true
                       routes:
                         - match:
                             path: /iam/health
@@ -49,7 +53,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/(complete-registration|provider-signup/confirm)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/(signup|complete-registration|provider-signup/confirm)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
@@ -58,8 +62,47 @@ static_resources:
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
-                        # Reject on the public listener without consulting Check.
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout)$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/auth/verify
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /iam/api/browser/session-challenge
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: browser_check, timeout: 1s}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/(browser/account|me/totp)$'}
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: &browser_only
+                            envoy.filters.http.ext_authz:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                            oodhive.browser_authz:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              check_settings: {}
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/me/totp/enrollment(/confirm)?$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *browser_only
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/me/totp/enrollment/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'}
+                            headers: [{name: ':method', string_match: {exact: DELETE}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *browser_only
+                        # Neither reserved writer lookup is reachable from public ingress.
                         - match: {path: /iam/internal/auth/session-liveness/fallback}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {path: /iam/internal/auth/browser-session/fallback}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
                         # link, relink and relink-start deliberately not exempted.
@@ -94,6 +137,21 @@ static_resources:
                         authorization_response:
                           allowed_upstream_headers:
                             patterns: [{exact: x-principal-iss}, {exact: x-principal-sub}]
+                  - name: oodhive.browser_authz
+                    typed_config:
+                      '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                      stat_prefix: browser
+                      transport_api_version: V3
+                      failure_mode_allow: false
+                      status_on_error: {code: ServiceUnavailable}
+                      http_service:
+                        server_uri: {uri: 'https://browser-check:8090/', cluster: browser_check, timeout: 1s}
+                        authorization_request:
+                          allowed_headers:
+                            patterns: [{exact: authorization}, {exact: cookie}, {exact: dpop}, {exact: origin}, {exact: sec-fetch-site}]
+                        authorization_response:
+                          allowed_upstream_headers:
+                            patterns: [{exact: x-principal-iss}, {exact: x-principal-sub}, {exact: x-principal-browser-session}]
                   - &router
                     name: envoy.filters.http.router
                     typed_config:
@@ -204,3 +262,25 @@ static_resources:
               match_typed_subject_alt_names:
                 - san_type: DNS
                   matcher: {exact: ext-authz}
+    - name: browser_check
+      connect_timeout: 5s
+      type: STRICT_DNS
+      load_assignment:
+        cluster_name: browser_check
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: browser-check.aiforall-local-full.svc.cluster.local, port_value: 8090}
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          sni: browser-check
+          common_tls_context:
+            tls_certificates: *client_certificate
+            validation_context:
+              trusted_ca: {filename: /app/certs/ca.crt}
+              match_typed_subject_alt_names:
+                - san_type: DNS
+                  matcher: {exact: browser-check}

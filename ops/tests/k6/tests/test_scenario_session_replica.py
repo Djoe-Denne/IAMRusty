@@ -47,7 +47,7 @@ class SessionReplicaTests(unittest.TestCase):
         self.assertIn(self.replica.generation, readiness[0])
         self.assertEqual(readiness[1], self.replica.subscriber)
 
-    def test_restricts_both_sql_logins_to_their_own_databases_and_tls(self):
+    def test_restricts_sql_logins_to_their_own_databases_and_tls(self):
         original = "hostssl all all 0.0.0.0/0 scram-sha-256\n"
         config = {"kind": "ConfigMap", "metadata": {"name": "kind-local-postgres-tls"},
                   "data": {"pg_hba.conf": original}}
@@ -55,7 +55,8 @@ class SessionReplicaTests(unittest.TestCase):
         rules = config["data"]["pg_hba.conf"].splitlines()
         for cidr in ("0.0.0.0/0", "::/0"):
             for database, role in ((self.writer, "iam_session_replication"),
-                                   (self.replica.subscriber, "iam_session_admission")):
+                                    (self.replica.subscriber, "iam_session_admission"),
+                                    (self.replica.subscriber, "iam_session_replay")):
                 permitted = f"hostssl {database} {role} {cidr} scram-sha-256"
                 refused = f"host all {role} {cidr} reject"
                 self.assertLess(rules.index(permitted), rules.index(refused))
@@ -72,6 +73,18 @@ class SessionReplicaTests(unittest.TestCase):
                          self.replica.iam_secret()["K6_IAM_CHECKPOINT_TOKEN"])
         self.assertNotEqual(gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"],
                             gateway["K6_EXT_AUTHZ_LIVENESS_TOKEN"])
+
+    def test_browser_gateway_uses_a_separate_fallback_and_shares_only_the_replay_inputs(self):
+        gateway = self.replica.browser_gateway_secret(b"fixture-identity", "a" * 64)
+        iam = self.replica.iam_secret()
+        self.assertNotIn("EXT_AUTHZ_LIVENESS_URL", gateway)
+        self.assertNotIn("K6_EXT_AUTHZ_LIVENESS_TOKEN", gateway)
+        self.assertEqual(gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"], iam["K6_IAM_FALLBACK_TOKEN"])
+        self.assertNotEqual(gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"], gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"])
+        for field in ("CHALLENGE_KEY", "CHALLENGE_GENERATION", "REPLAY_DSN"):
+            self.assertEqual(gateway["EXT_AUTHZ_BROWSER_" + field], iam["IAM_BROWSER__" + field])
+        self.assertIn("iam_session_replay:", gateway["EXT_AUTHZ_BROWSER_REPLAY_DSN"])
+        self.assertIn(f"/{self.replica.subscriber}?", gateway["EXT_AUTHZ_BROWSER_REPLAY_DSN"])
 
     def test_bootstrap_witness_is_scoped_to_subscriber_generation(self):
         sql = Mock(side_effect=["f", "t"])

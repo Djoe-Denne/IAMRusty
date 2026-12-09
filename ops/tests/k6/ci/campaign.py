@@ -1,11 +1,13 @@
-"""Hosted Ubuntu parent for the unchanged health/OAuth/SAN stimuli, no Cargo."""
+"""Hosted Ubuntu parent for the disposable backend k6 campaign, no Cargo."""
 import argparse
 import base64
 from copy import deepcopy
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -31,13 +33,26 @@ import pki
 import recovery_mesh
 from recovery_monolith import create_mesh_companions, create_monolith, create_standalone
 from runtime import Runtime, NS, hosted, write_json
-from session_cutoff import DIRECT_PORT, HostedRecovery
+from session_cutoff import DIRECT_PORT, HostedRecovery, register_password_account
 from session_replica import SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
 
 HERE = Path(__file__).resolve().parent
+BROWSER_PASSWORD_CASES = {"auth-browser-totp": "totp", "auth-browser-logout": "logout"}
+RESERVED_FALLBACK = """
+[session_fallback]
+token_env = "K6_IAM_FALLBACK_TOKEN"
+max_connections = 4
+concurrency = 4
+spacing_ms = 25
+response_ms = 500
+response_margin_ms = 35
+checkout_ms = 75
+statement_ms = 250
+cleanup_ms = 75
+"""
 ERROR_COUNTERS = ("upstream_cx_connect_fail", "upstream_cx_connect_timeout", "ssl.fail_verify_san", "ssl.fail_verify_error")
 STAT_FILTER = (r"^cluster\.((iam|ext_authz)\.(upstream_rq_total|upstream_rq_5xx|upstream_cx_connect_fail"
                r"|upstream_cx_connect_timeout|ssl\.(handshake|fail_verify_san|fail_verify_error))"
@@ -286,14 +301,17 @@ class Campaign:
                 time.sleep(0.1)
         raise Refused("E2E_FORWARD_TIMEOUT")
 
-    def http(self, url):
+    def http(self, url, *, method="GET", payload=None):
         allowed = ("http://127.0.0.1:19901/", "https://localhost:18445/", "https://127.0.0.1:18443/")
         require(any(url.startswith(prefix) for prefix in allowed), "E2E_HTTP_SCOPE")
         context = ssl.create_default_context(cafile=str(self.root / "private/pki/ca.crt"))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                             urllib.request.HTTPSHandler(context=context), NoRedirect())
+        request = urllib.request.Request(
+            url, method=method, data=json.dumps(payload).encode() if payload is not None else None,
+            headers={"Content-Type": "application/json"} if payload is not None else {})
         try:
-            with opener.open(url, timeout=10) as response:
+            with opener.open(request, timeout=10) as response:
                 raw = response.read(1024 * 1024 + 1)
                 require(len(raw) <= 1024 * 1024, "E2E_HTTP_LIMIT")
                 return response.status, raw
@@ -396,6 +414,16 @@ class Campaign:
         with attempt.open("x", encoding="ascii") as marker:
             marker.write("attempted")
         try:
+            if case in BROWSER_PASSWORD_CASES:
+                def request(method, path, *, payload=None):
+                    return self.http("https://127.0.0.1:18443/iam" + path, method=method, payload=payload)
+
+                account = register_password_account(
+                    request, self.sql, self.session_replica.writer,
+                    f"{self.state['run_id']}-{case}@example.invalid", BROWSER_PASSWORD_CASES[case])
+                fixture = output / "private/browser-account.json"
+                write_json(fixture, account)
+                env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
             if is_browser:
                 result = campaign_browser.execute(self.r, output)
                 code = result["exit"]
@@ -492,14 +520,16 @@ class Campaign:
         store, model = fga["store"]["id"], fga["model"]["authorization_model_id"]
         require(all(re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", value) for value in (store, model)), "E2E_FGA_RESULT")
         self.create({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "local-full-fga"}, "data": {"store-id": store, "model-id": model}})
-        for role in ("iam", "oauth", "idp", "envoy", "ext-authz", "late-check"):
+        for role in ("iam", "oauth", "idp", "envoy", "ext-authz", "browser-check", "late-check"):
             leaf = {"iam": "iam-service", "envoy": "envoy-mesh"}.get(role, role)
             self.secret(self.state["name"] + "-" + role + "-tls", {
                 "ca.crt": ca, "ca-bundle.crt": (root / "ca-bundle.crt").read_bytes(),
                 leaf + ".crt": (root / (leaf + ".crt")).read_bytes(), leaf + ".key": (root / (leaf + ".key")).read_bytes()})
         iam_config = ('session_checkpoint_token_env = "K6_IAM_CHECKPOINT_TOKEN"\n'
-                      f'internal_service_token = "{replica.liveness_token}"\n' + configs["iam"])
+                      'totp_key_file = "/app/config/totp.key"\n'
+                      f'internal_service_token = "{replica.liveness_token}"\n' + configs["iam"] + RESERVED_FALLBACK)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
+                      "totp.key": secrets.token_bytes(32),
                       "platform-signing.pem": (root / "platform-signing.pem").read_bytes(),
                       "platform-signing.pub": (root / "platform-signing.pub").read_bytes()}
         if companion_mesh:
@@ -509,6 +539,11 @@ class Campaign:
         self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
         identity = (root / "ext-authz.crt").read_bytes() + (root / "ext-authz.key").read_bytes()
         self.secret(self.state["name"] + "-replica-env", replica.gateway_secret(identity))
+        browser_identity = (root / "browser-check.crt").read_bytes() + (root / "browser-check.key").read_bytes()
+        gateway_fingerprint = sha256(ssl.PEM_cert_to_DER_cert(
+            (root / "envoy-mesh.crt").read_text(encoding="ascii"))).hexdigest()
+        self.secret(self.state["name"] + "-browser-check-env",
+                    replica.browser_gateway_secret(browser_identity, gateway_fingerprint))
         self.secret(self.state["name"] + "-oauth-config", {"development.toml": configs["oauth"], "k6.toml": configs["oauth"]})
         self.secret(self.state["name"] + "-idp-config", {"provider.json": json.dumps(provider)})
         fixtures = json.loads((HERE / "fixtures.lock.json").read_text())
@@ -524,7 +559,7 @@ class Campaign:
             "name": self.state["name"], "runId": self.state["run_id"], "ciEnabled": True, "images": images,
             "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(),
             "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text()})
-        require(len(objects) == 15, "E2E_FIXTURE_INVENTORY")
+        require(len(objects) == 17, "E2E_FIXTURE_INVENTORY")
         iam, = [item for item in objects if item["kind"] == "Deployment"
                 and item["metadata"]["name"] == self.state["name"] + "-iam"]
         if companion_mesh:
@@ -542,7 +577,8 @@ class Campaign:
         template = direct["spec"]["template"]
         template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
         container, = template["spec"]["containers"]
-        container["env"] = [entry for entry in container["env"] if entry["name"] != "IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN"]
+        container["env"] = [entry for entry in container["env"] if entry["name"] not in
+                            {"IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN", "IAM_BROWSER__REPLICATED_ACCOUNT"}]
         # The direct verifier refreshes its own JWKS over the pod's loopback.
         # The public issuer URL belongs to the runner, not the pod.
         container["env"].extend([
@@ -559,7 +595,7 @@ class Campaign:
         for role in ("idp", "oauth", "iam"):
             self.rollout(self.state["name"] + "-" + role)
         replica.subscribe(self.sql)
-        for role in ("ext-authz", "late-check", "envoy"):
+        for role in ("ext-authz", "browser-check", "late-check", "envoy"):
             self.rollout(self.state["name"] + "-" + role)
         self.state["edge_identity"] = list(self.identity())
         self.r.save()

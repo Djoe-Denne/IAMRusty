@@ -29,6 +29,7 @@ def identities(run_id, *, companion_mesh=False):
         "oauth": ["DNS:" + name + "-oauth" + suffix],
         "idp": ["DNS:" + name + "-idp" + suffix, "DNS:localhost", "IP:127.0.0.1"],
         "ext-authz": ["DNS:ext-authz", "DNS:ext-authz" + suffix],
+        "browser-check": ["DNS:browser-check", "DNS:browser-check" + suffix],
         "late-check": ["DNS:late-check" + suffix],
         "postgres": ["DNS:postgres", "DNS:postgres" + suffix],
         # v1.8.5's HTTP gateway dials the configured loopback gRPC listener

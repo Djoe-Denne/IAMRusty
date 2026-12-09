@@ -193,8 +193,20 @@ class ShippedScenarioTests(unittest.TestCase):
             path = directory / "target.json"
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
+            fixture_args = []
+            if case["id"] in {"auth-browser-totp", "auth-browser-logout"}:
+                fixture = directory / "account.json"
+                fixture.write_text(json.dumps({
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "email": f"{RUN}-{case['id']}@example.invalid",
+                    "password": "Synthetic-Inspect-Only-A9!",
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
             return self.invoke(directory, ["inspect", "-e", f"K6_CAMPAIGN_FILE={path}", "-e", f"K6_RUN_ID={RUN}",
                                            "-e", f"K6_AUTH_SAN_PHASE={phase}", "-e", f"K6_CASE_ID={case['id']}",
+                                           *fixture_args,
                                            str(HERE / "scenarios" / case["script"])])
 
     def test_shipped_cases_are_bounded_and_keep_named_check_tags(self):

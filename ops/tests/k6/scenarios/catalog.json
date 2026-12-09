@@ -115,6 +115,64 @@
         "omitted-new-secondary": "functional",
         "omitted-secondary-verification": "functional"
       }
+    },
+    {
+      "id": "auth-browser-totp",
+      "script": "auth/browser-totp.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 260,
+      "requests": 41,
+      "checks": {
+        "password-only-session": "functional",
+        "owner-account-before": "functional",
+        "factor-initially-off": "functional",
+        "first-enrollment-created": "functional",
+        "invalid-confirmation-refused": "functional",
+        "invalid-confirmation-still-off": "functional",
+        "enrollment-cancelled": "functional",
+        "cancelled-confirmation-refused": "functional",
+        "cancelled-factor-still-off": "functional",
+        "fresh-enrollment-created": "functional",
+        "factor-activated": "functional",
+        "factor-status-on": "functional",
+        "existing-session-survives-activation": "functional",
+        "fresh-password-requires-mfa": "functional",
+        "pending-account-challenge-refused": "functional",
+        "pending-account-read-refused": "functional",
+        "activation-replay-within-window": "functional",
+        "activation-code-cannot-finalize": "functional",
+        "rejected-mfa-still-cannot-admit": "functional",
+        "fresh-app-step": "functional",
+        "fresh-code-finalizes": "functional",
+        "factor-session-admits-account": "functional",
+        "factor-session-cleanup": "cleanup",
+        "owner-session-cleanup": "cleanup"
+      }
+    },
+    {
+      "id": "auth-browser-logout",
+      "script": "auth/browser-logout.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 165,
+      "requests": 24,
+      "checks": {
+        "ended-password-session": "functional",
+        "independent-password-session": "functional",
+        "ended-account-before": "functional",
+        "independent-account-before": "functional",
+        "ended-renew-before": "functional",
+        "independent-renew-before": "functional",
+        "logout-confirmed": "functional",
+        "logout-no-set-cookie": "functional",
+        "old-proofs-still-fresh": "functional",
+        "ended-account-refused": "functional",
+        "ended-renew-refused": "functional",
+        "independent-account-after": "functional",
+        "independent-renew-after": "functional",
+        "independent-session-cleanup": "cleanup"
+      }
     }
   ]
 }

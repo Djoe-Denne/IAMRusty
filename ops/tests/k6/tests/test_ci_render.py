@@ -49,9 +49,9 @@ class CiRenderTests(unittest.TestCase):
         self.assertEqual(len(items), 10)
         self.assertFalse(any(item["metadata"]["name"] in ("iam", "ext-authz") for item in items))
 
-    def test_ci_adds_distinct_ext_authz_and_late_check_targets(self):
+    def test_ci_adds_distinct_legacy_and_browser_check_targets(self):
         items = self.objects()
-        self.assertEqual(len(items), 15)
+        self.assertEqual(len(items), 17)
         alias = next(item for item in items if item["metadata"]["name"] == "iam")
         self.assertEqual(alias["spec"]["selector"], {
             "aiforall.dev/k6-run": "a" * 32, "aiforall.dev/k6-role": "iam"})
@@ -72,6 +72,17 @@ class CiRenderTests(unittest.TestCase):
         self.assertIn("tcpSocket", container["readinessProbe"])
         self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
         self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+        self.assertNotIn("EXT_AUTHZ_BROWSER_ORIGIN", env)
+        browser = next(item for item in items if item["kind"] == "Deployment"
+                       and item["metadata"]["name"].endswith("-browser-check"))
+        browser_container = browser["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(browser_container["image"], container["image"])
+        browser_env = {entry["name"]: entry for entry in browser_container["env"]}
+        self.assertEqual(browser_env["EXT_AUTHZ_BROWSER_ORIGIN"]["value"], "https://127.0.0.1:18443")
+        self.assertNotIn("EXT_AUTHZ_LIVENESS_URL", browser_env)
+        self.assertEqual(browser_env["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"]["valueFrom"]["secretKeyRef"],
+                         {"name": "k6-" + "a" * 32 + "-browser-check-env",
+                          "key": "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"})
 
     def test_namespace_and_ext_authz_input_refusals(self):
         self.assertNotEqual(self.render(namespace="default").returncode, 0)
@@ -154,7 +165,6 @@ class CiRenderTests(unittest.TestCase):
         public, = manager["route_config"]["virtual_hosts"]
         self.assertIn("x-iam-session-fallback-token", public["request_headers_to_remove"])
         routes = public["routes"]
-        self.assertEqual(len(routes), 6)
         self.assertEqual(routes[0]["match"]["path"], "/iam/health")
         self.assertEqual(routes[0]["match"]["headers"][0]["string_match"], {"exact": "GET"})
         regex = routes[1]["match"]["safe_regex"]["regex"]
@@ -163,38 +173,53 @@ class CiRenderTests(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
         for suffix in ("link", "relink", "relink-start", "relink-start-alias", "login/extra"):
             self.assertIsNone(re.fullmatch(regex, "/iam/api/auth/gitlab/" + suffix))
-        self.assertEqual(routes[-3]["match"], {"path": "/iam/api/auth/github/callback",
-            "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]})
-        self.assertEqual(routes[-3]["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
-        deny, iam = routes[-2:]
+        github_callback = next(route for route in routes
+                               if route["match"].get("path") == "/iam/api/auth/github/callback")
+        self.assertEqual(github_callback["match"], {"path": "/iam/api/auth/github/callback",
+             "headers": [{"name": ":method", "string_match": {"exact": "GET"}}]})
+        self.assertEqual(github_callback["typed_per_filter_config"], routes[0]["typed_per_filter_config"])
+        iam = routes[-1]
         exemption = routes[0]["typed_per_filter_config"]
         self.assertIs(exemption["envoy.filters.http.ext_authz"]["disabled"], True)
-        self.assertEqual(deny, {
-            "match": {"path": "/iam/internal/auth/session-liveness/fallback"},
-            "direct_response": {"status": 404},
-            "typed_per_filter_config": exemption,
-        })
+        for path in ("/iam/internal/auth/session-liveness/fallback", "/iam/internal/auth/browser-session/fallback"):
+            deny = next(route for route in routes if route["match"].get("path") == path)
+            self.assertEqual(deny, {"match": {"path": path}, "direct_response": {"status": 404},
+                                    "typed_per_filter_config": exemption})
         self.assertEqual(iam["match"], {"prefix": "/iam/"})
         self.assertEqual(iam["route"]["cluster"], "iam")
         self.assertNotIn("typed_per_filter_config", routes[-1])
         filters = manager["http_filters"]
         self.assertEqual([f["name"] for f in filters], ["envoy.filters.http.lua",
-                         "envoy.filters.http.ext_authz", "envoy.filters.http.router"])
+                          "envoy.filters.http.ext_authz", "oodhive.browser_authz", "envoy.filters.http.router"])
         self.assertIn('"x-principal-"', filters[0]["typed_config"]["default_source_code"]["inline_string"])
-        self.assertFalse(filters[1]["typed_config"]["failure_mode_allow"])
-        self.assertEqual(filters[1]["typed_config"]["status_on_error"], {"code": "ServiceUnavailable"})
-        self.assertEqual(filters[1]["typed_config"]["http_service"]["server_uri"]["timeout"], "1s")
+        for check in filters[1:3]:
+            self.assertFalse(check["typed_config"]["failure_mode_allow"])
+            self.assertEqual(check["typed_config"]["status_on_error"], {"code": "ServiceUnavailable"})
+            self.assertEqual(check["typed_config"]["http_service"]["server_uri"]["timeout"], "1s")
+        self.assertTrue(public["typed_per_filter_config"]["oodhive.browser_authz"]["disabled"])
+        challenge = next(route for route in routes
+                         if route["match"].get("path") == "/iam/api/browser/session-challenge")
+        self.assertEqual(challenge["route"]["cluster"], "browser_check")
+        self.assertEqual(challenge["typed_per_filter_config"], exemption)
+        browser_only = [route for route in routes if "oodhive.browser_authz" in route.get("typed_per_filter_config", {})]
+        self.assertEqual([route["match"]["headers"][0]["string_match"]["exact"] for route in browser_only],
+                         ["GET", "POST", "DELETE"])
+        for route in browser_only:
+            overrides = route["typed_per_filter_config"]
+            self.assertTrue(overrides["envoy.filters.http.ext_authz"]["disabled"])
+            self.assertEqual(overrides["oodhive.browser_authz"]["check_settings"], {})
 
     def test_upstreams_keep_verified_mtls_and_fixture_iam_remap(self):
         config = self.config()
         clusters = {cluster["name"]: cluster for cluster in config["static_resources"]["clusters"]}
-        self.assertEqual(set(clusters), {"iam", "ext_authz", "session_authority"})
+        self.assertEqual(set(clusters), {"iam", "ext_authz", "browser_check", "session_authority"})
         for name, cluster in clusters.items():
             tls = cluster["transport_socket"]["typed_config"]
             self.assertIn("tls_certificates", tls["common_tls_context"])
             context = tls["common_tls_context"]["validation_context"]
             self.assertEqual(context["trusted_ca"]["filename"], "/app/certs/ca.crt")
-            expected = "ext-authz" if name == "ext_authz" else "iam.aiforall-local-full.svc.cluster.local"
+            expected = {"ext_authz": "ext-authz", "browser_check": "browser-check"}.get(
+                name, "iam.aiforall-local-full.svc.cluster.local")
             self.assertEqual(tls["sni"], expected)
             self.assertEqual(context["match_typed_subject_alt_names"],
                              [{"san_type": "DNS", "matcher": {"exact": expected}}])
@@ -226,6 +251,8 @@ class CiRenderTests(unittest.TestCase):
         config["http_service"]["server_uri"].update(
             uri=f"https://{late_check.RELAY_DNS}:8090/", cluster="late_check")
         self.assertEqual(delayed["http_filters"][1]["typed_config"], config)
+        self.assertTrue(delayed["route_config"]["virtual_hosts"][0]["typed_per_filter_config"]
+                        ["oodhive.browser_authz"]["disabled"])
         route = delayed["route_config"]["virtual_hosts"][0]["routes"][0]
         self.assertEqual(route, {"match": {"path": late_check.PROFILE}, "route": {"cluster": "iam"}})
 
