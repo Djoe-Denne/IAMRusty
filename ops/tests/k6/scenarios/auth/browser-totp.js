@@ -1,5 +1,6 @@
 import { sleep } from 'k6';
 import { hmac } from 'k6/crypto';
+import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
 import {
   browserFixture, browserSession, edgeRefused, header, identity, json, logoutConfirmed,
@@ -11,6 +12,9 @@ const contract = scenarioContract(CASE);
 const { origin, account } = browserFixture(CASE);
 const statusPath = '/iam/api/me/totp';
 const enrollmentPath = `${statusPath}/enrollment`;
+const logoutStatus = new Gauge('totp_logout_status');
+const logoutMetadata = new Gauge('totp_logout_metadata');
+const logoutDuration = new Gauge('totp_logout_duration');
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
@@ -159,7 +163,11 @@ export default async function () {
       && Boolean(fresh.sessionCookie()), true);
   record(contract, 'factor-session-admits-account',
     identity(await fresh.account('factor-account'), account));
-  record(contract, 'factor-session-cleanup', logoutConfirmed(await fresh.logout('factor-cleanup')));
+  const factorLogout = await fresh.logout('factor-cleanup');
+  logoutStatus.add(factorLogout.status);
+  logoutMetadata.add(Number(noStore(factorLogout)) + 2 * Number(header(factorLogout, 'Set-Cookie') !== undefined));
+  logoutDuration.add(Math.round(factorLogout.timings.duration));
+  record(contract, 'factor-session-cleanup', logoutConfirmed(factorLogout));
   record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')));
   // These proof-bound logouts end the two sessions on the completed path.
   // The admitted disposable profile still owns partial setup and hard cleanup.
@@ -168,4 +176,17 @@ export default async function () {
   contract.finish();
 }
 
-export function handleSummary(data) { return contract.summary(data); }
+export function handleSummary(data) {
+  const summary = contract.summary(data);
+  const status = data.metrics.totp_logout_status?.values?.value;
+  const metadata = data.metrics.totp_logout_metadata?.values?.value;
+  const durationMs = data.metrics.totp_logout_duration?.values?.value;
+  if (![status, metadata, durationMs].every(Number.isInteger)) return summary;
+  return {
+    ...summary,
+    [__ENV.K6_SUMMARY_PATH + '.factor-logout.json']: JSON.stringify({
+      case: CASE, run_id: __ENV.K6_RUN_ID, status, duration_ms: durationMs,
+      no_store: (metadata & 1) !== 0, sets_cookie: (metadata & 2) !== 0,
+    }),
+  };
+}

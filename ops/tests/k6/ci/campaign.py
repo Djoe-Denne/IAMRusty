@@ -110,8 +110,8 @@ def read_failed_summary(path, run_id, case):
         return {"summary_status": "invalid"}
 
 
-def read_san_response(path, run_id, case):
-    """Project only a bounded status and known IAM error category."""
+def read_response_receipt(path, run_id, case, fields):
+    """Read one bounded, run-bound response receipt from a child."""
     try:
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
             return None
@@ -120,18 +120,33 @@ def read_san_response(path, run_id, case):
         if len(raw) > 512:
             return None
         value = evidence.strict_json(raw)
-        if (type(value) is not dict or set(value) != {"case", "run_id", "status", "error"}
+        if (type(value) is not dict or set(value) != {"case", "run_id", "status"} | fields
                 or value["case"] != case or value["run_id"] != run_id
                 or type(value["status"]) is not int
-                or (value["status"] != 0 and not 100 <= value["status"] <= 599)
-                or value["error"] not in (
-                    "other", "connector_not_configured", "state_encoding_failed", "invalid_state",
-                    "oauth_transaction_unavailable", "url_generation_failed", "invalid_url",
-                )):
+                or (value["status"] != 0 and not 100 <= value["status"] <= 599)):
             return None
-        return {"status": value["status"], "error": value["error"]}
+        return {key: value[key] for key in {"status"} | fields}
     except (OSError, evidence.EvidenceError):
         return None
+
+
+def read_san_response(path, run_id, case):
+    """Project only a bounded status and known IAM error category."""
+    value = read_response_receipt(path, run_id, case, {"error"})
+    if value is None or value["error"] not in (
+        "other", "connector_not_configured", "state_encoding_failed", "invalid_state",
+        "oauth_transaction_unavailable", "url_generation_failed", "invalid_url",
+    ):
+        return None
+    return value
+
+
+def read_factor_logout_response(path, run_id, case):
+    value = read_response_receipt(path, run_id, case, {"duration_ms", "no_store", "sets_cookie"})
+    if (value is None or type(value["duration_ms"]) is not int or not 0 <= value["duration_ms"] <= 30_000
+            or type(value["no_store"]) is not bool or type(value["sets_cookie"]) is not bool):
+        return None
+    return value
 
 
 class Campaign:
@@ -464,6 +479,11 @@ class Campaign:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:
                         process["san_response"] = observed
+                if case == "auth-browser-totp" and child.cleanup is True:
+                    observed = read_factor_logout_response(
+                        output / "private/summary.json.factor-logout.json", self.state["run_id"], case)
+                    if observed is not None:
+                        process["factor_logout_response"] = observed
             self.state["process_evidence"][case] = process
             self.r.save()
             self.publish("processes.json", self.state["process_evidence"])

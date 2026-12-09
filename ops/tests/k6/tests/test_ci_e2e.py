@@ -49,6 +49,22 @@ class SanResponseTests(unittest.TestCase):
                     path.write_text(json.dumps(receipt | delta), encoding="utf-8")
                     self.assertIsNone(c.read_san_response(path, run, case))
 
+    def test_factor_logout_receipt_contains_only_typed_response_metadata(self):
+        run = "a" * 32
+        case = "auth-browser-totp"
+        observation = {"status": 503, "duration_ms": 203, "no_store": True, "sets_cookie": False}
+        receipt = {"run_id": run, "case": case} | observation
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.factor-logout.json"
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            self.assertEqual(c.read_factor_logout_response(path, run, case), observation)
+            for delta in ({"run_id": "b" * 32}, {"case": "auth-browser-logout"}, {"status": True},
+                          {"duration_ms": 30_001}, {"no_store": "true"}, {"sets_cookie": 0},
+                          {"cookie": "not-allowed"}, {"body": "not-allowed"}):
+                with self.subTest(delta=delta):
+                    path.write_text(json.dumps(receipt | delta), encoding="utf-8")
+                    self.assertIsNone(c.read_factor_logout_response(path, run, case))
+
 
 def provenance():
     return dict(schema="aiforall.k6-images/v1", target_sha=SHA, harness_sha=H, sdk_sha=SDK,
