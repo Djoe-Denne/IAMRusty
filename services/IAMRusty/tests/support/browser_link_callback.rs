@@ -107,12 +107,13 @@ async fn seed_attempt(
     let attempt_id = Uuid::new_v4();
     // Seed only the protocol checkpoint produced by an already admitted START.
     // Identity/key/epoch come from the real password-authenticated session row.
+    // Both timestamps share one instant to respect the ten-minute constraint.
     let inserted = writer.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO iam_browser_link_attempts \
          (id,issuer,user_id,session_reference_hash,auth_epoch,flow_hash,status,created_at,expires_at) \
-         SELECT $1,s.issuer,s.user_id,s.reference_hash,s.auth_epoch,$2,'pending',clock_timestamp(), \
-                LEAST(s.expires_at,s.idle_expires_at,clock_timestamp()+INTERVAL '10 minutes') \
+         SELECT $1,s.issuer,s.user_id,s.reference_hash,s.auth_epoch,$2,'pending',statement_timestamp(), \
+                LEAST(s.expires_at,s.idle_expires_at,statement_timestamp()+INTERVAL '10 minutes') \
          FROM iam_browser_states s WHERE s.reference_hash=$3 AND s.user_id=$4 AND s.kind='session'",
         [attempt_id.into(), hash_oauth_bytes(attempt_id.as_bytes()).to_vec().into(),
          reference_hash.clone().into(), owner.into()],
