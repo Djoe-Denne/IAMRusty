@@ -21,6 +21,18 @@ import yaml
 SHA, SDK, H = "a" * 40, "b" * 40, "c" * 40
 
 
+class EnvoyIngressTests(unittest.TestCase):
+    def test_gateway_supplies_the_transport_peer_without_trusting_incoming_hops(self):
+        config = yaml.safe_load((CI / "config/envoy.yaml").read_text(encoding="utf-8"))
+        listener, = (item for item in config["static_resources"]["listeners"] if item["name"] == "ci_browser")
+        chain, = listener["filter_chains"]
+        manager, = chain["filters"]
+        hcm = manager["typed_config"]
+        self.assertIs(hcm.get("use_remote_address"), True)
+        self.assertEqual(hcm.get("xff_num_trusted_hops"), 0)
+        self.assertIs(hcm.get("skip_xff_append"), False)
+
+
 class SanResponseTests(unittest.TestCase):
     def test_only_run_bound_closed_response_data_is_retained(self):
         run = "a" * 32
