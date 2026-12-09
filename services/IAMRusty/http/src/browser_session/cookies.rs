@@ -71,7 +71,8 @@ pub(super) fn set(
     reference: &str,
     max_age: u32,
 ) -> Result<(), BrowserRejection> {
-    if (max_age != 0 && !valid_reference(reference))
+    if (max_age == 0 && matches!(kind, ReferenceKind::Session))
+        || (max_age != 0 && !valid_reference(reference))
         || max_age
             > match kind {
                 ReferenceKind::Pending => 600,
@@ -157,17 +158,9 @@ mod tests {
     }
 
     #[test]
-    fn browser_session_logout_deletion_has_the_exact_authenticated_cookie_scope() {
+    fn browser_session_cookie_cannot_emit_a_fixed_name_deletion() {
         let mut response = StatusCode::NO_CONTENT.into_response();
-        assert!(set(&mut response, ReferenceKind::Session, "", 0).is_ok());
-        assert_eq!(
-            response
-                .headers()
-                .get(header::SET_COOKIE)
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "__Host-oodhive_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
-        );
+        assert!(set(&mut response, ReferenceKind::Session, "", 0).is_err());
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
     }
 }

@@ -581,7 +581,7 @@ async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::
                 Some("browserlifecycle"),
             )
             .await?;
-            let mut browser = BrowserSession::new(client, &base)?;
+            let mut browser = BrowserSession::new(client.clone(), &base)?;
             let login = browser
                 .signed(Method::POST, "password")
                 .await?
@@ -623,6 +623,15 @@ async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::
                 .signed(Method::POST, "renew")
                 .await?
                 .json(&json!({}));
+            let mut replacement = BrowserSession::new(client, &base)?;
+            let replacement_login = replacement
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({"email": email, "password": PASSWORD}))
+                .send()
+                .await?;
+            check_status(&replacement_login, StatusCode::OK, "B13 separate sign-in")?;
+            replacement.remember_cookies(&replacement_login)?;
             let logout = browser
                 .signed(Method::POST, "logout")
                 .await?
@@ -631,13 +640,41 @@ async fn b13_confirmed_logout_ends_the_session_for_other_open_tabs() -> anyhow::
                 .await?;
             check_status(&logout, StatusCode::NO_CONTENT, "B13 bound logout")?;
             no_store(&logout)?;
-            browser.remember_cookies(&logout)?;
-            ensure!(!browser.has_session(), "B13 must clear the session cookie");
+            ensure!(
+                !logout.headers().contains_key(reqwest::header::SET_COOKIE),
+                "B13 logout must not erase a replacement session cookie"
+            );
+            replacement.remember_cookies(&logout)?;
+            ensure!(
+                replacement.has_session(),
+                "B13 separate cookie must survive"
+            );
 
             for operation in [outstanding_read, outstanding_renewal] {
                 let denied = operation.send().await?;
                 error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
             }
+            let retained = replacement
+                .signed(Method::GET, "account")
+                .await?
+                .send()
+                .await?;
+            check_status(
+                &retained,
+                StatusCode::OK,
+                "B13 separate account stays admitted",
+            )?;
+            let retained_renewal = replacement
+                .signed(Method::POST, "renew")
+                .await?
+                .json(&json!({}))
+                .send()
+                .await?;
+            check_status(
+                &retained_renewal,
+                StatusCode::NO_CONTENT,
+                "B13 separate renewal stays admitted",
+            )?;
             Ok(())
         }),
     )

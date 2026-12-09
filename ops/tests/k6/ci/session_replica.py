@@ -22,9 +22,13 @@ class SessionReplica:
         self.generation = str(uuid.uuid4())
         self.replication_password = secrets.token_hex(32)
         self.read_password = secrets.token_hex(32)
+        self.replay_password = secrets.token_hex(32)
+        self.challenge_key = secrets.token_urlsafe(32)
         self.checkpoint_token = secrets.token_hex(32)
         self.liveness_token = secrets.token_hex(32)
-        require(self.checkpoint_token != self.liveness_token, "E2E_REPLICA_CAPABILITIES")
+        self.fallback_token = secrets.token_hex(32)
+        require(len({self.checkpoint_token, self.liveness_token, self.fallback_token}) == 3,
+                "E2E_REPLICA_CAPABILITIES")
 
     def postgres_options(self, item):
         """Tighten only rendered resources, before creating them in this run."""
@@ -36,6 +40,7 @@ class SessionReplica:
         elif name == "kind-local-postgres-tls" and item["kind"] == "ConfigMap":
             allow = (
                 (self.subscriber, "iam_session_admission"),
+                (self.subscriber, "iam_session_replay"),
                 (self.writer, "iam_session_replication"),
             )
             restrictions = []
@@ -49,12 +54,25 @@ class SessionReplica:
         sql(f'CREATE DATABASE "{self.subscriber}";', "postgres")
         sql(
             f"CREATE ROLE iam_session_replication LOGIN REPLICATION PASSWORD '{self.replication_password}';\n"
-            f"CREATE ROLE iam_session_admission LOGIN PASSWORD '{self.read_password}';",
+            f"CREATE ROLE iam_session_admission LOGIN PASSWORD '{self.read_password}';\n"
+            f"CREATE ROLE iam_session_replay LOGIN PASSWORD '{self.replay_password}';",
             "postgres",
         )
+        sql("BEGIN;\n" + (SQL / "replay.sql").read_text(encoding="utf-8") + "\nCOMMIT;",
+            self.subscriber)
 
     def iam_secret(self):
-        return {"K6_IAM_CHECKPOINT_TOKEN": self.checkpoint_token}
+        return {
+            "K6_IAM_CHECKPOINT_TOKEN": self.checkpoint_token,
+            "K6_IAM_FALLBACK_TOKEN": self.fallback_token,
+            "IAM_BROWSER__CHALLENGE_KEY": self.challenge_key,
+            "IAM_BROWSER__CHALLENGE_GENERATION": self.generation,
+            "IAM_BROWSER__REPLAY_DSN": self.replay_dsn(),
+        }
+
+    def replay_dsn(self):
+        return (f"postgresql://iam_session_replay:{self.replay_password}@{POSTGRES_HOST}:5432/"
+                f"{self.subscriber}?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
 
     def gateway_secret(self, identity):
         return {
@@ -67,6 +85,19 @@ class SessionReplica:
             "EXT_AUTHZ_CHECKPOINT_TOKEN": self.checkpoint_token,
             "EXT_AUTHZ_LIVENESS_URL": self.authority_url,
             "K6_EXT_AUTHZ_LIVENESS_TOKEN": self.liveness_token,
+        }
+
+    def browser_gateway_secret(self, identity, gateway_fingerprint):
+        settings = self.gateway_secret(identity)
+        settings.pop("EXT_AUTHZ_LIVENESS_URL")
+        settings.pop("K6_EXT_AUTHZ_LIVENESS_TOKEN")
+        return settings | {
+            "EXT_AUTHZ_RESERVED_FALLBACK_URL": IAM_URL + "/fallback",
+            "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN": self.fallback_token,
+            "EXT_AUTHZ_BROWSER_CHALLENGE_KEY": self.challenge_key,
+            "EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION": self.generation,
+            "EXT_AUTHZ_BROWSER_REPLAY_DSN": self.replay_dsn(),
+            "EXT_AUTHZ_BROWSER_GATEWAY_CERT_SHA256": gateway_fingerprint,
         }
 
     def subscribe(self, sql):

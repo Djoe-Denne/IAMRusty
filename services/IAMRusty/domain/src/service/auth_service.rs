@@ -13,7 +13,7 @@ use crate::port::{
         UserRepository,
     },
     service::{AuthTokenService, RegistrationTokenService},
-    totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStore},
+    totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStatus, TotpStore},
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -732,6 +732,14 @@ where
         if self.event_publisher.publish(event.as_ref()).await.is_err() {
             tracing::warn!("Failed to publish UserLoggedIn event");
         }
+    }
+
+    /// Read current factor state and account eligibility without provisioning a key.
+    ///
+    /// # Errors
+    /// Returns an error when the factor store or account is unavailable.
+    pub async fn totp_status(&self, user_id: Uuid) -> Result<TotpStatus, TotpError> {
+        self.totp_store()?.status(user_id).await
     }
 
     /// Start an inactive enrollment for the authenticated platform account.

@@ -109,6 +109,12 @@ pub fn create_router(
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
         .authenticated()
+        .route(
+            totp::STATUS,
+            axum::routing::get(totp::status)
+                .head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }),
+        )
+        .authenticated()
         .post(totp::ENROLLMENT, totp::begin)
         .authenticated()
         .post(totp::CONFIRM, totp::confirm)

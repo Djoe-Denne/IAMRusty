@@ -52,6 +52,9 @@ Use the project profiles in `.opencode/agents/` and native subagents
 when authorized; do not use an intermediate orchestrator or Ensemble.
 Follow [Product delivery workflow](docs/guides/product-delivery-workflow.md)
 for story refinement, priority, architecture, red/green testing, and review.
+For each story, record the backend k6 E2E decision before implementation.
+Add or extend a registered scenario when the deployed backend behavior needs
+coverage, and verify that scenario before claiming the affected examples.
 For a requested parallel delivery wave, load `aiforall-parallel-delivery`
 or use `/delivery-wave`; the primary session still owns the wave. A lot owner
 is an independent root Build session, not a specialist subagent.

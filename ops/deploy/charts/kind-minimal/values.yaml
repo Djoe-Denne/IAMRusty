@@ -5,6 +5,8 @@ applications:
   web:
     enabled: false
   oauthOpenBao: false
+  # Optional name of an existing lab Secret with the dedicated 32-byte `key`.
+  iamTotpSecret: ""
   # Capture development mail in the lab instead of sending it externally.
   mailhog: false
   services:

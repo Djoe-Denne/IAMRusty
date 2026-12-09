@@ -1,0 +1,169 @@
+// Backend HTTP qualification only: no IndexedDB/browser-capability claim.
+// Uses the campaign's pinned k6 WebCrypto, not a platform Bearer credential.
+import http from 'k6/http';
+import encoding from 'k6/encoding';
+import { campaignTarget } from './campaign-target.js';
+
+export function browserFixture(caseId) {
+  const target = campaignTarget();
+  try {
+    if (!__ENV.K6_CAMPAIGN_FILE || !__ENV.K6_BROWSER_FIXTURE_FILE
+        || __ENV.K6_ORIGIN !== target.origin || __ENV.K6_RUN_ID !== target.run_id
+        || !__ENV.K6_SUMMARY_PATH) throw new Error();
+    const text = open(__ENV.K6_BROWSER_FIXTURE_FILE);
+    if (text.length > 4096) throw new Error();
+    const account = JSON.parse(text);
+    if (!account || Object.keys(account).sort().join(',') !== 'email,id,password'
+        || typeof account.id !== 'string'
+        || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(account.id)
+        || account.email !== `${target.run_id}-${caseId}@example.invalid`
+        || typeof account.password !== 'string' || account.password.length < 1
+        || account.password.length > 256) throw new Error();
+    return { origin: target.origin, account };
+  } catch { throw new Error('BROWSER_FIXTURE_INVALID'); }
+}
+
+export function json(response) {
+  try { return response.json(); } catch { return null; }
+}
+
+export function header(response, name) {
+  const key = Object.keys(response.headers).find((candidate) =>
+    candidate.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : response.headers[key];
+}
+
+export function tokenless(response) {
+  const value = json(response);
+  function safe(item) {
+    if (item === null || typeof item !== 'object') return true;
+    return Object.entries(item).every(([key, child]) =>
+      !/^(?:access_token|refresh_token|id_token|authorization|token)$/i.test(key) && safe(child));
+  }
+  return value !== null && safe(value);
+}
+
+export function noStore(response) {
+  return /(?:^|,)\s*no-store\s*(?:,|$)/i.test(header(response, 'Cache-Control') || '');
+}
+
+export function iamSessionRefused(response) {
+  return response.status === 401 && json(response)?.error?.code === 'session_unavailable'
+    && tokenless(response) && noStore(response) && header(response, 'Set-Cookie') === undefined;
+}
+
+// Check/Envoy does not return IAM's JSON error envelope. Principal response
+// headers must be absent; independent upstream non-invocation is hosted evidence.
+export function edgeRefused(response) {
+  return response.status === 403 && typeof response.body === 'string' && json(response) === null
+    && !/json/i.test(header(response, 'Content-Type') || '')
+    && !Object.keys(response.headers).some((name) => name.toLowerCase().startsWith('x-principal-'))
+    && header(response, 'Set-Cookie') === undefined;
+}
+
+export function logoutConfirmed(response) {
+  return response.status === 204 && noStore(response) && header(response, 'Set-Cookie') === undefined;
+}
+
+export function identity(response, account, finalized = false) {
+  const body = json(response);
+  const user = finalized ? body?.user : body;
+  return response.status === 200 && user?.id === account.id && user.email === account.email
+    && (!finalized || (body.state === 'authenticated' && body.return_to === '/'))
+    && tokenless(response) && noStore(response);
+}
+
+export function record(contract, name, condition, required = false) {
+  const passed = contract.check(Boolean(condition), { [name]: (value) => value });
+  if (required && !passed) throw new Error('BROWSER_CASE_PREREQUISITE_FAILED');
+}
+
+function bytes(text) {
+  return new Uint8Array(Array.from(text, (character) => character.charCodeAt(0)));
+}
+
+export async function browserSession(origin) {
+  const jar = new http.CookieJar();
+  const keys = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const exported = await crypto.subtle.exportKey('jwk', keys.publicKey);
+  const jwk = { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y };
+
+  function send(method, path, body, name, proof) {
+    return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
+      jar, redirects: 0, timeout: path === '/iam/api/browser/logout' ? '15s' : '5s',
+      responseType: 'text', tags: { name },
+      headers: {
+        Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
+        ...(proof ? { DPoP: proof } : {}),
+      },
+    });
+  }
+
+  async function prepare(operation, method, path, name, pending = false) {
+    const payload = operation === 'request' ? { operation, method, target: path }
+      : { operation, ...(operation === 'password' ? { public_jwk: jwk } : {}) };
+    const issuedBefore = Date.now();
+    const response = send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
+      payload, `${name}-challenge`);
+    const challenge = json(response);
+    if (response.status !== 200 || !noStore(response) || !tokenless(response)
+        || typeof challenge?.nonce !== 'string' || !challenge.nonce.length
+        || typeof challenge.key_id !== 'string' || !challenge.key_id.length
+        || !Number.isInteger(challenge.expires_in) || challenge.expires_in <= 0
+        || challenge.expires_in > 60) throw new Error('BROWSER_CHALLENGE_FAILED');
+    const part = (value) => encoding.b64encode(JSON.stringify(value), 'rawurl');
+    const unsigned = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk })}.${part({
+      htm: method, htu: `${origin}${path}`, iat: Math.floor(Date.now() / 1000),
+      jti: crypto.randomUUID(), nonce: challenge.nonce,
+    })}`;
+    const signature = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes(unsigned));
+    if (signature.byteLength !== 64) throw new Error('BROWSER_SIGNATURE_INVALID');
+    return { method, path, proof: `${unsigned}.${encoding.b64encode(signature, 'rawurl')}`,
+      // Conservative lower bound, measured before sending the challenge.
+      validUntil: issuedBefore + challenge.expires_in * 1000 };
+  }
+
+  function submit(prepared, body, name) {
+    return send(prepared.method, prepared.path, body, name, prepared.proof);
+  }
+
+  async function operation(operation, method, path, body, name, pending = false) {
+    return submit(await prepare(operation, method, path, name, pending), body, name);
+  }
+
+  return {
+    prepare, submit,
+    password(account, name) {
+      return operation('password', 'POST', '/iam/api/browser/password',
+        { email: account.email, password: account.password }, name, true);
+    },
+    mfa(code, name) {
+      return operation('mfa', 'POST', '/iam/api/browser/mfa', { code }, name, true);
+    },
+    account(name) {
+      return operation('account', 'GET', '/iam/api/browser/account', undefined, name);
+    },
+    renew(name) {
+      return operation('renew', 'POST', '/iam/api/browser/renew', {}, name);
+    },
+    logout(name) {
+      return operation('logout', 'POST', '/iam/api/browser/logout', {}, name);
+    },
+    resource(method, path, body, name) {
+      return operation('request', method, path, body, name);
+    },
+    accountChallenge(name) {
+      return send('POST', '/iam/api/browser/session-challenge', { operation: 'account' }, name);
+    },
+    accountWithoutProof(name) {
+      return send('GET', '/iam/api/browser/account', undefined, name);
+    },
+    sessionCookie() {
+      // Cookie values stay in this VU's memory and are never logged or exported.
+      const cookies = jar.cookiesForURL(`${origin}/iam/api/browser/account`)['__Host-oodhive_session'];
+      return cookies?.length === 1 ? cookies[0] : undefined;
+    },
+  };
+}

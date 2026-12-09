@@ -5,7 +5,9 @@
 - Scope: STORY-002 E1–E3; STORY-007 E1–E6 with GitHub first;
   STORY-010.01 C1–C4 / STORY-010 E4; existing password TOTP and recovery
   revocation. See [mesh admission](browser-session-edge-admission.md) for
-  replicated reads, shared replay protection and platform credential retirement.
+  replicated reads, shared replay protection and the evidence required before
+  any separately approved platform credential retirement. This contract
+  preserves the existing non-browser JSON API.
 
 ## 1. Authority and state
 
@@ -320,8 +322,14 @@ cannot keep a session alive. Cookie expiry is advisory.
 No persistent-session preference UI is introduced.
 
 Logout atomically ends the current row and waits for the mesh admission
-barrier before `204` and cookie deletion. The UI then deletes its key. An
-uncertain or failed logout is shown as unconfirmed; a retry uses a fresh proof.
+barrier before `204`. An uncertain or failed logout is shown as unconfirmed;
+a retry uses a fresh proof.
+The logout response does not write or clear the session cookie: a delayed
+response from an ended session must not erase a replacement cookie. The old
+reference is inert after confirmed termination, until expiry or a new sign-in.
+The initiating browser clears only the ended session's local binding and hint.
+Confirmed logout leaves public pages open and replaces protected settings with
+the public home, unless a newer session has replaced the one being ended.
 Missing/lost keys permit local data clearing and normal sign-in, not server-side
 rebinding/renewal. Never delete a key before a confirmed logout if retry is needed.
 

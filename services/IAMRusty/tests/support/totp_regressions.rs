@@ -3,7 +3,7 @@
 use super::totp_app_oracle::{clock, PERIOD};
 use super::{
     begin_enrollment, code, confirm, invalid_code, login, password_session, session_count,
-    successful_login, ENROLLMENT, PASSWORD,
+    successful_login, ENROLLMENT, FACTOR_STATUS, PASSWORD,
 };
 use crate::{common, fixture_cleanup, fixtures::DbFixtures};
 use anyhow::{ensure, Context as _};
@@ -191,6 +191,24 @@ async fn listener_without_a_totp_key_cannot_enroll_or_issue_a_protected_password
             ensure!(
                 session_count(&db, eligible).await? == 1,
                 "T3 unprotected control session must persist"
+            );
+            let status = no_key_client
+                .get(format!("{no_key}{FACTOR_STATUS}"))
+                .bearer_auth(access)
+                .send()
+                .await?;
+            ensure!(
+                status.status() == StatusCode::OK,
+                "T3 keyless factor status"
+            );
+            ensure!(status
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .is_some_and(|value| value == "no-store"));
+            ensure!(
+                status.json::<Value>().await?
+                    == json!({"enabled": false, "enrollment_available": false}),
+                "T3 keyless listener must not advertise enrollment for an eligible account"
             );
             assert_denial(
                 no_key_client

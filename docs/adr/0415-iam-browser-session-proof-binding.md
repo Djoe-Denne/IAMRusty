@@ -1,7 +1,7 @@
 # ADR-0415 — IAM owns browser sessions and the mesh admits them from verified replicas
 
 - Status: **Proposed**
-- Reality: **Partial — direct-writer candidate only; the revised mesh path is unimplemented**
+- Reality: **Browser adapter and replica-backed mesh path implemented; full deployed qualification remains separate**
 - Date: 2026-12-06 (revises the 2026-12-05 proposal)
 - Deciders: pending the owner's recorded decision on this proposal
 - Milestone: Web sign-in / IAM; not Apparatus
@@ -135,10 +135,12 @@ password snapshot, then consumes the factor step and writes one session
 atomically. Reset, factor activation, replay and concurrent finalization must
 not bypass that fence.
 
-Every supported producer must use factor-complete finalization. Retire
-platform user access JWTs and their opaque refresh path when their legitimate
-uses have a verified replacement. The pre-production cutover requires no
-compatibility period or data migration. Preserve OAuth/OIDC transactions,
+Browser finalization is additive. Current non-browser JSON sign-in and
+renewal keep their request and response contracts and enforce the applicable
+IAM factor and session policy. The browser does not consume those bearer
+credentials. A future retirement of platform user access JWTs and their
+opaque refresh path requires a separately approved cutover and verified
+replacements for their legitimate uses. Preserve OAuth/OIDC transactions,
 purpose-limited registration credentials, browser proof JWTs, and distinct
 organization, external and workload trust paths.
 
@@ -159,9 +161,9 @@ barrier. Already-admitted work is not cancelled retroactively.
 
 ## Consequences
 
-- Deliver in verifiable slices: projection, gateway admission and replay,
-  producer finalization, then platform access/refresh retirement. Do not remove
-  the old path ahead of qualified replacement paths.
+- Qualify projection, gateway admission and replay, and factor-complete
+  producer finalization independently. Platform access/refresh retirement is
+  outside the additive browser contract and cannot follow from qualification alone.
 - Nonces/replay consumption must work across replicas. Store only reference and
   nonce hashes; cleanup is bounded and supervised. Limits, cleanup and outage
   behavior are fixed in the contract.

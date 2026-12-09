@@ -123,18 +123,19 @@ to confirm its own termination. Account reads and renewal still require an
 unexpired, unterminated session at the current account epoch. A consumed
 proof is never reused to repeat logout.
 
-## Platform credential retirement and evidence
+## Existing JSON credentials and future retirement
 
-Retire IAM-issued platform user access JWTs and their opaque refresh flow
-once legitimate platform-human access and all supported session-producing
-entry points use factor-checked finalization and the new path. No migration
-or dual supported platform-user path is required. Preserve organization and
-external issuer trust, workload credentials, provider artifacts, and
-purpose-limited registration continuations. Preserve issuer-qualified
-resource authorization. A registration result that is still pending must
-not be represented as an authenticated session.
+The current browser-session boundary is additive. IAM-issued platform access
+JWTs and opaque refresh tokens remain supported for existing non-browser JSON
+clients, subject to IAM's factor and revocation policy. They do not establish
+or renew a browser session. Removing them requires a separate product
+decision after legitimate platform-human uses have qualified replacements.
+Preserve organization and external issuer trust, workload credentials,
+provider artifacts, purpose-limited registration continuations, and
+issuer-qualified resource authorization. A pending registration result
+does not establish an authenticated session.
 
-Before removing the previous path, prove a real protected request succeeds
+Before any separately approved retirement, prove a real protected request succeeds
 with a verified subscriber and replay ledger while request-triggered IAM
 admission is unavailable. Also prove rejection when freshness cannot be
 established, fallback behaviour within budget, the reset cutoffs, confirmed

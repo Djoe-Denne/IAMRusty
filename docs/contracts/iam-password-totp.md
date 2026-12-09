@@ -10,6 +10,14 @@ already issued. No public ingress exception is added.
 All three operations require the authenticated platform owner; there is no
 request account selector.
 
+`GET /iam/api/me/totp` returns `{enabled,enrollment_available}` for that
+same owner with `Cache-Control: no-store`. The writer reports an active
+factor as enabled; an incomplete or expired enrollment never counts as
+enabled. An eligible account with a password and completed registration can
+start enrollment if no factor is active and IAM has a configured provisioning
+key. The read does not return or decrypt
+provisioning material and does not guarantee that the next write will succeed.
+
 - `POST /iam/api/me/totp/enrollment` returns `201` with `enrollment_id` and a
   one-time `otpauth_uri`, with `Cache-Control: no-store`. A second start replaces
   only an incomplete enrollment. The app uses SHA-1 HMAC, six digits, a
@@ -24,6 +32,14 @@ request account selector.
   after current-password proof.
 - `DELETE /iam/api/me/totp/enrollment/{enrollment_id}` cancels the current
   matching pending setup with `204`. It cannot remove an active factor.
+
+Web account settings uses these protected resources with a fresh exact
+resource challenge and proof from the displayed account's browser key for
+each GET, POST or DELETE. Existing JSON clients continue to use their normal
+credentials. Web presents the provisioning key for manual local setup and
+keeps it, the password and the code only in page memory. After an uncertain
+confirmation or cancellation, it clears the inputs and obtains current status
+with a fresh proof. No provider, cookie, or password-recovery policy changes.
 
 ## Password sign-in
 
@@ -48,6 +64,13 @@ variables, logs, or source control. Missing configuration blocks new
 enrollments and makes active-factor sign-in unavailable, not password-only.
 An explicitly configured unreadable or malformed key refuses startup.
 An incorrect key fails authenticated decryption and cannot yield a session.
+
+The local Kind chart accepts `applications.iamTotpSecret`, the name of an
+existing Secret in the lab namespace with a `key` entry containing those
+32 raw bytes. Only IAM receives the read-only mount. Keep the Secret reference
+in the lab's public values across deployments, and retain the same key with the
+lab's database. Creating or replacing the key is separate from changing the
+application deployment.
 
 Apply the migration before starting the new binary. Once any account enrolls,
 neither the old binary nor the migration's destructive `down` is a supported

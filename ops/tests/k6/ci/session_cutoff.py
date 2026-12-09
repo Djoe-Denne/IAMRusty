@@ -97,6 +97,34 @@ def wait_for(condition, error, seconds):
     raise Refused(error)
 
 
+def fixture_event_token(sql, database, subject, event, field):
+    # Event/field names are constants and the account ID is validated before use.
+    # SQL stdout remains private.
+    token = sql(
+        f"SELECT payload_json->'data'->>'{field}' FROM public.rustycog_outbox_events "
+        f"WHERE aggregate_id = '{subject}' AND event_type = '{event}' "
+        "ORDER BY created_at DESC LIMIT 1;", database)
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{16,100}", token), "E2E_RESET_FIXTURE_EVENT")
+    return token
+
+
+def register_password_account(request, sql, database, email, username_prefix):
+    password = "A9!" + secrets.token_hex(20)
+    status, raw = request("POST", "/api/auth/signup", payload={"email": email, "password": password})
+    require(status == 202, "E2E_PASSWORD_FIXTURE_SIGNUP")
+    registered = strict_json(raw)
+    subject = registered["user"]["id"]
+    require(isinstance(subject, str) and re.fullmatch(UUID, subject), "E2E_RESET_FIXTURE_SUBJECT")
+    status, _ = request("POST", "/api/auth/complete-registration", payload={
+        "registration_token": registered["registration_token"],
+        "username": username_prefix + "_" + subject.split("-")[0]})
+    require(status == 200, "E2E_PASSWORD_FIXTURE_REGISTRATION")
+    token = fixture_event_token(sql, database, subject, "user_signed_up", "verification_token")
+    status, _ = request("GET", "/api/auth/verify?" + urlencode({"email": email, "token": token}))
+    require(status == 200, "E2E_RESET_FIXTURE_VERIFY")
+    return {"id": subject, "email": email, "password": password}
+
+
 class HostedRecovery:
     def __init__(self, campaign, replica):
         self.campaign = campaign
@@ -140,28 +168,15 @@ class HostedRecovery:
         return value
 
     def event_token(self, event, field):
-        # Values interpolated here are constant event/field names or the canonical
-        # fixture UUID validated before its first use. SQL stdout stays in memory.
-        token = self.campaign.sql(
-            f"SELECT payload_json->'data'->>'{field}' FROM public.rustycog_outbox_events "
-            f"WHERE aggregate_id = '{self.subject}' AND event_type = '{event}' "
-            "ORDER BY created_at DESC LIMIT 1;", self.replica.writer)
-        require(re.fullmatch(r"[a-zA-Z0-9_-]{16,100}", token), "E2E_RESET_FIXTURE_EVENT")
-        return token
+        return fixture_event_token(self.campaign.sql, self.replica.writer, self.subject, event, field)
 
     def make_account(self, phase):
         self.phase = phase
-        self.email = f"{phase}-{self.campaign.state['run_id']}@example.com"
-        password = "A9!" + secrets.token_hex(20)
-        registered = self.post("/api/auth/signup", {"email": self.email, "password": password}, 202)
-        self.subject = registered["user"]["id"]
-        require(isinstance(self.subject, str) and re.fullmatch(UUID, self.subject), "E2E_RESET_FIXTURE_SUBJECT")
-        self.post("/api/auth/complete-registration",
-                  {"registration_token": registered["registration_token"],
-                   "username": phase + "_" + self.subject.split("-")[0]}, 200)
-        token = self.event_token("user_signed_up", "verification_token")
-        status, _ = self.request("GET", "/api/auth/verify?" + urlencode({"email": self.email, "token": token}))
-        require(status == 200, "E2E_RESET_FIXTURE_VERIFY")
+        account = register_password_account(
+            self.request, self.campaign.sql, self.replica.writer,
+            f"{phase}-{self.campaign.state['run_id']}@example.com", phase)
+        self.subject, self.email = account["id"], account["email"]
+        password = account["password"]
         access, refresh = self.login(password, "0")
         return password, access, refresh
 

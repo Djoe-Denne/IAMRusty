@@ -18,11 +18,13 @@ RUN = "a" * 32
 class PkiInputsTests(unittest.TestCase):
     def test_identities_are_closed_and_negative_has_no_iam_name(self):
         names = pki.identities(RUN)
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 11)
         self.assertIn("DNS:iam.aiforall-local-full.svc.cluster.local", names["iam-service"])
         self.assertTrue(all("iam" not in value for value in names["hive-service"]))
         self.assertIn("DNS:localhost", names["idp"])
         self.assertIn("IP:127.0.0.1", names["envoy-mesh"])
+        self.assertEqual(names["browser-check"],
+                         ["DNS:browser-check", "DNS:browser-check.aiforall-local-full.svc.cluster.local"])
         for invalid in ("", None, "A" * 32, "a" * 32 + "\n", "../../key"):
             with self.assertRaises(ValueError):
                 pki.identities(invalid)
@@ -73,6 +75,8 @@ class RealPkiTests(unittest.TestCase):
                      str(root / "openfga.crt")])
             execute(["verify", "-CAfile", str(root / "ca.crt"), "-verify_hostname", "localhost",
                      str(root / "idp.crt")])
+            execute(["verify", "-CAfile", str(root / "ca.crt"), "-verify_hostname", "browser-check",
+                     str(root / "browser-check.crt")])
             with self.assertRaises(ValueError):
                 pki.generate(root, RUN, execute)
 
