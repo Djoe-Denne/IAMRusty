@@ -26,7 +26,9 @@
    the observable API, event, or equivalent boundary. Product changes go
    back to the user; a proposed ADR is not self-ratified by its author.
 5. `test-engineer` chooses the simplest sufficient proof and writes tests
-   against the agreed contract. For user-facing slices, prove the failure
+    against the agreed contract. Record the backend k6 decision described
+    below for each story in the delivery task or evidence ledger. For
+    user-facing slices, prove the failure
    with integration tests and the affected end-to-end journey. Reuse the
    project's fixtures and obey ADR 0200–0202. Keep the command, revision,
    and expected failing assertion. Infrastructure failure is not red.
@@ -35,7 +37,24 @@
    and have the primary session resolve the blocker before claiming red.
 6. `implementer` makes those tests green, refactors, reruns the affected
    checks, and self-reviews the diff. Do not weaken the approved oracle;
-   revise a contract or test only for a documented reason and reverify it.
+    revise a contract or test only for a documented reason and reverify it.
+
+### Decide whether the story needs backend end-to-end coverage
+
+Before implementation, identify the acceptance examples whose outcome depends
+on the deployed backend path: ingress or TLS, authorization or session
+admission, cross-service calls, or the backing systems used by the story.
+Record `Backend k6 E2E: required`, `covered`, or `not needed`, with the
+affected example IDs and the reason. Use `covered` only if a named catalogue
+scenario already asserts the changed behavior through that deployed path.
+
+When k6 coverage is required, add or extend a scenario in the same delivery
+and register it using the [k6 scenario contract](../contracts/k6-scenario-registration.md).
+Exercise the real backend entry point through the deployed edge on an
+authorized target. A Rust integration test or a Web test with a simulated
+backend can cover a different layer; neither satisfies this decision.
+Use `not needed` for examples that do not depend on the deployed backend,
+such as documentation-only changes or UI focus behavior.
 
 ### Architecture exploration handoff
 
@@ -79,8 +98,11 @@ approved intent, or require more authorization.
 8. The author fixes findings, reruns the affected checks, and supplies the
    revised diff. Verify closure rather than carrying a stale PASS forward.
 9. The primary session records evidence and updates the corresponding
-   Backlog task or story through the CLI in the implementation pull request.
-   Check only verified criteria; stage `Done` only for a fully delivered item,
+    Backlog task or story through the CLI in the implementation pull request.
+    Verify the recorded backend k6 decision and, when required, the named
+    scenario's result on the exact candidate revision. If it has not run or
+    does not cover the affected example, record that example as `Unverified`.
+    Check only verified criteria; stage `Done` only for a fully delivered item,
    so it becomes effective with the merge. Use the exact updated PR head for
    CI and apply the repository's publication and cleanup rules.
 
