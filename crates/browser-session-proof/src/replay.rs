@@ -5,7 +5,8 @@ use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use sqlx::{pool::PoolConnection, Connection as _, Postgres};
 use std::time::Duration;
 
-const REPLAY_BUDGET: Duration = Duration::from_millis(200);
+const REPLAY_CHECKOUT_BUDGET: Duration = Duration::from_millis(600);
+const REPLAY_TRANSACTION_BUDGET: Duration = Duration::from_millis(200);
 
 /// An interrupted checkout must never enter `SQLx`'s unbounded return/ping path.
 ///
@@ -48,7 +49,7 @@ impl ReplayLedger {
         }
         let pool = PgPoolOptions::new()
             .max_connections(4)
-            .acquire_timeout(REPLAY_BUDGET)
+            .acquire_timeout(REPLAY_CHECKOUT_BUDGET)
             // Startup settings cover BEGIN too, and survive caller cancellation.
             .connect_lazy_with(options.options([
                 ("statement_timeout", "150ms"),
@@ -64,6 +65,8 @@ impl ReplayLedger {
     /// can leave the challenge spent: refuse and reconcile using a fresh proof,
     /// never retry an ambiguous commit as a successful consumption. A caller
     /// must still check its deadlines.
+    /// Connection checkout (including a cold TLS handshake) is separately
+    /// bounded so it does not consume the transaction's commit budget.
     ///
     /// # Errors
     /// Returns a redacted error on timeout, DB failure or an ambiguous commit.
@@ -72,19 +75,22 @@ impl ReplayLedger {
         session: &[u8; 32],
         challenge: &VerifiedChallenge,
     ) -> Result<bool, BrowserProofError> {
-        tokio::time::timeout(REPLAY_BUDGET, self.commit_consumption(session, challenge))
-            .await
-            .map_err(|_| BrowserProofError)?
+        let connection = self.pool.acquire().await.map_err(|_| BrowserProofError)?;
+        tokio::time::timeout(
+            REPLAY_TRANSACTION_BUDGET,
+            Self::commit_consumption(connection, session, challenge),
+        )
+        .await
+        .map_err(|_| BrowserProofError)?
     }
 
     async fn commit_consumption(
-        &self,
+        connection: PoolConnection<Postgres>,
         session: &[u8; 32],
         challenge: &VerifiedChallenge,
     ) -> Result<bool, BrowserProofError> {
-        let connection = self.pool.acquire().await.map_err(|_| BrowserProofError)?;
-        // Arm synchronously before the next await, including BEGIN. The guard
-        // also runs when a shorter outer Check/lifecycle deadline drops us.
+        // Arm before BEGIN; outer Check/lifecycle cancellation still disposes
+        // of any checkout whose transaction was not confirmed committed.
         let mut checkout = ReplayCheckout {
             connection,
             committed: false,
@@ -104,5 +110,46 @@ impl ReplayLedger {
         transaction.commit().await.map_err(|_| BrowserProofError)?;
         checkout.committed = true;
         Ok(consumed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReplayLedger, VerifiedChallenge};
+    use chrono::{TimeDelta, Utc};
+    use std::{net::TcpListener, time::Duration};
+
+    #[tokio::test]
+    async fn tls_checkout_has_its_own_deadline_before_the_replay_transaction() {
+        // The socket accepts TCP at the kernel level but never answers the TLS
+        // negotiation. No transaction or PostgreSQL authentication can begin.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback TCP listener");
+        let port = listener.local_addr().expect("assigned address").port();
+        let ledger = ReplayLedger::from_dsn(&format!(
+            "postgres://iam_session_replay@127.0.0.1:{port}/ledger?sslmode=verify-full"
+        ))
+        .expect("replay pool configuration");
+        let now = Utc::now();
+        let challenge = VerifiedChallenge {
+            nonce_digest: [1; 32],
+            issued_at: now,
+            expires_at: now + TimeDelta::seconds(60),
+        };
+        let mut result = Box::pin(ledger.consume(&[2; 32], &challenge));
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut result)
+                .await
+                .is_err(),
+            "TLS checkout should still be pending past the 200 ms transaction budget"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), &mut result)
+                .await
+                .expect("TLS checkout must have a bounded deadline")
+                .is_err(),
+            "an unfinished TLS handshake must never claim replay consumption"
+        );
+        drop(listener);
     }
 }

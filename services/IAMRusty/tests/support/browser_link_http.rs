@@ -133,7 +133,12 @@ impl LinkBrowser<'_> {
                 .iter()
                 .filter_map(|cookie| cookie.to_str().ok()?.split(';').next())
                 .find(|cookie| cookie.starts_with(&format!("{OAUTH}=")))
-                .context("Link START requires the OAuth browser cookie")?
+                .with_context(|| {
+                    format!(
+                        "Link START returned HTTP {} without the OAuth browser cookie",
+                        response.status()
+                    )
+                })?
                 .into(),
         );
         let body = response_json(response, StatusCode::OK).await?;
