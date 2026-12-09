@@ -154,15 +154,11 @@ impl BrowserEdge {
             return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
         self.check_origin(headers, true)?;
-        if body.len() > CHALLENGE_BODY_LIMIT {
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
-        }
-        let request: ChallengeRequest =
-            serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+        let request = ChallengeRequest::parse(body)?;
         let digest = request_digest(headers)?.ok_or(DENIED)?;
         let _slot = self.slots.try_acquire().map_err(|_| UNAVAILABLE)?;
         let target = request.target()?;
-        let confirming_logout = matches!(request, ChallengeRequest::Logout {});
+        let confirming_logout = matches!(request, ChallengeRequest::Logout);
         let (session, proof) = self
             .live_session(replica, platform_issuer, digest, confirming_logout)
             .await?;

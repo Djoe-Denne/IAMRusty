@@ -1,7 +1,7 @@
-use super::{ACCOUNT_PATH, DENIED};
+use super::{ACCOUNT_PATH, CHALLENGE_BODY_LIMIT, DENIED};
 use axum::http::{uri::PathAndQuery, Method, StatusCode, Uri};
 use browser_session_proof::challenge::SessionBinding;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 const API_PREFIXES: [&str; 4] = [
     "/iam/api/",
@@ -14,22 +14,28 @@ const LINK_START: &str = "/iam/api/browser/github/link/start";
 const LINK_COMPLETE: &str = "/iam/api/browser/github/link/complete";
 const LINK_CONFIRM: &str = "/iam/api/browser/github/link/confirm";
 
-#[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum ChallengeRequest {
-    Account {},
-    Renew {},
-    Logout {},
-    #[serde(rename = "github_link_start")]
-    GithubLinkStart {},
-    #[serde(rename = "github_link_complete")]
-    GithubLinkComplete {},
-    #[serde(rename = "github_link_confirm")]
-    GithubLinkConfirm {},
-    Request {
-        method: String,
-        target: String,
-    },
+    Account,
+    Renew,
+    Logout,
+    GithubLinkStart,
+    GithubLinkComplete,
+    GithubLinkConfirm,
+    Request { method: String, target: String },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChallengeFields {
+    operation: String,
+    #[serde(default, deserialize_with = "present_string")]
+    method: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    target: Option<String>,
+}
+
+fn present_string<'de, D: Deserializer<'de>>(parser: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(parser).map(Some)
 }
 
 pub(super) struct Target<'a> {
@@ -39,23 +45,48 @@ pub(super) struct Target<'a> {
 }
 
 impl ChallengeRequest {
+    pub(super) fn parse(body: &[u8]) -> Result<Self, StatusCode> {
+        if body.len() > CHALLENGE_BODY_LIMIT {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        // Serde also accepts positional arrays for structs; this protocol is object-only.
+        if body.trim_ascii_start().first() != Some(&b'{') {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        // Decode only the three string fields, without buffering a tagged enum's contents.
+        let mut parser = serde_json::Deserializer::from_slice(body);
+        let fields =
+            ChallengeFields::deserialize(&mut parser).map_err(|_| StatusCode::BAD_REQUEST)?;
+        parser.end().map_err(|_| StatusCode::BAD_REQUEST)?;
+        match (fields.operation.as_str(), fields.method, fields.target) {
+            ("account", None, None) => Ok(Self::Account),
+            ("renew", None, None) => Ok(Self::Renew),
+            ("logout", None, None) => Ok(Self::Logout),
+            ("github_link_start", None, None) => Ok(Self::GithubLinkStart),
+            ("github_link_complete", None, None) => Ok(Self::GithubLinkComplete),
+            ("github_link_confirm", None, None) => Ok(Self::GithubLinkConfirm),
+            ("request", Some(method), Some(target)) => Ok(Self::Request { method, target }),
+            _ => Err(StatusCode::BAD_REQUEST),
+        }
+    }
+
     pub(super) fn target(&self) -> Result<Target<'_>, StatusCode> {
         Ok(match self {
-            Self::Account {} => Target::account(),
-            Self::Renew {} => Target {
+            Self::Account => Target::account(),
+            Self::Renew => Target {
                 operation: "renew",
                 method: "POST",
                 path_and_query: "/iam/api/browser/renew",
             },
-            Self::Logout {} => Target {
+            Self::Logout => Target {
                 operation: "logout",
                 method: "POST",
                 path_and_query: "/iam/api/browser/logout",
             },
             Self::Request { method, target } => Target::api(method, target)?,
-            Self::GithubLinkStart {} => Target::link(LINK_START).ok_or(DENIED)?,
-            Self::GithubLinkComplete {} => Target::link(LINK_COMPLETE).ok_or(DENIED)?,
-            Self::GithubLinkConfirm {} => Target::link(LINK_CONFIRM).ok_or(DENIED)?,
+            Self::GithubLinkStart => Target::link(LINK_START).ok_or(DENIED)?,
+            Self::GithubLinkComplete => Target::link(LINK_COMPLETE).ok_or(DENIED)?,
+            Self::GithubLinkConfirm => Target::link(LINK_CONFIRM).ok_or(DENIED)?,
         })
     }
 }
@@ -159,7 +190,7 @@ fn legacy_provider_start(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChallengeRequest, Target};
+    use super::{ChallengeRequest, Target, CHALLENGE_BODY_LIMIT};
     use axum::http::{Method, StatusCode, Uri};
 
     #[test]
@@ -222,10 +253,10 @@ mod tests {
                 "/iam/api/browser/github/link/confirm",
             ),
         ] {
-            let request: ChallengeRequest =
-                serde_json::from_value(serde_json::json!({"operation": operation})).unwrap_or_else(
-                    |_| panic!("the exact {operation} challenge operation must deserialize"),
-                );
+            let body = serde_json::json!({"operation": operation}).to_string();
+            let request = ChallengeRequest::parse(body.as_bytes()).unwrap_or_else(|_| {
+                panic!("the exact {operation} challenge operation must deserialize")
+            });
             let issued = request
                 .target()
                 .unwrap_or_else(|_| panic!("{operation} must select its established Link target"));
@@ -259,7 +290,7 @@ mod tests {
                 }),
             ] {
                 assert!(
-                    serde_json::from_value::<ChallengeRequest>(injected).is_err(),
+                    ChallengeRequest::parse(injected.to_string().as_bytes()).is_err(),
                     "{operation} must reject extra account or target selectors"
                 );
             }
@@ -307,7 +338,7 @@ mod tests {
     #[test]
     fn service_challenge_requires_both_target_pieces_without_extra_fields() {
         let valid = r#"{"operation":"request","method":"POST","target":"/hive/api/organizations"}"#;
-        let request: ChallengeRequest = serde_json::from_str(valid).unwrap();
+        let request = ChallengeRequest::parse(valid.as_bytes()).unwrap();
         assert_eq!(request.target().unwrap().method, "POST");
         for invalid in [
             r#"{"operation":"request","method":"GET"}"#,
@@ -315,7 +346,38 @@ mod tests {
             r#"{"operation":"request","method":"GET","target":"/iam/api/me","extra":true}"#,
             r#"{"operation":"account","target":"/iam/api/me"}"#,
         ] {
-            assert!(serde_json::from_str::<ChallengeRequest>(invalid).is_err());
+            assert_eq!(
+                ChallengeRequest::parse(invalid.as_bytes()).err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
         }
+    }
+
+    #[test]
+    fn challenge_parser_accepts_only_one_bounded_object_with_unique_string_fields() {
+        let valid = br#" {"target":"/iam/api/me","operation":"request","method":"GET"} "#;
+        let request = ChallengeRequest::parse(valid).expect("field order is immaterial");
+        assert_eq!(request.target().unwrap().path_and_query, "/iam/api/me");
+
+        for invalid in [
+            r#"["account"]"#,
+            r#"{"operation":"account"}{}"#,
+            r#"{"operation":"account","operation":"renew"}"#,
+            r#"{"operation":"logout","method":null}"#,
+            r#"{"operation":"request","method":"GET","target":{"path":"/iam/api/me"}}"#,
+            r#"{"operation":"request","method":"GET","target":"/iam/api/me","target":"/hive/api/projects"}"#,
+        ] {
+            assert_eq!(
+                ChallengeRequest::parse(invalid.as_bytes()).err(),
+                Some(StatusCode::BAD_REQUEST)
+            );
+        }
+
+        let mut oversized = br#"{"operation":"account"}"#.to_vec();
+        oversized.resize(CHALLENGE_BODY_LIMIT + 1, b' ');
+        assert_eq!(
+            ChallengeRequest::parse(&oversized).err(),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
     }
 }
