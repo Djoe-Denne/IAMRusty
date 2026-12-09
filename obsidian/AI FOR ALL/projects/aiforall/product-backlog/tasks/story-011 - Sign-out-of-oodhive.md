@@ -1,10 +1,10 @@
 ---
 id: STORY-011
 title: Sign out of oodhive
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-21T19:34:07Z'
-updated_date: '2026-12-09T16:53:30Z'
+updated_date: '2026-12-09T17:00:30Z'
 labels: []
 dependencies: []
 documentation:
