@@ -800,13 +800,18 @@ jobs:
             target/sonar/clippy-pr.json
           if-no-files-found: error
           retention-days: 7
+      - name: Explain why Dependabot needs a maintainer-triggered scan
+        if: github.event_name == 'pull_request' && github.secret_source == 'Dependabot'
+        run: |
+          echo '::error::Dependabot runs cannot use the Actions Sonar token. Review the PR and trigger a new run with a maintainer push to its branch; rerunning this attempt preserves the bot credentials.'
+          exit 1
       - name: Check out the identical PR source tree for Sonar
         id: pr-source
         if: >-
           steps.pr-quality.outputs.head_compatible == 'true' &&
           steps.pr-quality.outputs.coverage_compatible == 'true' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          github.event.pull_request.user.login != 'dependabot[bot]'
+          github.secret_source == 'Actions'
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: git checkout --detach "$HEAD_SHA"
