@@ -66,7 +66,15 @@ runs, without scheduling builds, tests, Clippy, coverage or Sonar for that PR.
 
 PRs produce fresh LCOV and Clippy reports for the tested merge. Selected scopes lint the selected service packages with the existing two-pass policy. The PR quality summary records changed Rust lines found in LCOV and reports unmapped lines separately; they are not counted as covered or assumed to be executable. A partial merge requires every selected partition from the same run and attempt; its report may qualify PR new-code analysis, never canonical monorepo coverage. The `pr-quality` artifact is evidence for this run, not a cache. Sonar PR analysis imports only Clippy warnings whose primary location overlaps the diff. The scanner runs on the PR head only if its tree matches the tested merge, the PR can access scanner credentials, and a scoped LCOV report has file records for the changed non-test Rust sources.
 
-For non-documentation PRs, a skipped or unsuccessful Sonar scan blocks the required GitHub check. The scanner waits for the verdict of the project's `AIForAll - New Code 90%` gate: at least 90% coverage of coverable new code and zero new code smells, in addition to the original Sonar way conditions. The project disables Sonar's coverage and duplication exception for small changes. Do not expose scanner credentials to forks or Dependabot to satisfy the check; those PRs need a trusted same-repository branch to obtain a Sonar verdict. `master` still submits full, unfiltered reports without making its CI wait for a Sonar gate verdict.
+For non-documentation PRs, a skipped or unsuccessful Sonar scan blocks the required GitHub check. The scanner waits for the verdict of the project's `AIForAll - New Code 90%` gate: at least 90% coverage of coverable new code and zero new code smells, in addition to the original Sonar way conditions. The project disables Sonar's coverage and duplication exception for small changes. `master` still submits full, unfiltered reports without making its CI wait for a Sonar gate verdict.
+
+Do not expose scanner credentials to forks or Dependabot. After reviewing a
+Dependabot PR from this repository, a maintainer can push its branch with
+the current `master` merged in. The new PR run uses the maintainer's Actions
+context and can scan that PR, provided the tested merge and the PR head
+have the same tree. Rerunning the bot's original run preserves its
+[restricted credentials](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions#manually-re-running-a-workflow).
+Fork PRs still need a reviewed same-repository branch for a Sonar verdict.
 
 ## Native bundle migration and publication
 
