@@ -9,8 +9,9 @@ provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
-updated: 2026-12-08
+updated: 2026-12-10
 sources:
+  - projects/aiforall/references/session-story-closeout-handoff-20261210.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
@@ -38,6 +39,7 @@ sources:
 
 Central entry point for this vault. Use the area indexes for full catalogs; use project hubs for service-scoped concepts, skills, and references.
 
+- [[projects/aiforall/references/session-story-closeout-handoff-20261210]] — Five-story delivery handoff, published backlog reconciliation, and three independent IAM reviews.
 - [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] — PR #97 delivery, qualified journeys, and the two open criteria. ( #iam #testing #ci)
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery, password-recovery evidence, hosted CI recovery and rollout limits.
 - [[projects/aiforall/references/session-story-003-delivery-wave-20261129]] — E3/E5/E6 Build and reviewer contributions, fixture scope correction, and post-merge evidence.
