@@ -504,12 +504,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["ci-status"]["name"], "CI scope and result")
 
     def test_sonar_admits_maintainer_updates_but_not_bot_triggered_runs_or_forks(self):
+        steps_by_name = {step.get("name"): step for step in self.jobs["sonar"]["steps"]}
+        self.assertEqual(
+            steps_by_name["Explain why Dependabot needs a maintainer-triggered scan"]["if"],
+            "github.event_name == 'pull_request' && github.secret_source == 'Dependabot'",
+        )
         steps = {step.get("id"): step for step in self.jobs["sonar"]["steps"]}
         self.assertEqual(" ".join(steps["pr-source"]["if"].split()),
                          "steps.pr-quality.outputs.head_compatible == 'true' && "
                          "steps.pr-quality.outputs.coverage_compatible == 'true' && "
                          "github.event.pull_request.head.repo.full_name == github.repository && "
-                         "github.actor != 'dependabot[bot]'")
+                         "github.secret_source == 'Actions'")
         self.assertEqual(steps["scan"]["if"],
                          "github.event_name != 'pull_request' || steps.pr-source.outcome == 'success'")
 
