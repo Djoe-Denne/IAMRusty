@@ -75,7 +75,9 @@ one-minute guard band intact, even during overlapping maintenance. Qualify
 the schedule and invalidate the challenge generation before serving after an
 unverified ledger restore or clock discontinuity.
 
-The candidate browser account path is opt-in. The Check listener requires
+The browser account path is opt-in for deployment and is the public platform
+user entry point under [ADR-0417](../../../docs/adr/0417-browser-only-platform-user-access.md).
+Enable it on both Check and IAM for a browser-serving deployment. The Check listener requires
 `EXT_AUTHZ_BROWSER_ORIGIN` to be the exact public HTTPS origin,
 `EXT_AUTHZ_BROWSER_CHALLENGE_KEY` to hold 32 random bytes encoded as unpadded
 base64url, and `EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION` to be the shared
@@ -92,8 +94,11 @@ overlay replaces these mounts with per-workload certificate inputs and removes
 the host port for Check.
 
 `IAM_BROWSER__REPLICATED_ACCOUNT=true` selects the IAM account handler that
-accepts the principal from the configured mesh gateway. It also exposes the
-private `POST /iam/internal/auth/browser-session/fallback` handler on IAM.
+accepts the principal from the configured mesh gateway, leaves legacy
+credential issuance and refresh routes unregistered, and exposes the private
+`POST /iam/internal/auth/browser-session/fallback` handler on IAM. Browser
+Check does not accept a platform access JWT on protected routes. The
+non-browser development profiles are not public platform user entry points.
 Check uses the existing reserved fallback client identity and dedicated
 capability (`EXT_AUTHZ_RESERVED_FALLBACK=true`). The two fallback handlers
 share the reserved writer pool and dispatch limits. Do not route the

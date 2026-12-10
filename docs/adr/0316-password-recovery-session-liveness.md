@@ -17,6 +17,10 @@
 admission path and access cutoff for STORY-003 v4. This record preserves the
 original strict admission design, the authoritative epoch and reset/renewal
 invariants, and the evidence for the synchronous checker.
+[ADR 0417](0417-browser-only-platform-user-access.md) defines the current
+browser-only public entry point. The platform access JWT evidence in this
+record remains historical; the same authoritative epoch also fences browser
+renewal and admission.
 
 ## Context
 

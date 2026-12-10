@@ -135,14 +135,12 @@ password snapshot, then consumes the factor step and writes one session
 atomically. Reset, factor activation, replay and concurrent finalization must
 not bypass that fence.
 
-Browser finalization is additive. Current non-browser JSON sign-in and
-renewal keep their request and response contracts and enforce the applicable
-IAM factor and session policy. The browser does not consume those bearer
-credentials. A future retirement of platform user access JWTs and their
-opaque refresh path requires a separately approved cutover and verified
-replacements for their legitimate uses. Preserve OAuth/OIDC transactions,
+Browser finalization was initially additive. The browser has never consumed
+platform bearer credentials. [ADR-0417](0417-browser-only-platform-user-access.md)
+replaces the public JSON compatibility decision; the current product grants
+platform users access through browser sessions only. OAuth/OIDC transactions,
 purpose-limited registration credentials, browser proof JWTs, and distinct
-organization, external and workload trust paths.
+organization, external and workload trust paths retain their existing purpose.
 
 ### 4. Use bounded server-owned lifecycle and revocation
 
@@ -162,8 +160,8 @@ barrier. Already-admitted work is not cancelled retroactively.
 ## Consequences
 
 - Qualify projection, gateway admission and replay, and factor-complete
-  producer finalization independently. Platform access/refresh retirement is
-  outside the additive browser contract and cannot follow from qualification alone.
+  producer finalization independently. Public bearer admission and credential
+  issuance are governed by [ADR-0417](0417-browser-only-platform-user-access.md).
 - Nonces/replay consumption must work across replicas. Store only reference and
   nonce hashes; cleanup is bounded and supervised. Limits, cleanup and outage
   behavior are fixed in the contract.

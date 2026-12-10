@@ -401,6 +401,9 @@ async fn decide(
     };
 
     let platform = verified.principal.iss == state.platform_issuer;
+    if platform && state.browser_enabled() {
+        return deny("platform bearer admission is disabled on the browser edge");
+    }
     let mut replica_permit = None;
     if let Some(replica) = state.replica.as_ref().filter(|_| platform) {
         match replica

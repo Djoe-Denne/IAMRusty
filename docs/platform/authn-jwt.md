@@ -104,6 +104,12 @@ Ratifiée : [ADR-0304](../adr/0304-jwt-acces-plateforme-rs256-jwks.md). Identity
 
 ## Session liveness (ADR-0316)
 
+For the public product, [ADR-0417](../adr/0417-browser-only-platform-user-access.md)
+requires bound browser sessions on desktop and mobile. The platform access JWT
+mechanics below describe the historical path and isolated compatibility
+profiles; they are not public browser authentication. Other issuers and
+workload credentials retain their own trust policies.
+
 New platform access tokens carry a canonical `auth_epoch` claim. A token
 without the claim is the legacy epoch-zero case; a present malformed claim is
 an invalid token. IAM's own direct routes use an in-process checker bound to the

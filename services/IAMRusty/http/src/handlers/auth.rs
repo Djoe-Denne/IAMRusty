@@ -1,3 +1,4 @@
+use crate::browser_session::BrowserHttpContext;
 use crate::oauth_browser::{
     validate_authorization_pkce, CallbackIntent, OAuthRouteContext, OAuthStartTarget,
 };
@@ -555,6 +556,7 @@ pub async fn oauth_callback(
     State(state): State<AppState>,
     Extension(idp): Extension<Arc<IdpConfig>>,
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(browser): Extension<Option<Arc<BrowserHttpContext>>>,
     Path(provider_path): Path<ProviderPath>,
     Valid(Query(query)): Valid<Query<OAuthCallbackQuery>>,
     request: Request,
@@ -599,6 +601,9 @@ pub async fn oauth_callback(
         )
         .await
         .unwrap_or_else(IntoResponse::into_response));
+    }
+    if browser.is_some_and(|context| context.replicated_account()) {
+        return Err(AuthError::oauth_invalid_state("callback"));
     }
     // An error callback terminates the same browser-bound transaction, without exchange.
     if let Some(error) = query.error {
@@ -685,6 +690,7 @@ async fn handle_login_callback(
 pub async fn oauth_signup_callback(
     Extension(idp): Extension<Arc<IdpConfig>>,
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(browser): Extension<Option<Arc<BrowserHttpContext>>>,
     Path(provider_path): Path<ProviderPath>,
     Valid(Query(query)): Valid<Query<OAuthCallbackQuery>>,
     request: Request,
@@ -716,6 +722,9 @@ pub async fn oauth_signup_callback(
         )
         .await
         .unwrap_or_else(IntoResponse::into_response));
+    }
+    if browser.is_some_and(|context| context.replicated_account()) {
+        return Err(AuthError::oauth_invalid_state(operation));
     }
     if query.error.is_some() {
         return Err(provider_signup_error(

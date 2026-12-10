@@ -1,4 +1,4 @@
-use super::{replicated_browser_routes, session_liveness_routes, SERVICE_PREFIX};
+use super::{auth_routes, replicated_browser_routes, session_liveness_routes, SERVICE_PREFIX};
 use crate::{
     configure_internal_service_token, PlatformIssuer, SessionFallback, SessionFallbackLimits,
 };
@@ -71,6 +71,52 @@ fn app_state() -> AppState {
         extractor,
         Arc::new(InMemoryPermissionChecker::new()),
     )
+}
+
+#[tokio::test]
+async fn browser_profile_has_no_legacy_credential_or_provider_mutation_routes() {
+    let browser = auth_routes(RouteBuilder::new(app_state()), true).into_router();
+    let compatibility = auth_routes(RouteBuilder::new(app_state()), false).into_router();
+    for (method, path) in [
+        (Method::POST, "/api/auth/login"),
+        (Method::POST, "/api/auth/signup"),
+        (Method::POST, "/api/auth/complete-registration"),
+        (Method::POST, "/api/auth/provider-signup/confirm"),
+        (Method::POST, "/api/token/refresh"),
+        (Method::GET, "/api/auth/github/login"),
+        (Method::GET, "/api/auth/github/signup"),
+        (Method::GET, "/api/auth/github/link"),
+        (Method::GET, "/api/auth/github/relink-start"),
+        (Method::GET, "/api/auth/github/relink-callback"),
+        (Method::GET, "/api/auth/gitlab/relink-callback"),
+    ] {
+        let request = || {
+            Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .body(Body::empty())
+                .expect("valid fixture request")
+        };
+        let browser_response = browser.clone().oneshot(request()).await.unwrap();
+        let compatibility_response = compatibility.clone().oneshot(request()).await.unwrap();
+        assert_eq!(browser_response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_ne!(
+            compatibility_response.status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+
+    let reset = browser
+        .oneshot(request(
+            "/api/auth/password/reset-request",
+            &[],
+            "{}".into(),
+        ))
+        .await
+        .unwrap();
+    assert!(reset.status().is_client_error());
+    assert_ne!(reset.status(), StatusCode::NOT_FOUND);
 }
 
 fn registered_routes(

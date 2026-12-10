@@ -123,20 +123,19 @@ to confirm its own termination. Account reads and renewal still require an
 unexpired, unterminated session at the current account epoch. A consumed
 proof is never reused to repeat logout.
 
-## Existing JSON credentials and future retirement
+## Browser-only platform user access
 
-The current browser-session boundary is additive. IAM-issued platform access
-JWTs and opaque refresh tokens remain supported for existing non-browser JSON
-clients, subject to IAM's factor and revocation policy. They do not establish
-or renew a browser session. Removing them requires a separate product
-decision after legitimate platform-human uses have qualified replacements.
+[ADR-0417](../adr/0417-browser-only-platform-user-access.md) defines the product
+boundary. IAM's browser-serving configuration excludes legacy JSON credential
+issuance and refresh. Check refuses platform access JWTs on the browser edge.
+Legacy profiles for isolated fixtures are outside the public product boundary.
 Preserve organization and external issuer trust, workload credentials,
 provider artifacts, purpose-limited registration continuations, and
 issuer-qualified resource authorization. A pending registration result
 does not establish an authenticated session.
 
-Before any separately approved retirement, prove a real protected request succeeds
-with a verified subscriber and replay ledger while request-triggered IAM
+Qualify a real protected request with a verified subscriber and replay ledger
+while request-triggered IAM
 admission is unavailable. Also prove rejection when freshness cannot be
 established, fallback behaviour within budget, the reset cutoffs, confirmed
 logout ordering, single consumption across workers, and rejection of the

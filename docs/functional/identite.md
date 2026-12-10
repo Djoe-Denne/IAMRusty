@@ -61,6 +61,9 @@ Ces routes restent authentifiées (`/internal/{provider}/token`). Ne pas les exp
 
 ## API (rappel)
 
-Publiques : signup, login, verify, reset, OAuth start/callback, username check, refresh, JWKS.
-
-Authentifiées : `/api/me`, reset authentifié, link/relink provider, routes internes token.
+The [public platform-user entry point](../adr/0417-browser-only-platform-user-access.md)
+is the browser on desktop and mobile. Browser signup, sign-in, provider
+callbacks, verification, recovery and renewal use IAM HTTP endpoints. The
+browser-serving profile does not expose the legacy JSON platform credential
+issuance and refresh API. Authenticated browser operations require a bound
+session and proof; internal token routes keep their workload authorization.

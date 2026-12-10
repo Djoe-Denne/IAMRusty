@@ -5,9 +5,8 @@
 - Scope: STORY-002 E1–E3; STORY-007 E1–E6 with GitHub first;
   STORY-010.01 C1–C4 / STORY-010 E4; existing password TOTP and recovery
   revocation. See [mesh admission](browser-session-edge-admission.md) for
-  replicated reads, shared replay protection and the evidence required before
-  any separately approved platform credential retirement. This contract
-  preserves the existing non-browser JSON API.
+  replicated reads and shared replay protection. The public browser-only
+  boundary is defined in [ADR-0417](../adr/0417-browser-only-platform-user-access.md).
 
 ## 1. Authority and state
 

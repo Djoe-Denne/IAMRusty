@@ -82,7 +82,7 @@ pub fn create_router(
         .as_ref()
         .is_some_and(|browser| browser.replicated_account());
     let browser = browser_session::router(state.clone(), browser_context);
-    let builder = public_auth_routes(RouteBuilder::new(state).health_check())
+    let builder = auth_routes(RouteBuilder::new(state).health_check(), replicated_account)
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(
             "/internal/organizations/{org_id}/signer/configure",
@@ -133,11 +133,6 @@ pub fn create_router(
             post(profile_email_verification::confirm).layer(DefaultBodyLimit::max(1024)),
         )
         .authenticated()
-        .get(
-            "/api/auth/{provider_name}/relink-start",
-            generate_relink_provider_start_url,
-        )
-        .authenticated()
         .post(
             "/api/auth/password/reset-authenticated",
             reset_password_authenticated,
@@ -148,13 +143,7 @@ pub fn create_router(
         .post("/internal/{provider_name}/token", internal_provider_token)
         .authenticated()
         .delete("/internal/{provider_name}/revoke", revoke_provider_token)
-        .authenticated()
-        .get("/api/auth/{provider_name}/link", oauth_link_start)
-        .authenticated()
-        .get(
-            "/api/auth/{provider_name}/relink-callback",
-            relink_provider_callback,
-        );
+        .authenticated();
 
     let builder = if replicated_account {
         replicated_browser_routes(builder, fallback)
@@ -208,14 +197,11 @@ fn attach_security_context(router: Router, security: &IamHttpSecurityContext) ->
         .layer(Extension(security.reset_delivery()))
 }
 
-fn public_auth_routes(builder: RouteBuilder) -> RouteBuilder {
-    builder
+fn auth_routes(builder: RouteBuilder, browser_only: bool) -> RouteBuilder {
+    let builder = builder
         .get("/.well-known/jwks.json", jwks)
-        .post("/api/auth/signup", signup)
-        .post("/api/auth/login", login)
         .get("/api/auth/verify", verify_email)
         .post("/api/auth/resend-verification", resend_verification_email)
-        .post("/api/auth/complete-registration", complete_registration)
         .get("/api/auth/username/check", check_username)
         .post("/api/auth/password/reset-request", request_password_reset)
         .post("/api/auth/password/reset-validate", validate_reset_token)
@@ -223,12 +209,31 @@ fn public_auth_routes(builder: RouteBuilder) -> RouteBuilder {
             "/api/auth/password/reset-confirm",
             reset_password_unauthenticated,
         )
-        .get("/api/auth/{provider_name}/login", oauth_login_start)
         .get("/api/auth/{provider_name}/callback", oauth_callback)
-        .get("/api/auth/{provider_name}/signup", oauth_signup_start)
         .get(
             "/api/auth/{provider_name}/signup-callback",
             oauth_signup_callback,
+        );
+    if browser_only {
+        return builder;
+    }
+
+    builder
+        .post("/api/auth/signup", signup)
+        .post("/api/auth/login", login)
+        .post("/api/auth/complete-registration", complete_registration)
+        .get("/api/auth/{provider_name}/login", oauth_login_start)
+        .get("/api/auth/{provider_name}/signup", oauth_signup_start)
+        .get("/api/auth/{provider_name}/link", oauth_link_start)
+        .authenticated()
+        .get(
+            "/api/auth/{provider_name}/relink-start",
+            generate_relink_provider_start_url,
+        )
+        .authenticated()
+        .get(
+            "/api/auth/{provider_name}/relink-callback",
+            relink_provider_callback,
         )
         .route(
             "/api/auth/provider-signup/confirm",
