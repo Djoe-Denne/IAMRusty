@@ -40,7 +40,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
 
 HERE = Path(__file__).resolve().parent
-BROWSER_PASSWORD_CASES = {"auth-browser-totp": "totp", "auth-browser-logout": "logout"}
+BROWSER_PASSWORD_CASES = {
+    "auth-browser-totp": "totp",
+    "auth-browser-logout": "logout",
+    "auth-browser-password-binding": "binding",
+}
 RESERVED_FALLBACK = """
 [session_fallback]
 token_env = "K6_IAM_FALLBACK_TOKEN"

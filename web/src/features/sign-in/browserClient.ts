@@ -42,6 +42,7 @@ const paths: Record<Operation, string> = {
   github_link_confirm: "/iam/api/browser/github/link/confirm",
 };
 const returnRoutes = new Set(["/", "/status", "/status/", "/account/settings"]);
+const projectReturnRoute = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const guidedExistingSignInPath = "/login?return_to=%2Faccount%2Fsettings&guided_existing=1";
 const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
 const sessionChallengePath = "/iam/api/browser/session-challenge";
@@ -100,8 +101,12 @@ function invalidResponse(): never {
   throw new BrowserSignInError("invalid_response");
 }
 
+function isReturnRoute(value: unknown): value is string {
+  return typeof value === "string" && (returnRoutes.has(value) || projectReturnRoute.test(value));
+}
+
 export function normalizeReturnTo(value: unknown): string {
-  return typeof value === "string" && returnRoutes.has(value) ? value : "/";
+  return isReturnRoute(value) ? value : "/";
 }
 
 export function parseChallenge(value: unknown, established = false): { nonce: string; keyId: string } {
@@ -129,7 +134,7 @@ export function parseSignInResult(status: number, value: unknown): SignInResult 
     return { kind: "verification" };
   }
   if (status === 200 && data.state === "authenticated" && safeUser(data.user)
-    && typeof data.return_to === "string" && returnRoutes.has(data.return_to)) {
+    && isReturnRoute(data.return_to)) {
     return { kind: "authenticated", userId: data.user.id, returnTo: data.return_to };
   }
   return invalidResponse();

@@ -82,8 +82,12 @@ function bytes(text) {
   return new Uint8Array(Array.from(text, (character) => character.charCodeAt(0)));
 }
 
-export async function browserSession(origin) {
+export async function browserSession(origin, fixtureSessionCookie) {
   const jar = new http.CookieJar();
+  if (fixtureSessionCookie !== undefined) {
+    // This jar carries only the run-owned cookie; it never receives the owner's key.
+    jar.set(origin, '__Host-oodhive_session', fixtureSessionCookie, { path: '/', secure: true });
+  }
   const keys = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const exported = await crypto.subtle.exportKey('jwk', keys.publicKey);
@@ -159,6 +163,9 @@ export async function browserSession(origin) {
     },
     accountWithoutProof(name) {
       return send('GET', '/iam/api/browser/account', undefined, name);
+    },
+    renewWithoutProof(name) {
+      return send('POST', '/iam/api/browser/renew', {}, name);
     },
     sessionCookie() {
       // Cookie values stay in this VU's memory and are never logged or exported.

@@ -1,6 +1,6 @@
 import { Button, Container, Stack, Typography } from "@mui/material";
-import { useEffect, useRef } from "react";
-import { createBrowserRouter, Link, Outlet, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef, type ReactNode } from "react";
+import { createBrowserRouter, Link, Outlet, useLoaderData, useLocation, useNavigate } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
@@ -8,6 +8,7 @@ import { PasswordChangeSettings } from "../features/account-settings/PasswordCha
 import { TotpSettings } from "../features/sign-in/TotpSettings";
 import { browserChangePassword, passwordChangeError } from "../features/sign-in/browserClient";
 import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
+import { PublicProjectPage, publicProjectLoader } from "../features/public-project/PublicProjectPage";
 import { BackendStatusPage, backendStatusLoader } from "../features/status/BackendStatusPage";
 import { UiAppearanceSurface, useUiAppearance } from "../shared/ui/UiAppearanceProvider";
 
@@ -27,18 +28,41 @@ function LoginRouteFallback() {
   );
 }
 
-function Layout() {
+function Layout({ signInPath = "/login?return_to=%2Fstatus", children }: {
+  signInPath?: string;
+  children?: ReactNode;
+}) {
   return (
     <Container component="main" maxWidth="sm" sx={{ py: 4 }}>
       <Stack spacing={2}>
         <nav aria-label="Main navigation">
           <Button component={Link} to="/">oodhive</Button>
           <Button component={Link} to="/status">Service status</Button>
-          <AccountEntry signInPath="/login?return_to=%2Fstatus" />
+          <AccountEntry signInPath={signInPath} />
         </nav>
-        <Outlet />
+        {children ?? <Outlet />}
       </Stack>
     </Container>
+  );
+}
+
+function PublicProjectRoute() {
+  const project = useLoaderData<typeof publicProjectLoader>();
+  const signInPath = project
+    ? `/login?return_to=${encodeURIComponent(`/projects/${project.id}`)}`
+    : "/login";
+  return (
+    <Layout signInPath={signInPath}>
+      <PublicProjectPage project={project} />
+    </Layout>
+  );
+}
+
+function PublicProjectRouteFallback() {
+  return (
+    <Layout signInPath="/login">
+      <Typography role="status">Loading project…</Typography>
+    </Layout>
   );
 }
 
@@ -157,6 +181,12 @@ export const router = createBrowserRouter([
   {
     path: "/",
     Component: HomePage,
+  },
+  {
+    path: "/projects/:projectId",
+    loader: publicProjectLoader,
+    Component: PublicProjectRoute,
+    HydrateFallback: PublicProjectRouteFallback,
   },
   {
     Component: Layout,

@@ -11,8 +11,10 @@ use iam_domain::port::browser_link::BrowserLinkRecency;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
-/// Link is disabled unless an explicit duration is supplied and enabled.
-/// There is deliberately no product default for authentication age.
+const MAXIMUM_LINK_AUTH_AGE_SECONDS: u32 = 600;
+
+/// Link is disabled unless explicitly enabled with a positive duration.
+/// The configured duration cannot exceed the approved ten-minute maximum.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BrowserLinkConfig {
@@ -24,12 +26,14 @@ impl BrowserLinkConfig {
     /// Resolve an explicitly enabled, validated policy for injection into IAM.
     ///
     /// # Errors
-    /// Enabled configuration without a positive duration is rejected.
+    /// Enabled configuration without a positive duration or with a duration
+    /// longer than ten minutes is rejected.
     pub fn policy(&self) -> Result<Option<BrowserLinkRecency>, SecretError> {
         if !self.enabled {
             return Ok(None);
         }
         self.maximum_auth_age_seconds
+            .filter(|seconds| seconds.get() <= MAXIMUM_LINK_AUTH_AGE_SECONDS)
             .map(BrowserLinkRecency::new)
             .map(Some)
             .ok_or_else(|| SecretError::InvalidFormat("BROWSER_LINK_POLICY_INVALID".into()))
@@ -127,6 +131,25 @@ mod tests {
             "enabled": true, "maximum_auth_age_seconds": 42
         }))?;
         assert!(enabled.policy()?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn enabled_link_policy_cannot_exceed_ten_minutes() -> Result<(), Box<dyn std::error::Error>> {
+        let at_limit: BrowserLinkConfig = serde_json::from_value(serde_json::json!({
+            "enabled": true, "maximum_auth_age_seconds": 600
+        }))?;
+        assert_eq!(
+            at_limit
+                .policy()?
+                .map(|policy| policy.maximum_age_seconds().get()),
+            Some(600)
+        );
+
+        let above_limit: BrowserLinkConfig = serde_json::from_value(serde_json::json!({
+            "enabled": true, "maximum_auth_age_seconds": 601
+        }))?;
+        assert!(above_limit.policy().is_err());
         Ok(())
     }
 

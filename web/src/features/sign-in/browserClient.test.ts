@@ -17,13 +17,18 @@ afterEach(() => {
 const user = { id: "6f31cf47-09e7-4321-9998-f97423cb57bc", username: "example", email: "example@example.invalid", avatar_url: null };
 
 describe("browser sign-in response boundaries", () => {
-  it.each(["/", "/status", "/status/"])("accepts only actual return routes: %s", (path) => {
+  it.each(["/", "/status", "/status/", "/account/settings", "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc"])("accepts only actual return routes: %s", (path) => {
     expect(normalizeReturnTo(path)).toBe(path);
     expect(parseSignInResult(200, { state: "authenticated", user, return_to: path }))
       .toEqual({ kind: "authenticated", userId: user.id, returnTo: path });
   });
 
-  it.each(["https://evil.invalid", "//evil.invalid", "/\\evil", "/%73tatus", "/status?x=1", "/login", "/iam/api/browser/account", "/status\n"])(
+  it.each([
+    "https://evil.invalid", "//evil.invalid", "/\\evil", "/%73tatus", "/status?x=1", "/login", "/iam/api/browser/account", "/status\n",
+    "/projects/6F31CF47-09E7-4321-9998-F97423CB57BC", "/projects/%36f31cf47-09e7-4321-9998-f97423cb57bc",
+    "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc?x=1", "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc/",
+    "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc\n",
+  ])(
     "never follows an unsafe server return: %j", (path) => {
       expect(normalizeReturnTo(path)).toBe("/");
       expect(() => parseSignInResult(200, { state: "authenticated", user, return_to: path })).toThrow();

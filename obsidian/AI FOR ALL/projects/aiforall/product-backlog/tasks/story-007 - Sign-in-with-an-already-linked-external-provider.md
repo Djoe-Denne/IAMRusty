@@ -4,11 +4,12 @@ title: Sign in with an already-linked external provider
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T18:28:59Z'
-updated_date: '2026-12-01T18:37:15Z'
+updated_date: '2026-12-10T14:06:40Z'
 labels: []
 dependencies: []
 documentation:
   - docs/functional/identite.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 7000
 ---
 
@@ -32,10 +33,18 @@ The interface is part of the story, but no delivery is scheduled. Provider outag
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - After successful provider authentication and completion of any required oodhive checks, open a session for the account attached to the authenticated provider identity, not an account selected by email.
+- [x] #1 E1 - After successful provider authentication and completion of any required oodhive checks, open a session for the account attached to the authenticated provider identity, not an account selected by email.
 - [ ] #2 E2 - If the provider returns a different email or omits it, the authenticated, already-linked identity still signs in to the same oodhive account. Do not retarget the link or change any saved addresses.
 - [ ] #3 E3 - If the person cancels or the provider cannot authenticate them, no oodhive session opens and no account or link changes.
 - [ ] #4 E4 - After sign-in is complete, including any required second factor, return to the originating oodhive page or to the home page if sign-in was opened directly.
 - [ ] #5 E5 - If oodhive can verify that an accepted provider used sufficient multi-factor authentication for this sign-in, do not request another code.
 - [ ] #6 E6 - If oodhive 2FA is enabled and adequate provider MFA cannot be verified for this sign-in, request the oodhive code and open no session unless it is valid. If oodhive 2FA is off, this fallback does not ask for a code.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave evidence for E1–E6 and G1–G3: native IAM tests cover project return and GitHub connector-fixture outcomes. Interactive linked GitHub sign-in on the deployed browser path remains open; GitHub OAuth profile data does not attest MFA.
+
+Owner-confirmed manual qualification on the actual local HTTPS lab: after explicit Link, the linked GitHub login returned to the originating status page and opened the same oodhive account. The recorded instructions treated the direct-entry repeat as optional; direct entry, a differing or absent GitHub email, cancellation, and factor branches are not inferred from that report. Existing native provider-identity fixture evidence remains separately recorded.
+<!-- SECTION:NOTES:END -->

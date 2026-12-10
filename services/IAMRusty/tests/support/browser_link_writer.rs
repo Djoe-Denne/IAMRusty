@@ -88,7 +88,7 @@ async fn witness(pg: &LogicalPostgres, replay_password: &str) -> anyhow::Result<
         signer: Signer::new(),
         key: ChallengeKey::new(SECRET, *generation.as_bytes()),
         generation,
-        // Explicit fixture policy only; this is not the product recency decision.
+        // Use the approved maximum in the isolated writer fixture.
         policy: BrowserLinkRecency::new(NonZeroU32::new(600).context("positive fixture policy")?),
     })
 }

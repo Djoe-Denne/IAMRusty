@@ -114,7 +114,7 @@ pub trait BrowserLinkStore: Send + Sync {
     ) -> Result<(), BrowserLinkError>;
 }
 
-/// No product duration is implied. Callers must supply an explicit positive policy.
+/// A checked deployment policy supplies the age for the writer to enforce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BrowserLinkRecency {
     maximum_age_seconds: NonZeroU32,
@@ -140,5 +140,27 @@ impl BrowserLinkRecency {
         now.signed_duration_since(authenticated_at)
             .to_std()
             .is_ok_and(|age| age < Duration::from_secs(u64::from(self.maximum_age_seconds.get())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+
+    #[test]
+    fn link_freshness_ends_at_the_configured_age() {
+        let policy = BrowserLinkRecency::new(NonZeroU32::new(600).expect("positive age"));
+        let authenticated_at = DateTime::from_timestamp(1_800_000_000, 0).expect("fixture time");
+
+        assert!(policy.allows(
+            authenticated_at,
+            authenticated_at + TimeDelta::milliseconds(599_999)
+        ));
+        assert!(!policy.allows(authenticated_at, authenticated_at + TimeDelta::seconds(600)));
+        assert!(!policy.allows(
+            authenticated_at,
+            authenticated_at - TimeDelta::milliseconds(1)
+        ));
     }
 }

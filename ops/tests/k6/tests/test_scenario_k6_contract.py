@@ -194,7 +194,7 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
-            if case["id"] in {"auth-browser-totp", "auth-browser-logout"}:
+            if case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding"}:
                 fixture = directory / "account.json"
                 fixture.write_text(json.dumps({
                     "id": "00000000-0000-4000-8000-000000000001",
