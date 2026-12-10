@@ -426,7 +426,7 @@ jobs:
           fi
       - name: Download only the isolated public report from this run
         if: ${{ steps.current.outputs.publish == 'true' }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: k6-e2e-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/e2e-site
@@ -609,7 +609,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
       - name: Download coverage artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: lcov-*
           path: coverage-artifacts
@@ -766,12 +766,12 @@ jobs:
           submodules: true
           persist-credentials: false
       - name: Download qualified coverage for this scope
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.merge-coverage.outputs.authoritative == 'true' && 'lcov' || 'pr-selected-coverage' }}
           path: .
       - name: Download independently generated Clippy reports
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: clippy
           path: target/sonar
@@ -800,13 +800,18 @@ jobs:
             target/sonar/clippy-pr.json
           if-no-files-found: error
           retention-days: 7
+      - name: Explain why Dependabot needs a maintainer-triggered scan
+        if: github.event_name == 'pull_request' && github.secret_source == 'Dependabot'
+        run: |
+          echo '::error::Dependabot runs cannot use the Actions Sonar token. Review the PR and trigger a new run with a maintainer push to its branch; rerunning this attempt preserves the bot credentials.'
+          exit 1
       - name: Check out the identical PR source tree for Sonar
         id: pr-source
         if: >-
           steps.pr-quality.outputs.head_compatible == 'true' &&
           steps.pr-quality.outputs.coverage_compatible == 'true' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          github.event.pull_request.user.login != 'dependabot[bot]'
+          github.secret_source == 'Actions'
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: git checkout --detach "$HEAD_SHA"
