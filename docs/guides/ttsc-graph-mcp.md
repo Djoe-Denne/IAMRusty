@@ -13,7 +13,7 @@ MCP dependencies and launcher in the project's 1MCP configuration directory:
 
 ```powershell
 $prefix = "$HOME/.config/1mcp/projects/aiforall/ttsc-graph"
-npm install --prefix $prefix --ignore-scripts --save-exact @ttsc/graph@0.39.3 ttsc@0.39.3 typescript@7.0.2
+npm install --prefix $prefix --ignore-scripts --save-exact @ttsc/graph@0.39.6 ttsc@0.39.6 typescript@7.0.2
 Copy-Item scripts/mcp/ttsc-graph-stdio.mjs "$prefix/ttsc-graph-stdio.mjs"
 ```
 

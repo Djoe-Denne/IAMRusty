@@ -1,8 +1,9 @@
-# kubernetes-mcp-server 0.0.67 — local Cursor MCP (read-only).
-# CLI verified: --config, --version; runtime settings in TOML.
+# kubernetes-mcp-server 0.2.0 — local MCP (read-only).
 # Toolsets helm/kcp/kiali/kubevirt/netobserv/tekton intentionally omitted.
 
 read_only = true
+cluster_provider_strategy = "disabled"
+log_file = "stderr"
 toolsets = ["core", "config"]
 
 [[denied_resources]]
