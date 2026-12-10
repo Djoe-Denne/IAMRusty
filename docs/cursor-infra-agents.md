@@ -44,12 +44,16 @@ Fichier fusionné : `.cursor/mcp.json` (context-mode, grepai, serena **conservé
 
 | Serveur | Transport | Config |
 |---|---|---|
-| kubernetes-mcp-server | stdio | `npx-cli.js -y kubernetes-mcp-server@0.0.67 --config` → `.cursor/kubernetes-mcp.toml` ; `--log-file stderr` ; `--disable-multi-cluster` |
+| kubernetes-mcp-server | stdio | `npx-cli.js -y kubernetes-mcp-server@0.2.0 --config` → `.cursor/kubernetes-mcp.toml` |
 | ig-mcp-server | stdio | `ig-mcp-server.exe -read-only -context kind-aiforall-local` |
 
-TOML K8s : `read_only = true`, `toolsets = ["core", "config"]` (pas helm), `[[denied_resources]]` Secret `v1` group vide.
-
-Flags vérifiés : `kubernetes-mcp-server@0.0.67 --help` (`--config`, TOML `read_only` / `toolsets` / `denied_resources`) ; `ig-mcp-server.exe --help` (`-read-only`).
+The Kubernetes TOML keeps `read_only = true`, limits toolsets to `core` and
+`config`, and denies core `v1` Secret resources. The `disabled` cluster provider
+strategy limits targeting to the current kubeconfig context. As of
+[0.2.0](https://github.com/containers/kubernetes-mcp-server/blob/v0.2.0/docs/configuration-changes.md),
+`cluster_provider_strategy` and `log_file` belong in TOML; pass only `--config`
+to launch the server over stdio. Apply the same invocation in the local 1MCP
+backend configuration if using OpenCode.
 
 ## Subagents (`.cursor/agents/`)
 
@@ -62,13 +66,11 @@ Flags vérifiés : `kubernetes-mcp-server@0.0.67 --help` (`--config`, TOML `read
 
 Routage : `AGENTS.md` section **Problèmes infrastructure**. Règle : `.cursor/rules/infra-safety.mdc`.
 
-## Fonctions MCP Kubernetes (toolset core+config, read-only, 0.0.67)
+## Kubernetes MCP tools (read-only `core` and `config`)
 
-Smoke stdio réel : `configuration_view`, `events_list`, `namespaces_list`, `nodes_log`, `nodes_stats_summary`, `nodes_top`, `pods_get`, `pods_list`, `pods_list_in_namespace`, `pods_log`, `pods_top`, `projects_list`, `resources_get`, `resources_list`. **Aucun** outil Helm.
-
-Écriture cluster refusée (`read_only`). Secret `v1` dans `denied_resources`. Pas de `nodes_list` dédié : nodes via `resources_list` / `nodes_top`.
-
-Relancer Cursor après fusion MCP pour que l'IDE charge les nouveaux serveurs.
+Check `tools/list` for the current target. Version 0.2.0 filters cluster-specific
+tools by default, so `projects_list` and the metrics tools may be absent.
+Use `resources_list` to list nodes when `nodes_top` is unavailable.
 
 ## Volontairement non installé
 
@@ -111,7 +113,10 @@ npx skills add --help
 npx skills update --project
 ```
 
-`--project` (`-p`) limite aux skills projet. Ne pas passer `--global` pour cet environnement. Après update, relire `skills-lock.json`. Pour le MCP K8s : changer **explicitement** `kubernetes-mcp-server@0.0.67` dans `.cursor/mcp.json` (jamais `@latest`). Pour IG : retélécharger le tag GitHub voulu vers `%LOCALAPPDATA%\Programs\ig-mcp-server\` et pinner le tag dans la doc + `mcp.json`.
+Use `--project` (`-p`) and review `skills-lock.json` after updating skills. Pin an
+exact Kubernetes MCP version in `.cursor/mcp.json` and in the local 1MCP backend.
+For Inspektor Gadget MCP, download the chosen GitHub release to
+`%LOCALAPPDATA%\Programs\ig-mcp-server\` and check its version with `-version`.
 
 ## Inspektor Gadget in-cluster
 

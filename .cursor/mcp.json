@@ -44,12 +44,9 @@
       "args": [
         "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js",
         "-y",
-        "kubernetes-mcp-server@0.0.67",
+        "kubernetes-mcp-server@0.2.0",
         "--config",
-        "C:\\Users\\djden\\source\\repos\\AIForAll\\.cursor\\kubernetes-mcp.toml",
-        "--log-file",
-        "stderr",
-        "--disable-multi-cluster"
+        "C:\\Users\\djden\\source\\repos\\AIForAll\\.cursor\\kubernetes-mcp.toml"
       ]
     },
     "ig-mcp-server": {
