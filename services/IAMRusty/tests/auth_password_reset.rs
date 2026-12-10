@@ -715,6 +715,18 @@ async fn recovery_commit_denies_unexpired_access_on_direct_iam() {
             "preserve the existing recovery confirmation"
         );
 
+        let stale_read = client
+            .get(&profile_url)
+            .bearer_auth(old_access)
+            .send()
+            .await
+            .expect("attempt a protected read after reset commit");
+        assert_eq!(
+            stale_read.status(),
+            StatusCode::UNAUTHORIZED,
+            "recovery must revoke reads using the prior access JWT"
+        );
+
         let stale = client
             .patch(&profile_url)
             .bearer_auth(old_access)
@@ -722,10 +734,14 @@ async fn recovery_commit_denies_unexpired_access_on_direct_iam() {
             .send()
             .await
             .expect("attempt a fresh protected write after reset commit");
-        let stale_status = stale.status();
         assert!(
             expires_at > chrono::Utc::now().timestamp(),
             "the old JWT must still be unexpired after the protected response"
+        );
+        assert_eq!(
+            stale.status(),
+            StatusCode::UNAUTHORIZED,
+            "recovery commit must deny a prior unexpired JWT on direct IAM"
         );
 
         let renewal = client
@@ -759,11 +775,6 @@ async fn recovery_commit_denies_unexpired_access_on_direct_iam() {
         assert_eq!(current.status(), StatusCode::OK);
         let current: Value = current.json().await.expect("read current profile");
         assert_eq!(current["id"], user.id().to_string());
-        assert_eq!(
-            stale_status,
-            StatusCode::UNAUTHORIZED,
-            "recovery commit must deny a prior unexpired JWT on direct IAM"
-        );
         assert_eq!(
             current["username"], "before_recovery",
             "the denied protected write must not change the profile"

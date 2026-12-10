@@ -8,7 +8,9 @@ mod utils;
 use chrono::{Duration, Utc};
 use common::{create_test_client, setup_test_server};
 use fixtures::DbFixtures;
+use iam_domain::{entity::identity::IdentityKind, port::repository::IdentityRepository};
 use iam_infra::auth::PasswordService;
+use iam_infra::repository::identity_repository::SeaOrmIdentityRepository;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -626,6 +628,15 @@ async fn test_refresh_token_concurrent_requests_with_same_token() {
 
     // Create valid refresh token
     let refresh_token = "concurrent_access_token";
+    let identities = SeaOrmIdentityRepository::new(db.clone());
+    assert!(
+        identities
+            .find_by_user_id(user.id())
+            .await
+            .expect("read identities before concurrent refresh")
+            .is_empty(),
+        "concurrent refreshes must exercise first-time platform identity assurance"
+    );
     let expires_at = Utc::now() + Duration::hours(24);
 
     let _token_id =
@@ -693,6 +704,12 @@ async fn test_refresh_token_concurrent_requests_with_same_token() {
         failure_count, 2,
         "Both losing requests must be unauthorized"
     );
+    let identities = identities
+        .find_by_user_id(user.id())
+        .await
+        .expect("read identities after concurrent refresh");
+    assert_eq!(identities.len(), 1);
+    assert!(matches!(identities[0].kind, IdentityKind::Platform));
     let winner = winning_refresh_token.expect("Winner must return a refresh token");
     assert!(
         winner != refresh_token,

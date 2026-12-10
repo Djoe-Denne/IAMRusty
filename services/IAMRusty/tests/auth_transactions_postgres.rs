@@ -29,7 +29,7 @@ use iam_infra::repository::{
     oauth_transaction_write::SeaOrmOAuthTransactionWriteRepository,
     refresh_token_write::RefreshTokenWriteRepositoryImpl,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use serial_test::serial;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -303,7 +303,7 @@ fn consume(record: &OAuthTransaction) -> ConsumeOAuthTransaction {
 
 #[tokio::test]
 #[serial]
-async fn e2_same_refresh_rotation_has_one_success_one_record_not_found_and_no_orphan() {
+async fn e2_same_refresh_rotation_has_one_winner_and_no_orphan() {
     let (fixture, _, _) = Box::pin(common::setup_test_server())
         .await
         .expect("Postgres harness");
@@ -333,16 +333,10 @@ async fn e2_same_refresh_rotation_has_one_success_one_record_not_found_and_no_or
     }
     writer_barrier::wait_for_blocked(db.as_ref(), holder, 2).await;
     held.commit().await.expect("release rotation barrier");
-    let first = tasks.remove(0).await.expect("rotation task one");
-    let second = tasks.remove(0).await.expect("rotation task two");
-    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
-    let (winner, loser) = if first.is_ok() {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    assert!(matches!(loser, Err(DbErr::RecordNotFound(_))));
-    let winner = winner.expect("rotation winner");
+    let first = tasks.remove(0).await.expect("rotation task one").expect("first rotation storage result");
+    let second = tasks.remove(0).await.expect("rotation task two").expect("second rotation storage result");
+    assert_eq!(usize::from(first.is_some()) + usize::from(second.is_some()), 1);
+    let winner = first.or(second).expect("rotation winner");
     let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
         "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE id=$2 AND is_valid) AS winner, COUNT(*) FILTER (WHERE id=$3) AS old FROM refresh_tokens WHERE user_id=$1",
         [user.id().into(), winner.id.into(), old.id.into()])).await.expect("rotation state").expect("count row");
