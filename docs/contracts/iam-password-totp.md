@@ -36,10 +36,13 @@ provisioning material and does not guarantee that the next write will succeed.
 Web account settings uses these protected resources with a fresh exact
 resource challenge and proof from the displayed account's browser key for
 each GET, POST or DELETE. Existing JSON clients continue to use their normal
-credentials. Web presents the provisioning key for manual local setup and
-keeps it, the password and the code only in page memory. After an uncertain
-confirmation or cancellation, it clears the inputs and obtains current status
-with a fresh proof. No provider, cookie, or password-recovery policy changes.
+credentials. Web renders a QR code from the validated provisioning URI in the
+browser and offers the key for manual setup. The URI, key, password and code
+stay in page memory; rendering does not send the URI to a QR service. The QR
+code and manual key disappear on confirmed activation or when setup is
+cancelled. After an uncertain confirmation or cancellation, Web clears the
+inputs and obtains current status with a fresh proof. No provider, cookie,
+or password-recovery policy changes.
 
 ## Password sign-in
 

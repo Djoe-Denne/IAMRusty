@@ -471,6 +471,7 @@ export interface BrowserTotpStatus {
 
 export interface BrowserTotpEnrollment {
   id: string;
+  uri: string;
   key: string;
   issuer: string;
 }
@@ -488,7 +489,7 @@ export async function browserBeginTotp(keyId: string, signal: AbortSignal): Prom
   const { enrollment_id, otpauth_uri } = object(result.value);
   if (result.status !== 201 || typeof enrollment_id !== "string"
     || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(enrollment_id)
-    || typeof otpauth_uri !== "string") return invalidResponse();
+    || typeof otpauth_uri !== "string" || /\s/.test(otpauth_uri)) return invalidResponse();
   let uri: URL;
   try { uri = new URL(otpauth_uri); } catch { return invalidResponse(); }
   const params = uri.searchParams;
@@ -500,7 +501,7 @@ export async function browserBeginTotp(keyId: string, signal: AbortSignal): Prom
     || params.get("algorithm") !== "SHA1" || params.get("digits") !== "6" || params.get("period") !== "30") {
     return invalidResponse();
   }
-  return { id: enrollment_id, key, issuer };
+  return { id: enrollment_id, uri: otpauth_uri, key, issuer };
 }
 
 export async function browserConfirmTotp(

@@ -1,4 +1,5 @@
 import { Alert, Button, Paper, Stack, TextField, Typography } from "@mui/material";
+import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import {
   BrowserSignInError, browserBeginTotp, browserCancelTotp, browserConfirmTotp, browserTotpStatus,
@@ -146,9 +147,14 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
         {enrollment && (
           <Stack component="form" onSubmit={confirm} spacing={2} aria-describedby={message ? messageId : undefined}>
             <Typography ref={setupInstructions} tabIndex={-1}>
-              Dans ton application d’authentification, ajoute un compte à partir d’une clé de configuration.
-              Utilise le nom {enrollment.issuer} — {username}, puis choisis un code basé sur le temps
-              (6 chiffres, 30 secondes, SHA-1).
+              Dans ton application d’authentification, scanne ce QR code pour ajouter ton compte.
+            </Typography>
+            <QRCodeSVG value={enrollment.uri} size={208} level="M" marginSize={4}
+              role="img" aria-label="QR code pour l’application d’authentification"
+              style={{ display: "block", maxWidth: "100%", height: "auto" }} />
+            <Typography>
+              Pour une saisie manuelle, utilise le nom {enrollment.issuer} — {username} et choisis un code
+              basé sur le temps (6 chiffres, 30 secondes, SHA-1).
             </Typography>
             <Typography sx={{ overflowWrap: "anywhere" }}>Clé de configuration : <code>{enrollment.key}</code></Typography>
             <Typography>Saisis ton mot de passe actuel et le code affiché pour terminer l’activation.</Typography>
