@@ -83,7 +83,8 @@ defines the additional email, GitHub and profile transitions.
 The `kind-local-images` Bake group builds and imports the web image with the
 other local delivery images. In the full-profile lab, enable the web workload
 by setting `applications.web.enabled: true` in the public Helm values passed
-through `KIND_LOCAL_PUBLIC_VALUES`. Copy the `web_static` route and `web` cluster from
+through `KIND_LOCAL_PUBLIC_VALUES`. Copy the `web_static` and `web_static_project`
+routes and `web` cluster from
 [`ops/deploy/mesh/envoy.yaml`](../ops/deploy/mesh/envoy.yaml) into the operator's
 complete Kind Envoy configuration. Keep existing API routes in place and use
 the same `web:8085` upstream on the internal network. If the copied route uses

@@ -206,11 +206,20 @@ static_resources:
                           route: {cluster: web}
                           typed_per_filter_config: *anonymous_optional_authz
                           request_headers_to_remove: [authorization, cookie, dpop]
+                        - name: web_static_project
+                          match:
+                            safe_regex:
+                              google_re2: {}
+                              regex: '^/projects/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                            headers: *web_static_methods
+                          route: {cluster: web}
+                          typed_per_filter_config: *anonymous_optional_authz
+                          request_headers_to_remove: [authorization, cookie, dpop]
                         - name: web_static
                           match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^(/|/status/?|/projects/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/assets(/.*)?)$'
+                              regex: '^(/|/status/?|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/assets(/.*)?)$'
                             headers: *web_static_methods
                           route: {cluster: web}
                           typed_per_filter_config: *anonymous_optional_authz

@@ -77,10 +77,19 @@ also passed offline; they do not prove execution through the deployed gateway.
   the oodhive factor remains required when enabled.
 - **010:** The browser uses a persistent opaque cookie with a stored proof key.
   Current Web renewal extends the idle deadline before expiry on trusted
-  user activity, with no independent browser access-token deadline. The
+  user activity, with no independent browser access-token deadline. The owner
+  accepted this transparent activity-driven renewal as the browser behavior
+  for E1. Qualification must show the same page and protected account continue
+  beyond the old idle deadline with no new sign-in prompt. The
   backend scenario does not measure Web navigation, same-profile browser
   restart, or the real browser password-recovery journey. Those results
   must be recorded separately from valid renewal, logout and binding checks.
+
+The first hosted Web smoke and the corresponding local candidate both
+identified an Envoy startup failure: the combined static route expression
+compiled to 178 RE2 instructions against the existing limit of 100. The
+project pathname now has its own regex route with the same GET/HEAD and
+credential-stripping rules. No regex size limit was raised.
 
 STORY-003 is outside this wave. Any observation of password recovery here
 applies only to the supported browser-session outcome in STORY-010 E2.
