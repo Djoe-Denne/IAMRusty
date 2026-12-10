@@ -250,7 +250,7 @@ where
         &self,
         old_token_id: Uuid,
         new_token: RefreshToken,
-    ) -> Result<RefreshToken, Self::Error> {
+    ) -> Result<Option<RefreshToken>, Self::Error> {
         self.write_repo.rotate(old_token_id, new_token).await
     }
 

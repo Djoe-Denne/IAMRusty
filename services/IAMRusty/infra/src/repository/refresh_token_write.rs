@@ -112,16 +112,23 @@ impl RefreshTokenWriteRepository for RefreshTokenWriteRepositoryImpl {
         &self,
         old_token_id: Uuid,
         new_token: DomainRefreshToken,
-    ) -> Result<DomainRefreshToken, Self::Error> {
+    ) -> Result<Option<DomainRefreshToken>, Self::Error> {
         debug!(
             "Rotating refresh token: old_id={}, new_id={}",
             old_token_id, new_token.id
         );
 
         let txn = self.db.begin().await?;
-        let owner = lock_user(&txn, new_token.user_id).await?;
+        let owner = match lock_user(&txn, new_token.user_id).await {
+            Ok(owner) => owner,
+            Err(DbErr::RecordNotFound(_)) => {
+                txn.rollback().await?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         let auth_epoch = read_epoch(&owner.auth_epoch)?;
-        let old = RefreshTokens::find_by_id(old_token_id)
+        let Some(old) = RefreshTokens::find_by_id(old_token_id)
             .one(&txn)
             .await?
             .filter(|old| {
@@ -129,13 +136,17 @@ impl RefreshTokenWriteRepository for RefreshTokenWriteRepositoryImpl {
                     && old.is_valid
                     && old.expires_at > chrono::Utc::now()
             })
-            .ok_or_else(|| DbErr::RecordNotFound("Refresh token not found".into()))?;
+        else {
+            txn.rollback().await?;
+            return Ok(None);
+        };
         if read_epoch(&old.auth_epoch)? != auth_epoch
             || new_token.auth_epoch != auth_epoch
             || !new_token.is_valid
             || new_token.expires_at <= chrono::Utc::now()
         {
-            return Err(DbErr::RecordNotFound("Refresh token not found".into()));
+            txn.rollback().await?;
+            return Ok(None);
         }
         let model = Self::to_model(&new_token);
         let inserted = RefreshTokenReadRepositoryImpl::to_domain(model.insert(&txn).await?)?;
@@ -144,13 +155,11 @@ impl RefreshTokenWriteRepository for RefreshTokenWriteRepositoryImpl {
 
         if delete_result.rows_affected == 0 {
             txn.rollback().await?;
-            return Err(DbErr::RecordNotFound(format!(
-                "Refresh token not found: {old_token_id}"
-            )));
+            return Ok(None);
         }
 
         txn.commit().await?;
-        Ok(inserted)
+        Ok(Some(inserted))
     }
 
     async fn delete_by_user_id(&self, user_id: Uuid) -> Result<u64, Self::Error> {
@@ -243,7 +252,7 @@ mod atomic_writer_tests {
                 .into_connection(),
         );
         let writer = RefreshTokenWriteRepositoryImpl::new(db.clone());
-        let result = writer.rotate(old.id, new.clone()).await.unwrap();
+        let result = writer.rotate(old.id, new.clone()).await.unwrap().unwrap();
         assert_eq!(result.id, new.id);
         assert_eq!(result.token, DomainRefreshToken::hash_token(&new.token));
         drop(writer);
@@ -287,10 +296,7 @@ mod atomic_writer_tests {
                     .into_connection(),
             );
             let writer = RefreshTokenWriteRepositoryImpl::new(db.clone());
-            assert!(matches!(
-                writer.rotate(old.id, new).await,
-                Err(DbErr::RecordNotFound(_))
-            ));
+            assert!(writer.rotate(old.id, new).await.unwrap().is_none());
             drop(writer);
             let (_, log) = log(db);
             assert!(log.contains("FOR UPDATE"));
@@ -298,6 +304,26 @@ mod atomic_writer_tests {
             assert!(!log.contains("DELETE FROM"));
             assert_rollback(&log);
         }
+    }
+
+    #[tokio::test]
+    async fn rotate_returns_no_session_when_the_owner_has_disappeared() {
+        let user_id = Uuid::new_v4();
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_query_results([Vec::<users::Model>::new()])
+                .into_connection(),
+        );
+        let writer = RefreshTokenWriteRepositoryImpl::new(db.clone());
+        assert!(writer
+            .rotate(Uuid::new_v4(), token(user_id))
+            .await
+            .unwrap()
+            .is_none());
+        drop(writer);
+        let (_, log) = log(db);
+        assert!(!log.contains("INSERT INTO"));
+        assert_rollback(&log);
     }
 
     #[tokio::test]
@@ -316,10 +342,7 @@ mod atomic_writer_tests {
                 .into_connection(),
         );
         let writer = RefreshTokenWriteRepositoryImpl::new(db.clone());
-        assert!(matches!(
-            writer.rotate(old.id, new).await,
-            Err(DbErr::RecordNotFound(_))
-        ));
+        assert!(writer.rotate(old.id, new).await.unwrap().is_none());
         drop(writer);
         let (count, log) = log(db);
         assert_eq!(count, 1);
