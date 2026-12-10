@@ -34,8 +34,56 @@ use telegraph_infra::repository::{
     CombinedNotificationRepositoryImpl, NotificationReadRepositoryImpl,
     NotificationWriteRepositoryImpl,
 };
-use telegraphmigration::{Migrator, MigratorTrait};
+use telegraphmigration::{MigrationName, MigrationTrait, Migrator, MigratorTrait, SchemaManager};
 use uuid::Uuid;
+
+const OUTBOX_MIGRATION: &str = "m20261025_000001_create_notification_outbox";
+
+struct OutboxSchemaMigrator;
+
+#[async_trait]
+impl MigratorTrait for OutboxSchemaMigrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        migrations_through_outbox(Migrator::migrations())
+    }
+}
+
+fn migrations_through_outbox(
+    mut migrations: Vec<Box<dyn MigrationTrait>>,
+) -> Vec<Box<dyn MigrationTrait>> {
+    let outbox = migrations
+        .iter()
+        .position(|migration| migration.name() == OUTBOX_MIGRATION)
+        .expect("production migrator must include the outbox migration");
+    migrations.truncate(outbox + 1);
+    migrations
+}
+
+#[test]
+fn outbox_upgrade_downgrade_scope_excludes_a_later_migration() {
+    struct LaterMigration;
+
+    impl MigrationName for LaterMigration {
+        fn name(&self) -> &str {
+            "m20990101_000001_unrelated_change"
+        }
+    }
+
+    #[async_trait]
+    impl MigrationTrait for LaterMigration {
+        async fn up(&self, _: &SchemaManager<'_>) -> Result<(), sea_orm::DbErr> {
+            unreachable!("the later migration is outside the outbox test scope")
+        }
+    }
+
+    let mut migrations = Migrator::migrations();
+    migrations.push(Box::new(LaterMigration));
+    let scoped = migrations_through_outbox(migrations);
+    assert_eq!(
+        scoped.last().map(|migration| migration.name()),
+        Some(OUTBOX_MIGRATION)
+    );
+}
 
 struct SqlOutboxDescriptor {
     legacy: bool,
@@ -52,11 +100,20 @@ impl ServiceTestDescriptor<TestFixture> for SqlOutboxDescriptor {
         anyhow::bail!("SQL-only descriptor must never start an application")
     }
     async fn run_migrations_up(&self, db: &DatabaseConnection) -> anyhow::Result<()> {
-        Migrator::up(db, self.legacy.then_some(1)).await?;
+        if self.legacy {
+            let preceding = u32::try_from(OutboxSchemaMigrator::migrations().len() - 1)?;
+            OutboxSchemaMigrator::up(db, Some(preceding)).await?;
+        } else {
+            Migrator::up(db, None).await?;
+        }
         Ok(())
     }
     async fn run_migrations_down(&self, db: &DatabaseConnection) -> anyhow::Result<()> {
-        Migrator::down(db, None).await?;
+        if self.legacy {
+            OutboxSchemaMigrator::down(db, None).await?;
+        } else {
+            Migrator::down(db, None).await?;
+        }
         Ok(())
     }
     fn has_db(&self) -> bool {
@@ -370,10 +427,10 @@ async fn additive_migration_preserves_old_rows_is_repeatable_and_down_only_remov
             .expect("delivery rollback"),
         0
     );
-    Migrator::up(db.as_ref(), None)
+    OutboxSchemaMigrator::up(db.as_ref(), None)
         .await
         .expect("upgrade existing database");
-    Migrator::up(db.as_ref(), None)
+    OutboxSchemaMigrator::up(db.as_ref(), None)
         .await
         .expect("idempotent migration runner");
     assert_eq!(
@@ -394,7 +451,7 @@ async fn additive_migration_preserves_old_rows_is_repeatable_and_down_only_remov
         .expect("upgraded writer");
     assert_eq!(counts(&db, id).await, (1, 1, 1));
     // Owned test DB only: down is NOT a delivery/rollback procedure.
-    Migrator::down(db.as_ref(), Some(1))
+    OutboxSchemaMigrator::down(db.as_ref(), Some(1))
         .await
         .expect("down only additive migration");
     assert_eq!(
@@ -412,10 +469,13 @@ async fn additive_migration_preserves_old_rows_is_repeatable_and_down_only_remov
         1
     );
     assert!(
-        OutboxEvents::find().all(db.as_ref()).await.is_err(),
+        !SchemaManager::new(db.as_ref())
+            .has_table(OutboxEvents.table_name())
+            .await
+            .expect("inspect outbox table after downgrade"),
         "only outbox removed"
     );
-    Migrator::up(db.as_ref(), None)
+    OutboxSchemaMigrator::up(db.as_ref(), None)
         .await
         .expect("restore additive migration");
     assert_eq!(counts(&db, id).await, (1, 1, 0));

@@ -76,10 +76,6 @@ where
             platform_issuer,
         }
     }
-    fn is_rotation_lost_race(error: &dyn std::error::Error) -> bool {
-        let message = error.to_string();
-        message.contains("RecordNotFound") || message.contains("Refresh token not found")
-    }
 }
 
 #[async_trait]
@@ -155,14 +151,11 @@ where
         self.refresh_token_repo
             .rotate(old_token.id, new_refresh_token.clone())
             .await
-            .map_err(|e| {
+            .map_err(|_| {
                 debug!("Error rotating refresh session");
-                if Self::is_rotation_lost_race(&e) {
-                    DomainError::InvalidToken
-                } else {
-                    DomainError::RepositoryError("refresh session rotation failed".into())
-                }
-            })?;
+                DomainError::RepositoryError("refresh session rotation failed".into())
+            })?
+            .ok_or(DomainError::InvalidToken)?;
 
         // Calculate expiration times in seconds
         let access_expires_in =
@@ -240,7 +233,7 @@ mod tests {
             async fn create(&self, token: RefreshToken) -> Result<RefreshToken, DomainError>;
             async fn update_validity(&self, token_id: Uuid, is_valid: bool) -> Result<(), DomainError>;
             async fn delete_by_id(&self, token_id: Uuid) -> Result<(), DomainError>;
-            async fn rotate(&self, old_token_id: Uuid, new_token: RefreshToken) -> Result<RefreshToken, DomainError>;
+            async fn rotate(&self, old_token_id: Uuid, new_token: RefreshToken) -> Result<Option<RefreshToken>, DomainError>;
             async fn delete_by_user_id(&self, user_id: Uuid) -> Result<u64, DomainError>;
         }
     }
@@ -336,9 +329,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_rotation_requires_successful_platform_identity_assurance_first() {
+    async fn refresh_rotation_requires_identity_assurance_and_preserves_storage_failures() {
         const ISSUER: &str = "https://iam.example";
-        for identity_succeeds in [false, true] {
+        #[derive(Clone, Copy)]
+        enum Outcome {
+            IdentityUnavailable,
+            Rotated,
+            SessionUnavailable,
+            StorageFailed,
+        }
+        for outcome in [
+            Outcome::IdentityUnavailable,
+            Outcome::Rotated,
+            Outcome::SessionUnavailable,
+            Outcome::StorageFailed,
+        ] {
+            let identity_succeeds = !matches!(outcome, Outcome::IdentityUnavailable);
             let user_id = Uuid::new_v4();
             let old_id = Uuid::new_v4();
             let old = RefreshToken {
@@ -400,7 +406,14 @@ mod tests {
                     })
                     .once()
                     .in_sequence(&mut sequence)
-                    .return_once(|_, token| Ok(token));
+                    .return_once(move |_, token| match outcome {
+                        Outcome::Rotated => Ok(Some(token)),
+                        Outcome::SessionUnavailable => Ok(None),
+                        Outcome::StorageFailed => Err(DomainError::RepositoryError(
+                            "RecordNotFound while reading database metadata".into(),
+                        )),
+                        Outcome::IdentityUnavailable => unreachable!("identity assurance failed"),
+                    });
             } else {
                 sessions.expect_rotate().never();
             }
@@ -411,15 +424,23 @@ mod tests {
                 ISSUER.into(),
             );
             let result = service.refresh_token("old".into()).await;
-            if identity_succeeds {
-                let pair = result.expect("rotation succeeds after identity assurance");
-                assert_eq!(pair.user_id, user_id);
-                assert_eq!(pair.refresh_token, "replacement");
-            } else {
-                assert!(matches!(
+            match outcome {
+                Outcome::Rotated => {
+                    let pair = result.expect("rotation succeeds after identity assurance");
+                    assert_eq!(pair.user_id, user_id);
+                    assert_eq!(pair.refresh_token, "replacement");
+                }
+                Outcome::SessionUnavailable => {
+                    assert!(matches!(result, Err(DomainError::InvalidToken)));
+                }
+                Outcome::StorageFailed => assert!(matches!(
+                    result,
+                    Err(DomainError::RepositoryError(message)) if message == "refresh session rotation failed"
+                )),
+                Outcome::IdentityUnavailable => assert!(matches!(
                     result,
                     Err(DomainError::RepositoryError(message)) if message == "identity unavailable"
-                ));
+                )),
             }
         }
     }
