@@ -35,5 +35,6 @@ proof that the session satisfies the account's current authentication policy.
 
 A separate identity service or browser-held bearer-token shim would add an
 authority boundary and duplicate existing state. The browser adapters leave
-other credential authorities and API contracts intact. The precise recency
-window for linking remains a product decision.
+other credential authorities and API contracts intact. Link admission uses
+the approved [ten-minute maximum](../contracts/web-signup-account.md#profile-and-github-linking)
+from successful authentication through an established method.

@@ -35,6 +35,19 @@ test("the exact sign-in URLs serve the application shell", async ({ request }) =
   expect(unrelated.status()).toBe(404);
 });
 
+test("the public project shell serves only canonical read URLs", async ({ request }) => {
+  const project = "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc";
+  for (const response of [await request.get(project), await request.head(project)]) {
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toContain("text/html");
+    expect(response.headers()["cache-control"]).toContain("no-cache");
+    expect(response.headers()["referrer-policy"]).toBe("no-referrer");
+  }
+  expect((await request.post(project)).status()).toBe(404);
+  expect((await request.get(`${project}/extra`)).status()).toBe(404);
+  expect((await request.get("/projects/not-a-project-id")).status()).toBe(404);
+});
+
 test("asset misses and API errors do not return the application shell", async ({ request }) => {
   const asset = await request.get("/assets/missing.js");
   expect(asset.status()).toBe(404);

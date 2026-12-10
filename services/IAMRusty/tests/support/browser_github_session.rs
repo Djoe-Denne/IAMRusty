@@ -14,11 +14,11 @@ use iam_infra::repository::SeaOrmIdentityRepository;
 use reqwest::{header, Method, Response, StatusCode};
 use serde_json::json;
 
-async fn start(browser: &mut BrowserSession) -> anyhow::Result<String> {
+async fn start(browser: &mut BrowserSession, return_to: &str) -> anyhow::Result<String> {
     let response = browser
         .signed(Method::POST, "github/start")
         .await?
-        .json(&json!({"return_to":"/status"}))
+        .json(&json!({"return_to": return_to}))
         .send()
         .await?;
     check_status(&response, StatusCode::OK, "GitHub browser START")?;
@@ -83,7 +83,8 @@ async fn b05_linked_github_without_provider_email_reads_real_account() -> anyhow
                 .await;
 
             let mut browser = BrowserSession::new(client, &base)?;
-            let state = start(&mut browser).await?;
+            let project = "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc";
+            let state = start(&mut browser, project).await?;
             let callback = browser
                 .github_callback(&[("state", &state), ("code", "fixture-code")])?
                 .send()
@@ -106,7 +107,7 @@ async fn b05_linked_github_without_provider_email_reads_real_account() -> anyhow
             ensure!(
                 user["id"] == owner.id().to_string()
                     && user["email"] == serde_json::Value::Null
-                    && result["return_to"] == "/status"
+                    && result["return_to"] == project
                     && result.get("access_token").is_none()
                     && result.get("refresh_token").is_none(),
                 "B05 must return the exact linked owner and no credentials"
@@ -152,7 +153,7 @@ async fn b06_github_cancellation_never_admits_or_exchanges() -> anyhow::Result<(
             idp.reset().await;
             idp.mock_authorize_browser_github().await;
             let mut browser = BrowserSession::new(client, &base)?;
-            let state = start(&mut browser).await?;
+            let state = start(&mut browser, "/status").await?;
             let callback = browser
                 .github_callback(&[("state", &state), ("error", "access_denied")])?
                 .send()
@@ -203,7 +204,7 @@ async fn b05_unlinked_github_does_not_sign_in_by_matching_email() -> anyhow::Res
                 .await;
 
             let mut browser = BrowserSession::new(client, &base)?;
-            let state = start(&mut browser).await?;
+            let state = start(&mut browser, "/status").await?;
             let callback = browser
                 .github_callback(&[("state", &state), ("code", "fixture-code")])?
                 .send()
@@ -267,7 +268,7 @@ async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> 
                 .await;
 
             let mut browser = BrowserSession::new(client, &base)?;
-            let state = start(&mut browser).await?;
+            let state = start(&mut browser, "/status").await?;
             let callback = browser
                 .github_callback(&[("state", &state), ("code", "fixture-code")])?
                 .send()

@@ -4,7 +4,7 @@ title: Email signup
 status: In Progress
 assignee: []
 created_date: '2026-11-21T14:58:04Z'
-updated_date: '2026-12-08T18:41:27Z'
+updated_date: '2026-12-10T14:06:38Z'
 labels: []
 dependencies: []
 references:
@@ -14,6 +14,7 @@ documentation:
   - docs/functional/identite.md
   - docs/functional/projet.md
   - docs/contracts/web-signup-account.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 1000
 ---
 
@@ -39,7 +40,7 @@ The acceptance examples define the intended signup journey. Any difference in th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - A visitor can open and read an active public project without an account.
+- [x] #1 E1 - A visitor can open and read an active public project without an account.
 - [x] #2 E2 - After entering an email address and password, the person chooses a username. Completing that step triggers the verification email without signing them in. The deferred interface prompts them to check their inbox and offers resend immediately, without a sign-in attempt.
 - [x] #3 E3 - A sign-in attempt before the username is chosen reports incomplete registration. After that step, IAM refuses password sign-in until the address is confirmed; neither case creates a session. For the unconfirmed-address result, the deferred interface shows the verification message and offers resend.
 - [x] #4 E4 - A valid verification link confirms the address without opening a session or issuing a sign-in cookie. The deferred confirmation screen invites the person to sign in separately with their password.
@@ -50,4 +51,8 @@ The acceptance examples define the intended signup journey. Any difference in th
 
 <!-- SECTION:NOTES:BEGIN -->
 PR #97 delivered E2-E5: email signup and username completion, pending sign-in refusals, verification with separate sign-in, and expired-link resend. Chromium and IAM integration covered the branches; the Kind smoke used a real Telegraph message captured by MailHog and a separate password sign-in. E1 remains open: anonymous reading of an active public project in the Web UI was outside this delivery.
+
+Wave evidence for E1: the anonymous project page and exact shell route pass the Web fixture and native shell checks. The deployed positive project body and ineligible-project denial remain open.
+
+2026-12-10 live qualification: real local HTTPS Chromium without an account rendered the independently published public-active Manifesto project title and description on direct navigation and reload (API 200, no credential headers). An independently created private project was readable by its owner and returned 403 anonymously, with a generic unavailable UI and no protected fixture content exposed. Only Taskboard catalogue metadata was synthetic; setup used the normal authenticated API and ACL convergence.
 <!-- SECTION:NOTES:END -->

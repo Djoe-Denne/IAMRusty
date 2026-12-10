@@ -2,7 +2,10 @@ use std::{env, path::Path};
 
 use axum::{
     Router,
-    http::{HeaderValue, header},
+    extract::Request,
+    http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, get_service},
 };
 use tower_http::{
@@ -18,6 +21,20 @@ const WEB_CSP: &str = concat!(
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 );
 
+async fn require_canonical_project_path(request: Request, next: Next) -> Response {
+    if let Some(id) = request.uri().path().strip_prefix("/projects/") {
+        let is_canonical = id.len() == 36
+            && id.bytes().enumerate().all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+            });
+        if !is_canonical {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    }
+    next.run(request).await
+}
+
 fn routes(dist: &Path) -> Router {
     let shell = Router::new()
         .route("/", get_service(ServeFile::new(dist.join("index.html"))))
@@ -27,6 +44,10 @@ fn routes(dist: &Path) -> Router {
         )
         .route(
             "/status/",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
+            "/projects/{id}",
             get_service(ServeFile::new(dist.join("index.html"))),
         )
         .route(
@@ -41,7 +62,10 @@ fn routes(dist: &Path) -> Router {
             "/account/settings",
             get_service(ServeFile::new(dist.join("index.html"))),
         )
-        .route("/signup", get_service(ServeFile::new(dist.join("index.html"))))
+        .route(
+            "/signup",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
         .route(
             "/signup/complete",
             get_service(ServeFile::new(dist.join("index.html"))),
@@ -72,7 +96,8 @@ fn routes(dist: &Path) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             header::REFERRER_POLICY,
             HeaderValue::from_static("no-referrer"),
-        ));
+        ))
+        .route_layer(middleware::from_fn(require_canonical_project_path));
 
     let assets = Router::new()
         .nest_service(
@@ -134,6 +159,22 @@ mod tests {
             ("/signup", StatusCode::OK, Some("no-cache")),
             ("/signup/complete", StatusCode::OK, Some("no-cache")),
             ("/verify-email", StatusCode::OK, Some("no-cache")),
+            (
+                "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc",
+                StatusCode::OK,
+                Some("no-cache"),
+            ),
+            ("/projects/not-a-project-id", StatusCode::NOT_FOUND, None),
+            (
+                "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc/extra",
+                StatusCode::NOT_FOUND,
+                None,
+            ),
+            (
+                "/projects/%36f31cf47-09e7-4321-9998-f97423cb57bc",
+                StatusCode::NOT_FOUND,
+                None,
+            ),
             (
                 "/reset-password?token=synthetic-fixture",
                 StatusCode::OK,
