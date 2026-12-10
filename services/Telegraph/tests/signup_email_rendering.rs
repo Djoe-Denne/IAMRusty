@@ -85,6 +85,9 @@ fn html_links(body: &str) -> anyhow::Result<Vec<String>> {
 }
 
 #[tokio::test]
+// This shares the renderer's tracing callsite with the scoped log capture.
+// Run all renderer callers in this binary under the same serial lock.
+#[serial_test::serial]
 async fn password_reset_delivers_the_same_fragment_link_in_html_and_text() -> anyhow::Result<()> {
     let user_id = Uuid::new_v4();
     let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent {
