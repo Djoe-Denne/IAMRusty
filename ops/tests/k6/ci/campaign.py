@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
 
 HERE = Path(__file__).resolve().parent
+BROWSER_PROFILE_ENV = "IAM_BROWSER__REPLICATED_ACCOUNT"
 BROWSER_PASSWORD_CASES = {
     "auth-browser-totp": "totp",
     "auth-browser-logout": "logout",
@@ -407,7 +408,40 @@ class Campaign:
         self.state["certificate_phase"] = phase
         self.r.save()
 
-    def scenario(self, case):
+    def switch_iam_profile(self, *, browser):
+        name = self.state["name"] + "-iam"
+        receipt = self.receipt("Deployment", name)
+        deployment = strict_json(self.r.k(["get", "deployment", name, "-o", "json"]))
+        containers = deployment["spec"]["template"]["spec"]["containers"]
+        require(len(containers) == 1 and containers[0]["name"] == "iam", "E2E_IAM_PROFILE_CONTAINER")
+        previous, desired = ("false", "true") if browser else ("true", "false")
+        entries = [(index, entry) for index, entry in enumerate(containers[0]["env"])
+                   if entry["name"] == BROWSER_PROFILE_ENV]
+        require(len(entries) == 1 and entries[0][1] == {"name": BROWSER_PROFILE_ENV, "value": previous},
+                "E2E_IAM_PROFILE_PREVIOUS")
+        entry = f"/spec/template/spec/containers/0/env/{entries[0][0]}"
+        path = self.root / "private/iam-profile-patch.json"
+        write_json(path, [
+            {"op": "test", "path": "/metadata/uid", "value": receipt["uid"]},
+            {"op": "test", "path": entry, "value": {"name": BROWSER_PROFILE_ENV, "value": previous}},
+            {"op": "replace", "path": entry + "/value", "value": desired},
+        ])
+        self.r.k(["patch", "deployment", name, "--type=json", "--patch-file", str(path), "-o", "name"])
+        self.rollout(name)
+        self.wait_endpoint()
+
+    def prepare_browser_accounts(self, cases):
+        def request(method, path, *, payload=None):
+            return self.http("https://127.0.0.1:18443/iam" + path, method=method, payload=payload)
+
+        return {
+            case: register_password_account(
+                request, self.sql, self.session_replica.writer,
+                f"{self.state['run_id']}-{case}@example.invalid", BROWSER_PASSWORD_CASES[case])
+            for case in cases
+        }
+
+    def scenario(self, case, *, browser_account=None):
         require(case in evidence.CATALOG and sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256,
                 "E2E_CATALOG_CHANGED")
         cases = self.root / "private" / "cases"
@@ -434,14 +468,9 @@ class Campaign:
             marker.write("attempted")
         try:
             if case in BROWSER_PASSWORD_CASES:
-                def request(method, path, *, payload=None):
-                    return self.http("https://127.0.0.1:18443/iam" + path, method=method, payload=payload)
-
-                account = register_password_account(
-                    request, self.sql, self.session_replica.writer,
-                    f"{self.state['run_id']}-{case}@example.invalid", BROWSER_PASSWORD_CASES[case])
+                require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 fixture = output / "private/browser-account.json"
-                write_json(fixture, account)
+                write_json(fixture, browser_account)
                 env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
             if is_browser:
                 result = campaign_browser.execute(self.r, output)
@@ -602,7 +631,7 @@ class Campaign:
         template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
         container, = template["spec"]["containers"]
         container["env"] = [entry for entry in container["env"] if entry["name"] not in
-                            {"IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN", "IAM_BROWSER__REPLICATED_ACCOUNT"}]
+                            {"IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN", BROWSER_PROFILE_ENV}]
         # The direct verifier refreshes its own JWKS over the pod's loopback.
         # The public issuer URL belongs to the runner, not the pod.
         container["env"].extend([
@@ -670,8 +699,18 @@ class Campaign:
         correlation = {"san_delta": 1, "iam_delta": 7,
                        "ext_authz_delta": 4, "provider_delta": 3, "pkce_delta": 3,
                        "users_delta": 1, "outbox_delta": 0}
+        browser_cases = [case for case in evidence.CATALOG if case in BROWSER_PASSWORD_CASES]
+        require(not browser_cases or list(evidence.CATALOG)[-len(browser_cases):] == browser_cases,
+                "E2E_BROWSER_PROFILE_CASE_ORDER")
+        browser_accounts = None
         for case, record in evidence.CATALOG.items():
-            if case == evidence.LINK_EMAIL_CASE:
+            if case in BROWSER_PASSWORD_CASES:
+                # The setup API is deliberately absent in the browser-serving phase.
+                if browser_accounts is None:
+                    browser_accounts = self.prepare_browser_accounts(browser_cases)
+                    self.switch_iam_profile(browser=True)
+                self.scenario(case, browser_account=browser_accounts[case])
+            elif case == evidence.LINK_EMAIL_CASE:
                 correlation["link_email"] = self.run_link_email()
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
@@ -681,6 +720,9 @@ class Campaign:
                 self.run_oauth()
         require(self.state["completed_cases"] == list(evidence.CATALOG), "E2E_INCOMPLETE_CASES")
         require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
+        if browser_accounts is not None:
+            # The subsequent recovery qualification still witnesses legacy JWTs.
+            self.switch_iam_profile(browser=False)
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
 

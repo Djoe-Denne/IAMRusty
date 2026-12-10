@@ -43,6 +43,14 @@ Before running the catalogue, the parent verifies that a checkpoint from
 the actual gateway probe reached the initialized subscriber. The bootstrap
 boolean in the public admission receipt is only evidence of that step.
 
+The disposable IAM fixture starts in compatibility mode for the existing
+SAN, OAuth and provider-link witnesses. The parent registers the browser test
+accounts through the existing fixture API before switching the owned IAM
+deployment to the browser-serving profile. The browser cases run with legacy
+credential routes closed. The parent switches back only for the historical
+JWT recovery witnesses below. Each switch waits for rollout and for the
+gateway to route to the current IAM endpoint.
+
 After the catalogue, the parent creates dedicated accounts and uses the
 real IAM reset HTTP flow. It reads verification and reset proofs from the
 run-owned outbox; the mail relay is outside this scenario. One IAM deployment

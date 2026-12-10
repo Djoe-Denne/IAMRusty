@@ -208,7 +208,24 @@ class RestorationTests(unittest.TestCase):
         parent.admit_services = Mock()
         parent.publish = Mock()
         order = []
-        parent.scenario = Mock(side_effect=lambda case: order.append(case))
+        transitions = []
+
+        def scenario(case, **kwargs):
+            order.append(case)
+            if case in c.BROWSER_PASSWORD_CASES:
+                self.assertEqual(kwargs, {"browser_account": {"email": case}})
+                transitions.append(case)
+            else:
+                self.assertEqual(kwargs, {})
+
+        def prepare_accounts(cases):
+            self.assertEqual(order[-1], c.evidence.LINK_EMAIL_CASE)
+            transitions.append("prepare")
+            return {case: {"email": case} for case in cases}
+
+        parent.scenario = Mock(side_effect=scenario)
+        parent.prepare_browser_accounts = Mock(side_effect=prepare_accounts)
+        parent.switch_iam_profile = Mock(side_effect=lambda *, browser: transitions.append(browser))
 
         def san():
             order.extend(("auth-envoy-san-good", "auth-envoy-san-bad", "auth-envoy-san-restored"))
@@ -235,6 +252,34 @@ class RestorationTests(unittest.TestCase):
         parent.run_link_email.assert_called_once()
         parent.publish.assert_called_once()
         self.assertEqual(parent.publish.call_args.args[1]["link_email"], c.evidence.LINK_EMAIL_CORRELATION)
+        browser_cases = [case for case in catalog if case in c.BROWSER_PASSWORD_CASES]
+        self.assertEqual(transitions, ["prepare", True, *browser_cases, False])
+
+    def test_browser_profile_switch_patches_the_owned_iam_environment_and_waits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "private").mkdir()
+            name, uid = "k6-run-iam", "fixture-iam-deployment"
+            env = [{"name": "RUN_ENV", "value": "k6"},
+                   {"name": c.BROWSER_PROFILE_ENV, "value": "false"}]
+            definition = {"spec": {"template": {"spec": {"containers": [{"name": "iam", "env": env}]}}}}
+            state = {"name": "k6-run", "resources": [{"kind": "Deployment", "name": name, "uid": uid}]}
+            runtime = Mock(directory=root, state=state)
+            runtime.k.side_effect = [json.dumps(definition), b""]
+            parent = c.Campaign(runtime)
+            parent.rollout = Mock()
+            parent.wait_endpoint = Mock()
+            parent.switch_iam_profile(browser=True)
+            path = root / "private/iam-profile-patch.json"
+            self.assertEqual(json.loads(path.read_text()), [
+                {"op": "test", "path": "/metadata/uid", "value": uid},
+                {"op": "test", "path": "/spec/template/spec/containers/0/env/1", "value": env[1]},
+                {"op": "replace", "path": "/spec/template/spec/containers/0/env/1/value", "value": "true"},
+            ])
+            runtime.k.assert_called_with(["patch", "deployment", name, "--type=json", "--patch-file", str(path),
+                                          "-o", "name"])
+            parent.rollout.assert_called_once_with(name)
+            parent.wait_endpoint.assert_called_once_with()
 
     def test_link_correlation_brackets_real_case_and_keeps_observations_private(self):
         state = dict(run_id="a" * 32)
