@@ -29,7 +29,7 @@ use iam_infra::repository::{
     oauth_transaction_write::SeaOrmOAuthTransactionWriteRepository,
     refresh_token_write::RefreshTokenWriteRepositoryImpl,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use serial_test::serial;
 use std::sync::Arc;
 use uuid::Uuid;

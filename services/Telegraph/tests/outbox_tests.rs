@@ -71,7 +71,7 @@ fn outbox_upgrade_downgrade_scope_excludes_a_later_migration() {
 
     #[async_trait]
     impl MigrationTrait for LaterMigration {
-        async fn up(&self, _: &SchemaManager<'_>) -> Result<(), sea_orm::DbErr> {
+        async fn up(&self, _: &SchemaManager) -> Result<(), sea_orm::DbErr> {
             unreachable!("the later migration is outside the outbox test scope")
         }
     }
@@ -470,7 +470,7 @@ async fn additive_migration_preserves_old_rows_is_repeatable_and_down_only_remov
     );
     assert!(
         !SchemaManager::new(db.as_ref())
-            .has_table(OutboxEvents.table_name())
+            .has_table(outbox::Entity.table_name())
             .await
             .expect("inspect outbox table after downgrade"),
         "only outbox removed"
