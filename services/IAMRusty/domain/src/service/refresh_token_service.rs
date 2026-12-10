@@ -328,6 +328,32 @@ mod tests {
         }
     }
 
+    fn codec_issuing_token_pair() -> MockCodec {
+        let mut codec = MockCodec::new();
+        codec.expect_issue_access().once().returning(|user_id, _| {
+            Ok(JwtToken {
+                user_id,
+                token: "access".into(),
+                expires_at: Utc::now() + chrono::Duration::minutes(15),
+            })
+        });
+        codec
+            .expect_issue_refresh()
+            .once()
+            .returning(|user_id, auth_epoch| {
+                Ok(RefreshToken {
+                    id: Uuid::new_v4(),
+                    user_id,
+                    token: "replacement".into(),
+                    is_valid: true,
+                    created_at: Utc::now(),
+                    expires_at: Utc::now() + chrono::Duration::hours(1),
+                    auth_epoch,
+                })
+            });
+        codec
+    }
+
     #[tokio::test]
     async fn refresh_rotation_requires_identity_assurance_and_preserves_storage_failures() {
         const ISSUER: &str = "https://iam.example";
@@ -362,28 +388,6 @@ mod tests {
                 .withf(|token| token == "old")
                 .once()
                 .return_once(move |_| Ok(Some(old)));
-            let mut codec = MockCodec::new();
-            codec.expect_issue_access().once().returning(|user_id, _| {
-                Ok(JwtToken {
-                    user_id,
-                    token: "access".into(),
-                    expires_at: Utc::now() + chrono::Duration::minutes(15),
-                })
-            });
-            codec
-                .expect_issue_refresh()
-                .once()
-                .returning(|user_id, auth_epoch| {
-                    Ok(RefreshToken {
-                        id: Uuid::new_v4(),
-                        user_id,
-                        token: "replacement".into(),
-                        is_valid: true,
-                        created_at: Utc::now(),
-                        expires_at: Utc::now() + chrono::Duration::hours(1),
-                        auth_epoch,
-                    })
-                });
             let mut sequence = Sequence::new();
             let mut identities = MockIdentities::new();
             identities
@@ -419,7 +423,7 @@ mod tests {
             }
             let service = RefreshTokenServiceImpl::new(
                 Arc::new(sessions),
-                Arc::new(codec),
+                Arc::new(codec_issuing_token_pair()),
                 Arc::new(identities),
                 ISSUER.into(),
             );

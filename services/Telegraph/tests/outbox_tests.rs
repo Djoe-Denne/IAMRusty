@@ -64,7 +64,7 @@ fn outbox_upgrade_downgrade_scope_excludes_a_later_migration() {
     struct LaterMigration;
 
     impl MigrationName for LaterMigration {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "m20990101_000001_unrelated_change"
         }
     }
