@@ -16,9 +16,23 @@ rappellent ce contrat ; les skills en détaillent la méthode, sans second canon
 
 - Avant la première exploration Rust, analyse d'impact ou édition symbolique d'un lot, charger **`aiforall-mcp-workflow`**. Si ce skill n'est pas exposé, lire `.agents/skills/aiforall-mcp-workflow/SKILL.md` par les outils fichiers autorisés et signaler ce chargement. Ne pas le recharger si le contexte valide est conservé. Un simple edit docs/config connu ne l'exige pas.
 - **Rust inconnu** → recherche hybride `rust-code-mcp`, profil explicite `local-qwen3-8b`, 3–5 candidats utiles ; **symbole connu** → Serena directement, sans recherche préalable inutile ; **impact** → relations HIR et références/implémentations, sources et tests aux frontières utiles. Découvrir les signatures réelles au catalogue.
+- **Rust graph freshness**: after saving changes to Rust sources, `Cargo.toml`,
+  or `Cargo.lock` in the canonical checkout, call `build_hypergraph` with
+  `force_rebuild: false` before using its HIR results or handing off the work.
+  Consecutive saves in one edit batch can share one refresh after the last save.
+  Refresh hybrid search separately with `index_codebase`, `embedding_profile:
+  "local-qwen3-8b"`, and `force_reindex: false` before using search to verify
+  recently changed code. For edits in another worktree, use the actual worktree
+  files; refreshing the canonical checkout cannot make its graph cover them.
+  Do not overlap refresh requests or treat failed refreshes as fresh results.
 - **TypeScript graph in `web/`** → load `aiforall-mcp-workflow` and use `ttsc-graph` for compiler-resolved entry points, callers, dependencies, and change impact. Check that the tool covers the intended checkout and `web/tsconfig.json`; the shared endpoint targets the canonical checkout. For exact source bodies or symbolic edits, use Serena when applicable. Use targeted source reads if the graph is unavailable or does not cover the checkout. See [TypeScript graph setup](docs/guides/ttsc-graph-mcp.md).
 - **Édition symbolique** → charger `serena`, vérifier racine/version et références avant changement transverse ; préférer ses opérations symboliques lorsqu'adaptées et permises par le client. Jamais `activate_project` sur la connexion partagée. Petits edits, nouveaux fichiers, docs/config/générés, worktree ignoré/non couvert → patch ciblé, raison/limite signalée. Les validations comportementales restent nécessaires.
 - **Connaissances/notes** → QMD puis Obsidian avec leurs skills ; **matching exact** → grep/Glob ; **sorties longues/imprévisibles** → Context Mode. Pas d'appel MCP cérémoniel ni de lecture exhaustive par défaut.
+- **Context Mode 2.x**: use `ctx_execute` with `file` and read the authorized
+  path from `CTX_FILE` for file analysis. Use `ctx_batch` for independent
+  commands. On clients that still expose Context Mode 1.x, use
+  `ctx_execute_file` and `ctx_batch_execute` instead. Discover the active
+  schemas before passing version-specific options such as timeouts.
 - **Orchestration économe, preuves conservées** : réutiliser signatures/résultats encore valides et localiser les chemins inconnus avant recherches groupées. Pour des lectures indépendantes, préserver chaque résultat même si un autre appel échoue (`Promise.allSettled` ou gestion équivalente), attendre les appels lancés et examiner aussi les erreurs dans les réponses résolues. Ne pas relancer une requête déjà en cours. Cibler les symboles/consommateurs utiles avant une expansion transverse ; une lecture comparative groupée reste possible si adaptée. Ni plafond arbitraire sacrifiant la preuve, ni recherche HIR+Serena systématique. Le skill précise les arbitrages, pas un gain de temps garanti.
 - **Fonctions d'analyse locales** : pour un post-traitement Context Mode récurrent/non trivial, charger `aiforall-context-functions` (repli : `.agents/skills/aiforall-context-functions/SKILL.md`). Préférer ses fonctions validées lorsqu'adaptées, sans remplacer les outils natifs/spécialisés. La capitalisation est autorisée dans son dossier `candidates/` uniquement pour une tâche autorisant ces écritures ; audit/read-only → proposition sans sauvegarde. Aucun candidat importé automatiquement. Promotion explicite après revue et tests dans le mandat de la tâche ; pas d'auto-publication ni de bibliothèque globale.
 - **Ingestion post-mission manuelle** : sur demande explicite, charger `aiforall-context-ingest` (repli : `.agents/skills/aiforall-context-ingest/SKILL.md`). Inspecter les scripts réellement exécutés et leurs résultats avant de préparer des candidates ; mode inspect par défaut. Pas de hook/ingestion automatique en fin de mission, ni promotion implicite ou transformation d'un mandat read-only en autorisation d'écrire.

@@ -69,10 +69,28 @@ Les **655 fichiers persistants** et les **989 entrées applicatives** comparés
 restent strictement identiques. Preuve privée `resident-vram-verification.json`.
 État final volontaire : **8B chargé**, pas de cleanup automatique de ce modèle.
 
-Découvrir les outils/signatures dans le catalogue. Pour une recherche/indexation,
-préciser `embedding_profile="local-qwen3-8b"` et la racine
-`C:/Users/djden/source/repos/AIForAll`. Ne pas demander `force_reindex=true`
-pour vérifier simplement la reprise. Le background sync est désactivé.
+### Refreshing search and the Rust graph
+
+The shared server indexes the canonical checkout at
+`C:/Users/djden/source/repos/AIForAll`. Newly merged code must be present in
+that checkout before either refresh can see it.
+
+- **Hybrid search:** call `index_codebase` with `embedding_profile:
+  "local-qwen3-8b"` and `force_reindex: false`. Merkle change detection reuses
+  unchanged entries. Check a recently added symbol or behavior after the call.
+- **Rust HIR graph:** after saving Rust sources or Cargo manifests or lockfile,
+  call `build_hypergraph` with `force_rebuild: false`. This reuses the saved
+  graph when the source fingerprint matches and rebuilds it when inputs change.
+  Group consecutive saves into one refresh before graph use or handoff. Wait
+  for the request to finish and record whether a snapshot was built or reused.
+
+The upstream five-minute sync is disabled and skips local CUDA embedding
+profiles even when enabled. It only updates search indexes and does not
+rebuild the HIR graph. The save-time rule therefore calls the graph explicitly;
+hybrid search is refreshed separately when freshness matters. To assess a future
+automatic refresh, measure one changed run and one unchanged run separately,
+including elapsed time and process memory. Keep the two operations serialized
+and preserve the existing index and model.
 
 Impact : `who_uses`, `who_calls`, `calls_from`, imports, codemap par noms
 qualifiés. Le graphe est HIR rust-analyzer, pas une reconstruction générative.
