@@ -4,7 +4,7 @@ title: Add an external provider as a sign-in method
 status: In Progress
 assignee: []
 created_date: '2026-11-21T17:47:31Z'
-updated_date: '2026-12-10T12:36:24Z'
+updated_date: '2026-12-10T14:06:40Z'
 labels: []
 dependencies: []
 references:
@@ -57,4 +57,6 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 PR #97 delivered explicit GitHub linking in Account Settings. Browser and IAM integration evidence covers confirmation, cancellation, secondary email import, both conflict types, and the guided verified-address requirement. A live Kind run persisted the GitHub association. E7 remains open for the product decision on the reauthentication window; the stale-session refusal was tested with an explicit policy, and the Kind value is specific to that lab.
 
 Wave evidence for E7: the approved Link maximum is ten minutes. Native tests cover the configuration limit and stale confirmation after a successful ordinary renewal. The deployed reauthentication and fresh Link continuation remain open.
+
+Owner-confirmed manual qualification on the actual local HTTPS lab: the nominal GitHub Link journey worked end to end, including explicit confirmation and the new GitHub sign-in method on the same account. Independently, live Chrome observed trusted renewal HTTP 204 followed by stale Link START HTTP 409 and the established-method reauthentication action. The nominal report does not establish a fresh confirmation specifically after the stale attempt, cancellation, provider collisions, or any required second-factor branch.
 <!-- SECTION:NOTES:END -->

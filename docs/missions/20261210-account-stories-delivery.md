@@ -52,38 +52,55 @@ also passed offline; they do not prove execution through the deployed gateway.
   support E2–E5. The E1 browser fixture failed on the missing project heading
   on the baseline and passed after the change; the static server test also
   changed from `404` to `200`. The browser fixtures use synthetic project data.
-  E1 still needs the positive project body and ineligible-project denial
-  through the real deployed HTTPS edge.
+  The local full lab then served a normally published active project through
+  the real HTTPS edge. A fresh Chrome profile rendered its title and
+  description without a credential header, on direct entry and reload. An
+  existing private project returned `403` and rendered the generic
+  unavailable state. The repository catalog fixture supplied only Taskboard
+  metadata for setup; the owner API, publication, ACL sync and reads were real.
 - **002:** [PR #104](https://github.com/Djoe-Denne/IAMRusty/pull/104) records
   the previous direct sign-in and protected account read. Web and IAM unit
   tests caught the fallback from the project path to `/` on the baseline and
-  passed after the return allowlist was updated. The shared protected read
+  passed after the return allowlist was updated. In live Chrome, password
+  sign-in returned to Service status or to the home page in direct entry and
+  verified the expected account. Both wrong-password and unknown-address
+  cases returned the same refusal and no session. The shared protected read
   still needs deployed denial evidence for missing binding, expiration and
   applicable revocation. Renewable access and an ended session are different
   cases in the approved W3 example.
 - **005:** E1–E6 and E8 retain the evidence in the #97 delivery record. The
   native configuration test reproduced the 601-second acceptance on the
   baseline; the corrected IAM configuration suite passed 35 tests. The
-  staged Link browser journey needs separate evidence for stale refusal,
-  returning after established-method sign-in, and confirming a new attempt.
-  The legacy explicit-link scenario does not exercise this journey.
+  staged Link browser journey refused an attempt after ten minutes with `409`,
+  despite a preceding successful session renewal. The owner reported passing
+  the nominal Link-and-login journey, including explicit confirmation.
+  Confirmation specifically after a stale attempt remains open.
 - **007:** [PR #70](https://github.com/Djoe-Denne/IAMRusty/pull/70) and
   [PR #104](https://github.com/Djoe-Denne/IAMRusty/pull/104) support the linked
   identity and fallback-factor contract with scoped provider fixtures. The
   [historical run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48125431228/job/147690317079)
-  skipped the OAuth browser E2E job. Actual linked GitHub sign-in through the
-  deployed browser is still needed for G1/G3. GitHub OAuth supplies no accepted
-  evidence of sufficient MFA on the current sign-in, so E5 is conditional;
-  the oodhive factor remains required when enabled.
+  skipped the OAuth browser E2E job. The owner subsequently reported passing
+  actual GitHub sign-in on the local HTTPS candidate after linking, with
+  return to Service status and the same account. Optional direct entry and
+  factor variants were not confirmed by that report. GitHub OAuth supplies
+  no accepted evidence of sufficient MFA on the current sign-in, so E5 is
+  conditional; the oodhive factor remains required when enabled. The local
+  lab initially lacked its TOTP key mount; after enabling the existing
+  deployment option, Chrome opened and cancelled enrollment for a confirmed
+  password account. This is separate from GitHub-plus-TOTP sign-in.
 - **010:** The browser uses a persistent opaque cookie with a stored proof key.
   Current Web renewal extends the idle deadline before expiry on trusted
   user activity, with no independent browser access-token deadline. The owner
   accepted this transparent activity-driven renewal as the browser behavior
-  for E1. Qualification must show the same page and protected account continue
-  beyond the old idle deadline with no new sign-in prompt. The
-  backend scenario does not measure Web navigation, same-profile browser
-  restart, or the real browser password-recovery journey. Those results
-  must be recorded separately from valid renewal, logout and binding checks.
+  for E1. Live Chrome received renewal `204`, kept the original page with zero
+  main-frame navigations, and read the same protected account after the old
+  30-minute idle deadline. Live same-profile process restart restored a valid
+  session; a separately inactive profile required sign-in after the deadline.
+  A confirmed password recovery also denied the old browser's account
+  challenge. The deployed [password-binding case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48556824134)
+  passed all 14 named checks across 24 requests, including copied-cookie and
+  unrelated-signer controls. This was HTTP evidence; the encompassing run
+  failed before the existing logout case and did not verify cleanup.
 
 The first hosted Web smoke and the corresponding local candidate both
 identified an Envoy startup failure: the combined static route expression
