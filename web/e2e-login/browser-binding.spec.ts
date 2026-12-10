@@ -168,6 +168,7 @@ const totpInputs = {
   code: "012345",
 };
 const manualTotpSecret = totpInputs.secret;
+const totpQrName = "QR code pour l’application d’authentification";
 
 async function openAccountSettingsFixture(page: Page,
   linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required",
@@ -481,11 +482,14 @@ async function openAccountSettingsFixture(page: Page,
   return { saved, counts, writes, link, password, logout, totp, unexpected, handleSettingsRequest };
 }
 
-test("STORY-004 TOTP: manual setup preserves a leading-zero code and authoritative active status survives reload", async ({ page }) => {
+test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then confirmation clears both", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page);
   const main = page.getByRole("main");
+  const qr = main.getByRole("img", { name: totpQrName, exact: true });
   await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
+  await expect(qr).toHaveCount(0);
   await main.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
+  await expect(qr).toBeVisible();
   await expect(main.getByText(manualTotpSecret)).toBeVisible();
   await expect(main.getByText(/^Dans ton application d’authentification/)).toBeFocused();
   await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
@@ -498,6 +502,7 @@ test("STORY-004 TOTP: manual setup preserves a leading-zero code and authoritati
   await expect(code).toHaveCount(0);
   await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
   await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(qr).toHaveCount(0);
   expect(fixture.totp.confirmations).toEqual(["012345"]);
   expect(fixture.totp.begins).toHaveLength(1);
   const reads = fixture.totp.reads;
@@ -507,6 +512,7 @@ test("STORY-004 TOTP: manual setup preserves a leading-zero code and authoritati
   expect(fixture.totp.begins).toHaveLength(1);
   await expect(main.getByRole("button", { name: "Activer la double authentification", exact: true })).toHaveCount(0);
   await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(qr).toHaveCount(0);
   expect(fixture.unexpected).toEqual([]);
 });
 
@@ -536,12 +542,14 @@ test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an
   expect(fixture.unexpected).toEqual([]);
 });
 
-test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned setup never resumes or activates it", async ({ page }) => {
+test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading abandoned setup never resumes it", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, false, undefined, "delayed-cancel");
   const main = page.getByRole("main");
+  const qr = main.getByRole("img", { name: totpQrName, exact: true });
   const start = main.getByRole("button", { name: "Activer la double authentification", exact: true });
   await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
   await start.click();
+  await expect(qr).toBeVisible();
   await expect(main.getByText(manualTotpSecret)).toBeVisible();
   await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
   await main.getByLabel("Code de l’application", { exact: true }).fill(totpInputs.code);
@@ -549,6 +557,7 @@ test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned s
     await main.getByRole("button", { name: "Annuler", exact: true }).click();
     await expect.poll(() => fixture.totp.cancellations.length).toBe(1);
     await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+    await expect(qr).toHaveCount(0);
     await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
     await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
   } finally {
@@ -562,6 +571,7 @@ test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned s
   expect(fixture.totp.confirmations).toEqual([]);
 
   await start.click();
+  await expect(qr).toBeVisible();
   await expect(main.getByText(manualTotpSecret)).toBeVisible();
   await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveValue("");
   await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveValue("");
@@ -573,6 +583,7 @@ test("STORY-004 TOTP: cancellation clears provisioning and reloading abandoned s
   expect(fixture.totp.begins).toHaveLength(2);
   expect(fixture.totp.confirmations).toEqual([]);
   await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(qr).toHaveCount(0);
   await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
   const storage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserAccount, browserChangePassword, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
+import { browserAccount, browserBeginTotp, browserChangePassword, browserLogout, browserRenew, browserSignIn, normalizeReturnTo, parseChallenge, parseSignInResult, parseProviderUrl } from "./browserClient";
 
 const mocks = vi.hoisted(() => ({ binding: vi.fn(), create: vi.fn(), discard: vi.fn(), proof: vi.fn() }));
 vi.mock("./browserKey", () => ({
@@ -91,6 +91,36 @@ describe("browser proof operation wiring (synthetic binding)", () => {
     vi.stubGlobal("fetch", fetch);
     return fetch;
   }
+
+  it.each([
+    "otpauth://totp/oodhive:fixture%40example.invalid?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=oodhive&algorithm=SHA1&digits=6&period=30",
+    "otpauth://totp/oodhive:fixture%40example.invalid?period=30&digits=6&algorithm=SHA1&issuer=%6Fodhive&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+    "OTPAUTH://totp/oodhive:fixture%40example.invalid?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=oodhive&algorithm=SHA1&digits=6&period=30",
+  ])("TOTP QR: retains the exact validated server provisioning URI: %s", async (uri) => {
+    const id = "b7bafc20-01ea-4ecf-941a-000000000001";
+    setup()
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(Response.json({ enrollment_id: id, otpauth_uri: uri }, { status: 201 }));
+
+    await expect(browserBeginTotp(keyId, new AbortController().signal)).resolves.toEqual({
+      id,
+      key: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+      issuer: "oodhive",
+      uri,
+    });
+  });
+
+  it("TOTP QR: refuses whitespace that URL parsing would otherwise strip", async () => {
+    setup()
+      .mockResolvedValueOnce(Response.json(sessionChallenge))
+      .mockResolvedValueOnce(Response.json({
+        enrollment_id: "b7bafc20-01ea-4ecf-941a-000000000001",
+        otpauth_uri: "otpauth://totp/oodhive:fixture?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=ood\thive&algorithm=SHA1&digits=6&period=30",
+      }, { status: 201 }));
+
+    await expect(browserBeginTotp(keyId, new AbortController().signal))
+      .rejects.toMatchObject({ code: "invalid_response" });
+  });
 
   it("binds a fresh proof to the exact operation, URI, method and server nonce without bearer transport", async () => {
     const fetch = setup()
