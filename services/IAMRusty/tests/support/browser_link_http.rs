@@ -15,6 +15,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use iam_configuration::{BrowserSessionConfig, SessionFallbackConfig};
 use iam_domain::port::browser_session::BrowserOperation;
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
 use tower::ServiceExt as _;
@@ -96,6 +97,7 @@ impl LinkBrowser<'_> {
             BrowserOperation::GithubLinkStart => "/iam/api/browser/github/link/start",
             BrowserOperation::GithubLinkComplete => "/iam/api/browser/github/link/complete",
             BrowserOperation::GithubLinkConfirm => "/iam/api/browser/github/link/confirm",
+            BrowserOperation::Renew => "/iam/api/browser/renew",
             _ => anyhow::bail!("unexpected Link fixture proof operation"),
         };
         let proof =
@@ -277,6 +279,69 @@ async fn refuses_conflicting_link(browser: &mut LinkBrowser<'_>, code: &str) -> 
     Ok(())
 }
 
+async fn refuses_confirmation_after_authentication_ages(
+    browser: &mut LinkBrowser<'_>,
+) -> anyhow::Result<()> {
+    browser.start_and_callback().await?;
+    let response = browser
+        .operation(BrowserOperation::GithubLinkComplete)
+        .await?;
+    let preview = response_json(response, StatusCode::OK).await?;
+    ensure!(
+        preview["state"] == "link_confirmation_required",
+        "the provider confirmation must be ready before authentication ages"
+    );
+
+    let writer = &browser.witness.writer;
+    let owner = browser.session.owner;
+    let changed = writer
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE iam_browser_states SET created_at=clock_timestamp()-INTERVAL '10 minutes'
+             WHERE user_id=$1 AND kind='session'",
+            [owner.into()],
+        ))
+        .await?;
+    ensure!(
+        changed.rows_affected() == 1,
+        "age exactly the fixture session"
+    );
+    let renewal = browser.operation(BrowserOperation::Renew).await?;
+    ensure!(
+        renewal.status() == StatusCode::NO_CONTENT,
+        "the stale Link authentication must still have a renewable session"
+    );
+    let before = snapshot(writer, owner).await?;
+
+    let response = browser
+        .operation(BrowserOperation::GithubLinkConfirm)
+        .await?;
+    let refusal = response_json(response, StatusCode::CONFLICT).await?;
+    ensure!(
+        refusal["error"]["code"] == "reauthentication_required",
+        "renewal must not restore freshness for Link confirmation"
+    );
+    ensure!(
+        snapshot(writer, owner).await? == before,
+        "stale confirmation must preserve the account, methods and session"
+    );
+    let invalidated = writer
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*) AS attempts FROM iam_browser_link_attempts
+             WHERE user_id=$1 AND status='invalidated'
+             AND preparation_digest IS NULL AND preparation_payload IS NULL",
+            [owner.into()],
+        ))
+        .await?
+        .context("missing invalidated attempt count")?;
+    ensure!(
+        invalidated.try_get::<i64>("", "attempts")? == 1,
+        "the refused attempt must be invalidated and its preparation erased"
+    );
+    Ok(())
+}
+
 async fn refuses_start(
     browser: &LinkBrowser<'_>,
     status: StatusCode,
@@ -316,16 +381,19 @@ pub(super) async fn exercise(
     let mut browser = LinkBrowser {
         router,
         witness,
-        session: seed_session_for_issuer(witness, false, "recent", &issuer).await?,
+        session: seed_session_for_issuer(witness, false, "agedconfirm", &issuer).await?,
         oauth_cookie: None,
     };
+    refuses_confirmation_after_authentication_ages(&mut browser).await?;
+    browser.oauth_cookie = None;
+    browser.session = seed_session_for_issuer(witness, false, "recent", &issuer).await?;
     happy_path(&mut browser).await?;
     browser.oauth_cookie = None;
     refuses_start(&browser, StatusCode::CONFLICT, "provider_already_linked").await?;
     browser.session = seed_session_for_issuer(witness, false, "conflict", &issuer).await?;
     refuses_conflicting_link(&mut browser, "provider_already_linked").await?;
     ensure!(
-        idp.endpoint_counts().await == [2, 2, 0, 0, 0],
+        idp.endpoint_counts().await == [3, 3, 0, 0, 0],
         "the composition must authorize and exchange once per submitted attempt"
     );
 

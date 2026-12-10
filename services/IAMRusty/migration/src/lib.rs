@@ -17,6 +17,7 @@ mod m20261206_000001_browser_email_registration;
 mod m20261206_000002_browser_github_signup;
 mod m20261206_000003_browser_authentication_evidence;
 mod m20261206_000004_browser_link_attempts;
+mod m20261210_000001_browser_project_return;
 
 pub struct Migrator;
 
@@ -41,6 +42,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000002_browser_github_signup::Migration),
             Box::new(m20261206_000003_browser_authentication_evidence::Migration),
             Box::new(m20261206_000004_browser_link_attempts::Migration),
+            Box::new(m20261210_000001_browser_project_return::Migration),
         ]
     }
 }

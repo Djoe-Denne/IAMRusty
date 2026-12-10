@@ -4,7 +4,7 @@ title: Deliver Web sign-in with linked GitHub
 status: In Progress
 assignee: []
 created_date: '2026-12-05T14:05:12Z'
-updated_date: '2026-12-08T20:08:17Z'
+updated_date: '2026-12-10T12:36:24Z'
 labels:
   - web iam oauth
 dependencies:
@@ -15,6 +15,7 @@ references:
 documentation:
   - docs/guides/github-sign-in-and-delegation.md
   - docs/guides/frontend-delivery.md
+  - docs/missions/20261210-account-stories-delivery.md
 parent_task_id: STORY-007
 priority: high
 type: feature
@@ -38,4 +39,6 @@ Deliver STORY-007 v1 E1–E6 for GitHub on the same Web sign-in page. High value
 
 <!-- SECTION:NOTES:BEGIN -->
 PR #94 delivered the shared browser path. PR #104 reran native IAM B05-B07 with a simulated GitHub connector and real IAM factor handling, including local TOTP when required before session issuance. The simulator verifies IAM factor enforcement; G1 and G3 still need a fresh real linked-GitHub sign-in with safe return and the protected account through the deployed HTTPS edge.
+
+G1 and G3 wave evidence: the IAM fixture preserved the linked account identifier and canonical project return. Real GitHub and deployed Web qualification remain open; the G2 evidence stays at its recorded scope.
 <!-- SECTION:NOTES:END -->

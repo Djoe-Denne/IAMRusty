@@ -4,7 +4,7 @@ title: Email signup
 status: In Progress
 assignee: []
 created_date: '2026-11-21T14:58:04Z'
-updated_date: '2026-12-08T18:41:27Z'
+updated_date: '2026-12-10T12:36:09Z'
 labels: []
 dependencies: []
 references:
@@ -14,6 +14,7 @@ documentation:
   - docs/functional/identite.md
   - docs/functional/projet.md
   - docs/contracts/web-signup-account.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 1000
 ---
 
@@ -50,4 +51,6 @@ The acceptance examples define the intended signup journey. Any difference in th
 
 <!-- SECTION:NOTES:BEGIN -->
 PR #97 delivered E2-E5: email signup and username completion, pending sign-in refusals, verification with separate sign-in, and expired-link resend. Chromium and IAM integration covered the branches; the Kind smoke used a real Telegraph message captured by MailHog and a separate password sign-in. E1 remains open: anonymous reading of an active public project in the Web UI was outside this delivery.
+
+Wave evidence for E1: the anonymous project page and exact shell route pass the Web fixture and native shell checks. The deployed positive project body and ineligible-project denial remain open.
 <!-- SECTION:NOTES:END -->

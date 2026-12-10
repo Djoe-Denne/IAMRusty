@@ -4,11 +4,12 @@ title: Sign in with an already-linked external provider
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T18:28:59Z'
-updated_date: '2026-12-01T18:37:15Z'
+updated_date: '2026-12-10T12:36:09Z'
 labels: []
 dependencies: []
 documentation:
   - docs/functional/identite.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 7000
 ---
 
@@ -39,3 +40,9 @@ The interface is part of the story, but no delivery is scheduled. Provider outag
 - [ ] #5 E5 - If oodhive can verify that an accepted provider used sufficient multi-factor authentication for this sign-in, do not request another code.
 - [ ] #6 E6 - If oodhive 2FA is enabled and adequate provider MFA cannot be verified for this sign-in, request the oodhive code and open no session unless it is valid. If oodhive 2FA is off, this fallback does not ask for a code.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave evidence for E1–E6 and G1–G3: native IAM tests cover project return and GitHub connector-fixture outcomes. Interactive linked GitHub sign-in on the deployed browser path remains open; GitHub OAuth profile data does not attest MFA.
+<!-- SECTION:NOTES:END -->

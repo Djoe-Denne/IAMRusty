@@ -4,12 +4,13 @@ title: Stay signed in while using oodhive
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T19:21:41Z'
-updated_date: '2026-12-05T13:56:02Z'
+updated_date: '2026-12-10T12:36:10Z'
 labels: []
 dependencies: []
 documentation:
   - docs/functional/identite.md
   - docs/guides/repository-security.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 10000
 ---
 
@@ -39,4 +40,6 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 
 <!-- SECTION:NOTES:BEGIN -->
 STORY-010.01 tracks the browser-session security contract required before Web sign-in work on STORY-002 and STORY-007. The server owns session state and admission; the Web application consumes verified session state. E4 requires independently verified browser binding in addition to secure cookie attributes.
+
+Wave evidence for E1–E4: native tests cover renewal, explicit idle aging, logout, and recovery revocation. The deployed browser lifecycle and same-profile restart remain open. See the delivery note for the access-expiry interpretation.
 <!-- SECTION:NOTES:END -->

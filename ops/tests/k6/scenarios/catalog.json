@@ -151,6 +151,30 @@
       }
     },
     {
+      "id": "auth-browser-password-binding",
+      "script": "auth/browser-password-binding.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 105,
+      "requests": 24,
+      "checks": {
+        "owner-password-session": "functional",
+        "owner-read-before": "functional",
+        "owner-renew-before": "functional",
+        "independent-jar-has-session-cookie": "functional",
+        "cookie-alone-cannot-read": "functional",
+        "cookie-alone-cannot-renew": "functional",
+        "unrelated-key-cannot-read": "functional",
+        "unrelated-key-cannot-renew": "functional",
+        "owner-reads-after": "functional",
+        "owner-renews-after": "functional",
+        "owner-session-cleanup": "cleanup",
+        "same-invalid-credential-response": "functional",
+        "unknown-email-no-session": "functional",
+        "wrong-password-no-session": "functional"
+      }
+    },
+    {
       "id": "auth-browser-logout",
       "script": "auth/browser-logout.js",
       "phase": "HTTP",

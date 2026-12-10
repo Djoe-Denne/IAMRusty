@@ -527,13 +527,22 @@ const fn provider_failure(error: &OAuthError) -> BrowserProviderResult {
     }
 }
 
-fn return_target(return_to: Option<&str>) -> &'static str {
+fn return_target(return_to: Option<&str>) -> &str {
     match return_to {
-        Some("/status") => "/status",
-        Some("/status/") => "/status/",
-        Some("/account/settings") => "/account/settings",
+        Some(path @ ("/status" | "/status/" | "/account/settings")) => path,
+        Some(path) if canonical_project_path(path) => path,
         _ => "/",
     }
+}
+
+fn canonical_project_path(path: &str) -> bool {
+    path.strip_prefix("/projects/").is_some_and(|id| {
+        uuid::Uuid::try_parse(id).is_ok_and(|uuid| {
+            id == uuid
+                .hyphenated()
+                .encode_lower(&mut uuid::Uuid::encode_buffer())
+        })
+    })
 }
 
 #[must_use]
@@ -571,7 +580,9 @@ async fn await_established_confirmation(
 
 #[cfg(test)]
 mod tests {
-    use super::{await_established_confirmation, map_factor_error, provider_failure};
+    use super::{
+        await_established_confirmation, map_factor_error, provider_failure, return_target,
+    };
     use iam_domain::{
         error::DomainError,
         port::{
@@ -580,6 +591,23 @@ mod tests {
         },
     };
     use std::time::Duration;
+
+    #[test]
+    fn public_project_return_requires_the_canonical_page_path() {
+        let project = "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc";
+        assert_eq!(return_target(Some(project)), project);
+        for invalid in [
+            "/projects/6F31CF47-09E7-4321-9998-F97423CB57BC",
+            "/projects/6f31cf4709e743219998f97423cb57bc",
+            "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc/",
+            "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc?x=1",
+            "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc#section",
+            "/projects/%36f31cf47-09e7-4321-9998-f97423cb57bc",
+            "//projects/6f31cf47-09e7-4321-9998-f97423cb57bc",
+        ] {
+            assert_eq!(return_target(Some(invalid)), "/", "{invalid}");
+        }
+    }
 
     #[test]
     fn provider_lookup_failure_is_not_an_identity_rejection() {

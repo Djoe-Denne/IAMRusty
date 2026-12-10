@@ -86,10 +86,13 @@ CONFIRM returns `200 {state:"linked",provider:"github"}` only after commit.
 
 START and CONFIRM check established-session proof, current account epoch,
 recent IAM authentication, current local factor evidence and transaction
-binding. Renewal does not reset recency. A factor enrollment change makes
-earlier evidence stale. The duration is a validated server policy, pending
-product confirmation. `[browser.link]` is disabled unless explicitly enabled;
-an enabled policy requires a positive `maximum_auth_age_seconds`.
+binding. The approved maximum is ten minutes from successful authentication
+through an established oodhive method, including any required second factor.
+Authentication exactly at the configured age limit is stale. Renewal does not
+reset recency. A factor enrollment change makes earlier evidence stale.
+`[browser.link]` is disabled unless explicitly enabled. Enabled deployments
+must set `maximum_auth_age_seconds` to a positive value no greater than `600`;
+use `600` for the approved window.
 For an explicitly configured deployment, inject the setting through
 `IAM_BROWSER__LINK__ENABLED` and `IAM_BROWSER__LINK__MAXIMUM_AUTH_AGE_SECONDS`
 alongside the established verifiable admission configuration. Link needs

@@ -135,10 +135,11 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
             )
             .await?;
             let mut browser = BrowserSession::new(client.clone(), &base)?;
+            let project = "/projects/6f31cf47-09e7-4321-9998-f97423cb57bc";
             let login = browser
                 .signed(Method::POST, "password")
                 .await?
-                .json(&json!({"email": email, "password": PASSWORD, "return_to": "/status"}))
+                .json(&json!({"email": email, "password": PASSWORD, "return_to": project}))
                 .send()
                 .await?;
             check_status(&login, StatusCode::OK, "B02 correct password")?;
@@ -154,7 +155,7 @@ async fn b02_password_session_reads_real_account_and_missing_proof_is_denied() -
                     .as_object()
                     .is_some_and(|object| object.len() == 3)
                     && finalized["state"] == "authenticated"
-                    && finalized["return_to"] == "/status",
+                    && finalized["return_to"] == project,
                 "B02 finalization must expose only state, safe user and normalized return target"
             );
             let expected = json!({

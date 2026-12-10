@@ -210,7 +210,7 @@ static_resources:
                           match:
                             safe_regex:
                               google_re2: {}
-                              regex: '^(/|/status/?|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/assets(/.*)?)$'
+                              regex: '^(/|/status/?|/projects/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|/login(/complete)?|/account/settings|/signup(/complete)?|/verify-email|/assets(/.*)?)$'
                             headers: *web_static_methods
                           route: {cluster: web}
                           typed_per_filter_config: *anonymous_optional_authz

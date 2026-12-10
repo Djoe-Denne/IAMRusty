@@ -4,7 +4,7 @@ title: Deliver Web sign-in with email and password
 status: In Progress
 assignee: []
 created_date: '2026-12-05T14:04:48Z'
-updated_date: '2026-12-08T20:08:17Z'
+updated_date: '2026-12-10T12:36:24Z'
 labels:
   - web iam
 dependencies:
@@ -14,6 +14,7 @@ references:
 documentation:
   - docs/guides/frontend-delivery.md
   - docs/contracts/iam-password-totp.md
+  - docs/missions/20261210-account-stories-delivery.md
 parent_task_id: STORY-002
 priority: high
 type: feature
@@ -37,4 +38,6 @@ Deliver STORY-002 v1 E1–E3 and the existing password TOTP requirement (STORY-0
 
 <!-- SECTION:NOTES:BEGIN -->
 PR #94 delivered the shared binding; PR #104 reconfirmed direct Web password sign-in on the local HTTPS Envoy edge, separate sign-in after recovery, and a protected read for the same account. Browser fixtures cover safe return navigation; native IAM B03/B04 and browser fixtures verify the generic credential rejection and required-factor refusal. W3 stays open for deployed denial evidence covering missing binding, expiration, and revocation; the successful account read alone does not close it.
+
+W3 wave evidence: native TLS and Postgres checks passed for the bound account read, missing proof, idle expiry, and logout/recovery outcomes. Deployed expiry and revocation remain open.
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Add an external provider as a sign-in method
 status: In Progress
 assignee: []
 created_date: '2026-11-21T17:47:31Z'
-updated_date: '2026-12-08T18:41:27Z'
+updated_date: '2026-12-10T12:36:24Z'
 labels: []
 dependencies: []
 references:
@@ -13,6 +13,7 @@ references:
 documentation:
   - docs/functional/identite.md
   - docs/contracts/web-signup-account.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 5000
 ---
 
@@ -29,7 +30,7 @@ This story is not limited to specific providers. It covers any compatible OpenID
 
 ## Security and scope
 
-This is approved product intent. Require recent oodhive authentication and explicit confirmation with the provider. A matching email address, even when verified, does not authorize linking or access to an existing account. Explain refusal reasons only after authentication on both sides, without identifying another account. The recency window and exact messages remain open.
+This is approved product intent. Require recent oodhive authentication and explicit confirmation with the provider. A matching email address, even when verified, does not authorize linking or access to an existing account. Explain refusal reasons only after authentication on both sides, without identifying another account. The approved maximum is ten minutes from successful authentication through an established oodhive method, including any required second factor. Session renewal does not reset that age. Exact messages remain open.
 
 The shared signup entry is shown once per attempt. The existing-account choice leads to this journey instead of creating an account. If an unlinked provider returns an already registered email, the entry journey guides the person on screen to sign in to the existing account. It creates no account or draft and sends no resumption email. This story does not define the full signup or provider sign-in journeys.
 
@@ -54,4 +55,6 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 
 <!-- SECTION:NOTES:BEGIN -->
 PR #97 delivered explicit GitHub linking in Account Settings. Browser and IAM integration evidence covers confirmation, cancellation, secondary email import, both conflict types, and the guided verified-address requirement. A live Kind run persisted the GitHub association. E7 remains open for the product decision on the reauthentication window; the stale-session refusal was tested with an explicit policy, and the Kind value is specific to that lab.
+
+Wave evidence for E7: the approved Link maximum is ten minutes. Native tests cover the configuration limit and stale confirmation after a successful ordinary renewal. The deployed reauthentication and fresh Link continuation remain open.
 <!-- SECTION:NOTES:END -->

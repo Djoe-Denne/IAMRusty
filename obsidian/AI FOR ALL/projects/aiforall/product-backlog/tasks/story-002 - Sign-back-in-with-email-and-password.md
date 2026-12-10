@@ -4,13 +4,14 @@ title: Sign back in with email and password
 status: Accepted intent
 assignee: []
 created_date: '2026-11-21T15:12:49Z'
-updated_date: '2026-12-01T18:37:14Z'
+updated_date: '2026-12-10T12:36:09Z'
 labels: []
 dependencies: []
 documentation:
   - docs/functional/identite.md
   - services/IAMRusty/qa/scenarii/12_login_email_password_success.md
   - services/IAMRusty/qa/scenarii/13_login_email_password_failure.md
+  - docs/missions/20261210-account-stories-delivery.md
 ordinal: 2000
 ---
 
@@ -47,3 +48,9 @@ These decisions stay in force when backend behavior differs. The NIST guidance a
 - [ ] #2 E2 - Given a completed account with a confirmed address and no originating page, when the person opens sign-in directly and enters the correct email and password, they sign in and land on the oodhive home page.
 - [ ] #3 E3 - Given an unknown email or an incorrect password, when the person tries to sign in, no session is created. The interface reports that the email address or password is incorrect without disclosing which one.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wave evidence for E1–E3 and W3: project return and credential refusal are covered at native IAM/Web scope. Deployed return and the complete protected-read denial boundary remain open.
+<!-- SECTION:NOTES:END -->

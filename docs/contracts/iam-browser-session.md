@@ -258,11 +258,13 @@ release artifact at the same HTTPS origin as IAM's browser endpoints.
 `return_to` is accepted only at START/password entry, normalized to a relative
 same-origin application route and stored in the bound flow. Reject schemes,
 authority-relative URLs, backslashes, controls, encoded bypasses and API/asset/
-authentication destinations. For this slice accepted destinations are `/` and
-existing `/status` (including its supported trailing slash). No external URL,
-callback input or unsigned state changes that value. Missing/invalid target
-uses `/`. Do not invent a public-project screen in this PR. Broader originating
-routes can be admitted only when those actual application routes exist.
+authentication destinations. Accepted destinations are `/`, `/status` (including
+its supported trailing slash), `/account/settings`, and
+`/projects/<canonical-lowercase-project-uuid>`. A project return is the exact
+pathname, with no trailing slash, additional segments, query or fragment. No
+external URL, callback input or unsigned state changes that value.
+Missing or invalid targets use `/`. Broader originating routes can be admitted
+only when those actual application routes exist.
 
 After finalization the client navigates to the server's normalized target;
 normal destination authorization still applies. Navigation is not an access
