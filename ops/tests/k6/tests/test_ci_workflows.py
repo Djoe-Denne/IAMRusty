@@ -34,12 +34,6 @@ class WorkflowTests(unittest.TestCase):
         steps = action["runs"]["steps"]
         commands = [step.get("run", "") for step in steps]
         self.assertEqual(sum("ops/ci/build.py" in command for command in commands), 1)
-        collect = next(step for step in steps if "binaries.py" in step.get("run", ""))
-        self.assertIn("github.event_name == 'push'", collect["if"])
-        self.assertIn("refs/heads/master", collect["if"])
-        self.assertIn("github.event_name == 'pull_request'", collect["if"])
-        self.assertIn("github.event.pull_request.base.ref == 'master'", collect["if"])
-        self.assertIn("github.event.pull_request.head.repo.id == github.repository_id", collect["if"])
         artifact = next(step for step in steps if "upload-artifact@" in step.get("uses", ""))
         self.assertEqual(artifact["if"], "steps.bundle.outcome == 'success'")
         self.assertEqual(artifact["with"]["retention-days"], "7")
@@ -47,6 +41,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(artifact["with"]["compression-level"], "0")
         self.assertIn("github.run_attempt", artifact["with"]["name"])
         self.assertTrue(artifact["with"]["path"].endswith("/bundle.tar.gz"))
+
+    def test_recovery_bundle_is_built_and_collected_on_master_and_internal_prs(self):
+        action = yaml.load((ROOT / ".github/actions/build-service/action.yml").read_text(), Loader=yaml.BaseLoader)
+        steps = action["runs"]["steps"]
+        build = next(step for step in steps if "ops/ci/build.py" in step.get("run", ""))
+        collect = next(step for step in steps if "binaries.py" in step.get("run", ""))
+        allowed_source = (
+            "((github.event_name == 'push' && github.ref == 'refs/heads/master') || "
+            "(github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'master' && "
+            "github.event.pull_request.head.repo.id == github.repository_id))"
+        )
+        with self.subTest(step="build"):
+            self.assertEqual(
+                " ".join(build["env"]["K6_BUILD_RECOVERY"].split()),
+                "${{ inputs.role == 'recovery' && " + allowed_source + " }}",
+            )
+        with self.subTest(step="collect"):
+            self.assertEqual(" ".join(collect["if"].split()), "inputs.role != '' && " + allowed_source)
 
     def test_manual_consumer_cannot_restart_coverage_or_build(self):
         value = workflow("k6-images.yml")

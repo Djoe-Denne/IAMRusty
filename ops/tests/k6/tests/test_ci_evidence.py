@@ -164,6 +164,20 @@ class ParentTests(unittest.TestCase):
     def test_exact_parent_deltas(self):
         self.accept()
 
+    def test_oauth_counts_unallocated_envoy_5xx_without_hiding_errors_or_disappearance(self):
+        for cluster in ("iam", "browser_check"):
+            with self.subTest(cluster=cluster):
+                name = f"cluster.{cluster}.upstream_rq_5xx"
+                del self.before[name], self.after[name]
+                self.accept()
+                self.after[name] = 1
+                with self.assertRaisesRegex(e.EvidenceError, "^OAUTH_EDGE_CARDINALITY$"):
+                    self.accept()
+                self.before[name] = self.after.pop(name)
+                with self.assertRaisesRegex(e.EvidenceError, "^COUNTER_MISSING$"):
+                    self.accept()
+                self.after[name] = self.before[name]
+
     def test_each_transport_or_cardinality_mutation_is_rejected(self):
         for name in self.after:
             if name.endswith("ssl.handshake") or name == "cluster.ext_authz.upstream_rq_5xx":
@@ -224,6 +238,10 @@ class ParentTests(unittest.TestCase):
                     accept()
             finally:
                 target[key] = saved
+        for cluster in ("iam", "browser_check"):
+            name = f"cluster.{cluster}.upstream_rq_5xx"
+            del before[name], after[name]
+        self.assertEqual(accept(), e.LINK_EMAIL_CORRELATION)
 
     def test_counter_reset_boolean_and_absence_are_not_zero(self):
         for before, after in (({}, {}), ({"n": 1}, {"n": 0}),

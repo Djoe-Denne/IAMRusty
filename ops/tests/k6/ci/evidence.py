@@ -185,6 +185,15 @@ def delta(before, after, name):
     return after[name] - before[name]
 
 
+def upstream_5xx_delta(before, after, cluster):
+    name = f"cluster.{cluster}.upstream_rq_5xx"
+    # Envoy allocates this response-class counter on the first 5xx. Once
+    # observed, it must remain present in the same Envoy incarnation.
+    if name not in before:
+        return delta({name: 0}, {name: after.get(name, 0)}, name)
+    return delta(before, after, name)
+
+
 def accept_san(good, bad, restored, incarnations):
     if (len(incarnations) != 3 or not incarnations[0]
             or len(set(incarnations)) != 1):
@@ -208,8 +217,8 @@ def accept_oauth(before, after, provider_before, provider_after, db_before, db_a
     if (delta(before, after, "cluster.iam.upstream_rq_total") != OAUTH_CORRELATION["iam_delta"]
             or delta(before, after, "cluster.browser_check.upstream_rq_total") != OAUTH_CORRELATION["browser_check_delta"]
             or delta(before, after, "cluster.ext_authz.upstream_rq_total") != 0
-            or delta(before, after, "cluster.browser_check.upstream_rq_5xx") != 0
-            or delta(before, after, "cluster.iam.upstream_rq_5xx") != 0):
+            or upstream_5xx_delta(before, after, "browser_check") != 0
+            or upstream_5xx_delta(before, after, "iam") != 0):
         raise EvidenceError("OAUTH_EDGE_CARDINALITY")
     for cluster in ("iam", "browser_check", "ext_authz"):
         for counter in ("upstream_cx_connect_fail", "upstream_cx_connect_timeout",
@@ -234,8 +243,8 @@ def accept_link_email(before, after, provider_before, provider_after, db_before,
     if (delta(before, after, "cluster.iam.upstream_rq_total") != LINK_EMAIL_CORRELATION["iam_delta"]
             or delta(before, after, "cluster.browser_check.upstream_rq_total") != LINK_EMAIL_CORRELATION["browser_check_delta"]
             or delta(before, after, "cluster.ext_authz.upstream_rq_total") != 0
-            or delta(before, after, "cluster.browser_check.upstream_rq_5xx") != 0
-            or delta(before, after, "cluster.iam.upstream_rq_5xx") != 0):
+            or upstream_5xx_delta(before, after, "browser_check") != 0
+            or upstream_5xx_delta(before, after, "iam") != 0):
         raise EvidenceError("LINK_EMAIL_EDGE_CARDINALITY")
     for cluster in ("iam", "browser_check", "ext_authz"):
         for counter in ("upstream_cx_connect_fail", "upstream_cx_connect_timeout",

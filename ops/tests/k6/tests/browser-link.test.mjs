@@ -86,7 +86,7 @@ async function loadScenario(value = fixture(), mutation) {
       const payload = body === null || body === undefined ? undefined : JSON.parse(body);
       if (url.endsWith('/challenge') || url.endsWith('/session-challenge')) {
         if (url.endsWith('/session-challenge') && !jar.active) {
-          return response(401, { error: { code: 'session_unavailable' } });
+          return response(403);
         }
         jar.nonce = 'nonce-' + calls.length;
         if (url.endsWith('/challenge')) {
