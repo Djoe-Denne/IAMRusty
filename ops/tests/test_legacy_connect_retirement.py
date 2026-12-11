@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tomllib
 import unittest
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -87,9 +88,13 @@ class LegacyConnectRetirementTests(unittest.TestCase):
                 suffix = "/oauth-connect/" + provider
                 self.assertTrue(base.endswith(suffix), str(path))
                 origins.add(base.removesuffix(suffix))
-                for callback in connectors[provider]["redirect_uris"]:
-                    self.assertIn("/auth/" + provider + "/", callback)
             self.assertEqual(len(origins), 1, str(path))
+            self.assertCountEqual(
+                [urlsplit(uri).path for uri in connectors["github"]["redirect_uris"]],
+                ["/iam/api/auth/github/callback", "/iam/api/auth/github/signup-callback"],
+                str(path),
+            )
+            self.assertEqual(connectors["gitlab"].get("redirect_uris", []), [], str(path))
         self.assertEqual(checked, 6)
 
     def test_certificate_inventory_retires_only_vendor_service_identities(self):
