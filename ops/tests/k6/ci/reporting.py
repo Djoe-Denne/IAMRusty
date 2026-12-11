@@ -15,8 +15,8 @@ import evidence
 from campaign_browser import accept_result
 
 HERE = Path(__file__).resolve().parent
-CORRELATION = dict(iam_delta=7, ext_authz_delta=4, provider_delta=3, pkce_delta=3,
-                    users_delta=1, outbox_delta=0, san_delta=1, restoration="PASS",
+CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
+                    browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
                     link_email=evidence.LINK_EMAIL_CORRELATION)
 K6_THRESHOLDS_FAILED = 99
 

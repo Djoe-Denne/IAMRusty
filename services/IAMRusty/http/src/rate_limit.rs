@@ -68,27 +68,22 @@ pub(crate) fn is_limited_path(path: &str) -> bool {
     let path = path.strip_prefix("/iam").unwrap_or(path);
     matches!(
         path,
-        "/api/auth/signup"
-            | "/api/auth/login"
-            | "/api/auth/verify"
+        "/api/auth/verify"
             | "/api/auth/resend-verification"
             | "/api/auth/password/reset-request"
             | "/api/auth/password/reset-confirm"
             | "/api/auth/password/reset-validate"
             | "/api/auth/password/reset-authenticated"
-            | "/api/auth/complete-registration"
             | "/api/auth/username/check"
-            | "/api/token/refresh"
             | crate::handlers::totp::ENROLLMENT
             | crate::handlers::totp::CONFIRM
     ) || path
         .strip_prefix("/api/me/totp/enrollment/")
         .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
-        || path.ends_with("/login") && path.contains("/api/auth/")
-        || path.ends_with("/callback") && path.contains("/api/auth/")
-        || path.ends_with("/relink-callback") && path.contains("/api/auth/")
-        || path.ends_with("/link") && path.contains("/api/auth/")
-        || path.ends_with("/relink-start") && path.contains("/api/auth/")
+        || path
+            .strip_prefix("/api/auth/")
+            .and_then(|suffix| suffix.split_once('/'))
+            .is_some_and(|(_, action)| matches!(action, "callback" | "signup-callback"))
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -374,7 +369,7 @@ mod tests {
 
     fn request_from(peer: &str, forwarded: &str) -> Request {
         let mut request = Request::builder()
-            .uri("/api/auth/login")
+            .uri("/api/auth/password/reset-request")
             .header("x-forwarded-for", forwarded)
             .body(Body::empty())
             .unwrap();
@@ -457,23 +452,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_and_browser_password_use_the_same_account_budget() {
+    async fn recovery_and_browser_password_use_the_same_account_budget() {
         use axum::{middleware, routing::post, Extension, Router};
         use tower::ServiceExt as _;
 
         let limiter = Arc::new(limiter(16));
         let app = Router::new()
-            .route("/api/auth/login", post(|| async { StatusCode::NO_CONTENT }))
+            .route(
+                "/api/auth/password/reset-request",
+                post(|| async { StatusCode::NO_CONTENT }),
+            )
             .layer(middleware::from_fn(rate_limit_auth))
             .layer(Extension(limiter.clone()));
-        let mut legacy = Request::post("/api/auth/login")
+        let mut recovery = Request::post("/api/auth/password/reset-request")
             .body(Body::from(r#"{"email":"Owner@example.invalid"}"#))
             .unwrap();
-        legacy
+        recovery
             .extensions_mut()
             .insert(ConnectInfo("192.0.2.1:8080".parse::<SocketAddr>().unwrap()));
         assert_eq!(
-            app.oneshot(legacy).await.unwrap().status(),
+            app.oneshot(recovery).await.unwrap().status(),
             StatusCode::NO_CONTENT
         );
         let browser = "192.0.2.2".parse().unwrap();
@@ -738,7 +736,7 @@ mod tests {
         let limiter = Arc::new(limiter(8));
         let app = Router::new()
             .route(
-                "/api/auth/login",
+                "/api/auth/password/reset-request",
                 post(|Json(value): Json<serde_json::Value>| async move {
                     assert_eq!(value["email"], "victim@example.com");
                     StatusCode::OK
@@ -752,8 +750,7 @@ mod tests {
             request
                 .headers_mut()
                 .insert("content-type", "application/json".parse().unwrap());
-            *request.body_mut() =
-                Body::from(r#"{"email":"victim@example.com","password":"opaque"}"#);
+            *request.body_mut() = Body::from(r#"{"email":"victim@example.com"}"#);
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(
                 response.status(),

@@ -83,7 +83,9 @@ spec:
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-iam-env", key: {{ $key }}}}
             {{- end }}
             # Start in compatibility mode for the legacy SAN and OAuth witnesses.
-            - {name: IAM_BROWSER__REPLICATED_ACCOUNT, value: "false"}
+            - {name: IAM_BROWSER__REPLICATED_ACCOUNT, value: "true"}
+            - {name: IAM_BROWSER__LINK__ENABLED, value: "true"}
+            - {name: IAM_BROWSER__LINK__MAXIMUM_AUTH_AGE_SECONDS, value: "600"}
             - {name: IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN, value: envoy-mesh}
             {{- end }}
             - {name: PGSSLMODE, value: verify-full}
@@ -137,9 +139,6 @@ spec:
   selector: {aiforall.dev/k6-run: {{ $v.runId | quote }}, aiforall.dev/k6-role: {{ $role }}}
   ports:
     - {name: https, port: {{ $port }}, targetPort: https}
-    {{- if and $v.ciEnabled (eq $role "envoy") }}
-    - {name: session-authority, port: 18447, targetPort: 18447}
-    {{- end }}
 {{ end }}
 {{- if .Values.ciEnabled }}
 ---

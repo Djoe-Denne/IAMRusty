@@ -39,7 +39,7 @@ class SummaryTests(unittest.TestCase):
             for name in e.CASES[case][1]:
                 self.assertIn("'" + name + "'", source, (case, name))
             self.assertIn("'group'", source)
-        self.assertEqual(sum(len(e.CASES[case][1]) for case in default_ids), 34)
+        self.assertEqual(sum(len(e.CASES[case][1]) for case in default_ids), 36)
 
     def test_all_registered_phases_are_accepted(self):
         values = {case: summary(case) for case in e.CASES}
@@ -78,7 +78,7 @@ class SummaryTests(unittest.TestCase):
         case = "auth-oauth-browser"
         partial = summary(case)
         partial.update(completed=None, checks={"browser-version": {"passes": 1, "fails": 0},
-                                               "registration-callback": {"passes": 0, "fails": 1}})
+                                               "registration-start": {"passes": 0, "fails": 1}})
         self.assertEqual(e.inspect_failed_summary(partial, RUN, case), partial)
         for code in (0, 99):
             with self.assertRaises(e.EvidenceError):
@@ -136,7 +136,7 @@ class SummaryTests(unittest.TestCase):
 
 def counters():
     value = {}
-    for cluster in ("iam", "ext_authz"):
+    for cluster in ("iam", "ext_authz", "browser_check"):
         for name in ("upstream_rq_total", "upstream_rq_5xx", "upstream_cx_connect_fail",
                      "upstream_cx_connect_timeout", "ssl.fail_verify_san", "ssl.fail_verify_error",
                      "ssl.handshake"):
@@ -148,12 +148,14 @@ class ParentTests(unittest.TestCase):
     def setUp(self):
         self.before = counters()
         self.after = counters()
-        self.after["cluster.iam.upstream_rq_total"] += 7
-        self.after["cluster.ext_authz.upstream_rq_total"] += 4
-        self.provider = dict(run_id=RUN, authorize=0, token=0, profile=0, pkce_validated=0)
-        self.provider_after = dict(run_id=RUN, authorize=3, token=3, profile=3, pkce_validated=3)
-        self.db = dict(users=1, outbox=0)
-        self.db_after = dict(users=2, outbox=0)
+        self.after["cluster.iam.upstream_rq_total"] += 16
+        self.after["cluster.browser_check.upstream_rq_total"] += 9
+        self.provider = dict(run_id=RUN, fixture_profile="hosted-link-email",
+                             authorize=0, token=0, profile=0, pkce_validated=0)
+        self.provider_after = dict(run_id=RUN, fixture_profile="hosted-link-email",
+                                   authorize=2, token=2, profile=2, pkce_validated=2)
+        self.db = dict(users=1, outbox=0, matching_accounts=0, terminated_sessions=0)
+        self.db_after = dict(users=2, outbox=0, matching_accounts=1, terminated_sessions=2)
 
     def accept(self):
         e.accept_oauth(self.before, self.after, self.provider, self.provider_after,
@@ -193,24 +195,22 @@ class ParentTests(unittest.TestCase):
 
     def test_explicit_link_correlation_rejects_missing_or_wrong_upstream_and_stored_effects(self):
         before, after = counters(), counters()
-        after["cluster.iam.upstream_rq_total"] += 15
-        after["cluster.ext_authz.upstream_rq_total"] += 4
+        after["cluster.iam.upstream_rq_total"] += 37
+        after["cluster.browser_check.upstream_rq_total"] += 45
         provider_before = dict(run_id=RUN, fixture_profile="hosted-link-email",
                                **{key: 3 for key in ("authorize", "token", "profile", "pkce_validated")})
         provider_after = dict(run_id=RUN, fixture_profile="hosted-link-email",
-                              **{key: 9 for key in ("authorize", "token", "profile", "pkce_validated")})
-        db_before = dict.fromkeys(e.LINK_EMAIL_STATE, 0) | dict(users=1, outbox=0)
+                              **{key: 6 for key in ("authorize", "token", "profile", "pkce_validated")})
+        db_before = e.LINK_EMAIL_BASELINE | dict(users=4, outbox=0)
         db_after = e.LINK_EMAIL_STATE | dict(users=4, outbox=0)
 
         def accept():
             return e.accept_link_email(before, after, provider_before, provider_after, db_before, db_after, RUN)
 
-        self.assertEqual(accept(), dict(iam_delta=15, ext_authz_delta=4, provider_delta=6, pkce_delta=6,
-                                       users_delta=3, outbox_delta=0, owners=3, primary_preserved=3,
-                                       attested_secondary=1, unproved_secondary=2, existing_method=3,
-                                       new_method=3, extra_rows=0))
+        self.assertEqual(accept(), e.LINK_EMAIL_CORRELATION)
         for key, target, change in (
             ("cluster.iam.upstream_rq_total", after, 24), ("cluster.ext_authz.upstream_rq_total", after, 13),
+            ("cluster.browser_check.upstream_rq_total", after, 54),
             ("cluster.iam.upstream_rq_5xx", after, 11), ("cluster.iam.ssl.fail_verify_san", after, 11),
             ("run_id", provider_before, "b" * 32), ("fixture_profile", provider_after, "link-conflicts"),
             *((key, provider_after, 8) for key in ("authorize", "token", "profile", "pkce_validated")),
@@ -261,7 +261,7 @@ class ProjectorTests(unittest.TestCase):
                 output = path / "summary.json"
                 thresholds = (",thresholds:{checks:['rate==1'],case_started:['count==1'],case_completed:['count==1']}"
                               if code else "")
-                checks = sorted(e.OAUTH_CHECKS) if not code else ["registration-callback"]
+                checks = sorted(e.OAUTH_CHECKS) if not code else ["registration-start"]
                 finish = "throw new Error('AUTH_OAUTH_FAILED');" if code else "completed.add(1);"
                 script = (
                     "import { check } from 'k6';\n"
@@ -292,7 +292,7 @@ class ProjectorTests(unittest.TestCase):
                     diagnostic = e.inspect_failed_summary(e.strict_json(raw), RUN, "auth-oauth-browser")
                     self.assertEqual(diagnostic["started"], 1)
                     self.assertIn(diagnostic["completed"], (None, 0))
-                    self.assertEqual(diagnostic["checks"], {"registration-callback": dict(passes=0, fails=1)})
+                    self.assertEqual(diagnostic["checks"], {"registration-start": dict(passes=0, fails=1)})
 
 
 if __name__ == "__main__":

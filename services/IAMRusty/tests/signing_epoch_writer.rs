@@ -515,10 +515,10 @@ async fn access_and_registration_fences_reject_primary_disable_during_public_or_
     use iam_domain::{
         entity::{
             signing_key::SigningScope,
-            token::{JwkSet, JwtKeyPair},
+            token::{JwkSet, JwtKeyPair, TokenClaims},
         },
         port::{
-            service::{AuthTokenService, RegistrationTokenService},
+            service::{JwtTokenEncoder, RegistrationTokenService},
             OrganizationSignerProbe, SigningCapabilities, SigningProvider,
         },
     };
@@ -587,7 +587,9 @@ async fn access_and_registration_fences_reject_primary_disable_during_public_or_
                 let issuance = async {
                     let user = uuid::Uuid::new_v4();
                     match registration_flow {
-                        0 => codec.generate_access_token(user, 0).await.map(|token| token.token).map_err(|error| error.to_string()),
+                        0 => codec.encode(&TokenClaims::new_with_issuer_audience(
+                            &user.to_string(), "", chrono::Duration::seconds(60), &active.issuer, "aiforall",
+                        )).await.map_err(|error| error.to_string()),
                         1 => registration.generate_registration_token(user, "fixture@example.test".into(), 0).await.map_err(|error| error.to_string()),
                         _ => registration.generate_oauth_registration_token(user, "fixture@example.test".into(), iam_domain::entity::registration_token::ProviderInfo {
                             email: "fixture@example.test".into(), avatar: None, suggested_username: "fixture".into() }).await.map_err(|error| error.to_string()),

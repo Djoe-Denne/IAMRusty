@@ -1,10 +1,9 @@
-//! Envoy HTTP `ext_authz` Check: validate JWT, then emit `(iss, sub)` (ADR-0308).
+//! Envoy HTTP `ext_authz` Check: browser proofs or organization JWTs emit `(iss, sub)`.
 //!
 //! No `OpenFGA`. No events. Not a fifth hexagon.
 
 #![allow(missing_docs)]
 
-mod authority;
 mod browser;
 pub mod check;
 mod clock;

@@ -29,53 +29,54 @@ use anyhow::{ensure, Context as _};
 use browser_session_client::{
     check_status, error, no_authenticated_cookie, no_store, safe_json, BrowserSession,
 };
-use reqwest::{Client, Method, StatusCode};
+use iam_domain::port::totp::TotpStore as _;
+use iam_infra::repository::{entity::users, totp::SeaOrmTotpStore};
+use reqwest::{Method, StatusCode};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::json;
+use std::sync::Arc;
 use totp_app_oracle::{code, seed_from_uri, usable_step};
 
 const PASSWORD: &str = "BrowserFixture-Password1a!";
 
 async fn enroll_local_factor(
-    client: &Client,
-    base: &str,
-    email: &str,
+    writer: Arc<sea_orm::DatabaseConnection>,
+    owner: &users::Model,
 ) -> anyhow::Result<([u8; 20], u64)> {
-    let setup_login = client
-        .post(format!("{base}/api/auth/login"))
-        .json(&json!({"email": email, "password": PASSWORD}))
-        .send()
-        .await?;
-    check_status(&setup_login, StatusCode::OK, "B04 enrollment prerequisite")?;
-    let setup = safe_json(setup_login).await?;
-    let access = setup["access_token"]
-        .as_str()
-        .context("missing setup access")?;
-    let url = format!("{base}/api/me/totp/enrollment");
-    let enrollment = client.post(&url).bearer_auth(access).send().await?;
-    check_status(&enrollment, StatusCode::CREATED, "B04 create enrollment")?;
-    let body = safe_json(enrollment).await?;
-    let seed = seed_from_uri(
-        body["otpauth_uri"]
-            .as_str()
-            .context("missing provisioning URI")?,
-    )?;
+    // Arrange the real enrollment on the browser listener's writer and mounted
+    // key. Authentication and factor consumption remain on the browser path.
+    let (key_file, _files) = {
+        let leases = common::listener_leases()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lease = leases
+            .iter()
+            .find(|lease| Arc::ptr_eq(&lease.fixture_db, &writer))
+            .context("missing browser listener lease for enrollment")?;
+        (
+            lease
+                .config
+                .totp_key_file
+                .clone()
+                .context("missing browser listener TOTP key")?,
+            lease.pem_files.clone(),
+        )
+    };
+    let store = SeaOrmTotpStore::new(writer, Some(&key_file))?;
+    let enrollment = store.begin(owner.id).await?;
+    let seed = seed_from_uri(&enrollment.otpauth_uri)?;
     let step = usable_step(None).await?;
-    let confirmation = client
-        .post(format!("{url}/confirm"))
-        .bearer_auth(access)
-        .json(&json!({
-            "enrollment_id": body["enrollment_id"],
-            "current_password": PASSWORD,
-            "code": code(&seed, step),
-        }))
-        .send()
+    store
+        .confirm(
+            owner.id,
+            enrollment.id,
+            owner
+                .password_hash
+                .as_deref()
+                .context("missing enrollment owner's password hash")?,
+            &code(&seed, step),
+        )
         .await?;
-    check_status(
-        &confirmation,
-        StatusCode::NO_CONTENT,
-        "B04 activate enrollment",
-    )?;
     Ok((seed, step))
 }
 
@@ -259,8 +260,8 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
                 Some("browserfactor"),
             )
             .await?;
-            let (seed, activation_step) = enroll_local_factor(&client, &base, email).await?;
-            events.clear_events(); // Enrollment used the legacy authenticated fixture path.
+            let (seed, activation_step) = enroll_local_factor(fixture.db(), owner.model()).await?;
+            events.clear_events();
             let mut browser = BrowserSession::new(client, &base)?;
             let pending = browser
                 .signed_guided(Method::POST, "password")

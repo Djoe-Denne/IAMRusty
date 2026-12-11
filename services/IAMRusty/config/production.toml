@@ -39,7 +39,7 @@ base_url = "https://oauth-connect-service:8443/oauth-connect/github"
 hmac_secret = "change-me-set-via-env-github"
 redirect_uris = [
   "https://your-domain.com/iam/api/auth/github/callback",
-  "https://your-domain.com/iam/api/auth/github/relink-callback",
+  "https://your-domain.com/iam/api/auth/github/signup-callback",
 ]
 
 [[idp.connectors]]
@@ -47,15 +47,10 @@ pkce_supported = false
 id = "gitlab"
 base_url = "https://oauth-connect-service:8443/oauth-connect/gitlab"
 hmac_secret = "change-me-set-via-env-gitlab"
-redirect_uris = [
-  "https://your-domain.com/iam/api/auth/gitlab/callback",
-  "https://your-domain.com/iam/api/auth/gitlab/relink-callback",
-]
 
 # Set longer JWT expiration for production
 [jwt]
 expiration_seconds = 900  # 15 minutes
-refresh_token_expiration_seconds = 2592000  # 30 days
 issuer = "https://your-domain.com/iam"
 audience = "aiforall"
 public_base_url = "https://your-domain.com"

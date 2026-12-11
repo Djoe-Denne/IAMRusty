@@ -18,20 +18,8 @@ pub(super) async fn rollback_pause_resume(
         .timeout(Duration::from_secs(10))
         .build()
         .expect("bounded qualification client");
-    // A real current session guarantees the purge seam has a row to reject.
-    assert_eq!(
-        client
-            .post(format!("{base}/api/auth/login"))
-            .json(&json!({
-                "email": "logical-recovery@example.com",
-                "password": "NewLogical2!"
-            }))
-            .send()
-            .await
-            .expect("create current session before rollback")
-            .status(),
-        StatusCode::OK
-    );
+    // This proof supplies the row for the transactional delete failure and
+    // must remain usable for the retry after rollback.
     let proof = DbFixtures::password_reset_token()
         .valid(subject)
         .commit(writer.clone())
@@ -199,7 +187,6 @@ async fn purge_failure_after_update(
     token: &str,
     subject: Uuid,
 ) {
-    // Reuse session_writer_concurrency's per-fixture BEFORE DELETE failure seam.
     // A sequence is deliberately nontransactional: it proves the authoritative
     // epoch had already advanced before the failure, even after rollback.
     let name = format!("test_replica_purge_{}", Uuid::new_v4().simple());
@@ -213,7 +200,7 @@ async fn purge_failure_after_update(
          BEGIN IF OLD.user_id = '{subject}' THEN \
          IF (SELECT auth_epoch FROM public.users WHERE id = OLD.user_id) = '2' THEN \
          PERFORM nextval('public.{name}_seen'); END IF; \
-         RAISE EXCEPTION 'fixture-owned session purge failure'; \
+         RAISE EXCEPTION 'fixture-owned recovery proof deletion failure'; \
          END IF; RETURN OLD; END $$"
         ),
     )
@@ -222,7 +209,7 @@ async fn purge_failure_after_update(
     execute(
         writer,
         &format!(
-            "CREATE TRIGGER {name} BEFORE DELETE ON public.refresh_tokens \
+            "CREATE TRIGGER {name} BEFORE DELETE ON public.password_reset_tokens \
          FOR EACH ROW EXECUTE FUNCTION public.{name}()"
         ),
     )
@@ -237,7 +224,7 @@ async fn purge_failure_after_update(
         .await;
     execute(
         writer,
-        &format!("DROP TRIGGER {name} ON public.refresh_tokens"),
+        &format!("DROP TRIGGER {name} ON public.password_reset_tokens"),
     )
     .await
     .expect("remove owned purge failure trigger");

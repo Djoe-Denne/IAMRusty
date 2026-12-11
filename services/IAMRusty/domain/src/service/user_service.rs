@@ -4,10 +4,7 @@ use uuid::Uuid;
 
 use crate::entity::user::User;
 use crate::error::DomainError;
-use crate::port::{
-    repository::{UserEmailRepository, UserRepository},
-    service::AuthTokenService,
-};
+use crate::port::repository::{UserEmailRepository, UserRepository};
 
 /// User profile containing user and email information
 #[derive(Debug, Clone)]
@@ -70,48 +67,39 @@ pub trait UserService: Send + Sync {
         id: Uuid,
         patch: ProfilePatch,
     ) -> Result<UserProfile, DomainError>;
-
-    /// Validate a user's JWT token and return the user ID
-    async fn validate_access_token(&self, token: &str) -> Result<Uuid, DomainError>;
 }
 
 /// User domain service implementation
-pub struct UserServiceImpl<UR, UER, T>
+pub struct UserServiceImpl<UR, UER>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
-    T: AuthTokenService,
 {
     user_repo: Arc<UR>,
     user_email_repo: Arc<UER>,
-    token_service: Arc<T>,
 }
 
-impl<UR, UER, T> UserServiceImpl<UR, UER, T>
+impl<UR, UER> UserServiceImpl<UR, UER>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
-    T: AuthTokenService,
 {
     /// Create a new `UserServiceImpl`
-    pub const fn new(user_repo: Arc<UR>, user_email_repo: Arc<UER>, token_service: Arc<T>) -> Self {
+    pub const fn new(user_repo: Arc<UR>, user_email_repo: Arc<UER>) -> Self {
         Self {
             user_repo,
             user_email_repo,
-            token_service,
         }
     }
 }
 
 #[async_trait]
-impl<UR, UER, T> UserService for UserServiceImpl<UR, UER, T>
+impl<UR, UER> UserService for UserServiceImpl<UR, UER>
 where
     UR: UserRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
-    T: AuthTokenService + Send + Sync,
     <UR as UserRepository>::Error: std::error::Error + Send + Sync + 'static,
     <UER as UserEmailRepository>::Error: std::error::Error + Send + Sync + 'static,
-    T::Error: std::error::Error + Send + Sync + 'static,
 {
     async fn get_user_profile(&self, id: Uuid) -> Result<UserProfile, DomainError> {
         // Get the user
@@ -155,13 +143,5 @@ where
             }
         }
         self.user_repo.patch_profile(id, patch).await
-    }
-
-    async fn validate_access_token(&self, token: &str) -> Result<Uuid, DomainError> {
-        // Validate the token and get the user ID
-        self.token_service
-            .validate_access_token(token)
-            .await
-            .map_err(|_e| DomainError::InvalidToken)
     }
 }

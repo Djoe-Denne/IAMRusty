@@ -2,44 +2,23 @@
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+#[cfg(test)]
 use chrono::{Duration, Utc};
 use iam_domain::entity::registration_token::RegistrationTokenClaims;
 use iam_domain::entity::signing_key::ACCESS_TOKEN_TYP;
 use iam_domain::entity::token::{
-    Jwk, JwkSet, JwtKeyPair, JwtToken, RefreshToken, TokenClaims, DEFAULT_JWT_AUDIENCE,
-    DEFAULT_JWT_ISSUER,
+    Jwk, JwkSet, JwtKeyPair, TokenClaims, DEFAULT_JWT_AUDIENCE, DEFAULT_JWT_ISSUER,
 };
 use iam_domain::error::DomainError;
-use iam_domain::port::service::{AuthTokenService, JwtTokenEncoder};
+use iam_domain::port::service::JwtTokenEncoder;
 use iam_domain::port::SigningProvider;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use rand::Rng;
 use rsa::traits::PublicKeyParts;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use thiserror::Error;
 use tracing::{debug, error};
+#[cfg(test)]
 use uuid::Uuid;
-
-/// JWT token service error
-#[derive(Debug, Error)]
-pub enum TokenError {
-    /// JWT encoding/decoding error
-    #[error("JWT error: {0}")]
-    JwtError(#[from] jsonwebtoken::errors::Error),
-
-    /// Invalid token
-    #[error("Invalid token")]
-    InvalidToken,
-
-    /// Token expired
-    #[error("Token expired")]
-    TokenExpired,
-
-    /// Generic error
-    #[error("Token error: {0}")]
-    GenericError(String),
-}
 
 /// JWT verification configuration. All RS256 emission requires an explicit provider.
 #[derive(Clone)]
@@ -64,7 +43,6 @@ impl std::fmt::Debug for JwtAlgorithm {
 pub struct JwtTokenService {
     algorithm_config: JwtAlgorithm,
     access_token_expiration: u64,
-    refresh_token_expiration: u64,
     issuer: String,
     audience: String,
     /// Optional RS256 `SigningProvider` used by both access and registration.
@@ -84,50 +62,21 @@ impl JwtTokenService {
     /// Configure RSA verification material. Encoding still requires a provider.
     #[must_use]
     pub fn with_rsa(key_pair: JwtKeyPair, access_token_expiration: u64) -> Self {
-        Self {
-            algorithm_config: JwtAlgorithm::RS256(key_pair),
-            access_token_expiration,
-            refresh_token_expiration: 2_592_000,
-            issuer: String::new(),
-            audience: String::new(),
-            signing_provider: None,
-            signing_kid: None,
-            signing_issuer: None,
-            jwks_cache: Arc::new(JwkSet { keys: vec![] }),
-            signing_registry: None,
-            allow_local_pem: false,
-        }
+        Self::new(JwtAlgorithm::RS256(key_pair), access_token_expiration)
     }
 
     /// Create a new `JwtTokenService` with HMAC256 secret (tests / dual-window only).
     #[must_use]
     pub fn with_hmac(secret: String, access_token_expiration: u64) -> Self {
-        Self {
-            algorithm_config: JwtAlgorithm::HS256(secret),
-            access_token_expiration,
-            refresh_token_expiration: 2_592_000,
-            issuer: String::new(),
-            audience: String::new(),
-            signing_provider: None,
-            signing_kid: None,
-            signing_issuer: None,
-            jwks_cache: Arc::new(JwkSet { keys: vec![] }),
-            signing_registry: None,
-            allow_local_pem: false,
-        }
+        Self::new(JwtAlgorithm::HS256(secret), access_token_expiration)
     }
 
-    /// Create from algorithm + refresh expiration.
+    /// Configure the codec and the access-token horizon used by key publication.
     #[must_use]
-    pub fn with_refresh_expiration(
-        algorithm_config: JwtAlgorithm,
-        access_token_expiration: u64,
-        refresh_token_expiration: u64,
-    ) -> Self {
+    pub fn new(algorithm_config: JwtAlgorithm, access_token_expiration: u64) -> Self {
         Self {
             algorithm_config,
             access_token_expiration,
-            refresh_token_expiration,
             issuer: String::new(),
             audience: String::new(),
             signing_provider: None,
@@ -287,13 +236,6 @@ impl JwtTokenService {
         } else {
             &self.audience
         }
-    }
-
-    /// Generate a secure random token string for refresh tokens
-    fn generate_random_token() -> String {
-        let mut rng = rand::thread_rng();
-        let random_bytes: Vec<u8> = (0..64).map(|_| rng.gen::<u8>()).collect();
-        URL_SAFE_NO_PAD.encode(&random_bytes)
     }
 
     const fn get_algorithm(&self) -> Algorithm {
@@ -596,80 +538,17 @@ impl JwtTokenEncoder for JwtTokenService {
     }
 }
 
-#[async_trait]
-impl AuthTokenService for JwtTokenService {
-    type Error = TokenError;
-
-    async fn generate_access_token(
-        &self,
-        user_id: Uuid,
-        auth_epoch: u64,
-    ) -> Result<JwtToken, Self::Error> {
-        let now = Utc::now();
-        let expires_at = now
-            + Duration::seconds(i64::try_from(self.access_token_expiration).unwrap_or(i64::MAX));
-
-        let claims = TokenClaims {
-            sub: user_id.to_string(),
-            username: String::new(),
-            iss: self.issuer().to_string(),
-            aud: self.audience().to_string(),
-            org: None,
-            auth_epoch: Some(auth_epoch.to_string()),
-            exp: expires_at.timestamp(),
-            iat: now.timestamp(),
-            jti: Uuid::new_v4().to_string(),
-        };
-
-        let token = self.encode(&claims).await.map_err(|e| match e {
-            DomainError::AuthorizationError(msg) => TokenError::GenericError(msg),
-            DomainError::InvalidToken => TokenError::InvalidToken,
-            DomainError::TokenExpired => TokenError::TokenExpired,
-            _ => TokenError::GenericError(e.to_string()),
-        })?;
-
-        Ok(JwtToken {
-            user_id,
-            token,
-            expires_at,
-        })
-    }
-
-    async fn generate_refresh_token(
-        &self,
-        user_id: Uuid,
-        auth_epoch: u64,
-    ) -> Result<RefreshToken, Self::Error> {
-        let now = Utc::now();
-        let expires_at = now
-            + Duration::seconds(i64::try_from(self.refresh_token_expiration).unwrap_or(i64::MAX));
-        let token = Self::generate_random_token();
-
-        Ok(RefreshToken {
-            auth_epoch,
-            id: Uuid::new_v4(),
-            user_id,
-            token,
-            is_valid: true,
-            created_at: now,
-            expires_at,
-        })
-    }
-
-    async fn validate_access_token(&self, token: &str) -> Result<Uuid, Self::Error> {
-        let claims = self.decode(token).map_err(|e| match e {
-            DomainError::TokenExpired => TokenError::TokenExpired,
-            DomainError::InvalidToken => TokenError::InvalidToken,
-            _ => TokenError::GenericError(e.to_string()),
-        })?;
-        Uuid::parse_str(&claims.sub).map_err(|_| TokenError::InvalidToken)
-    }
-
-    async fn validate_refresh_token(&self, _token: &str) -> Result<RefreshToken, Self::Error> {
-        Err(TokenError::GenericError(
-            "Not implemented directly in the token service".to_string(),
-        ))
-    }
+#[cfg(test)]
+fn fixture_access_claims(codec: &JwtTokenService, subject: Uuid, epoch: u64) -> TokenClaims {
+    let mut claims = TokenClaims::new_with_issuer_audience(
+        &subject.to_string(),
+        "",
+        Duration::seconds(60),
+        codec.issuer(),
+        codec.audience(),
+    );
+    claims.auth_epoch = Some(epoch.to_string());
+    claims
 }
 
 #[cfg(test)]
@@ -717,12 +596,10 @@ mod platform_hs256 {
     async fn signed_platform_access_carries_epoch_and_rejects_a_malformed_present_claim() {
         let service = JwtTokenService::with_hmac("rustycog-test-hs256-secret".into(), 900);
         let access = service
-            .generate_access_token(Uuid::new_v4(), u64::MAX)
+            .encode(&fixture_access_claims(&service, Uuid::new_v4(), u64::MAX))
             .await
-            .expect("issue platform access");
-        let mut claims = service
-            .decode(&access.token)
-            .expect("verify platform access");
+            .expect("sign platform claim fixture");
+        let mut claims = service.decode(&access).expect("verify platform claims");
         assert_eq!(claims.auth_epoch.as_deref(), Some("18446744073709551615"));
         claims.auth_epoch = Some("01".into());
         let malformed = service
@@ -812,7 +689,7 @@ mod platform_hs256 {
                 ));
             }
             assert!(service
-                .generate_access_token(Uuid::new_v4(), 0)
+                .encode(&fixture_access_claims(&service, Uuid::new_v4(), 0))
                 .await
                 .is_err());
         }
@@ -1785,7 +1662,7 @@ mod emission_fence_tests {
             }
             *registry.selected.as_ref().unwrap().lock().unwrap() = invalid;
             assert!(codec
-                .generate_access_token(Uuid::new_v4(), 0)
+                .encode(&fixture_access_claims(codec, Uuid::new_v4(), 0))
                 .await
                 .is_err());
             for oauth in [false, true] {
@@ -1837,7 +1714,10 @@ mod emission_fence_tests {
             *registry.selected.as_ref().unwrap().lock().unwrap() = current.clone();
             *registry.final_snapshot.lock().unwrap() = snapshot_row(current.clone());
             let user = Uuid::new_v4();
-            let access = codec.generate_access_token(user, 0).await.unwrap().token;
+            let access = codec
+                .encode(&fixture_access_claims(&codec, user, 0))
+                .await
+                .unwrap();
             assert_eq!(
                 jsonwebtoken::decode_header(&access).unwrap().kid.as_deref(),
                 Some(current.kid.as_str())

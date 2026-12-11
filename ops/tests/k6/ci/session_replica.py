@@ -9,7 +9,7 @@ from runtime import NS
 
 SQL = ROOT / "ops/deploy/iam-session-replica"
 POSTGRES_HOST = f"postgres.{NS}.svc.cluster.local"
-IAM_URL = f"https://iam.{NS}.svc.cluster.local:8443/iam/internal/auth/session-liveness"
+IAM_AUTH_URL = f"https://iam.{NS}.svc.cluster.local:8443/iam/internal/auth"
 
 
 class SessionReplica:
@@ -17,7 +17,6 @@ class SessionReplica:
         require(re.fullmatch(r"[0-9a-f]{32}", run_id) and writer == f"k6_{run_id}",
                 "E2E_REPLICA_DATABASE_SCOPE")
         self.writer = writer
-        self.authority_url = f"https://k6-{run_id}-envoy.{NS}.svc.cluster.local:18447/iam/internal/auth/session-liveness"
         self.subscriber = writer + "_admission"
         self.generation = str(uuid.uuid4())
         self.replication_password = secrets.token_hex(32)
@@ -25,9 +24,9 @@ class SessionReplica:
         self.replay_password = secrets.token_hex(32)
         self.challenge_key = secrets.token_urlsafe(32)
         self.checkpoint_token = secrets.token_hex(32)
-        self.liveness_token = secrets.token_hex(32)
+        self.internal_service_token = secrets.token_hex(32)
         self.fallback_token = secrets.token_hex(32)
-        require(len({self.checkpoint_token, self.liveness_token, self.fallback_token}) == 3,
+        require(len({self.checkpoint_token, self.internal_service_token, self.fallback_token}) == 3,
                 "E2E_REPLICA_CAPABILITIES")
 
     def postgres_options(self, item):
@@ -74,25 +73,16 @@ class SessionReplica:
         return (f"postgresql://iam_session_replay:{self.replay_password}@{POSTGRES_HOST}:5432/"
                 f"{self.subscriber}?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
 
-    def gateway_secret(self, identity):
+    def browser_gateway_secret(self, identity, gateway_fingerprint):
         return {
             "workload.pem": identity,
             "EXT_AUTHZ_REPLICA_DSN":
                 f"postgresql://iam_session_admission:{self.read_password}@{POSTGRES_HOST}:5432/"
                 f"{self.subscriber}?sslmode=verify-full&sslrootcert=/app/certs/ca.crt",
             "EXT_AUTHZ_REPLICA_GENERATION": self.generation,
-            "EXT_AUTHZ_CHECKPOINT_URL": IAM_URL + "/checkpoint",
+            "EXT_AUTHZ_CHECKPOINT_URL": IAM_AUTH_URL + "/session-liveness/checkpoint",
             "EXT_AUTHZ_CHECKPOINT_TOKEN": self.checkpoint_token,
-            "EXT_AUTHZ_LIVENESS_URL": self.authority_url,
-            "K6_EXT_AUTHZ_LIVENESS_TOKEN": self.liveness_token,
-        }
-
-    def browser_gateway_secret(self, identity, gateway_fingerprint):
-        settings = self.gateway_secret(identity)
-        settings.pop("EXT_AUTHZ_LIVENESS_URL")
-        settings.pop("K6_EXT_AUTHZ_LIVENESS_TOKEN")
-        return settings | {
-            "EXT_AUTHZ_RESERVED_FALLBACK_URL": IAM_URL + "/fallback",
+            "EXT_AUTHZ_RESERVED_FALLBACK_URL": IAM_AUTH_URL + "/browser-session/fallback",
             "EXT_AUTHZ_RESERVED_FALLBACK_TOKEN": self.fallback_token,
             "EXT_AUTHZ_BROWSER_CHALLENGE_KEY": self.challenge_key,
             "EXT_AUTHZ_BROWSER_CHALLENGE_GENERATION": self.generation,

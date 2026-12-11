@@ -4,6 +4,8 @@
   Gold path Kind (ADR-0605 G1–G5) : HTTP 200 in-cluster sur oodhive-monolith.
 
 .DESCRIPTION
+  Historical ADR 0605 proof. Requires a revision before ADR 0418 because
+  its JSON signup and platform-user bearer routes are retired.
   Signup → projet → POST components (sans seed SQL) → T5 consents → VALID Adm-A
   → Pod+Service plugin-{32hex} → enroll workload → session mTLS → kv.get 200
   dont hostname = plugin-{digest}.

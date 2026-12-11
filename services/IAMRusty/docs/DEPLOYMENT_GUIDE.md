@@ -57,17 +57,13 @@ base_url = "http://127.0.0.1:8085/oauth-connect/github"
 hmac_secret = "change-me-github-connect-hmac"
 redirect_uris = [
   "http://127.0.0.1:8080/iam/api/auth/github/callback",
-  "http://127.0.0.1:8080/iam/api/auth/github/relink-callback",
+  "http://127.0.0.1:8080/iam/api/auth/github/signup-callback",
 ]
 
 [[idp.connectors]]
 id = "gitlab"
 base_url = "http://127.0.0.1:8085/oauth-connect/gitlab"
 hmac_secret = "change-me-gitlab-connect-hmac"
-redirect_uris = [
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/callback",
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/relink-callback",
-]
 
 [jwt]
 expiration_seconds = 3600
@@ -115,17 +111,13 @@ base_url = "http://oauth-connect-service:8080/oauth-connect/github"
 hmac_secret = "change-me-set-via-env-github"
 redirect_uris = [
   "https://your-domain.com/iam/api/auth/github/callback",
-  "https://your-domain.com/iam/api/auth/github/relink-callback",
+  "https://your-domain.com/iam/api/auth/github/signup-callback",
 ]
 
 [[idp.connectors]]
 id = "gitlab"
 base_url = "http://oauth-connect-service:8080/oauth-connect/gitlab"
 hmac_secret = "change-me-set-via-env-gitlab"
-redirect_uris = [
-  "https://your-domain.com/iam/api/auth/gitlab/callback",
-  "https://your-domain.com/iam/api/auth/gitlab/relink-callback",
-]
 
 [jwt]
 expiration_seconds = 86400  # 24 hours
@@ -392,13 +384,12 @@ cargo run -- up
 The actual HTTP server implements these endpoints:
 
 - `GET /health` - Health check endpoint
-- `GET /api/auth/{provider_name}/login` - OAuth login start (letters-only slug)
-- `GET /api/auth/{provider_name}/callback` - OAuth callback
-- `GET /api/auth/{provider_name}/link` - OAuth link start (authenticated)
-- `GET /api/auth/{provider_name}/relink-start` - OAuth relink start
-- `GET /api/auth/{provider_name}/relink-callback` - OAuth relink callback
-- `POST /api/token/refresh` - Token refresh
-- `GET /api/me` - Get current user (requires auth)
+- `/api/browser/*` - Browser challenge, signup, sign-in, session renewal, and logout
+- `GET /api/auth/github/callback` and `GET /api/auth/github/signup-callback` - Bound GitHub callbacks
+- `GET /api/me` and `PATCH /api/me` - Profile access through the verified gateway
+
+See the [OpenAPI document](../openspecs.yaml) for methods, proof requirements,
+and response contracts. The mesh exposes the service under `/iam`.
 
 ## HTTPS/TLS Configuration
 

@@ -21,8 +21,6 @@ pub struct Model {
 pub enum Relation {
     #[sea_orm(has_many = "super::provider_tokens::Entity")]
     ProviderTokens,
-    #[sea_orm(has_many = "super::refresh_tokens::Entity")]
-    RefreshTokens,
     #[sea_orm(has_many = "super::user_emails::Entity")]
     UserEmails,
 }
@@ -30,12 +28,6 @@ pub enum Relation {
 impl Related<super::provider_tokens::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::ProviderTokens.def()
-    }
-}
-
-impl Related<super::refresh_tokens::Entity> for Entity {
-    fn to() -> RelationDef {
-        Relation::RefreshTokens.def()
     }
 }
 

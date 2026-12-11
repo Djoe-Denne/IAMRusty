@@ -1,17 +1,11 @@
 //! PostgreSQL writer authority for authenticator state and password session issuance.
 
-use super::{
-    authentication_session::lock_user,
-    entity::{refresh_tokens, totp_credentials as credentials, users},
-};
+use super::{authentication_session::lock_user, entity::totp_credentials as credentials};
 use crate::auth::totp::{TotpCipher, STEP_SECONDS};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use iam_domain::{
-    entity::token::RefreshToken,
-    port::totp::{
-        PasswordFactorProof, TotpEnrollment, TotpError, TotpStatus, TotpStore, VerifiedTotpStep,
-    },
+use iam_domain::port::totp::{
+    PasswordFactorProof, TotpEnrollment, TotpError, TotpStatus, TotpStore, VerifiedTotpStep,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
@@ -317,143 +311,8 @@ impl TotpStore for SeaOrmTotpStore {
             step: verified.step,
         })
     }
-
-    async fn issue_password_session(
-        &self,
-        token: &RefreshToken,
-        expected_password_hash: &str,
-        proof: PasswordFactorProof,
-    ) -> Result<(), TotpError> {
-        let tx = self.writer.begin().await.map_err(storage_error)?;
-        let user = lock_user(&tx, token.user_id).await.map_err(storage_error)?;
-        let now = Utc::now();
-        if user.password_hash.as_deref() != Some(expected_password_hash)
-            || user.password_sign_in_disabled
-            || user.username.is_none()
-            || super::authentication_session::read_epoch(&user.auth_epoch).map_err(storage_error)?
-                != token.auth_epoch
-            || !token.is_valid
-            || token.expires_at <= now
-        {
-            return Err(TotpError::InvalidProof);
-        }
-        match proof {
-            PasswordFactorProof::NotEnrolled => {
-                if active(token.user_id)
-                    .one(&tx)
-                    .await
-                    .map_err(storage_error)?
-                    .is_some()
-                {
-                    self.cipher()?;
-                    return Err(TotpError::Required);
-                }
-            }
-            PasswordFactorProof::Verified {
-                enrollment_id,
-                step,
-            } => {
-                consume_totp_step(
-                    &tx,
-                    token.user_id,
-                    VerifiedTotpStep {
-                        enrollment_id,
-                        step,
-                    },
-                    now,
-                )
-                .await?;
-            }
-        }
-        refresh_tokens::ActiveModel {
-            id: Set(token.id),
-            user_id: Set(token.user_id),
-            token: Set(RefreshToken::hash_token(&token.token)),
-            is_valid: Set(true),
-            created_at: Set(token.created_at.into()),
-            expires_at: Set(token.expires_at.into()),
-            auth_epoch: Set(token.auth_epoch.to_string()),
-        }
-        .insert(&tx)
-        .await
-        .map_err(storage_error)?;
-        if user.password_failure_count != 0 {
-            users::ActiveModel {
-                id: Set(user.id),
-                password_failure_count: Set(0),
-                ..Default::default()
-            }
-            .update(&tx)
-            .await
-            .map_err(storage_error)?;
-        }
-        tx.commit().await.map_err(storage_error)
-    }
 }
 
 #[cfg(test)]
 #[path = "totp_browser_tests.rs"]
 mod browser_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::repository::entity::users;
-    use sea_orm::{DbBackend, MockDatabase};
-
-    #[tokio::test]
-    async fn password_session_rejects_stale_epoch_under_user_lock() {
-        let user_id = Uuid::new_v4();
-        let now = Utc::now();
-        let user = users::Model {
-            id: user_id,
-            username: Some("registered".into()),
-            avatar_url: None,
-            password_hash: Some("current-password-proof".into()),
-            auth_epoch: "1".into(),
-            password_failure_count: 0,
-            password_sign_in_disabled: false,
-            created_at: now.naive_utc(),
-            updated_at: now.naive_utc(),
-        };
-        let token = RefreshToken {
-            id: Uuid::new_v4(),
-            user_id,
-            token: "unit-refresh".into(),
-            is_valid: true,
-            created_at: now,
-            expires_at: now + Duration::minutes(15),
-            auth_epoch: 0,
-        };
-        let db = Arc::new(
-            MockDatabase::new(DbBackend::Postgres)
-                .append_query_results([vec![user]])
-                .append_query_results([Vec::<credentials::Model>::new()])
-                .append_query_results([vec![refresh_tokens::Model {
-                    id: token.id,
-                    user_id,
-                    token: RefreshToken::hash_token(&token.token),
-                    is_valid: true,
-                    created_at: token.created_at.into(),
-                    expires_at: token.expires_at.into(),
-                    auth_epoch: "0".into(),
-                }]])
-                .into_connection(),
-        );
-        let store = SeaOrmTotpStore::new(db.clone(), None).expect("unenrolled fixture");
-        let result = store
-            .issue_password_session(
-                &token,
-                "current-password-proof",
-                PasswordFactorProof::NotEnrolled,
-            )
-            .await;
-        assert!(matches!(result, Err(TotpError::InvalidProof)));
-        drop(store);
-        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
-        assert!(log.contains("FOR UPDATE"));
-        assert!(!log.contains("INSERT INTO"));
-        assert!(log.contains("ROLLBACK"));
-        assert!(!log.contains("COMMIT"));
-    }
-}

@@ -49,17 +49,18 @@ export default function () {
   });
   expect('username-available', request('username-available', `/api/auth/username/check?username=k6_${campaign.run_id}`),
     200, (r) => json(r).available === true && Array.isArray(json(r).suggestions));
-  const email = `k6_${campaign.run_id}@example.invalid`;
-  expect('signup-invalid-email', request('signup-invalid-email', '/api/auth/signup',
-    { email: 'not-an-email', password: 'InvalidFixture1!' }), 422, noSession);
-  expect('signup-weak-password', request('signup-weak-password', '/api/auth/signup',
-    { email, password: 'short' }), 422, noSession);
-  expect('signup-missing-password', request('signup-missing-password', '/api/auth/signup', { email }), 422, noSession);
-  expect('registration-invalid-token', request('registration-invalid-token', '/api/auth/complete-registration',
-    { registration_token: 'not-a-jwt', username: `k6_${campaign.run_id}` }), 400, noSession);
-  expect('refresh-missing-token', request('refresh-missing-token', '/api/token/refresh', {}), 422, noSession);
-  expect('refresh-unknown-token', request('refresh-unknown-token', '/api/token/refresh',
-    { refresh_token: `k6-nonexistent-${campaign.run_id}` }), 401, noSession);
+  expect('username-requires-letter', request('username-requires-letter',
+    '/api/auth/username/check?username=123'), 422, noSession);
+  expect('reset-confirm-requires-input', request('reset-confirm-requires-input',
+    '/api/auth/password/reset-confirm', {}), 422, noSession);
+  for (const [name, path] of [
+    ['retired-signup', '/api/auth/signup'],
+    ['retired-password-login', '/api/auth/login'],
+    ['retired-registration', '/api/auth/complete-registration'],
+    ['retired-refresh', '/api/token/refresh'],
+  ]) {
+    expect(name, request(name, path, {}), 403, noSession);
+  }
   // Exact edge decisions: ext-authz::deny is 403; direct IAM middleware is different.
   expect('me-no-token', request('me-no-token', '/api/me'), 403, noSession);
   expect('me-malformed-token', request('me-malformed-token', '/api/me', null,

@@ -155,7 +155,33 @@ async fn complete_preparation_for(
     Ok(())
 }
 
-async fn confirm_signup(browser: &mut BrowserSession) -> anyhow::Result<Value> {
+async fn confirm_signup_after_rollback(
+    browser: &mut BrowserSession,
+    db: &DatabaseConnection,
+    before: &str,
+) -> anyhow::Result<Value> {
+    let response = browser
+        .signed(Method::POST, "github/signup/confirm")
+        .await?
+        .json(&json!({"username": CHOSEN}));
+    db.execute_unprepared(
+        "ALTER TABLE iam_browser_session_admission
+         ADD CONSTRAINT test_signup_refuse_admission CHECK (false) NOT VALID",
+    )
+    .await?;
+    let refused = response.send().await;
+    db.execute_unprepared(
+        "ALTER TABLE iam_browser_session_admission
+         DROP CONSTRAINT test_signup_refuse_admission",
+    )
+    .await?;
+    error(
+        refused?,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "authentication_unavailable",
+    )
+    .await?;
+    assert_pending_without_business_writes(browser, db, before).await?;
     confirm_signup_with_email(browser, None).await
 }
 
@@ -293,7 +319,7 @@ async fn s006_e1_e8_github_signup_confirms_chosen_username_and_first_bound_sessi
             assert_pending_without_business_writes(&browser, &db, &before).await?;
             complete_preparation(&mut browser).await?;
             assert_pending_without_business_writes(&browser, &db, &before).await?;
-            let user = confirm_signup(&mut browser).await?;
+            let user = confirm_signup_after_rollback(&mut browser, &db, &before).await?;
             assert_first_signup_session(&db, &user).await?;
             assert_bound_account(&mut browser, &user, true).await?;
             ensure!(

@@ -3453,6 +3453,7 @@ dependencies = [
  "hive-http",
  "hive-infra",
  "hive-migration",
+ "platform-user-auth",
  "readiness",
  "reqwest 0.12.28",
  "rustycog-framework",
@@ -4029,6 +4030,7 @@ dependencies = [
  "iam-domain",
  "iam-http_server",
  "iam-infra",
+ "platform-user-auth",
  "readiness",
  "rustycog-framework",
  "sea-orm",
@@ -5227,6 +5229,7 @@ dependencies = [
  "manifesto-domain",
  "manifesto-http_server",
  "manifesto-infra",
+ "platform-user-auth",
  "readiness",
  "rsa",
  "rustycog-framework",
@@ -6183,6 +6186,20 @@ name = "pkg-config"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
+
+[[package]]
+name = "platform-user-auth"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum 0.8.9",
+ "jsonwebtoken 12.0.0",
+ "rustycog-framework",
+ "serde_json",
+ "tokio",
+ "tower 0.4.13",
+ "uuid",
+]
 
 [[package]]
 name = "pluralizer"
@@ -8597,6 +8614,7 @@ dependencies = [
  "async-trait",
  "axum 0.8.9",
  "futures",
+ "platform-user-auth",
  "readiness",
  "rustycog-framework",
  "serde",

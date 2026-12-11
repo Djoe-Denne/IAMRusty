@@ -23,22 +23,18 @@ use iam_infra::{
     event_adapter::{IAMErrorMapper, IamOutboxPublisher},
     repository::{
         SeaOrmAuthenticationSessionWriter, SeaOrmIdentityRepository,
-        SeaOrmOAuthTransactionWriteRepository, SeaOrmSessionLivenessChecker,
+        SeaOrmOAuthTransactionWriteRepository, SeaOrmSessionCheckpointWriter,
         SeaOrmSigningKeyRegistry, bootstrap_platform_signing_key,
         browser_session::PostgresBrowserSessionStore,
         combined_email_verification_repository::CombinedEmailVerificationRepository,
         combined_password_reset_token_repository::CombinedPasswordResetTokenRepository,
-        combined_repository::{
-            CombinedRefreshTokenRepository, CombinedTokenRepository, CombinedUserRepository,
-        },
+        combined_repository::{CombinedTokenRepository, CombinedUserRepository},
         combined_user_email_repository::CombinedUserEmailRepository,
         email_verification_read::SeaOrmEmailVerificationReadRepository,
         email_verification_write::SeaOrmEmailVerificationWriteRepository,
         password_reset_token_read::PasswordResetTokenReadRepositoryImpl,
         password_reset_token_write::PasswordResetTokenWriteRepositoryImpl,
         profile_email_verification::PostgresProfileEmailVerification,
-        refresh_token_read::RefreshTokenReadRepositoryImpl,
-        refresh_token_write::RefreshTokenWriteRepositoryImpl,
         session_liveness::PostgresReservedSessionChecker,
         signup_transaction::SignupTransactionImpl,
         token_read::TokenReadRepositoryImpl,
@@ -83,7 +79,6 @@ use iam_application::{
     background::{OAuthTransactionCleanup, OAuthTransactionCleanupPolicy},
     command::{CommandRegistryFactory, GenericCommandService, IamRegistryUseCases},
     usecase::{
-        link_provider::{LinkProviderUseCase, LinkProviderUseCaseImpl},
         login::{LoginUseCase, LoginUseCaseImpl},
         oauth::{OAuthUseCase, OAuthUseCaseImpl},
         password_reset::{PasswordResetUseCase, PasswordResetUseCaseImpl},
@@ -649,7 +644,7 @@ where
         use_case: usecases.oauth.clone(),
         browser: browser_policy,
     });
-    let (http_security, session_liveness) = setup_browser_http_security(
+    let http_security = setup_browser_http_security(
         &config,
         &db_write,
         (platform_issuer, rate_limiter, oauth),
@@ -659,7 +654,7 @@ where
     )?;
     let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
         Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
-    let http_security = attach_session_checkpoint(http_security, &config, &session_liveness)?;
+    let http_security = attach_session_checkpoint(http_security, &config, &db_write)?;
     let http_security =
         attach_session_fallback(http_security, &config, &db_write, fallback_probe).await?;
     let http_security = Arc::new(attach_reset_delivery(
@@ -667,8 +662,7 @@ where
         &config,
         reset_delivery_authority.clone(),
     )?);
-    let app_state =
-        setup_iam_http_app_state(&config, usecases, http_verifier_auth, session_liveness).await?;
+    let app_state = setup_iam_http_app_state(&config, usecases, http_verifier_auth).await?;
 
     let readiness = Arc::new(
         ReadinessProbe::new("iam")
@@ -698,7 +692,7 @@ fn setup_browser_http_security(
     login: Arc<dyn LoginUseCase>,
     registration: Arc<dyn RegistrationUseCase>,
     totp: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
-) -> Result<(IamHttpSecurityContext, Arc<SeaOrmSessionLivenessChecker>)> {
+) -> Result<IamHttpSecurityContext> {
     let (issuer, limiter, oauth) = identity;
     let profile = Arc::new(
         ProfileEmailVerification::new(
@@ -707,10 +701,6 @@ fn setup_browser_http_security(
         )
         .map_err(anyhow::Error::msg)?,
     );
-    let liveness = Arc::new(SeaOrmSessionLivenessChecker::new(
-        writer.clone(),
-        issuer.as_str().to_owned(),
-    ));
     let origin = iam_http_server::browser_session::BrowserHttpContext::canonical_origin(
         &config.jwt.public_base_url,
     )
@@ -738,10 +728,10 @@ fn setup_browser_http_security(
     } else {
         browser
     };
-    let security =
-        IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login, liveness.clone())
-            .with_browser_sessions(browser);
-    Ok((security, liveness))
+    Ok(
+        IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
+            .with_browser_sessions(browser),
+    )
 }
 
 fn configure_browser_edge(
@@ -767,8 +757,8 @@ async fn setup_iam_http_app_state(
     config: &AppConfig,
     usecases: IamRegistryUseCases,
     http_verifier_auth: iam_configuration::AuthConfig,
-    session_liveness: Arc<SeaOrmSessionLivenessChecker>,
 ) -> Result<AppState> {
+    let http_verifier_auth = platform_user_auth::resource_auth_config(http_verifier_auth);
     // Capture the complete primary publisher snapshot before moving its use cases
     // into the registry. The SDK dates acquisition before this local read; neither
     // capture nor extractor construction performs HTTP or renews the seed's TTL.
@@ -780,9 +770,9 @@ async fn setup_iam_http_app_state(
     // The configured live publisher is authoritative, including organization
     // epochs and revocations. Its fresh local seed covers the first bearer burst;
     // subsequent refresh replaces it, with no inline/bootstrap fallback.
-    let user_id_extractor = configured_http_verifier(http_verifier_auth, jwks_seed)?
-        .with_session_liveness_checker(session_liveness)
-        .require_session_liveness_checker()?;
+    let user_id_extractor = platform_user_auth::retire_platform_user_bearer(
+        configured_http_verifier(http_verifier_auth, jwks_seed)?,
+    );
 
     // IAM is the identity provider, so this app state needs no resource permissions.
     let permission_checker: Arc<dyn PermissionChecker> = Arc::new(InMemoryPermissionChecker::new());
@@ -896,14 +886,14 @@ fn attach_reset_delivery(
 fn attach_session_checkpoint(
     security: IamHttpSecurityContext,
     config: &AppConfig,
-    writer: &Arc<SeaOrmSessionLivenessChecker>,
+    writer: &Arc<sea_orm::DatabaseConnection>,
 ) -> Result<IamHttpSecurityContext> {
     let Some(name) = &config.session_checkpoint_token_env else {
         return Ok(security);
     };
     let token = std::env::var(name)
         .map_err(|_| anyhow::anyhow!("checkpoint capability is not configured"))?;
-    let writer = writer.clone();
+    let writer = SeaOrmSessionCheckpointWriter::new(writer.clone());
     let checkpoint = iam_http_server::SessionCheckpoint::new(
         token,
         &config.internal_service_token,
@@ -919,9 +909,6 @@ fn attach_session_checkpoint(
 type UserRepo = CombinedUserRepository<UserReadRepositoryImpl, UserWriteRepositoryImpl>;
 type UserEmailRepo =
     CombinedUserEmailRepository<UserEmailReadRepositoryImpl, UserEmailWriteRepositoryImpl>;
-type TokenRepo = CombinedTokenRepository<TokenReadRepositoryImpl, TokenWriteRepositoryImpl>;
-type RefreshRepo =
-    CombinedRefreshTokenRepository<RefreshTokenReadRepositoryImpl, RefreshTokenWriteRepositoryImpl>;
 
 type PasswordResetRepo = CombinedPasswordResetTokenRepository<
     PasswordResetTokenReadRepositoryImpl,
@@ -933,8 +920,6 @@ struct IamRepos {
     user_email_repo: UserEmailRepo,
     email_verification_repo: CombinedEmailVerificationRepository,
     password_reset_repo: PasswordResetRepo,
-    token_repo_link: TokenRepo,
-    refresh_token_repo: RefreshRepo,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
     signing_key_registry:
         Arc<dyn iam_domain::port::repository::SigningKeyRegistry<Error = DomainError>>,
@@ -953,14 +938,9 @@ type IamIdentityStack = (
     Arc<PasswordServiceAdapter>,
 );
 
-struct OauthLinkDeps {
-    session_writer: Arc<dyn AuthenticationSessionWriter>,
+struct OauthDeps {
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
-    user_repo: UserRepo,
-    user_email_repo: UserEmailRepo,
-    token_repo_link: TokenRepo,
     clients: OauthClients,
-    token_service: Arc<JwtTokenService>,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
     platform_issuer: String,
 }
@@ -975,7 +955,6 @@ struct AuthRegistrationDeps<EP> {
     event_publisher: Arc<EP>,
     password_service: Arc<PasswordService>,
     password_service_adapter: Arc<PasswordServiceAdapter>,
-    token_service: Arc<JwtTokenService>,
     registration_token_service: Arc<iam_infra::token::RegistrationTokenServiceImpl>,
     outbox_unit_of_work: Arc<IamOutboxUnitOfWorkImpl>,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
@@ -995,18 +974,10 @@ struct IamUsecasesDeps<EP> {
     outbox_unit_of_work: Arc<IamOutboxUnitOfWorkImpl>,
 }
 
-fn setup_oauth_and_link(
-    db_pool: &DbConnectionPool,
-    deps: OauthLinkDeps,
-) -> (Arc<dyn OAuthUseCase>, Arc<dyn LinkProviderUseCase>) {
-    let OauthLinkDeps {
-        session_writer,
+fn setup_oauth(db_pool: &DbConnectionPool, deps: OauthDeps) -> Arc<dyn OAuthUseCase> {
+    let OauthDeps {
         oauth_transaction_writer,
-        user_repo,
-        user_email_repo,
-        token_repo_link,
         clients,
-        token_service,
         identity_repo,
         platform_issuer,
     } = deps;
@@ -1025,25 +996,12 @@ fn setup_oauth_and_link(
             UserEmailReadRepositoryImpl::new(writer.clone()),
             UserEmailWriteRepositoryImpl::new(writer),
         ),
-        clients.clone(),
+        clients,
     );
-    let oauth = Arc::new(
-        OAuthUseCaseImpl::new(
-            Arc::new(oauth_service),
-            token_service,
-            identity_repo,
-            platform_issuer,
-        )
-        .with_session_writer(session_writer)
-        .with_oauth_transaction_writer(oauth_transaction_writer),
-    );
-    let provider_link_service = Arc::new(iam_domain::service::ProviderLinkService::new(
-        Arc::new(user_repo),
-        Arc::new(user_email_repo),
-        Arc::new(token_repo_link),
-    ));
-    let link_provider = Arc::new(LinkProviderUseCaseImpl::new(clients, provider_link_service));
-    (oauth, link_provider)
+    Arc::new(
+        OAuthUseCaseImpl::new(Arc::new(oauth_service), identity_repo, platform_issuer)
+            .with_oauth_transaction_writer(oauth_transaction_writer),
+    )
 }
 
 fn setup_auth_registration_password<EP>(
@@ -1067,7 +1025,6 @@ where
         event_publisher,
         password_service,
         password_service_adapter,
-        token_service,
         registration_token_service,
         outbox_unit_of_work,
         identity_repo,
@@ -1081,7 +1038,6 @@ where
                 user_email_repository: Arc::new(user_email_repo.clone()),
                 email_verification_repository: Arc::new(email_verification_repo.clone()),
                 password_service: password_service_adapter,
-                token_service: token_service.clone(),
                 registration_token_service: registration_token_service.clone(),
                 event_publisher: event_publisher.clone(),
             },
@@ -1091,20 +1047,14 @@ where
         .with_totp_store(totp_store)
         .with_session_writer(session_writer.clone()),
     );
-    let login_auth = Arc::new(LoginUseCaseImpl::new(
-        auth_service,
-        identity_repo.clone(),
-        platform_issuer.clone(),
-    ));
+    let login_auth = Arc::new(LoginUseCaseImpl::new(auth_service));
     let registration_service = Arc::new(
         iam_domain::service::RegistrationServiceImpl::new_with_outbox_unit_of_work(
             iam_domain::service::registration_service::RegistrationServiceDependencies {
                 user_read_repo: Arc::new(user_repo.clone()),
-                user_write_repo: Arc::new(user_repo.clone()),
                 user_email_repo: Arc::new(user_email_repo.clone()),
                 email_verification_repo: Arc::new(email_verification_repo),
                 registration_token_service,
-                token_service: token_service.clone(),
                 event_publisher: event_publisher.clone(),
             },
             outbox_unit_of_work.clone(),
@@ -1123,7 +1073,6 @@ where
             Arc::new(user_repo),
             Arc::new(user_email_repo),
             Arc::new(password_reset_repo),
-            token_service,
             event_publisher,
             password_reset_service_adapter,
             outbox_unit_of_work,
@@ -1136,12 +1085,8 @@ where
 struct ProviderUserTokenDeps {
     user_repo: UserRepo,
     user_email_repo: UserEmailRepo,
-    refresh_token_repo: RefreshRepo,
-    token_service: Arc<JwtTokenService>,
     signing_key_registry:
         Arc<dyn iam_domain::port::repository::SigningKeyRegistry<Error = DomainError>>,
-    identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
-    platform_issuer: String,
     access_token_expiration_seconds: u64,
 }
 
@@ -1156,11 +1101,7 @@ fn setup_provider_user_token(
     let ProviderUserTokenDeps {
         user_repo,
         user_email_repo,
-        refresh_token_repo,
-        token_service,
         signing_key_registry,
-        identity_repo,
-        platform_issuer,
         access_token_expiration_seconds,
     } = deps;
     let token_repo_provider = CombinedTokenRepository::new(
@@ -1175,19 +1116,9 @@ fn setup_provider_user_token(
     );
     let provider = Arc::new(ProviderUseCaseImpl::new(Arc::new(provider_auth_service)));
     let user = Arc::new(UserUseCaseImpl::new(Arc::new(
-        iam_domain::service::UserServiceImpl::new(
-            Arc::new(user_repo),
-            Arc::new(user_email_repo),
-            token_service.clone(),
-        ),
+        iam_domain::service::UserServiceImpl::new(Arc::new(user_repo), Arc::new(user_email_repo)),
     )));
     let token = Arc::new(TokenUseCaseImpl::with_expiration(
-        Arc::new(iam_domain::service::RefreshTokenServiceImpl::new(
-            Arc::new(refresh_token_repo),
-            token_service,
-            identity_repo,
-            platform_issuer,
-        )),
         signing_key_registry,
         access_token_expiration_seconds,
     ));
@@ -1218,8 +1149,6 @@ where
         user_email_repo,
         email_verification_repo,
         password_reset_repo,
-        token_repo_link,
-        refresh_token_repo,
         identity_repo,
         signing_key_registry,
         platform_issuer,
@@ -1227,16 +1156,11 @@ where
     let session_writer: Arc<dyn AuthenticationSessionWriter> = Arc::new(
         SeaOrmAuthenticationSessionWriter::new(db_pool.get_write_connection()),
     );
-    let (oauth, link_provider) = setup_oauth_and_link(
+    let oauth = setup_oauth(
         db_pool,
-        OauthLinkDeps {
-            session_writer: session_writer.clone(),
+        OauthDeps {
             oauth_transaction_writer,
-            user_repo: user_repo.clone(),
-            user_email_repo: user_email_repo.clone(),
-            token_repo_link,
             clients,
-            token_service: token_service.clone(),
             identity_repo: identity_repo.clone(),
             platform_issuer: platform_issuer.clone(),
         },
@@ -1253,7 +1177,6 @@ where
             event_publisher,
             password_service,
             password_service_adapter,
-            token_service: token_service.clone(),
             registration_token_service,
             outbox_unit_of_work,
             identity_repo: identity_repo.clone(),
@@ -1265,17 +1188,12 @@ where
         ProviderUserTokenDeps {
             user_repo,
             user_email_repo,
-            refresh_token_repo,
-            token_service: token_service.clone(),
             signing_key_registry,
-            identity_repo,
-            platform_issuer,
             access_token_expiration_seconds: token_service.access_token_expiration_seconds(),
         },
     );
     IamRegistryUseCases {
         oauth,
-        link_provider,
         provider,
         token,
         user,
@@ -1314,14 +1232,6 @@ fn setup_repositories(
             db_pool.get_write_connection(),
         )),
     );
-    let token_repo_link = CombinedTokenRepository::new(
-        TokenReadRepositoryImpl::new(db_pool.get_read_connection()),
-        TokenWriteRepositoryImpl::new(db_pool.get_write_connection()),
-    );
-    let refresh_token_repo = CombinedRefreshTokenRepository::new(
-        RefreshTokenReadRepositoryImpl::new(db_pool.get_read_connection()),
-        RefreshTokenWriteRepositoryImpl::new(db_pool.get_write_connection()),
-    );
     let identity_repo = Arc::new(SeaOrmIdentityRepository::new(
         db_pool.get_write_connection(),
     ))
@@ -1333,8 +1243,6 @@ fn setup_repositories(
         user_email_repo,
         email_verification_repo,
         password_reset_repo,
-        token_repo_link,
-        refresh_token_repo,
         identity_repo,
         signing_key_registry,
         platform_issuer,
@@ -1649,12 +1557,8 @@ async fn setup_jwt(
     .await?;
     let _ = (platform_transit, remote_cfg);
 
-    let mut token_service = JwtTokenService::with_refresh_expiration(
-        jwt_algorithm,
-        config.jwt.expiration_seconds,
-        config.jwt.refresh_token_expiration_seconds,
-    )
-    .with_issuer_audience(platform_issuer.clone(), config.jwt.audience.clone());
+    let mut token_service = JwtTokenService::new(jwt_algorithm, config.jwt.expiration_seconds)
+        .with_issuer_audience(platform_issuer.clone(), config.jwt.audience.clone());
     token_service = token_service.with_signing_registry(registry.clone());
     token_service = token_service.with_local_pem_allowed(config.security.mode.allows_local_pem());
 
@@ -2125,7 +2029,7 @@ mod tests {
             hmac_secret: "sixteen-bytes-ok".to_string(),
             redirect_uris: vec![
                 format!("http://127.0.0.1:8080/iam/api/auth/{id}/callback"),
-                format!("http://127.0.0.1:8080/iam/api/auth/{id}/relink-callback"),
+                format!("http://127.0.0.1:8080/iam/api/auth/{id}/signup-callback"),
             ],
         }
     }

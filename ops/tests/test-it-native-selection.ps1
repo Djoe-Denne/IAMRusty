@@ -52,7 +52,7 @@ foreach ($binary in @('REDIS_TLS', ' redis_tls', 'redis_tls ', 'redis_tls.exe', 
     try { $null = Resolve-ItTestBinary -Suites @('lazaret') -Binary $binary; throw 'unexpected-accept' }
     catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Non-exact Redis TLS selection accepted' } }
 }
-$oauthBinary = 'oauth_browser_transactions'
+$oauthBinary = 'browser_session'
 $telegraphBinaries = @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test')
 foreach ($name in $telegraphBinaries) {
     if ((Resolve-ItTestBinary -Suites @('telegraph') -Binary $name) -cne $name) {
@@ -70,10 +70,11 @@ foreach ($name in $telegraphBinaries) {
 if ((Resolve-ItTestBinary -Suites @('iam') -Binary $oauthBinary) -cne $oauthBinary) { throw 'Valid IAM OAuth selection rejected' }
 $iamBinaries = @(
     $oauthBinary, 'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
-    'auth_oauth_start', 'auth_oauth_callback', 'auth_oauth_provider_failures',
     'auth_totp',
-    'auth_username_flow_part2', 'auth_password_reset', 'user', 'password_reset_cooldown',
-    'relink_provider', 'verified_idp_https', 'organization_account_guard',
+    'auth_email_password', 'auth_complete_registration',
+    'auth_password_reset', 'browser_recovery_race', 'jwks', 'sqs_event_routing_tests',
+    'user', 'internal_provider_token', 'password_reset_cooldown',
+    'verified_idp_https', 'organization_account_guard',
     'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
     'profile_email_verification'
 )
@@ -114,7 +115,7 @@ foreach ($case in @(
     @{suite=@('iam'); binary='tests/oauth_browser_transactions.rs'},
     @{suite=@('iam'); binary='--jobs=1'}, @{suite=@('iam'); binary='-j 1'},
     @{suite=@('iam'); binary='oauth_browser_transactions; anything'},
-    @{suite=@('iam'); binary='sqs_event_routing_tests'},
+    @{suite=@('iam'); binary='token'},
     @{suite=@('iam'); binary='signup_sqs'}, @{suite=@('iam'); binary='signup_kafka'}
 )) {
     $rejected = $false

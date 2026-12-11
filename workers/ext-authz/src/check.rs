@@ -1,14 +1,13 @@
 //! Envoy HTTP Check: 200 with recreated principal, 403 for rejection, or 503
 //! when session liveness cannot be established.
 
-use crate::authority::Authority;
 use crate::browser::{self, BrowserEdge};
 use crate::clock::{boot_time, within_boot_budget};
 use crate::config::{reserved_fallback_from_env, ExtAuthzConfig};
-use crate::iam_fallback::{BrowserFallback, IamFallback};
+use crate::iam_fallback::BrowserFallback;
 use crate::jwks_cache::{JwksCache, KeyStatus};
 use crate::postgres_replica::ReplicaRuntime;
-use crate::replica_proof::{Decision, ReplicaAdmission};
+use crate::replica_proof::ReplicaAdmission;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
@@ -17,9 +16,7 @@ use axum::routing::post;
 use axum::Router;
 use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
 use jsonwebtoken::decode_header;
-use rustycog::http::{
-    HttpSessionLivenessChecker, SessionLivenessChecker, SessionLivenessError, UserIdExtractor,
-};
+use rustycog::http::UserIdExtractor;
 use rustycog::permission::PrincipalPolicy;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -67,7 +64,6 @@ pub struct AuthzState {
     audience: String,
     registry: HashMap<String, KeyStatus>,
     platform_issuer: String,
-    session_liveness: Option<Arc<dyn SessionLivenessChecker>>,
     replica: Option<Arc<ReplicaAdmission>>,
     browser: Option<Arc<BrowserEdge>>,
     decisions: Arc<DecisionCounts>,
@@ -89,23 +85,19 @@ impl AuthzState {
     ///
     /// `EXT_AUTHZ_RESERVED_FALLBACK=true` selects the reserved transport and
     /// requires `EXT_AUTHZ_RESERVED_FALLBACK_{URL,TOKEN,CA_FILE,IDENTITY_FILE}`
-    /// in addition to the existing replica and platform issuer settings.
-    /// Unset or `false` preserves the ordinary startup path.
+    /// in addition to the browser replica and platform issuer settings.
+    /// Unset or `false` starts only the organization-bearer admission path.
     ///
     /// # Errors
     ///
     /// Returns an error for invalid worker, replica or fallback configuration.
     pub fn startup_from_env(config: ExtAuthzConfig) -> Result<Self, String> {
         if !reserved_fallback_from_env(&config)? {
-            let fallback = config.session_liveness.clone();
-            return Self::new(config)?
-                .with_replica_from_env(&fallback)?
-                .with_browser_from_env(None);
+            return Self::new(config)?.with_browser_from_env(None);
         }
 
-        let fallback = IamFallback::reserved_from_env()?;
-        let browser_fallback = fallback.browser();
-        let mut state = Self::build(config, Some(fallback))?;
+        let browser_fallback = BrowserFallback::reserved_from_env()?;
+        let mut state = Self::new(config)?;
         let runtime =
             ReplicaRuntime::from_env()?.ok_or("reserved fallback requires replica admission")?;
         state.replica = Some(runtime.start());
@@ -130,40 +122,10 @@ impl AuthzState {
         self.browser.is_some()
     }
 
-    /// Start the optional replica reader and its single background probe.
-    ///
     /// # Errors
     ///
-    /// Returns an error for unsafe replica or missing authoritative fallback configuration.
-    pub fn with_replica_from_env(
-        mut self,
-        fallback: &rustycog::config::SessionLivenessConfig,
-    ) -> Result<Self, String> {
-        if let Some(runtime) = ReplicaRuntime::from_env()? {
-            if self.session_liveness.is_none() || self.platform_issuer.is_empty() {
-                return Err(
-                    "replica admission requires a configured IAM fallback and platform issuer"
-                        .into(),
-                );
-            }
-            self.session_liveness = Some(Arc::new(Authority::new(Arc::new(IamFallback::new(
-                fallback,
-            )?))));
-            self.replica = Some(runtime.start());
-        }
-        Ok(self)
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error if the audience, JWKS cache or session-liveness
-    /// configuration is invalid, or if liveness is enabled without an exact
-    /// platform issuer.
+    /// Returns an error if the audience or JWKS cache configuration is invalid.
     pub fn new(config: ExtAuthzConfig) -> Result<Self, String> {
-        Self::build(config, None)
-    }
-
-    fn build(config: ExtAuthzConfig, reserved: Option<IamFallback>) -> Result<Self, String> {
         if config.audience.trim().is_empty() {
             return Err("EXT_AUTHZ_AUDIENCE is required (fail-closed)".into());
         }
@@ -172,22 +134,10 @@ impl AuthzState {
             config.poll_interval,
             config.negative_cache_ttl,
         )?;
-        let checker: Option<Arc<dyn SessionLivenessChecker>> = match reserved {
-            Some(fallback) => Some(Arc::new(fallback)),
-            None => HttpSessionLivenessChecker::from_config(&config.session_liveness)
-                .map_err(|error| error.to_string())?
-                .map(|checker| Arc::new(checker) as Arc<dyn SessionLivenessChecker>),
-        };
-        let session_liveness = checker
-            .map(|checker| Arc::new(Authority::new(checker)) as Arc<dyn SessionLivenessChecker>);
-        if session_liveness.is_some() && config.platform_issuer.trim().is_empty() {
-            return Err("EXT_AUTHZ_PLATFORM_ISSUER is required with session liveness".into());
-        }
         Ok(Self {
             cache,
             audience: config.audience,
             platform_issuer: config.platform_issuer,
-            session_liveness,
             replica: None,
             browser: None,
             decisions: Arc::new(DecisionCounts::default()),
@@ -198,16 +148,6 @@ impl AuthzState {
     #[must_use]
     pub fn with_kid_status(mut self, kid: impl Into<String>, status: KeyStatus) -> Self {
         self.registry.insert(kid.into(), status);
-        self
-    }
-
-    /// Attach an authoritative liveness reader for mesh Check.
-    #[must_use]
-    pub fn with_session_liveness_checker(
-        mut self,
-        checker: Arc<dyn SessionLivenessChecker>,
-    ) -> Self {
-        self.session_liveness = Some(checker);
         self
     }
 
@@ -348,7 +288,7 @@ async fn check(
                 };
             }
         }
-        decide(&state, incoming, &body, &mut source).await
+        decide(&state, incoming, &body).await
     };
     let response = match timeout_at(deadline, decision).await {
         Ok(response) if response.0 != StatusCode::OK => response,
@@ -363,12 +303,7 @@ async fn check(
     response
 }
 
-async fn decide(
-    state: &AuthzState,
-    incoming: HeaderMap,
-    body: &Bytes,
-    source: &mut LivenessSource,
-) -> (StatusCode, HeaderMap) {
+async fn decide(state: &AuthzState, incoming: HeaderMap, body: &Bytes) -> (StatusCode, HeaderMap) {
     let mut headers = incoming;
     merge_check_body_headers(&mut headers, body);
     strip_all_x_principal(&mut headers);
@@ -400,64 +335,8 @@ async fn decide(
         Err(err) => return deny(&format!("JWT rejected: {err}")),
     };
 
-    let platform = verified.principal.iss == state.platform_issuer;
-    if platform && state.browser_enabled() {
-        return deny("platform bearer admission is disabled on the browser edge");
-    }
-    let mut replica_permit = None;
-    if let Some(replica) = state.replica.as_ref().filter(|_| platform) {
-        match replica
-            .decide(verified.principal.sub, verified.auth_epoch)
-            .await
-        {
-            (Decision::Revoked, _) => {
-                *source = LivenessSource::Replica;
-                return deny("session revoked by replica");
-            }
-            (Decision::Live, Some(proof)) => replica_permit = Some((replica, proof)),
-            _ => {}
-        }
-    }
-
-    let liveness = if replica_permit.is_some() {
-        Ok(())
-    } else if platform && state.replica.is_some() && state.session_liveness.is_none() {
-        Err(SessionLivenessError::unavailable(
-            "no authoritative fallback",
-        ))
-    } else {
-        extractor
-            .check_session_liveness(&verified.principal, verified.auth_epoch)
-            .await
-    };
-    match liveness {
-        Ok(()) => {}
-        Err(SessionLivenessError::Revoked) => {
-            *source = LivenessSource::Authority;
-            return deny("session is revoked");
-        }
-        Err(SessionLivenessError::Unavailable { .. }) => {
-            return unavailable("session liveness unavailable");
-        }
-    }
-
-    // Recheck token and key validity after the awaited liveness decision.
-    if platform
-        && (state.session_liveness.is_some() || state.replica.is_some())
-        && extractor.extract_verified_principal(&token).await.is_err()
-    {
-        return deny("JWT is no longer valid after session liveness");
-    }
-    if !state.cache.still_authorizes(&kid, &doc) {
-        return deny("JWKS authorization snapshot expired or replaced");
-    }
-    if replica_permit.is_some_and(|(replica, proof)| !replica.proof_still_valid(proof)) {
-        return unavailable("replica proof expired during final validation");
-    }
-    if replica_permit.is_some() {
-        *source = LivenessSource::Replica;
-    } else if platform && state.session_liveness.is_some() {
-        *source = LivenessSource::Authority;
+    if verified.principal.iss == state.platform_issuer {
+        return deny("platform-user bearer admission is retired");
     }
     allow(&verified.principal.iss, &verified.principal.sub.to_string())
 }
@@ -472,7 +351,7 @@ async fn authorized_key_document(state: &AuthzState, kid: &str) -> Result<String
         .status_for_kid(kid)
         .is_some_and(KeyStatus::is_denied)
     {
-        return Err(format!("kid {kid} is pending or revoked in JWKS"));
+        return Err(format!("kid {kid} is not admitted for bearer requests"));
     }
     Ok(doc)
 }
@@ -486,9 +365,6 @@ fn verifier(state: &AuthzState, doc: &str) -> Result<UserIdExtractor, String> {
         extractor = extractor
             .with_principal_policy(policy)
             .map_err(|error| format!("platform policy rejected: {error}"))?;
-    }
-    if let Some(checker) = state.session_liveness.clone() {
-        extractor = extractor.with_session_liveness_checker(checker);
     }
     Ok(extractor)
 }
@@ -575,117 +451,55 @@ fn merge_check_body_headers(headers: &mut HeaderMap, body: &Bytes) {
 }
 
 #[cfg(test)]
-#[path = "replica_admission_tests.rs"]
-mod replica_admission_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jwks_fixtures::JwksFixtures;
-    use axum::Json;
-    use rustycog::http::SessionLivenessQuery;
     use rustycog::testing::http::jwt::{
-        create_rs256_jwt_token, create_rs256_jwt_token_with_options,
         test_rs256_jwks_json as legacy_test_jwks, Rs256TokenOptions, TEST_JWT_AUDIENCE,
         TEST_PLATFORM_ISSUER, TEST_RS256_KID,
     };
-    use serde::Deserialize;
     use serial_test::serial;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
     use std::time::Duration;
     use uuid::Uuid;
 
-    #[derive(Debug, Clone, Copy)]
-    enum LivenessBehavior {
-        Live,
-        LiveAfter(Duration),
-        Revoked,
-        Unavailable,
+    const ORGANIZATION: &str = "d710db5b-4b24-4989-bc0c-54da9bcd8441";
+    const ORGANIZATION_ISSUER: &str =
+        "https://issuer.example/org/d710db5b-4b24-4989-bc0c-54da9bcd8441";
+
+    fn create_rs256_jwt_token(user: Uuid) -> String {
+        create_rs256_jwt_token_with_options(user, Rs256TokenOptions::default())
     }
 
-    #[derive(Clone)]
-    struct LivenessHttpFixture {
-        behavior: LivenessBehavior,
-        calls: Arc<AtomicUsize>,
-        queries: Arc<Mutex<Vec<SessionLivenessQuery>>>,
-    }
-
-    #[derive(Deserialize)]
-    struct LivenessHttpRequest {
-        issuer: String,
-        subject: Uuid,
-        auth_epoch: Option<String>,
-    }
-
-    async fn liveness_handler(
-        State(fixture): State<LivenessHttpFixture>,
-        Json(request): Json<LivenessHttpRequest>,
-    ) -> (StatusCode, Json<Value>) {
-        fixture.calls.fetch_add(1, Ordering::SeqCst);
-        fixture
-            .queries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(SessionLivenessQuery {
-                issuer: request.issuer,
-                subject: request.subject,
-                auth_epoch: request
-                    .auth_epoch
-                    .map(|value| value.parse().expect("canonical fixture epoch")),
-            });
-        if let LivenessBehavior::LiveAfter(delay) = fixture.behavior {
-            tokio::time::sleep(delay).await;
-        }
-        match fixture.behavior {
-            LivenessBehavior::Live | LivenessBehavior::LiveAfter(_) => (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "decision": "live",
-                    "current_epoch": "0",
-                })),
-            ),
-            LivenessBehavior::Revoked => (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "decision": "revoked",
-                    "current_epoch": "1",
-                })),
-            ),
-            LivenessBehavior::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
-        }
-    }
-
-    fn liveness_server(
-        behavior: LivenessBehavior,
-    ) -> (
-        axum_test::TestServer,
-        String,
-        Arc<AtomicUsize>,
-        Arc<Mutex<Vec<SessionLivenessQuery>>>,
-    ) {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let queries = Arc::new(Mutex::new(Vec::new()));
-        let app = Router::new()
-            .route("/liveness", post(liveness_handler))
-            .with_state(LivenessHttpFixture {
-                behavior,
-                calls: calls.clone(),
-                queries: queries.clone(),
-            });
-        let server = axum_test::TestServer::builder()
-            .http_transport()
-            .build(app)
-            .unwrap();
-        let endpoint = server.server_url("/liveness").unwrap().to_string();
-        (server, endpoint, calls, queries)
+    fn create_rs256_jwt_token_with_options(user: Uuid, options: Rs256TokenOptions<'_>) -> String {
+        let token = rustycog::testing::http::jwt::create_rs256_jwt_token_with_options(
+            user,
+            Rs256TokenOptions {
+                iss: Some(options.iss.unwrap_or(ORGANIZATION_ISSUER)),
+                ..options
+            },
+        );
+        use base64::Engine;
+        let payload = token.split('.').nth(1).expect("fixture payload");
+        let mut claims: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .unwrap(),
+        )
+        .unwrap();
+        claims["org"] = ORGANIZATION.into();
+        let key = jsonwebtoken::EncodingKey::from_rsa_pem(
+            rustycog::testing::http::jwt::test_rs256_private_pem().as_bytes(),
+        )
+        .unwrap();
+        jsonwebtoken::encode(&jsonwebtoken::decode_header(&token).unwrap(), &claims, &key).unwrap()
     }
 
     fn test_rs256_jwks_json() -> String {
         let mut doc: Value = serde_json::from_str(&legacy_test_jwks()).expect("test JWKS");
         doc["keys"][0]["status"] = serde_json::json!("active");
-        doc["keys"][0]["trust_scope"] = serde_json::json!("platform");
-        doc["keys"][0]["organization_id"] = Value::Null;
+        doc["keys"][0]["trust_scope"] = serde_json::json!("organization");
+        doc["keys"][0]["organization_id"] = ORGANIZATION.into();
+        doc["keys"][0]["iss"] = ORGANIZATION_ISSUER.into();
         doc.to_string()
     }
 
@@ -695,7 +509,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let valid = serde_json::json!({"sub":Uuid::new_v4().to_string(), "iss":TEST_PLATFORM_ISSUER,
+        let valid = serde_json::json!({"sub":Uuid::new_v4().to_string(), "iss":ORGANIZATION_ISSUER, "org": ORGANIZATION,
             "aud":TEST_JWT_AUDIENCE, "exp":now+3600, "iat":now, "jti":"fixture-id"});
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(
             rustycog::testing::http::jwt::test_rs256_private_pem().as_bytes(),
@@ -784,7 +598,7 @@ mod tests {
         response.assert_status(StatusCode::OK);
         assert_eq!(
             response.header("x-principal-iss").to_str().expect("iss"),
-            TEST_PLATFORM_ISSUER
+            ORGANIZATION_ISSUER
         );
         assert_eq!(
             response.header("x-principal-sub").to_str().expect("sub"),
@@ -919,6 +733,7 @@ mod tests {
         struct Claims {
             sub: String,
             iss: String,
+            org: String,
             aud: String,
             exp: usize,
             iat: usize,
@@ -927,7 +742,8 @@ mod tests {
         let user = Uuid::new_v4();
         let claims = Claims {
             sub: user.to_string(),
-            iss: TEST_PLATFORM_ISSUER.to_string(),
+            iss: ORGANIZATION_ISSUER.to_string(),
+            org: ORGANIZATION.to_string(),
             aud: "https://wrong.audience.example".to_string(),
             exp: 4_102_444_800, // ~2100-01-01
             iat: 1_700_000_000,
@@ -943,6 +759,14 @@ mod tests {
         let token = jsonwebtoken::encode(&header, &claims, &key).expect("encode");
 
         let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
+        server
+            .post("/")
+            .add_header(
+                "authorization",
+                format!("Bearer {}", create_rs256_jwt_token(user)),
+            )
+            .await
+            .assert_status(StatusCode::OK);
         let response = server
             .post("/")
             .add_header("authorization", format!("Bearer {token}"))
@@ -950,6 +774,54 @@ mod tests {
         response.assert_status(StatusCode::FORBIDDEN);
         assert!(response.maybe_header("x-principal-iss").is_none());
         assert!(response.maybe_header("x-principal-sub").is_none());
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn cached_platform_key_is_retired_without_platform_or_browser_configuration() {
+        let token = rustycog::testing::http::jwt::create_rs256_jwt_token(Uuid::new_v4());
+        for status in ["pending", "active", "retiring", "revoked"] {
+            let mut jwks: Value = serde_json::from_str(&legacy_test_jwks()).unwrap();
+            jwks["keys"][0]["status"] = status.into();
+            jwks["keys"][0]["trust_scope"] = "platform".into();
+            jwks["keys"][0]["organization_id"] = Value::Null;
+            let fixture = JwksFixtures::isolated_service().await;
+            fixture.mock_jwks_ok(&jwks.to_string()).await;
+            let state = AuthzState::new(ExtAuthzConfig {
+                jwks_url: format!("{}/.well-known/jwks.json", fixture.base_url()),
+                audience: TEST_JWT_AUDIENCE.into(),
+                poll_interval: Duration::from_secs(3600),
+                ..ExtAuthzConfig::default()
+            })
+            .unwrap()
+            .with_kid_status(TEST_RS256_KID, KeyStatus::Active);
+            state.cache.document_for_kid(TEST_RS256_KID).await.unwrap();
+            assert_eq!(
+                state.cache.status_for_kid(TEST_RS256_KID),
+                Some(KeyStatus::PlatformUserRetired)
+            );
+            let server = axum_test::TestServer::new(check_router(Arc::new(state))).unwrap();
+            for _ in 0..2 {
+                let response = server
+                    .get("/hive/api/organizations")
+                    .add_header("authorization", format!("Bearer {token}"))
+                    .add_header("x-principal-sub", Uuid::new_v4().to_string())
+                    .await;
+                response.assert_status(StatusCode::FORBIDDEN);
+                assert!(response.maybe_header("x-principal-iss").is_none());
+                assert!(response.maybe_header("x-principal-sub").is_none());
+            }
+            assert_eq!(
+                fixture
+                    .fixture
+                    .server()
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
     }
 
     #[tokio::test]
@@ -1008,286 +880,6 @@ mod tests {
         assert_eq!(
             gets_after_check, gets_after_poll,
             "Check after poll must not GET JWKS (known kid)"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn check_enforces_authoritative_liveness_before_recreating_principal() {
-        for (behavior, expected) in [
-            (LivenessBehavior::Live, StatusCode::OK),
-            (LivenessBehavior::Revoked, StatusCode::FORBIDDEN),
-            (
-                LivenessBehavior::Unavailable,
-                StatusCode::SERVICE_UNAVAILABLE,
-            ),
-        ] {
-            let (_liveness, endpoint, calls, queries) = liveness_server(behavior);
-            let checker = HttpSessionLivenessChecker::new(
-                &endpoint,
-                "x-workload-token",
-                "fixture-secret",
-                Duration::from_secs(2),
-            )
-            .unwrap();
-            let (state, _jwks) =
-                state_with_jwks(&test_rs256_jwks_json(), Duration::from_secs(3600)).await;
-            state
-                .cache
-                .document_for_kid(TEST_RS256_KID)
-                .await
-                .expect("prime the fixture JWKS before Check");
-            let state = state
-                .as_ref()
-                .clone()
-                .with_session_liveness_checker(Arc::new(checker));
-            assert!(state.session_liveness.is_some(), "checker must be attached");
-            assert_eq!(state.platform_issuer, TEST_PLATFORM_ISSUER);
-            let server = axum_test::TestServer::new(check_router(Arc::new(state))).unwrap();
-            let user = Uuid::new_v4();
-            let token = create_rs256_jwt_token(user);
-            let response = server
-                .post("/")
-                .add_header("authorization", format!("Bearer {token}"))
-                .await;
-            if expected == StatusCode::OK {
-                assert_eq!(
-                    response.header("x-principal-iss").to_str().unwrap(),
-                    TEST_PLATFORM_ISSUER
-                );
-                assert_eq!(
-                    response.header("x-principal-sub").to_str().unwrap(),
-                    user.to_string()
-                );
-            } else {
-                assert!(response.maybe_header("x-principal-iss").is_none());
-                assert!(response.maybe_header("x-principal-sub").is_none());
-            }
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                1,
-                "one authoritative read for {behavior:?}"
-            );
-            let queries = queries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert_eq!(
-                queries.as_slice(),
-                &[SessionLivenessQuery {
-                    issuer: TEST_PLATFORM_ISSUER.into(),
-                    subject: user,
-                    auth_epoch: None,
-                }]
-            );
-            drop(queries);
-            response.assert_status(expected);
-        }
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn check_rejects_key_revoked_while_authority_is_pending() {
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let handler = {
-            let entered = entered.clone();
-            let release = release.clone();
-            move || {
-                let entered = entered.clone();
-                let release = release.clone();
-                async move {
-                    entered.notify_one();
-                    release.notified().await;
-                    Json(serde_json::json!({"decision": "live", "current_epoch": "0"}))
-                }
-            }
-        };
-        let authority = axum_test::TestServer::builder()
-            .http_transport()
-            .build(Router::new().route("/liveness", post(handler)))
-            .expect("local authority");
-        let endpoint = authority.server_url("/liveness").expect("authority URL");
-        let checker = HttpSessionLivenessChecker::new(
-            endpoint.as_str(),
-            "x-workload-token",
-            "fixture-secret",
-            Duration::from_secs(6),
-        )
-        .expect("authority client");
-
-        let jwks = test_rs256_jwks_json();
-        let (state, fixture) = state_with_jwks(&jwks, Duration::ZERO).await;
-        state
-            .cache
-            .document_for_kid(TEST_RS256_KID)
-            .await
-            .expect("prime active key");
-        let state = Arc::new(
-            state
-                .as_ref()
-                .clone()
-                .with_session_liveness_checker(Arc::new(checker)),
-        );
-        let server = axum_test::TestServer::new(check_router(state.clone())).expect("Check server");
-        let token = create_rs256_jwt_token(Uuid::new_v4());
-        let request = async {
-            server
-                .post("/check")
-                .add_header("authorization", format!("Bearer {token}"))
-                .await
-        };
-        let revoke = async {
-            tokio::time::timeout(Duration::from_secs(2), entered.notified())
-                .await
-                .expect("verified Check reaches authority");
-            let mut revoked: Value = serde_json::from_str(&jwks).expect("fixture JWKS");
-            revoked["keys"][0]["status"] = Value::String("revoked".into());
-            fixture.fixture.reset().await;
-            fixture.mock_jwks_ok(&revoked.to_string()).await;
-            tokio::time::timeout(Duration::from_secs(2), async {
-                let mut ticks = tokio::time::interval(Duration::from_millis(50));
-                loop {
-                    ticks.tick().await;
-                    state.poll_jwks_if_due().await;
-                    if state.cache.status_for_kid(TEST_RS256_KID) == Some(KeyStatus::Revoked) {
-                        break;
-                    }
-                }
-            })
-            .await
-            .expect("revoked key applied before authoritative result");
-            release.notify_one();
-        };
-        let (response, ()) = tokio::join!(request, revoke);
-        response.assert_status(StatusCode::FORBIDDEN);
-        assert!(response.maybe_header("x-principal-iss").is_none());
-        assert!(response.maybe_header("x-principal-sub").is_none());
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn check_refuses_an_authority_allow_after_the_delivery_budget() {
-        let (_authority, endpoint, calls, _) =
-            liveness_server(LivenessBehavior::LiveAfter(Duration::from_millis(1_250)));
-        let checker = HttpSessionLivenessChecker::new(
-            &endpoint,
-            "x-workload-token",
-            "fixture-secret",
-            Duration::from_secs(4),
-        )
-        .expect("authority client");
-        let (state, _jwks) =
-            state_with_jwks(&test_rs256_jwks_json(), Duration::from_secs(3600)).await;
-        state
-            .cache
-            .document_for_kid(TEST_RS256_KID)
-            .await
-            .expect("prime active key");
-        let state = state
-            .as_ref()
-            .clone()
-            .with_session_liveness_checker(Arc::new(checker));
-        let server =
-            axum_test::TestServer::new(check_router(Arc::new(state))).expect("Check server");
-        let token = create_rs256_jwt_token(Uuid::new_v4());
-        let response = server
-            .post("/check")
-            .add_header("authorization", format!("Bearer {token}"))
-            .await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "authority was queried");
-        response.assert_status(StatusCode::SERVICE_UNAVAILABLE);
-        assert!(response.maybe_header("x-principal-iss").is_none());
-        assert!(response.maybe_header("x-principal-sub").is_none());
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn check_uses_replica_until_the_proof_horizon_then_falls_back() {
-        use self::replica_admission_tests::FixtureReplica;
-        use crate::replica_proof::{Proof, Snapshot};
-        use std::sync::atomic::AtomicU64;
-
-        let (_authority, endpoint, authority_calls, _) =
-            liveness_server(LivenessBehavior::Unavailable);
-        let authority = HttpSessionLivenessChecker::new(
-            &endpoint,
-            "x-workload-token",
-            "fixture-secret",
-            Duration::from_secs(2),
-        )
-        .expect("authority client");
-        let (state, _jwks) =
-            state_with_jwks(&test_rs256_jwks_json(), Duration::from_secs(3600)).await;
-        state
-            .cache
-            .document_for_kid(TEST_RS256_KID)
-            .await
-            .expect("prime active key");
-        let mut state = state
-            .as_ref()
-            .clone()
-            .with_session_liveness_checker(Arc::new(authority));
-        let proof = Proof {
-            challenge: Uuid::new_v4(),
-            generation: Uuid::new_v4(),
-            started: Duration::ZERO,
-        };
-        let clock = Arc::new(AtomicU64::new(2_999));
-        let user = Uuid::new_v4();
-        let source = Arc::new(FixtureReplica {
-            reads: AtomicUsize::new(0),
-            expected_subject: user,
-            expected_challenge: proof.challenge,
-            snapshot: Snapshot {
-                ready_generation: Some(proof.generation),
-                applied_challenge: Some(proof.challenge),
-                epoch: Some(0),
-            },
-        });
-        state.replica = Some(Arc::new(ReplicaAdmission {
-            clock: Arc::new({
-                let clock = clock.clone();
-                move || Some(Duration::from_millis(clock.load(Ordering::SeqCst)))
-            }),
-            proof: std::sync::RwLock::new(Some(proof)),
-            source: source.clone(),
-        }));
-        let server =
-            axum_test::TestServer::new(check_router(Arc::new(state))).expect("Check server");
-        let token = create_rs256_jwt_token(user);
-        let fresh = server
-            .post("/check")
-            .add_header("authorization", format!("Bearer {token}"))
-            .await;
-        fresh.assert_status(StatusCode::OK);
-        assert_eq!(
-            fresh.header("x-principal-sub").to_str().unwrap(),
-            user.to_string()
-        );
-        assert_eq!(source.reads.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            authority_calls.load(Ordering::SeqCst),
-            0,
-            "healthy replica avoids IAM"
-        );
-
-        clock.store(3_000, Ordering::SeqCst);
-        let stale = server
-            .post("/check")
-            .add_header("authorization", format!("Bearer {token}"))
-            .await;
-        stale.assert_status(StatusCode::SERVICE_UNAVAILABLE);
-        assert!(stale.maybe_header("x-principal-iss").is_none());
-        assert!(stale.maybe_header("x-principal-sub").is_none());
-        assert_eq!(
-            source.reads.load(Ordering::SeqCst),
-            1,
-            "expired proof needs no replica read"
-        );
-        assert_eq!(
-            authority_calls.load(Ordering::SeqCst),
-            1,
-            "expired proof falls back"
         );
     }
 

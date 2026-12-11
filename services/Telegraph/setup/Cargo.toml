@@ -16,6 +16,7 @@ telegraph-configuration = { path = "../configuration" }
 
 # Shared crates
 readiness = { path = "../../../crates/readiness" }
+platform-user-auth = { path = "../../../crates/platform-user-auth" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # HTTP and server

@@ -1,5 +1,9 @@
 # Error Handling Guide
 
+Some examples describe the retired JSON sign-in and refresh protocol. For
+current HTTP behavior, use the [IAM reference](API_REFERENCE.md) and
+[OpenAPI document](../openspecs.yaml).
+
 ## Overview
 
 The IAM service implements a comprehensive error handling system using `tower_http::error_handling` and centralized error types. This system provides consistent error responses, proper HTTP status code mapping, and robust panic recovery while maintaining API contracts.
@@ -782,4 +786,4 @@ The centralized error handling system has minimal performance impact:
 3. **Panic Recovery**: Monitor panic frequency (should be zero)
 4. **Resource Usage**: Monitor memory and CPU during error conditions
 
-This error handling system provides robust, consistent error management while maintaining high performance and excellent observability for debugging and monitoring production systems. 
+This error handling system provides robust, consistent error management while maintaining high performance and excellent observability for debugging and monitoring production systems.

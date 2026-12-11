@@ -219,22 +219,33 @@ class RestorationTests(unittest.TestCase):
                 self.assertEqual(kwargs, {})
 
         def prepare_accounts(cases):
-            self.assertEqual(order[-1], c.evidence.LINK_EMAIL_CASE)
+            self.assertEqual(order[-1], "auth-oauth-browser")
+            self.assertEqual(cases, list(c.BROWSER_SIGNUP_ACCOUNTS))
             transitions.append("prepare")
+            order.append(c.BROWSER_SIGNUP_CASE)
             return {case: {"email": case} for case in cases}
 
         parent.scenario = Mock(side_effect=scenario)
         parent.prepare_browser_accounts = Mock(side_effect=prepare_accounts)
-        parent.switch_iam_profile = Mock(side_effect=lambda *, browser: transitions.append(browser))
+        def recovery(account):
+            scenario(c.BROWSER_RECOVERY_CASE, browser_account=account)
+            return c.evidence.BROWSER_RECOVERY_CORRELATION
+
+        parent.run_browser_recovery = Mock(side_effect=recovery)
 
         def san():
             order.extend(("auth-envoy-san-good", "auth-envoy-san-bad", "auth-envoy-san-restored"))
             return {}, {}, {}
 
         parent.run_san = Mock(side_effect=san)
-        parent.run_oauth = Mock(side_effect=lambda: order.append("auth-oauth-browser"))
+        def oauth():
+            order.append("auth-oauth-browser")
+            return c.evidence.OAUTH_CORRELATION
 
-        def link_email():
+        parent.run_oauth = Mock(side_effect=oauth)
+
+        def link_email(owners):
+            self.assertEqual(owners, {profile: {"email": f"owner-{profile}"} for profile in c.LINK_PROFILES})
             order.append(c.evidence.LINK_EMAIL_CASE)
             return c.evidence.LINK_EMAIL_CORRELATION
 
@@ -252,34 +263,10 @@ class RestorationTests(unittest.TestCase):
         parent.run_link_email.assert_called_once()
         parent.publish.assert_called_once()
         self.assertEqual(parent.publish.call_args.args[1]["link_email"], c.evidence.LINK_EMAIL_CORRELATION)
+        self.assertEqual(parent.publish.call_args.args[1]["browser_recovery"], c.evidence.BROWSER_RECOVERY_CORRELATION)
         browser_cases = [case for case in catalog if case in c.BROWSER_PASSWORD_CASES]
-        self.assertEqual(transitions, ["prepare", True, *browser_cases, False])
-
-    def test_browser_profile_switch_patches_the_owned_iam_environment_and_waits(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "private").mkdir()
-            name, uid = "k6-run-iam", "fixture-iam-deployment"
-            env = [{"name": "RUN_ENV", "value": "k6"},
-                   {"name": c.BROWSER_PROFILE_ENV, "value": "false"}]
-            definition = {"spec": {"template": {"spec": {"containers": [{"name": "iam", "env": env}]}}}}
-            state = {"name": "k6-run", "resources": [{"kind": "Deployment", "name": name, "uid": uid}]}
-            runtime = Mock(directory=root, state=state)
-            runtime.k.side_effect = [json.dumps(definition), b""]
-            parent = c.Campaign(runtime)
-            parent.rollout = Mock()
-            parent.wait_endpoint = Mock()
-            parent.switch_iam_profile(browser=True)
-            path = root / "private/iam-profile-patch.json"
-            self.assertEqual(json.loads(path.read_text()), [
-                {"op": "test", "path": "/metadata/uid", "value": uid},
-                {"op": "test", "path": "/spec/template/spec/containers/0/env/1", "value": env[1]},
-                {"op": "replace", "path": "/spec/template/spec/containers/0/env/1/value", "value": "true"},
-            ])
-            runtime.k.assert_called_with(["patch", "deployment", name, "--type=json", "--patch-file", str(path),
-                                          "-o", "name"])
-            parent.rollout.assert_called_once_with(name)
-            parent.wait_endpoint.assert_called_once_with()
+        self.assertEqual(transitions, ["prepare", *browser_cases])
+        parent.run_browser_recovery.assert_called_once_with({"email": c.BROWSER_RECOVERY_CASE})
 
     def test_link_correlation_brackets_real_case_and_keeps_observations_private(self):
         state = dict(run_id="a" * 32)
@@ -288,13 +275,15 @@ class RestorationTests(unittest.TestCase):
         trace.snapshot.side_effect = [{"edge-before": 0}, {"edge-after": 1}]
         trace.http.side_effect = [(200, b'{"provider-before":0}'), (200, b'{"provider-after":1}')]
         trace.database.side_effect = [{"db-before": 0}, {"db-after": 1}]
+        owners = {"attested": {"email": "private fixture sentinel"}}
         parent.snapshot, parent.http, parent.link_email_state, parent.scenario = (
             trace.snapshot, trace.http, trace.database, trace.scenario)
         with patch.object(c.evidence, "accept_link_email", return_value={"public": 1}) as receiver:
-            self.assertEqual(parent.run_link_email(), {"public": 1})
+            self.assertEqual(parent.run_link_email(owners), {"public": 1})
         self.assertEqual([call[0] for call in trace.mock_calls],
                          ["snapshot", "http", "database", "scenario", "http", "database", "snapshot"])
-        trace.scenario.assert_called_once_with(c.evidence.LINK_EMAIL_CASE)
+        trace.scenario.assert_called_once_with(c.evidence.LINK_EMAIL_CASE, browser_account={
+            "run_id": state["run_id"], "accounts": owners})
         receiver.assert_called_once_with({"edge-before": 0}, {"edge-after": 1},
                                          {"provider-before": 0}, {"provider-after": 1},
                                          {"db-before": 0}, {"db-after": 1}, state["run_id"])
@@ -305,14 +294,21 @@ class RestorationTests(unittest.TestCase):
         run = "a" * 32
         database = "k6_" + run
         state = dict(run_id=run, values=dict(database=database))
+        owners = {
+            profile: {"id": f"00000000-0000-4000-8000-{index:012d}",
+                      "email": f"{run}-owner-{profile}@example.invalid"}
+            for index, profile in enumerate(c.LINK_PROFILES, 1)
+        }
         parent = c.Campaign(Mock(directory=Path("unused"), state=state))
         with sqlite3.connect(":memory:") as db:
             self.addCleanup(db.close)
             db.create_function("json_build_object", -1, lambda *parts: json.dumps(dict(zip(parts[::2], parts[1::2]))))
             db.executescript("""
-                CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
-                CREATE TABLE user_emails (user_id INTEGER, email TEXT, is_primary BOOLEAN, is_verified BOOLEAN);
-                CREATE TABLE provider_tokens (user_id INTEGER, provider TEXT, provider_user_id TEXT);
+                CREATE TABLE users (id TEXT PRIMARY KEY, password_hash TEXT);
+                CREATE TABLE user_emails (user_id TEXT, email TEXT, is_primary BOOLEAN, is_verified BOOLEAN);
+                CREATE TABLE provider_tokens (user_id TEXT, provider TEXT, provider_user_id TEXT);
+                CREATE TABLE refresh_tokens (user_id TEXT);
+                CREATE TABLE iam_browser_states (user_id TEXT, kind TEXT, terminated BOOLEAN);
                 CREATE TABLE rustycog_outbox_events (id INTEGER);
                 INSERT INTO users VALUES (99, 'earlier-browser-account');
             """)
@@ -327,40 +323,40 @@ class RestorationTests(unittest.TestCase):
                     db.execute("PRAGMA query_only = OFF")
 
             parent.sql = read
-            keys = c.evidence.LINK_EMAIL_STATE.keys()
-            self.assertEqual(parent.link_email_state(), dict.fromkeys(keys, 0) | dict(users=1, outbox=0))
-            for index, kind in enumerate(("attested", "false", "omitted"), start=1):
-                owner, link = f"{run}-owner-{kind}", f"{run}-link-{kind}"
-                db.execute("INSERT INTO users VALUES (?, ?)", (index, f"s502-{kind}-{run}"))
-                db.executemany("INSERT INTO user_emails VALUES (?, ?, ?, ?)", (
-                    (index, owner + "@example.invalid", True, True),
-                    (index, link + "@example.invalid", False, kind == "attested"),
-                ))
-                db.executemany("INSERT INTO provider_tokens VALUES (?, ?, ?)", (
-                    (index, "gitlab", owner), (index, "github", link),
-                ))
+            for account in owners.values():
+                db.execute("INSERT INTO users VALUES (?, 'test-password-hash')", (account["id"],))
+                db.execute("INSERT INTO user_emails VALUES (?, ?, TRUE, TRUE)", (account["id"], account["email"]))
+            self.assertEqual(parent.link_email_state(owners), c.evidence.LINK_EMAIL_BASELINE | dict(users=4, outbox=0))
+            for kind, account in owners.items():
+                member, link = account["id"], f"{run}-link-{kind}"
+                db.execute("INSERT INTO user_emails VALUES (?, ?, FALSE, ?)",
+                           (member, link + "@example.invalid", kind == "attested"))
+                db.execute("INSERT INTO provider_tokens VALUES (?, 'github', ?)", (member, link))
+                db.execute("INSERT INTO iam_browser_states VALUES (?, 'session', TRUE)", (member,))
             expected = c.evidence.LINK_EMAIL_STATE | dict(users=4, outbox=0)
-            self.assertEqual(parent.link_email_state(), expected)
-            for query, changed in (
-                ("UPDATE user_emails SET is_verified = FALSE WHERE user_id = 1 AND NOT is_primary", "attested_secondary"),
-                ("UPDATE user_emails SET is_verified = TRUE WHERE user_id = 2 AND NOT is_primary", "unproved_secondary"),
-                ("UPDATE user_emails SET is_verified = TRUE WHERE user_id = 3 AND NOT is_primary", "unproved_secondary"),
-                ("UPDATE user_emails SET is_primary = FALSE WHERE user_id = 2 AND is_primary", "primary_preserved"),
-                ("UPDATE user_emails SET user_id = 99 WHERE user_id = 3 AND NOT is_primary", "unproved_secondary"),
-                ("UPDATE provider_tokens SET provider_user_id = 'wrong' WHERE user_id = 1 AND provider = 'gitlab'", "existing_method"),
-                ("DELETE FROM provider_tokens WHERE user_id = 2 AND provider = 'github'", "new_method"),
-                ("INSERT INTO user_emails VALUES (1, 'extra@example.invalid', FALSE, FALSE)", "extra_rows"),
+            self.assertEqual(parent.link_email_state(owners), expected)
+            for profile, query, changed in (
+                ("attested", "UPDATE user_emails SET is_verified = FALSE WHERE user_id = ? AND NOT is_primary", "attested_secondary"),
+                ("false", "UPDATE user_emails SET is_verified = TRUE WHERE user_id = ? AND NOT is_primary", "unproved_secondary"),
+                ("omitted", "UPDATE user_emails SET is_verified = TRUE WHERE user_id = ? AND NOT is_primary", "unproved_secondary"),
+                ("false", "UPDATE user_emails SET is_primary = FALSE WHERE user_id = ? AND is_primary", "primary_preserved"),
+                ("omitted", "UPDATE user_emails SET user_id = 99 WHERE user_id = ? AND NOT is_primary", "unproved_secondary"),
+                ("attested", "UPDATE users SET password_hash = NULL WHERE id = ?", "password_owners"),
+                ("false", "DELETE FROM provider_tokens WHERE user_id = ? AND provider = 'github'", "new_method"),
+                ("attested", "INSERT INTO user_emails VALUES (?, 'extra@example.invalid', FALSE, FALSE)", "extra_rows"),
+                ("omitted", "UPDATE iam_browser_states SET terminated = FALSE WHERE user_id = ?", "active_sessions"),
+                ("false", "INSERT INTO refresh_tokens VALUES (?)", "refreshes"),
             ):
                 with self.subTest(changed=changed):
                     db.execute("SAVEPOINT mutation")
-                    db.execute(query)
-                    self.assertNotEqual(parent.link_email_state()[changed], expected[changed])
+                    db.execute(query, (owners[profile]["id"],))
+                    self.assertNotEqual(parent.link_email_state(owners)[changed], expected[changed])
                     db.execute("ROLLBACK TO mutation")
                     db.execute("RELEASE mutation")
         for invalid in ({"run_id": "a" * 31 + "'"}, {"values": {"database": "postgres"}}):
             with patch.object(parent, "sql") as read, patch.dict(state, invalid):
                 with self.assertRaisesRegex(b.Refused, "E2E_LINK_EMAIL_DB_SCOPE"):
-                    parent.link_email_state()
+                    parent.link_email_state(owners)
                 read.assert_not_called()
 
     def test_bad_san_failure_always_attempts_patch_and_positive_restored_stimulus(self):

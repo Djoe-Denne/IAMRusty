@@ -2,12 +2,8 @@ use async_trait::async_trait;
 use iam_domain::entity::token::JwkSet;
 use iam_domain::error::DomainError;
 use iam_domain::port::repository::SigningKeyRegistry;
-use iam_domain::service::{
-    RefreshTokenResponse as DomainRefreshTokenResponse, RefreshTokenService,
-};
 use std::sync::Arc;
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Token usecase error
 #[derive(Debug, Error)]
@@ -37,82 +33,31 @@ pub enum TokenError {
     TokenExpired,
 }
 
-/// Response for token refresh
-#[derive(Debug)]
-pub struct RefreshTokenResponse {
-    /// New access token
-    pub access_token: String,
-    /// Access token expiration time in seconds
-    pub expires_in: u64,
-    /// New refresh token (replaces the old one)
-    pub refresh_token: String,
-    /// Refresh token expiration time in seconds
-    pub refresh_expires_in: u64,
-    /// User id bound to the refreshed session
-    pub user_id: Uuid,
-}
-
-impl From<DomainRefreshTokenResponse> for RefreshTokenResponse {
-    fn from(domain_response: DomainRefreshTokenResponse) -> Self {
-        Self {
-            access_token: domain_response.access_token,
-            expires_in: domain_response.expires_in,
-            refresh_token: domain_response.refresh_token,
-            refresh_expires_in: domain_response.refresh_expires_in,
-            user_id: domain_response.user_id,
-        }
-    }
-}
-
 /// Token use case interface
 #[async_trait]
 pub trait TokenUseCase: Send + Sync {
-    /// Refresh an access token using a refresh token
-    async fn refresh_token(
-        &self,
-        refresh_token: String,
-    ) -> Result<RefreshTokenResponse, TokenError>;
-
-    /// Revoke a refresh token
-    async fn revoke_token(&self, refresh_token: String) -> Result<(), TokenError>;
-
-    /// Revoke all refresh tokens for a user
-    async fn revoke_all_tokens(&self, user_id: Uuid) -> Result<u64, TokenError>;
-
     /// Get the JSON Web Key Set (JWKS) for token verification
     async fn get_jwks(&self) -> Result<JwkSet, TokenError>;
 }
 
 /// Token use case implementation - thin orchestration layer
-pub struct TokenUseCaseImpl<RTS>
-where
-    RTS: RefreshTokenService,
-{
-    refresh_token_service: Arc<RTS>,
+pub struct TokenUseCaseImpl {
     signing_key_registry: Arc<dyn SigningKeyRegistry<Error = DomainError>>,
     access_token_expiration_seconds: u64,
 }
 
-impl<RTS> TokenUseCaseImpl<RTS>
-where
-    RTS: RefreshTokenService,
-{
+impl TokenUseCaseImpl {
     /// Create a new `TokenUseCaseImpl`
-    pub fn new(
-        refresh_token_service: Arc<RTS>,
-        signing_key_registry: Arc<dyn SigningKeyRegistry<Error = DomainError>>,
-    ) -> Self {
-        Self::with_expiration(refresh_token_service, signing_key_registry, 900)
+    pub fn new(signing_key_registry: Arc<dyn SigningKeyRegistry<Error = DomainError>>) -> Self {
+        Self::with_expiration(signing_key_registry, 900)
     }
 
     /// Create with explicit access-token TTL (retiring JWKS window).
     pub fn with_expiration(
-        refresh_token_service: Arc<RTS>,
         signing_key_registry: Arc<dyn SigningKeyRegistry<Error = DomainError>>,
         access_token_expiration_seconds: u64,
     ) -> Self {
         Self {
-            refresh_token_service,
             signing_key_registry,
             access_token_expiration_seconds,
         }
@@ -120,36 +65,7 @@ where
 }
 
 #[async_trait]
-impl<RTS> TokenUseCase for TokenUseCaseImpl<RTS>
-where
-    RTS: RefreshTokenService + Send + Sync,
-{
-    async fn refresh_token(
-        &self,
-        refresh_token: String,
-    ) -> Result<RefreshTokenResponse, TokenError> {
-        let domain_response = self
-            .refresh_token_service
-            .refresh_token(refresh_token)
-            .await?;
-
-        Ok(RefreshTokenResponse::from(domain_response))
-    }
-
-    async fn revoke_token(&self, refresh_token: String) -> Result<(), TokenError> {
-        self.refresh_token_service
-            .revoke_token(refresh_token)
-            .await
-            .map_err(Into::into)
-    }
-
-    async fn revoke_all_tokens(&self, user_id: Uuid) -> Result<u64, TokenError> {
-        self.refresh_token_service
-            .revoke_all_tokens(user_id)
-            .await
-            .map_err(Into::into)
-    }
-
+impl TokenUseCase for TokenUseCaseImpl {
     async fn get_jwks(&self) -> Result<JwkSet, TokenError> {
         let snapshot = self
             .signing_key_registry
@@ -306,35 +222,11 @@ mod tests {
             }
         }
     }
-    struct Bootstrap;
-    #[async_trait::async_trait]
-    impl iam_domain::service::RefreshTokenService for Bootstrap {
-        async fn refresh_token(
-            &self,
-            _: String,
-        ) -> Result<iam_domain::service::RefreshTokenResponse, iam_domain::error::DomainError>
-        {
-            unreachable!()
-        }
-        async fn revoke_token(&self, _: String) -> Result<(), iam_domain::error::DomainError> {
-            unreachable!()
-        }
-        async fn revoke_all_tokens(&self, _: Uuid) -> Result<u64, iam_domain::error::DomainError> {
-            unreachable!()
-        }
-        fn get_jwks(&self) -> JwkSet {
-            panic!("publisher must never resurrect bootstrap")
-        }
-    }
-
     #[tokio::test]
     async fn empty_writer_snapshot_is_success_but_writer_failure_is_not_empty_or_bootstrap() {
         use std::sync::Arc;
         for fail in [false, true] {
-            let publisher = TokenUseCaseImpl::new(
-                Arc::new(Bootstrap),
-                Arc::new(Registry { fail, keys: vec![] }),
-            );
+            let publisher = TokenUseCaseImpl::new(Arc::new(Registry { fail, keys: vec![] }));
             let result = publisher.get_jwks().await;
             if fail {
                 assert!(result.is_err());
@@ -350,33 +242,24 @@ mod tests {
         let pem = include_str!("../../../config/keys/test-platform.pub");
         let mut revoked = signing_key("epoch", pem);
         revoked.status = SigningKeyStatus::Revoked;
-        let publisher = TokenUseCaseImpl::new(
-            Arc::new(Bootstrap),
-            Arc::new(Registry {
-                fail: false,
-                keys: vec![revoked],
-            }),
-        );
+        let publisher = TokenUseCaseImpl::new(Arc::new(Registry {
+            fail: false,
+            keys: vec![revoked],
+        }));
         assert!(publisher.get_jwks().await.unwrap().keys.is_empty());
         let mut good = signing_key("epoch", pem);
         good.kid = iam_domain::entity::signing_key::opaque_kid();
-        let positive = TokenUseCaseImpl::new(
-            Arc::new(Bootstrap),
-            Arc::new(Registry {
-                fail: false,
-                keys: vec![good.clone()],
-            }),
-        );
+        let positive = TokenUseCaseImpl::new(Arc::new(Registry {
+            fail: false,
+            keys: vec![good.clone()],
+        }));
         assert_eq!(positive.get_jwks().await.unwrap().keys[0].kid, good.kid);
         let mut corrupt = good.clone();
         corrupt.public_key = "garbage".into();
         let mut unbound = good.clone();
         unbound.organization_id = None;
         for keys in [vec![good.clone(), good], vec![corrupt], vec![unbound]] {
-            let publisher = TokenUseCaseImpl::new(
-                Arc::new(Bootstrap),
-                Arc::new(Registry { fail: false, keys }),
-            );
+            let publisher = TokenUseCaseImpl::new(Arc::new(Registry { fail: false, keys }));
             assert!(publisher.get_jwks().await.is_err());
         }
     }
@@ -385,7 +268,6 @@ mod tests {
     async fn mismatched_materialized_policy_is_an_error_not_a_second_pem_publication() {
         use std::sync::Arc;
         let publisher = TokenUseCaseImpl::with_expiration(
-            Arc::new(Bootstrap),
             Arc::new(Registry {
                 fail: false,
                 keys: vec![],

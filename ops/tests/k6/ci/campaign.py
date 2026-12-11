@@ -1,7 +1,8 @@
 """Hosted Ubuntu parent for the disposable backend k6 campaign, no Cargo."""
 import argparse
 import base64
-from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -31,20 +32,28 @@ import inputs
 import late_check
 import pki
 import recovery_mesh
-from recovery_monolith import create_mesh_companions, create_monolith, create_standalone
 from runtime import Runtime, NS, hosted, write_json
-from session_cutoff import DIRECT_PORT, HostedRecovery, register_password_account
+from browser_recovery import (
+    IAM_DOWNSTREAM_COUNTER, SUBSCRIBER_EPOCHS,
+    apply_waits_for_epoch_write, epoch_apply_paused, fixture_event_token, wait_for,
+)
 from session_replica import SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from safety import Child, Rejected, child_environment, new_output, private_path
 
 HERE = Path(__file__).resolve().parent
-BROWSER_PROFILE_ENV = "IAM_BROWSER__REPLICATED_ACCOUNT"
+BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
+BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
 BROWSER_PASSWORD_CASES = {
     "auth-browser-totp": "totp",
-    "auth-browser-logout": "logout",
     "auth-browser-password-binding": "binding",
+    "auth-browser-logout": "logout",
+    BROWSER_RECOVERY_CASE: "recovery",
+}
+LINK_PROFILES = ("attested", "false", "omitted")
+BROWSER_SIGNUP_ACCOUNTS = BROWSER_PASSWORD_CASES | {
+    f"owner-{profile}": f"link_{profile}" for profile in LINK_PROFILES
 }
 RESERVED_FALLBACK = """
 [session_fallback]
@@ -59,7 +68,7 @@ statement_ms = 250
 cleanup_ms = 75
 """
 ERROR_COUNTERS = ("upstream_cx_connect_fail", "upstream_cx_connect_timeout", "ssl.fail_verify_san", "ssl.fail_verify_error")
-STAT_FILTER = (r"^cluster\.((iam|ext_authz)\.(upstream_rq_total|upstream_rq_5xx|upstream_cx_connect_fail"
+STAT_FILTER = (r"^cluster\.((iam|ext_authz|browser_check)\.(upstream_rq_total|upstream_rq_5xx|upstream_cx_connect_fail"
                r"|upstream_cx_connect_timeout|ssl\.(handshake|fail_verify_san|fail_verify_error))"
                r"|(hive|manifesto|telegraph)\.upstream_rq_total)$")
 
@@ -408,40 +417,114 @@ class Campaign:
         self.state["certificate_phase"] = phase
         self.r.save()
 
-    def switch_iam_profile(self, *, browser):
-        name = self.state["name"] + "-iam"
-        receipt = self.receipt("Deployment", name)
-        deployment = strict_json(self.r.k(["get", "deployment", name, "-o", "json"]))
-        containers = deployment["spec"]["template"]["spec"]["containers"]
-        require(len(containers) == 1 and containers[0]["name"] == "iam", "E2E_IAM_PROFILE_CONTAINER")
-        previous, desired = ("false", "true") if browser else ("true", "false")
-        entries = [(index, entry) for index, entry in enumerate(containers[0]["env"])
-                   if entry["name"] == BROWSER_PROFILE_ENV]
-        require(len(entries) == 1 and entries[0][1] == {"name": BROWSER_PROFILE_ENV, "value": previous},
-                "E2E_IAM_PROFILE_PREVIOUS")
-        entry = f"/spec/template/spec/containers/0/env/{entries[0][0]}"
-        path = self.root / "private/iam-profile-patch.json"
-        write_json(path, [
-            {"op": "test", "path": "/metadata/uid", "value": receipt["uid"]},
-            {"op": "test", "path": entry, "value": {"name": BROWSER_PROFILE_ENV, "value": previous}},
-            {"op": "replace", "path": entry + "/value", "value": desired},
-        ])
-        self.r.k(["patch", "deployment", name, "--type=json", "--patch-file", str(path), "-o", "name"])
-        self.rollout(name)
-        self.wait_endpoint()
-
     def prepare_browser_accounts(self, cases):
-        def request(method, path, *, payload=None):
-            return self.http("https://127.0.0.1:18443/iam" + path, method=method, payload=payload)
+        require(cases == list(BROWSER_SIGNUP_ACCOUNTS)
+                and re.fullmatch(r"[a-f0-9]{32}", self.state["run_id"]), "E2E_BROWSER_FIXTURE_SELECTION")
+        inputs = [{
+            "case": case, "email": f"{self.state['run_id']}-{case}@example.invalid",
+            "password": "A9!" + secrets.token_hex(20),
+            "username": BROWSER_SIGNUP_ACCOUNTS[case] + "_" + secrets.token_hex(8),
+        } for case in cases]
+        self.scenario(BROWSER_SIGNUP_CASE, browser_account={"run_id": self.state["run_id"], "accounts": inputs})
+        accounts = {}
+        for item in inputs:
+            # Observe only the writer's actual signup effects. Never seed credentials.
+            rows = strict_json(self.sql(
+                "SELECT coalesce(json_agg(row_to_json(account)), '[]'::json) FROM ("
+                'SELECT u.id, e.is_primary AS "primary", e.is_verified AS verified, '
+                "(SELECT COUNT(*) FROM refresh_tokens WHERE user_id=u.id) AS refreshes, "
+                "(SELECT COUNT(*) FROM iam_browser_states WHERE user_id=u.id AND kind='session') AS sessions, "
+                "(SELECT COUNT(*) FROM user_email_verification WHERE email=e.email) AS verifications, "
+                "(SELECT COUNT(*) FROM rustycog_outbox_events WHERE aggregate_id=u.id "
+                "AND event_type='user_signed_up') AS signups "
+                "FROM users u JOIN user_emails e ON e.user_id=u.id "
+                f"WHERE e.email='{item['email']}' AND u.username='{item['username']}') account;",
+                self.session_replica.writer))
+            require(type(rows) is list and len(rows) == 1, "E2E_BROWSER_FIXTURE_CARDINALITY")
+            row = rows[0]
+            require(type(row) is dict and isinstance(row.get("id"), str)
+                    and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["id"])
+                    and row == {"id": row["id"], "primary": True, "verified": False,
+                                "refreshes": 0, "sessions": 0, "verifications": 1, "signups": 1},
+                    "E2E_BROWSER_FIXTURE_STATE")
+            subject = row["id"]
+            token = fixture_event_token(self.sql, self.session_replica.writer, subject,
+                                        "user_signed_up", "verification_token")
+            status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/verify?"
+                                  + urllib.parse.urlencode({"email": item["email"], "token": token}), method="GET")
+            require(status == 200, "E2E_BROWSER_FIXTURE_VERIFY")
+            verified = self.sql(f"SELECT is_verified FROM user_emails WHERE user_id='{subject}' "
+                                f"AND email='{item['email']}';", self.session_replica.writer)
+            require(verified == "t", "E2E_BROWSER_FIXTURE_VERIFIED")
+            accounts[item["case"]] = {"id": subject, "email": item["email"], "password": item["password"]}
+        return accounts
 
-        return {
-            case: register_password_account(
-                request, self.sql, self.session_replica.writer,
-                f"{self.state['run_id']}-{case}@example.invalid", BROWSER_PASSWORD_CASES[case])
-            for case in cases
+    def run_browser_recovery(self, account):
+        require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", account["id"]),
+                "E2E_BROWSER_RECOVERY_SUBJECT")
+        writer, subscriber = self.session_replica.writer, self.session_replica.subscriber
+        query = "SELECT auth_epoch FROM public.iam_session_liveness_epochs WHERE subject = " + f"'{account['id']}';"
+        status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/password/reset-request",
+                              method="POST", payload={"email": account["email"]})
+        require(status == 200 and self.sql(query, writer) == "0", "E2E_BROWSER_RECOVERY_REQUEST")
+        wait_for(lambda: self.sql(query, subscriber) == "0", "E2E_BROWSER_RECOVERY_BASELINE", 12)
+        recovery = {
+            "run_id": self.state["run_id"],
+            "token": fixture_event_token(self.sql, writer, account["id"], "password_reset_requested", "reset_token"),
+            "new_password": "B9!" + secrets.token_hex(20),
         }
+        browser_checks = "cluster.browser_check.upstream_rq_total"
+        observe_sql = partial(self.sql, record_stage=False)
+        with ThreadPoolExecutor(max_workers=3) as worker:
+            held = worker.submit(self.sql, "BEGIN; SET LOCAL lock_timeout='3s'; "
+                                 f"LOCK TABLE public.{SUBSCRIBER_EPOCHS} IN SHARE MODE; "
+                                 "SELECT pg_sleep(45); ROLLBACK;", subscriber, record_stage=False)
+            wait_for(lambda: epoch_apply_paused(self.sql, subscriber), "E2E_BROWSER_RECOVERY_APPLY_PAUSE", 5)
+            before = self.snapshot()
 
-    def scenario(self, case, *, browser_account=None):
+            def suspend_authority():
+                # The first ten Check requests end at the fresh post-bound attempt:
+                # two challenge/read pairs, four unused proofs, and two cutoff reads.
+                wait_for(lambda: evidence.delta(before, self.snapshot(), browser_checks) == 10,
+                         "E2E_BROWSER_RECOVERY_POST_BOUND_UNOBSERVED", 18)
+                downstream = evidence.delta(before, self.snapshot(), IAM_DOWNSTREAM_COUNTER)
+                require(downstream == 8, "E2E_BROWSER_RECOVERY_CUTOFF_FORWARDED")
+                require(apply_waits_for_epoch_write(observe_sql, subscriber),
+                        "E2E_BROWSER_RECOVERY_APPLY_NOT_BLOCKED")
+                lock_query = (
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks "
+                    f"WHERE relation = 'public.{SUBSCRIBER_EPOCHS}'::regclass "
+                    "AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) "
+                    "AND mode = 'AccessExclusiveLock' AND granted);"
+                )
+                def writer_locked():
+                    return self.sql(lock_query, writer, record_stage=False) == "t"
+
+                lock = worker.submit(self.sql, "BEGIN; SET LOCAL lock_timeout='2s'; "
+                                     f"LOCK TABLE public.{SUBSCRIBER_EPOCHS} IN ACCESS EXCLUSIVE MODE; "
+                                     "SELECT pg_sleep(13); ROLLBACK;", writer, record_stage=False)
+                wait_for(writer_locked, "E2E_BROWSER_RECOVERY_AUTHORITY_NOT_BLOCKED", 5)
+                wait_for(lambda: evidence.delta(before, self.snapshot(), browser_checks) == 11,
+                         "E2E_BROWSER_RECOVERY_AUTHORITY_PROBE_UNOBSERVED", 12)
+                require(writer_locked() and epoch_apply_paused(observe_sql, subscriber)
+                        and evidence.delta(before, self.snapshot(), IAM_DOWNSTREAM_COUNTER) == downstream,
+                        "E2E_BROWSER_RECOVERY_AUTHORITY_FORWARDED")
+                lock.result()
+
+            outage = worker.submit(suspend_authority)
+            self.scenario(BROWSER_RECOVERY_CASE, browser_account=account, browser_recovery=recovery)
+            outage.result()
+            downstream = evidence.delta(before, self.snapshot(), IAM_DOWNSTREAM_COUNTER)
+            require(downstream == 11, "E2E_BROWSER_RECOVERY_FORWARDED")
+            require(self.sql(query, writer) == "1" and self.sql(query, subscriber) == "0"
+                    and epoch_apply_paused(self.sql, subscriber) and apply_waits_for_epoch_write(self.sql, subscriber),
+                    "E2E_BROWSER_RECOVERY_REPLICA_NOT_STALE")
+            held.result()
+        wait_for(lambda: self.sql(query, subscriber) == "1", "E2E_BROWSER_RECOVERY_CATCHUP", 12)
+        return {"stalled_apply": True, "writer_unavailable_refused": True, "caught_up": True,
+                "iam_requests": downstream}
+
+    def scenario(self, case, *, browser_account=None, browser_recovery=None):
         require(case in evidence.CATALOG and sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256,
                 "E2E_CATALOG_CHANGED")
         cases = self.root / "private" / "cases"
@@ -467,11 +550,16 @@ class Campaign:
         with attempt.open("x", encoding="ascii") as marker:
             marker.write("attempted")
         try:
-            if case in BROWSER_PASSWORD_CASES:
+            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE):
                 require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 fixture = output / "private/browser-account.json"
                 write_json(fixture, browser_account)
                 env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
+            if case == BROWSER_RECOVERY_CASE:
+                require(browser_recovery is not None, "E2E_BROWSER_RECOVERY_FIXTURE_MISSING")
+                fixture = output / "private/browser-recovery.json"
+                write_json(fixture, browser_recovery)
+                env["K6_BROWSER_RECOVERY_FILE"] = str(fixture)
             if is_browser:
                 result = campaign_browser.execute(self.r, output)
                 code = result["exit"]
@@ -580,7 +668,8 @@ class Campaign:
                 leaf + ".crt": (root / (leaf + ".crt")).read_bytes(), leaf + ".key": (root / (leaf + ".key")).read_bytes()})
         iam_config = ('session_checkpoint_token_env = "K6_IAM_CHECKPOINT_TOKEN"\n'
                       'totp_key_file = "/app/config/totp.key"\n'
-                      f'internal_service_token = "{replica.liveness_token}"\n' + configs["iam"] + RESERVED_FALLBACK)
+                      f'internal_service_token = "{replica.internal_service_token}"\n'
+                      + configs["iam"] + RESERVED_FALLBACK)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
                       "totp.key": secrets.token_bytes(32),
                       "platform-signing.pem": (root / "platform-signing.pem").read_bytes(),
@@ -590,8 +679,6 @@ class Campaign:
         self.secret(self.state["name"] + "-iam-config", iam_secret)
         database_url = "postgresql://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/" + values["database"] + "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
         self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
-        identity = (root / "ext-authz.crt").read_bytes() + (root / "ext-authz.key").read_bytes()
-        self.secret(self.state["name"] + "-replica-env", replica.gateway_secret(identity))
         browser_identity = (root / "browser-check.crt").read_bytes() + (root / "browser-check.key").read_bytes()
         gateway_fingerprint = sha256(ssl.PEM_cert_to_DER_cert(
             (root / "envoy-mesh.crt").read_text(encoding="ascii"))).hexdigest()
@@ -624,25 +711,6 @@ class Campaign:
                 "key": "organization-signing.pem",
                 "path": f"organizations/{uuid.UUID(self.state['run_id'])}/recovery.pem",
             })
-        self.direct_iam = direct = deepcopy(iam)
-        direct["metadata"]["name"] += "-direct"
-        direct["spec"]["selector"]["matchLabels"]["aiforall.dev/k6-role"] = "iam-direct"
-        template = direct["spec"]["template"]
-        template["metadata"]["labels"]["aiforall.dev/k6-role"] = "iam-direct"
-        container, = template["spec"]["containers"]
-        container["env"] = [entry for entry in container["env"] if entry["name"] not in
-                            {"IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN", BROWSER_PROFILE_ENV}]
-        # The direct verifier refreshes its own JWKS over the pod's loopback.
-        # The public issuer URL belongs to the runner, not the pod.
-        container["env"].extend([
-            {"name": "IAM_SERVER__HOST", "value": "127.0.0.1"},
-            {"name": "IAM_SERVER__TLS_ENABLED", "value": "false"},
-            {"name": "IAM_JWT__JWKS_URL", "value": "http://127.0.0.1:8080/iam/.well-known/jwks.json"},
-        ])
-        container["ports"] = [{"name": "http", "containerPort": 8080}]
-        container["readinessProbe"] = {"exec": {"command": [
-            "curl", "--silent", "--fail", "--max-time", "1", "http://127.0.0.1:8080/iam/health",
-        ]}, "periodSeconds": 2, "timeoutSeconds": 2}
         for item in objects:
             self.create(item)
         for role in ("idp", "oauth", "iam"):
@@ -696,64 +764,36 @@ class Campaign:
     def run_cases(self):
         self.admit_services()
         san_good = san_bad = san_restored = None
-        correlation = {"san_delta": 1, "iam_delta": 7,
-                       "ext_authz_delta": 4, "provider_delta": 3, "pkce_delta": 3,
-                       "users_delta": 1, "outbox_delta": 0}
-        browser_cases = [case for case in evidence.CATALOG if case in BROWSER_PASSWORD_CASES]
-        require(not browser_cases or list(evidence.CATALOG)[-len(browser_cases):] == browser_cases,
-                "E2E_BROWSER_PROFILE_CASE_ORDER")
+        correlation = {"san_delta": 1}
+        cases = list(evidence.CATALOG)
+        browser_cases = [*BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE]
+        require(all(case in cases and cases.index(BROWSER_SIGNUP_CASE) < cases.index(case)
+                    for case in browser_cases),
+                 "E2E_BROWSER_SIGNUP_CASE_ORDER")
         browser_accounts = None
         for case, record in evidence.CATALOG.items():
-            if case in BROWSER_PASSWORD_CASES:
-                # The setup API is deliberately absent in the browser-serving phase.
-                if browser_accounts is None:
-                    browser_accounts = self.prepare_browser_accounts(browser_cases)
-                    self.switch_iam_profile(browser=True)
+            if case == BROWSER_SIGNUP_CASE:
+                browser_accounts = self.prepare_browser_accounts(list(BROWSER_SIGNUP_ACCOUNTS))
+            elif case == BROWSER_RECOVERY_CASE:
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                correlation["browser_recovery"] = self.run_browser_recovery(browser_accounts[case])
+            elif case in BROWSER_PASSWORD_CASES:
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 self.scenario(case, browser_account=browser_accounts[case])
             elif case == evidence.LINK_EMAIL_CASE:
-                correlation["link_email"] = self.run_link_email()
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                owners = {profile: browser_accounts[f"owner-{profile}"] for profile in LINK_PROFILES}
+                correlation["link_email"] = self.run_link_email(owners)
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":
                 san_good, san_bad, san_restored = self.run_san()
             elif record["lifecycle"] == "oauth":
-                self.run_oauth()
+                correlation.update(self.run_oauth())
         require(self.state["completed_cases"] == list(evidence.CATALOG), "E2E_INCOMPLETE_CASES")
         require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
-        if browser_accounts is not None:
-            # The subsequent recovery qualification still witnesses legacy JWTs.
-            self.switch_iam_profile(browser=False)
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
-
-    def qualify_session_recovery(self):
-        self.create(self.direct_iam)
-        self.rollout(self.state["name"] + "-iam-direct")
-        self.forward("iam-direct", DIRECT_PORT, 8080)
-        self.forward("envoy", late_check.PORT, late_check.PORT)
-        recovery = HostedRecovery(self, self.session_replica)
-        admission = {"loaded_iam_destination": True, "jwks_compatible": True, "replica_checkpoint_applied": True}
-        admission["session_recovery_nominal"], fresh = recovery.nominal()
-        self.publish("admission.json", admission)
-        admission["late_check"] = recovery.late_response(fresh)
-        self.publish("admission.json", admission)
-        admission["session_recovery_degraded"] = recovery.degraded()
-        self.publish("admission.json", admission)
-        for case, rotation_first in (("renewal_first", True), ("reset_first", False)):
-            admission[case] = recovery.ordered_race(rotation_first)
-            self.publish("admission.json", admission)
-        if RECOVERY_ROLE in self.state["images"]["roles"]:
-            snapshot_key = create_monolith(self)
-            admission["monolith"] = recovery.companions(snapshot_key, nested=True)
-            self.publish("admission.json", admission)
-            create_standalone(self, snapshot_key)
-            admission["standalone_services"] = recovery.companions(snapshot_key, nested=False)
-            self.publish("admission.json", admission)
-            create_mesh_companions(self)
-            admission["mesh_services"] = recovery.mesh_companions()
-            self.publish("admission.json", admission)
-            admission["issuer_isolation"] = recovery.issuer_isolation()
-            self.publish("admission.json", admission)
 
     def run_san(self):
         self.scenario("auth-envoy-san-good")
@@ -771,53 +811,70 @@ class Campaign:
         return good, bad, restored
 
     def run_oauth(self):
-        # Warm the real protected route outside the measurement window. A 403
-        # alone is not enough: exactly one real ext-authz request must be seen.
-        start = self.snapshot()
-        status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/gitlab/relink-start")
-        finish = self.snapshot()
-        require(status == 403 and evidence.delta(start, finish, "cluster.ext_authz.upstream_rq_total") == 1,
-                "E2E_AUTHZ_ADMISSION")
+        run = self.state["run_id"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run), "E2E_OAUTH_DB_SCOPE")
+        subject = int.from_bytes(sha256(run.encode()).digest()[:8], "big") & ((1 << 63) - 1)
         before = self.snapshot()
         _, raw = self.http("https://localhost:18445/observations")
         provider_before = strict_json(raw)
-        sql = "SELECT json_build_object('users',(SELECT count(*) FROM users),'outbox',(SELECT count(*) FROM rustycog_outbox_events))"
+        sql = f"""
+            WITH candidate AS (
+                SELECT u.id FROM users u JOIN user_emails e ON e.user_id=u.id
+                WHERE u.username='{run}' AND e.email='{run}@example.invalid'
+                      AND e.is_primary AND e.is_verified
+            ), matching AS (
+                SELECT c.id FROM candidate c
+                WHERE (SELECT count(*) FROM provider_tokens p WHERE p.user_id=c.id) = 1
+                  AND EXISTS (SELECT 1 FROM provider_tokens p WHERE p.user_id=c.id
+                      AND p.provider='github' AND p.provider_user_id='{subject}')
+                  AND NOT EXISTS (SELECT 1 FROM refresh_tokens r WHERE r.user_id=c.id)
+            )
+            SELECT json_build_object('users',(SELECT count(*) FROM users),
+                'outbox',(SELECT count(*) FROM rustycog_outbox_events),
+                'matching_accounts',(SELECT count(*) FROM matching),
+                'terminated_sessions',(SELECT count(*) FROM iam_browser_states s JOIN matching m
+                    ON m.id=s.user_id WHERE s.kind='session' AND s.terminated))
+        """
         db_before = strict_json(self.sql(sql, self.state["values"]["database"]))
         self.scenario("auth-oauth-browser")
         _, raw = self.http("https://localhost:18445/observations")
         provider_after = strict_json(raw)
         db_after = strict_json(self.sql(sql, self.state["values"]["database"]))
         after = self.snapshot()
-        evidence.accept_oauth(before, after, provider_before, provider_after, db_before, db_after, self.state["run_id"])
+        return evidence.accept_oauth(before, after, provider_before, provider_after, db_before, db_after, run)
 
-    def link_email_state(self):
+    def link_email_state(self, owners):
         run = self.state["run_id"]
         database = self.state["values"]["database"]
         require(re.fullmatch(r"[a-f0-9]{32}", run) and database == "k6_" + run, "E2E_LINK_EMAIL_DB_SCOPE")
-        # Independent readback through the same owned Postgres socket as the
-        # browser counters. No row values, subjects, or token columns leave SQL.
+        require(tuple(owners) == LINK_PROFILES and all(
+            re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", account["id"])
+            and account["email"] == f"{run}-owner-{profile}@example.invalid"
+            for profile, account in owners.items()), "E2E_LINK_EMAIL_OWNERS")
+        require(len({account["id"] for account in owners.values()}) == len(LINK_PROFILES),
+                "E2E_LINK_EMAIL_OWNER_CARDINALITY")
+        pairs = ", ".join(f"('{profile}', '{account['id']}')" for profile, account in owners.items())
+        # Return only counts from the writer; no identity or credential value is exported.
         query = f"""
-            WITH examples(kind) AS (VALUES ('attested'), ('false'), ('omitted')),
-            identities AS (
-                SELECT kind, 's502-' || kind || '-{run}' AS username,
-                       '{run}-owner-' || kind AS original_subject,
-                       '{run}-link-' || kind AS linked_subject
-                FROM examples
-            ), observed AS (
+            WITH examples(kind, owner) AS (VALUES {pairs}), observed AS (
                 SELECT kind, u.id,
+                    u.password_hash IS NOT NULL AS has_password,
                     (SELECT count(*) FROM user_emails e WHERE e.user_id = u.id) AS emails,
                     (SELECT count(*) FROM user_emails e WHERE e.user_id = u.id
-                        AND e.email = original_subject || '@example.invalid'
+                        AND e.email = '{run}-owner-' || kind || '@example.invalid'
                         AND e.is_primary AND e.is_verified) AS primary_preserved,
                     (SELECT count(*) FROM user_emails e WHERE e.user_id = u.id
-                        AND e.email = linked_subject || '@example.invalid' AND NOT e.is_primary
+                        AND e.email = '{run}-link-' || kind || '@example.invalid' AND NOT e.is_primary
                         AND e.is_verified = (kind = 'attested')) AS secondary,
                     (SELECT count(*) FROM provider_tokens p WHERE p.user_id = u.id) AS methods,
                     (SELECT count(*) FROM provider_tokens p WHERE p.user_id = u.id
-                        AND p.provider = 'gitlab' AND p.provider_user_id = original_subject) AS existing_method,
-                    (SELECT count(*) FROM provider_tokens p WHERE p.user_id = u.id
-                        AND p.provider = 'github' AND p.provider_user_id = linked_subject) AS new_method
-                FROM identities LEFT JOIN users u USING (username)
+                        AND p.provider = 'github' AND p.provider_user_id = '{run}-link-' || kind) AS new_method,
+                    (SELECT count(*) FROM refresh_tokens r WHERE r.user_id = u.id) AS refreshes,
+                    (SELECT count(*) FROM iam_browser_states s WHERE s.user_id = u.id
+                        AND s.kind = 'session' AND NOT s.terminated) AS active_sessions,
+                    (SELECT count(*) FROM iam_browser_states s WHERE s.user_id = u.id
+                        AND s.kind = 'session' AND s.terminated) AS closed_sessions
+                FROM examples LEFT JOIN users u ON CAST(u.id AS TEXT) = owner
             )
             SELECT json_build_object(
                 'users', (SELECT count(*) FROM users),
@@ -826,22 +883,26 @@ class Campaign:
                 'primary_preserved', count(*) FILTER (WHERE primary_preserved = 1),
                 'attested_secondary', count(*) FILTER (WHERE kind = 'attested' AND secondary = 1),
                 'unproved_secondary', count(*) FILTER (WHERE kind <> 'attested' AND secondary = 1),
-                'existing_method', count(*) FILTER (WHERE existing_method = 1),
+                'password_owners', count(*) FILTER (WHERE has_password),
                 'new_method', count(*) FILTER (WHERE new_method = 1),
-                'extra_rows', count(*) FILTER (WHERE id IS NOT NULL AND (emails <> 2 OR methods <> 2))
+                'saved_emails', coalesce(sum(emails), 0),
+                'refreshes', coalesce(sum(refreshes), 0),
+                'active_sessions', coalesce(sum(active_sessions), 0),
+                'closed_sessions', coalesce(sum(closed_sessions), 0),
+                'extra_rows', count(*) FILTER (WHERE id IS NOT NULL AND (emails <> 1 + secondary OR methods <> new_method))
             ) FROM observed
         """
         return strict_json(self.sql(query, database))
 
-    def run_link_email(self):
+    def run_link_email(self, owners):
         before = self.snapshot()
         _, raw = self.http("https://localhost:18445/observations")
         provider_before = strict_json(raw)
-        db_before = self.link_email_state()
-        self.scenario(evidence.LINK_EMAIL_CASE)
+        db_before = self.link_email_state(owners)
+        self.scenario(evidence.LINK_EMAIL_CASE, browser_account={"run_id": self.state["run_id"], "accounts": owners})
         _, raw = self.http("https://localhost:18445/observations")
         provider_after = strict_json(raw)
-        db_after = self.link_email_state()
+        db_after = self.link_email_state(owners)
         after = self.snapshot()
         return evidence.accept_link_email(before, after, provider_before, provider_after,
                                           db_before, db_after, self.state["run_id"])
@@ -998,7 +1059,6 @@ def main():
         signal.signal(signal.SIGTERM, interrupted)
         campaign.bootstrap()
         campaign.run_cases()
-        campaign.qualify_session_recovery()
         campaign.state["verdict"] = "PASS"
     except BaseException as error:
         if campaign is None and (args.directory / "private/state.json").exists():

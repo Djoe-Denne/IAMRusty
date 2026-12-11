@@ -1,12 +1,7 @@
-//! STAND-IN du Check Envoy HTTP ; n'affirme pas qu'Envoy a tourné.
+//! HTTP Check stand-in, not evidence that Envoy ran.
 //!
-//! Preuve cargo du contrat strip + recreate (iss/sub) / deny spoof, sans Docker
-//! ni processus Envoy. Câblage runtime = `docker compose --profile mesh` et
-//! `ops/deploy/apps/overlays/kind-mesh/` (opt-in).
-//!
-//! Smoke Bearer défaut des services : inchangé — `runtime/monolith/prove-e2e-curl.ps1`
-//! et `*/setup/src/app.rs` non modifiés ; JWT rustycog in-process reste le défaut
-//! (ADR-0308 Partial, pas Implemented).
+//! Organization bearer fixtures preserve the strip/recreate and JWT validation
+//! gates. Platform-user keys cannot authenticate, including with altered claims.
 
 #![allow(missing_docs)]
 
@@ -25,18 +20,32 @@ use ext_authz::{check_router, AuthzState, ExtAuthzConfig};
 use jwks_fixtures::JwksFixtures;
 use registry_serialization::serialize;
 use rustycog::testing::http::jwt::{
-    create_rs256_jwt_token, create_rs256_jwt_token_with_options, test_rs256_private_pem,
-    Rs256TokenOptions, TEST_PLATFORM_ISSUER,
+    create_rs256_jwt_token_with_options, test_rs256_private_pem, Rs256TokenOptions,
+    TEST_PLATFORM_ISSUER,
 };
 use serial_test::serial;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+const ORGANIZATION: Uuid = Uuid::from_u128(0xd710db5b4b244989bc0c54da9bcd8441);
+const ORGANIZATION_ISSUER: &str = "https://issuer.example/org/d710db5b-4b24-4989-bc0c-54da9bcd8441";
+
+fn organization_token(user: Uuid) -> String {
+    let token = rustycog::testing::http::jwt::create_rs256_jwt_token(user);
+    signed_variant(&token, |claims| {
+        claims["iss"] = ORGANIZATION_ISSUER.into();
+        claims["org"] = ORGANIZATION.to_string().into();
+    })
+}
+
 fn test_rs256_jwks_json() -> String {
     use iam_domain::entity::signing_key::SigningKeyStatus;
 
-    serialize(&[registry::registry_key(SigningKeyStatus::Active, None)])
+    serialize(&[registry::registry_key(
+        SigningKeyStatus::Active,
+        Some(ORGANIZATION),
+    )])
 }
 
 async fn server_with_jwks(jwks: &str) -> (axum_test::TestServer, JwksFixtures) {
@@ -59,7 +68,7 @@ async fn server_with_jwks(jwks: &str) -> (axum_test::TestServer, JwksFixtures) {
 #[serial]
 async fn standin_strips_client_x_principal_and_recreates_iss_sub() {
     let user = Uuid::new_v4();
-    let token = create_rs256_jwt_token(user);
+    let token = organization_token(user);
     let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
 
     let response = server
@@ -73,7 +82,7 @@ async fn standin_strips_client_x_principal_and_recreates_iss_sub() {
     response.assert_status(StatusCode::OK);
     assert_eq!(
         response.header("x-principal-iss").to_str().expect("iss"),
-        TEST_PLATFORM_ISSUER
+        ORGANIZATION_ISSUER
     );
     assert_eq!(
         response.header("x-principal-sub").to_str().expect("sub"),
@@ -100,7 +109,7 @@ async fn standin_rejects_spoofed_x_principal_without_bearer() {
 #[serial]
 async fn standin_allows_bearer_without_x_principal() {
     let user = Uuid::new_v4();
-    let token = create_rs256_jwt_token(user);
+    let token = organization_token(user);
     let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
 
     let response = server
@@ -111,7 +120,7 @@ async fn standin_allows_bearer_without_x_principal() {
     response.assert_status(StatusCode::OK);
     assert_eq!(
         response.header("x-principal-iss").to_str().expect("iss"),
-        TEST_PLATFORM_ISSUER
+        ORGANIZATION_ISSUER
     );
     assert_eq!(
         response.header("x-principal-sub").to_str().expect("sub"),
@@ -123,7 +132,7 @@ async fn standin_allows_bearer_without_x_principal() {
 #[serial]
 async fn standin_envoy_body_spoofed_x_principal_is_ignored() {
     let user = Uuid::new_v4();
-    let token = create_rs256_jwt_token(user);
+    let token = organization_token(user);
     let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
 
     // Envoy Check body shape: spoofed x-principal-* in attributes must be ignored;
@@ -152,7 +161,7 @@ async fn standin_envoy_body_spoofed_x_principal_is_ignored() {
     response.assert_status(StatusCode::OK);
     assert_eq!(
         response.header("x-principal-iss").to_str().expect("iss"),
-        TEST_PLATFORM_ISSUER
+        ORGANIZATION_ISSUER
     );
     assert_eq!(
         response.header("x-principal-sub").to_str().expect("sub"),
@@ -181,7 +190,7 @@ fn signed_variant(token: &str, change: impl FnOnce(&mut serde_json::Value)) -> S
 #[tokio::test]
 #[serial]
 async fn standin_rejects_expired_and_future_claims_with_valid_kid() {
-    let token = create_rs256_jwt_token(Uuid::new_v4());
+    let token = organization_token(Uuid::new_v4());
     let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
     // Positive control: a malformed/unauthorized JWKS must not make negatives green.
     server
@@ -219,7 +228,7 @@ async fn standin_rejects_expired_and_future_claims_with_valid_kid() {
 #[tokio::test]
 #[serial]
 async fn standin_rejects_bad_signature_with_valid_kid() {
-    let token = create_rs256_jwt_token(Uuid::new_v4());
+    let token = organization_token(Uuid::new_v4());
     let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
     server
         .post("/")
@@ -246,7 +255,7 @@ async fn standin_rejects_bad_signature_with_valid_kid() {
 #[serial]
 async fn standin_rejects_wrong_token_type_with_valid_kid() {
     let user = Uuid::new_v4();
-    let token = create_rs256_jwt_token(user);
+    let token = organization_token(user);
     let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
     server
         .post("/")
@@ -258,9 +267,13 @@ async fn standin_rejects_wrong_token_type_with_valid_kid() {
             user,
             Rs256TokenOptions {
                 typ: Some(typ),
+                iss: Some(ORGANIZATION_ISSUER),
                 ..Rs256TokenOptions::default()
             },
         );
+        let invalid = signed_variant(&invalid, |claims| {
+            claims["org"] = ORGANIZATION.to_string().into();
+        });
         let response = server
             .post("/")
             .add_header("authorization", format!("Bearer {invalid}"))
@@ -279,7 +292,7 @@ async fn real_organization_metadata_accepts_owner_issuer_but_not_platform_substi
     let organization = Uuid::new_v4();
     let key = registry::registry_key(SigningKeyStatus::Active, Some(organization));
     let (server, _jwks) = server_with_jwks(&serialize(std::slice::from_ref(&key))).await;
-    let token = create_rs256_jwt_token(Uuid::new_v4());
+    let token = rustycog::testing::http::jwt::create_rs256_jwt_token(Uuid::new_v4());
     let legitimate = signed_variant(&token, |claims| {
         claims["iss"] = key.issuer.clone().into();
         claims["org"] = organization.to_string().into();
@@ -318,14 +331,14 @@ async fn real_organization_metadata_accepts_owner_issuer_but_not_platform_substi
 #[serial]
 async fn real_pending_publisher_key_cannot_authenticate() {
     use iam_domain::entity::signing_key::SigningKeyStatus;
-    let key = registry::registry_key(SigningKeyStatus::Pending, None);
+    let key = registry::registry_key(SigningKeyStatus::Pending, Some(ORGANIZATION));
     let published = serialize(&[key]);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&published).expect("JWKS")["keys"][0]["status"],
         "pending"
     );
     let (server, _jwks) = server_with_jwks(&published).await;
-    let token = create_rs256_jwt_token(Uuid::new_v4());
+    let token = organization_token(Uuid::new_v4());
     server
         .post("/")
         .add_header("authorization", format!("Bearer {token}"))
@@ -336,32 +349,28 @@ async fn real_pending_publisher_key_cannot_authenticate() {
 #[tokio::test]
 #[serial]
 async fn real_platform_metadata_cannot_be_promoted_to_organization_by_a_claim() {
-    let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
+    use iam_domain::entity::signing_key::SigningKeyStatus;
+    let platform = serialize(&[registry::registry_key(SigningKeyStatus::Active, None)]);
+    let (server, _jwks) = server_with_jwks(&platform).await;
     let user = Uuid::new_v4();
-    let token = create_rs256_jwt_token(user);
+    let token = rustycog::testing::http::jwt::create_rs256_jwt_token(user);
     server
         .post("/")
         .add_header("authorization", format!("Bearer {token}"))
         .await
-        .assert_status(StatusCode::OK);
+        .assert_status(StatusCode::FORBIDDEN);
     let organization = Uuid::new_v4();
     let with_org = signed_variant(&token, |claims| {
         claims["org"] = organization.to_string().into();
     });
-    // An extra claim cannot change the authenticated platform (iss, sub).
+    // An extra claim cannot reinstate a retired platform signing key.
     let response = server
         .post("/")
         .add_header("authorization", format!("Bearer {with_org}"))
         .await;
-    response.assert_status(StatusCode::OK);
-    assert_eq!(
-        response.header("x-principal-iss").to_str().expect("iss"),
-        TEST_PLATFORM_ISSUER
-    );
-    assert_eq!(
-        response.header("x-principal-sub").to_str().expect("sub"),
-        user.to_string()
-    );
+    response.assert_status(StatusCode::FORBIDDEN);
+    assert!(response.maybe_header("x-principal-iss").is_none());
+    assert!(response.maybe_header("x-principal-sub").is_none());
     assert!(response.maybe_header("x-principal-org").is_none());
     let invalid = signed_variant(&token, |claims| {
         claims["iss"] = format!("https://issuer.example/org/{organization}").into();
@@ -381,9 +390,9 @@ async fn real_platform_metadata_cannot_be_promoted_to_organization_by_a_claim() 
 #[serial]
 async fn real_retiring_metadata_still_verifies_existing_tokens() {
     use iam_domain::entity::signing_key::SigningKeyStatus;
-    let key = registry::registry_key(SigningKeyStatus::Retiring, None);
+    let key = registry::registry_key(SigningKeyStatus::Retiring, Some(ORGANIZATION));
     let (server, _jwks) = server_with_jwks(&serialize(&[key])).await;
-    let token = create_rs256_jwt_token(Uuid::new_v4());
+    let token = organization_token(Uuid::new_v4());
     server
         .post("/")
         .add_header("authorization", format!("Bearer {token}"))

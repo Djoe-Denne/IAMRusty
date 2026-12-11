@@ -181,9 +181,6 @@ pub struct JwtConfig {
     /// Access token expiration time in seconds (default: 15 minutes)
     #[serde(default = "default_jwt_expiration")]
     pub expiration_seconds: u64,
-    /// Refresh token expiration time in seconds (default: 30 days)
-    #[serde(default = "default_refresh_token_expiration")]
-    pub refresh_token_expiration_seconds: u64,
     /// JWT issuer claim (HS256 / legacy). Production RS256 uses [`Self::platform_issuer`].
     #[serde(default = "default_jwt_issuer")]
     pub issuer: String,
@@ -718,7 +715,6 @@ impl Default for JwtConfig {
                 value: String::new(),
             },
             expiration_seconds: default_jwt_expiration(),
-            refresh_token_expiration_seconds: default_refresh_token_expiration(),
             issuer: default_jwt_issuer(),
             audience: default_jwt_audience(),
             public_base_url: default_public_base_url(),
@@ -1073,10 +1069,6 @@ const fn default_jwt_expiration() -> u64 {
     900 // 15 minutes
 }
 
-const fn default_refresh_token_expiration() -> u64 {
-    2_592_000 // 30 days (30 * 24 * 60 * 60)
-}
-
 fn default_jwt_issuer() -> String {
     "iamrusty".to_string()
 }
@@ -1132,7 +1124,6 @@ impl ConfigLoader<Self> for AppConfig {
                     value: "your-256-bit-secret-key-change-this-in-production".to_string(),
                 },
                 expiration_seconds: default_jwt_expiration(),
-                refresh_token_expiration_seconds: default_refresh_token_expiration(),
                 issuer: default_jwt_issuer(),
                 audience: default_jwt_audience(),
                 public_base_url: default_public_base_url(),

@@ -194,13 +194,43 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
-            if case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding"}:
+            if case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding",
+                              "auth-browser-recovery-cutoff"}:
                 fixture = directory / "account.json"
                 fixture.write_text(json.dumps({
                     "id": "00000000-0000-4000-8000-000000000001",
                     "email": f"{RUN}-{case['id']}@example.invalid",
                     "password": "Synthetic-Inspect-Only-A9!",
                 }), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
+            if case["id"] == "auth-browser-recovery-cutoff":
+                recovery = directory / "recovery.json"
+                recovery.write_text(json.dumps({
+                    "run_id": RUN, "token": "t" * 32, "new_password": "New-Synthetic-Inspect-A9!",
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_RECOVERY_FILE={recovery}"]
+            if case["id"] == "auth-browser-signup-setup":
+                fixture = directory / "signup.json"
+                fixture.write_text(json.dumps({"run_id": RUN, "accounts": [
+                    {"case": name, "email": f"{RUN}-{name}@example.invalid",
+                     "password": "Synthetic-Inspect-Only-A9!", "username": f"inspect_{index}"}
+                    for index, name in enumerate(("auth-browser-totp", "auth-browser-password-binding",
+                                                   "auth-browser-logout", "auth-browser-recovery-cutoff",
+                                                   "owner-attested", "owner-false", "owner-omitted"))
+                ]}), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
+            if case["id"] == "auth-provider-link-email":
+                fixture = directory / "link-owners.json"
+                fixture.write_text(json.dumps({"run_id": RUN, "accounts": {
+                    profile: {"id": f"00000000-0000-4000-8000-{index:012d}",
+                              "email": f"{RUN}-owner-{profile}@example.invalid",
+                              "password": "Synthetic-Inspect-Only-A9!"}
+                    for index, profile in enumerate(("attested", "false", "omitted"), 1)
+                }}), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
                                  "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]

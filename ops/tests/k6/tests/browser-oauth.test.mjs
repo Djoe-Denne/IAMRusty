@@ -1,0 +1,188 @@
+// Offline helper tests with real WebCrypto signatures; no Chromium/live verdict.
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+
+if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: webcrypto });
+const source = (await readFile(new URL('../lib/browser-oauth.js', import.meta.url), 'utf8'))
+  .replace("import encoding from 'k6/encoding';",
+    "const encoding = { b64encode: (value) => Buffer.from(typeof value === 'string' ? value : new Uint8Array(value)).toString('base64url') };");
+const { authorization, browserOAuth, safeBody } = await import(
+  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const origin = 'https://127.0.0.1:18443';
+const provider = 'https://localhost:18445/oauth/authorize';
+const callback = origin + '/iam/api/auth/github/signup-callback';
+const url = provider + '?' + new URLSearchParams({
+  response_type: 'code', client_id: 'approved-client', state: 'opaque-state',
+  redirect_uri: callback, code_challenge_method: 'S256', code_challenge: 'a'.repeat(43),
+});
+
+test('authorization pins provider, purpose, PKCE and rejects duplicate or fixture input', () => {
+  assert.equal(authorization(url, provider, callback), true);
+  for (const invalid of [url + '&state=another', url + '#fragment', url + '&fixture_account=other',
+    url.replace('S256', 'plain'), url.replace('localhost', 'foreign.invalid'),
+    url.replace('signup-callback', 'callback'), url + '&malformed=%zz']) {
+    assert.equal(authorization(invalid, provider, callback), false);
+  }
+});
+
+test('safe response oracle finds nested credentials without rejecting safe profile data', () => {
+  assert.equal(safeBody({ state: 'authenticated', user: { id: 'public-id' } }), true);
+  for (const name of ['access_token', 'refresh_token', 'id_token', 'authorization',
+    'token', 'preparation_token', 'registration_token']) {
+    assert.equal(safeBody({ nested: [{ [name]: 'private' }] }), false);
+  }
+});
+
+test('browser operations use purpose-bound signed proofs, never platform authorization', async () => {
+  const calls = [];
+  const page = { async evaluate(_function, input) {
+    calls.push(input);
+    if (/\/(?:session-)?challenge$/.test(input.url)) {
+      return { status: 200, noStore: true,
+        body: { nonce: 'one-use-fixture-nonce', key_id: 'key', expires_in: 60 } };
+    }
+    return { status: 200, noStore: true, body: { state: 'signup_required' } };
+  } };
+  const client = await browserOAuth(page, origin);
+  await client.signed('github_signup_start', 'github/signup/start');
+  await client.signed('github_signup_complete', 'github/signup/complete');
+  await client.signed('account', 'account', undefined, false, 'GET');
+  assert.equal(calls.length, 6);
+  assert.equal(calls[0].body.operation, 'github_signup_start');
+  assert.equal(calls[2].body.public_jwk, undefined);
+  assert.equal(calls[4].url, origin + '/iam/api/browser/session-challenge');
+  assert.equal(calls[5].body, undefined);
+  for (const index of [1, 3, 5]) {
+    const request = calls[index];
+    const [encodedHeader, encodedPayload, signature] = request.proof.split('.');
+    const header = JSON.parse(Buffer.from(encodedHeader, 'base64url'));
+    const claims = JSON.parse(Buffer.from(encodedPayload, 'base64url'));
+    assert.equal(header.typ, 'dpop+jwt');
+    assert.equal(header.alg, 'ES256');
+    assert.equal(header.jwk.d, undefined);
+    assert.deepEqual(header.jwk, calls[0].body.public_jwk);
+    assert.equal(claims.htm, request.method);
+    assert.equal(claims.htu, request.url);
+    assert.equal(claims.nonce, 'one-use-fixture-nonce');
+    const publicKey = await crypto.subtle.importKey('jwk', header.jwk,
+      { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+    assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey,
+      Buffer.from(signature, 'base64url'), Buffer.from(encodedHeader + '.' + encodedPayload)), true);
+  }
+  assert.equal(new Set([1, 3, 5].map((index) =>
+    JSON.parse(Buffer.from(calls[index].proof.split('.')[1], 'base64url')).jti)).size, 3);
+});
+
+test('invalid challenge cannot trigger the protected operation', async () => {
+  for (const invalid of [
+    { status: 401, noStore: true, body: {} },
+    { status: 200, noStore: false, body: { nonce: 'n', key_id: 'k', expires_in: 60 } },
+    { status: 200, noStore: true, body: { nonce: 'n', key_id: 'k', expires_in: 61 } },
+    { status: 200, noStore: true, body: { nonce: 'n', key_id: 'k', expires_in: 60, access_token: 'forbidden' } },
+  ]) {
+    let calls = 0;
+    const client = await browserOAuth({ async evaluate() { calls += 1; return invalid; } }, origin);
+    await assert.rejects(() => client.signed('github_start', 'github/start'),
+      /BROWSER_OAUTH_CHALLENGE_FAILED/);
+    assert.equal(calls, 1);
+  }
+});
+
+test('scenario executes its closed assertions and 23 IAM browser requests offline', async () => {
+  const checks = [];
+  const handlers = {};
+  const user = { id: '01234567-0123-4567-89ab-0123456789ab', email: 'a'.repeat(32) + '@example.invalid',
+    username: 'a'.repeat(32) };
+  let active = false, session, oauth, currentUrl;
+  const cookie = (name, value) => ({ name, value, domain: '127.0.0.1', path: '/',
+    httpOnly: true, secure: true, sameSite: 'Lax' });
+  const request = (url, method, headers = {}) =>
+    handlers.request?.({ url: () => url, method: () => method, allHeaders: async () => headers });
+  const ok = (body, status = 200) => ({ status, body, noStore: true });
+  const page = {
+    on(name, callback) { handlers[name] = callback; },
+    url() { return currentUrl; },
+    async close() {},
+    async goto(url) {
+      if (url.startsWith(provider + '?')) {
+        request(url, 'GET');
+        const path = new URL(url).searchParams.get('redirect_uri');
+        request(path + '?code=private-code&state=private-state', 'GET', {
+          cookie: `__Host-iam-oauth-browser=${oauth}${session ? '; __Host-oodhive_session=' + session : ''}`,
+        });
+        const shell = path.endsWith('signup-callback') ? '/signup/complete' : '/login/complete';
+        handlers.response?.({ url: () => path + '?code=private-code&state=private-state',
+          status: () => 303, allHeaders: async () => ({ location: shell, 'cache-control': 'no-store' }) });
+        currentUrl = origin + shell;
+      } else currentUrl = url;
+    },
+    async evaluate(_function, input) {
+      request(input.url, input.method, input.proof ? { dpop: input.proof } : {});
+      if (/\/(?:session-)?challenge$/.test(input.url)) {
+        if (input.url.endsWith('session-challenge') && !active) {
+          return { ...ok(null, 403), isJSON: false, principalHeaders: false };
+        }
+        return ok({ nonce: 'one-use-fixture-nonce', key_id: 'key', expires_in: 60 });
+      }
+      if (input.url.endsWith('/github/signup/start') || input.url.endsWith('/github/start')) {
+        oauth = 'opaque-oauth-cookie';
+        const redirect = origin + '/iam/api/auth/github/'
+          + (input.url.endsWith('/signup/start') ? 'signup-callback' : 'callback');
+        return ok({ authorization_url: provider + '?' + new URLSearchParams({
+          response_type: 'code', client_id: 'approved-client', state: 'opaque-state',
+          redirect_uri: redirect, code_challenge_method: 'S256', code_challenge: 'a'.repeat(43),
+        }) });
+      }
+      if (input.url.endsWith('/github/signup/complete')) {
+        return ok({ state: 'signup_required', email: user.email,
+          email_required: false, username_suggestion: 'suggestion' });
+      }
+      if (input.url.endsWith('/github/signup/confirm') || input.url.endsWith('/browser/complete')) {
+        active = true;
+        const signup = input.url.endsWith('/signup/confirm');
+        session = signup ? 'signup-session' : 'login-session';
+        return ok({ state: 'authenticated', user, return_to: signup ? '/' : '/status' });
+      }
+      if (input.url.endsWith('/account')) return input.proof ? ok(user)
+        : { ...ok(null, 403), isJSON: false, contentType: 'text/plain', principalHeaders: false };
+      if (input.url.endsWith('/logout')) { active = false; return ok(null, 204); }
+      throw new Error('unexpected offline request');
+    },
+  };
+  globalThis.__oauthBrowser = {
+    version: () => '156.0.8078.73',
+    async newContext() { return {
+      async newPage() { return page; }, async close() {},
+      async cookies() { return [
+        ...(oauth ? [cookie('__Host-iam-oauth-browser', oauth)] : []),
+        ...(session ? [cookie('__Host-oodhive_session', session)] : []),
+      ]; },
+    }; },
+  };
+  globalThis.__oauthTarget = { origin, provider, run_id: 'a'.repeat(32) };
+  globalThis.__oauthContract = { thresholds: {}, start() {}, finish() {},
+    check(value, predicates) {
+      const name = Object.keys(predicates)[0];
+      checks.push({ name, value });
+      return value;
+    },
+  };
+  globalThis.__ENV = { K6_CAMPAIGN_FILE: 'offline-only', K6_ORIGIN: origin,
+    K6_RUN_ID: 'a'.repeat(32), K6_SUMMARY_PATH: 'offline-only',
+    K6_EXPECTED_BROWSER_VERSION: '156.0.8078.73' };
+  const helperUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+  const scenario = (await readFile(new URL('../scenarios/auth/oauth-browser.js', import.meta.url), 'utf8'))
+    .replace("import { browser } from 'k6/browser';", 'const browser = globalThis.__oauthBrowser;')
+    .replace("import { scenarioContract } from '../../lib/case-contract.js';",
+      'const scenarioContract = () => globalThis.__oauthContract;')
+    .replace("import { campaignTarget } from '../../lib/campaign-target.js';",
+      'const campaignTarget = () => globalThis.__oauthTarget;')
+    .replace("'../../lib/browser-oauth.js'", JSON.stringify(helperUrl));
+  const module = await import(`data:text/javascript;base64,${Buffer.from(scenario).toString('base64')}`);
+  try { await module.default(); } catch { assert.fail(JSON.stringify(checks)); }
+  assert.equal(checks.length, 28);
+  assert.equal(new Set(checks.map(({ name }) => name)).size, checks.length);
+  assert.equal(checks.every(({ value }) => value), true);
+});

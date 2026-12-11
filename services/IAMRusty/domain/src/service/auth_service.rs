@@ -12,11 +12,10 @@ use crate::port::{
         AuthenticationSessionWriter, EmailVerificationRepository, UserEmailRepository,
         UserRepository,
     },
-    service::{AuthTokenService, RegistrationTokenService},
+    service::RegistrationTokenService,
     totp::{PasswordFactorProof, TotpEnrollment, TotpError, TotpStatus, TotpStore},
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use rustycog::events::event::EventPublisher;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -26,13 +25,6 @@ use uuid::Uuid;
 
 use super::IamOutboxUnitOfWork;
 use crate::utils;
-
-const fn password_factor_error(error: TotpError) -> AuthError {
-    match error {
-        TotpError::InvalidProof => AuthError::InvalidCredentials,
-        error => AuthError::Totp(error),
-    }
-}
 
 /// Authentication service errors
 #[derive(Debug, Error)]
@@ -49,9 +41,6 @@ pub enum AuthError {
     /// Browser-only feedback after verifying a current password snapshot.
     #[error("Registration incomplete")]
     RegistrationIncomplete,
-
-    #[error(transparent)]
-    Totp(TotpError),
 
     #[error("Weak password")]
     WeakPassword,
@@ -80,9 +69,6 @@ pub enum AuthError {
     #[error("Event publishing error: {0}")]
     EventPublishingError(String),
 
-    #[error("Token service error: {0}")]
-    TokenServiceError(Box<dyn std::error::Error + Send + Sync>),
-
     #[error("Password hashing error: {0}")]
     PasswordHashingError(String),
 
@@ -91,61 +77,9 @@ pub enum AuthError {
 }
 
 /// Signup request
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignupRequest {
     pub email: String,
     pub password: String,
-}
-
-/// Signup response
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum SignupResponse {
-    /// Existing user - password auth added
-    ExistingUser {
-        user: UserProfile,
-        access_token: String,
-        expires_in: u64,
-        refresh_token: String,
-        message: String,
-    },
-    /// New user created - username required
-    RegistrationRequired {
-        user: IncompleteUserProfile,
-        registration_token: String,
-        requires_username: bool,
-        message: String,
-    },
-}
-
-/// User profile for incomplete registration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IncompleteUserProfile {
-    pub id: Uuid,
-    pub email: String,
-}
-
-/// Login request for email/password authentication
-pub struct LoginRequest {
-    pub email: String,
-    pub password: String,
-    pub totp_code: Option<String>,
-}
-
-/// Login response for email/password authentication
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum LoginResponse {
-    /// Successful login
-    Success {
-        user: UserProfile,
-        access_token: String,
-        expires_in: u64,
-        refresh_token: String,
-    },
-    /// Registration incomplete - needs username
-    RegistrationIncomplete {
-        registration_token: String,
-        message: String,
-    },
 }
 
 /// Verify email request
@@ -173,15 +107,6 @@ pub struct ResendVerificationEmailResponse {
     pub message: String,
 }
 
-/// User profile for responses
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UserProfile {
-    pub id: Uuid,
-    pub username: Option<String>,
-    pub email: String,
-    pub avatar: Option<String>,
-}
-
 /// Password service trait for dependency injection
 #[async_trait]
 pub trait PasswordService: Send + Sync {
@@ -200,13 +125,12 @@ pub trait SignupTransaction: Send + Sync {
 }
 
 /// Authentication service for email/password operations
-pub struct AuthService<UR, UER, EVR, PS, TS, RTS, EP>
+pub struct AuthService<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     PS: PasswordService,
-    TS: AuthTokenService,
     RTS: RegistrationTokenService,
     EP: EventPublisher<DomainError>,
 {
@@ -214,7 +138,6 @@ where
     user_email_repository: Arc<UER>,
     email_verification_repository: Arc<EVR>,
     password_service: Arc<PS>,
-    token_service: Arc<TS>,
     registration_token_service: Arc<RTS>,
     event_publisher: Arc<EP>,
     signup_transaction: Option<Arc<dyn SignupTransaction>>,
@@ -223,13 +146,12 @@ where
     session_writer: Option<Arc<dyn AuthenticationSessionWriter>>,
 }
 
-pub struct AuthServiceDependencies<UR, UER, EVR, PS, TS, RTS, EP>
+pub struct AuthServiceDependencies<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     PS: PasswordService,
-    TS: AuthTokenService,
     RTS: RegistrationTokenService,
     EP: EventPublisher<DomainError>,
 {
@@ -237,35 +159,33 @@ where
     pub user_email_repository: Arc<UER>,
     pub email_verification_repository: Arc<EVR>,
     pub password_service: Arc<PS>,
-    pub token_service: Arc<TS>,
     pub registration_token_service: Arc<RTS>,
     pub event_publisher: Arc<EP>,
 }
 
-impl<UR, UER, EVR, PS, TS, RTS, EP> AuthService<UR, UER, EVR, PS, TS, RTS, EP>
+impl<UR, UER, EVR, PS, RTS, EP> AuthService<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     PS: PasswordService,
-    TS: AuthTokenService,
     RTS: RegistrationTokenService,
     EP: EventPublisher<DomainError>,
 {
     #[must_use]
-    pub fn new(dependencies: AuthServiceDependencies<UR, UER, EVR, PS, TS, RTS, EP>) -> Self {
+    pub fn new(dependencies: AuthServiceDependencies<UR, UER, EVR, PS, RTS, EP>) -> Self {
         Self::from_parts(dependencies, None, None)
     }
 
     pub fn new_with_signup_transaction(
-        dependencies: AuthServiceDependencies<UR, UER, EVR, PS, TS, RTS, EP>,
+        dependencies: AuthServiceDependencies<UR, UER, EVR, PS, RTS, EP>,
         signup_transaction: Arc<dyn SignupTransaction>,
     ) -> Self {
         Self::from_parts(dependencies, Some(signup_transaction), None)
     }
 
     pub fn new_with_signup_transaction_and_outbox(
-        dependencies: AuthServiceDependencies<UR, UER, EVR, PS, TS, RTS, EP>,
+        dependencies: AuthServiceDependencies<UR, UER, EVR, PS, RTS, EP>,
         signup_transaction: Arc<dyn SignupTransaction>,
         outbox_unit_of_work: Arc<dyn IamOutboxUnitOfWork>,
     ) -> Self {
@@ -277,7 +197,7 @@ where
     }
 
     fn from_parts(
-        dependencies: AuthServiceDependencies<UR, UER, EVR, PS, TS, RTS, EP>,
+        dependencies: AuthServiceDependencies<UR, UER, EVR, PS, RTS, EP>,
         signup_transaction: Option<Arc<dyn SignupTransaction>>,
         outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
     ) -> Self {
@@ -286,7 +206,6 @@ where
             user_email_repository: dependencies.user_email_repository,
             email_verification_repository: dependencies.email_verification_repository,
             password_service: dependencies.password_service,
-            token_service: dependencies.token_service,
             registration_token_service: dependencies.registration_token_service,
             event_publisher: dependencies.event_publisher,
             signup_transaction,
@@ -296,7 +215,7 @@ where
         }
     }
 
-    /// Bind the writer authority for the factor check and atomic session issuance.
+    /// Bind the writer authority for authenticator enrollment and factor checks.
     #[must_use]
     pub fn with_totp_store(mut self, store: Arc<dyn TotpStore>) -> Self {
         self.totp_store = Some(store);
@@ -350,19 +269,14 @@ where
         #[cfg(not(any(test, feature = "test-mode")))]
         Uuid::new_v4().to_string()
     }
-
-    fn expires_in_secs(expires_at: DateTime<Utc>) -> u64 {
-        u64::try_from((expires_at - Utc::now()).num_seconds()).unwrap_or(0)
-    }
 }
 
-impl<UR, UER, EVR, PS, TS, RTS, EP> AuthService<UR, UER, EVR, PS, TS, RTS, EP>
+impl<UR, UER, EVR, PS, RTS, EP> AuthService<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     EVR: EmailVerificationRepository + Send + Sync,
     PS: PasswordService + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     RTS: RegistrationTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
 {
@@ -383,13 +297,14 @@ where
         }
     }
 
-    /// Register a new email/password account or attach a password to an existing one.
+    /// Start or resume an incomplete email/password registration.
+    /// The returned credential is confined to the browser draft store.
     ///
     /// # Errors
     ///
     /// Returns [`AuthError`] if the email is already fully registered, the user cannot be
     /// loaded or persisted, password hashing fails, or token generation fails.
-    pub async fn signup(&self, request: SignupRequest) -> Result<SignupResponse, AuthError> {
+    pub async fn signup(&self, request: SignupRequest) -> Result<String, AuthError> {
         if let Ok(Some(existing_email)) = self
             .user_email_repository
             .find_by_email(&request.email)
@@ -404,7 +319,7 @@ where
         &self,
         request: SignupRequest,
         existing_email: UserEmail,
-    ) -> Result<SignupResponse, AuthError> {
+    ) -> Result<String, AuthError> {
         let writer = self.session_writer()?;
         let existing_user = writer
             .find_password_user(existing_email.user_id)
@@ -433,28 +348,13 @@ where
             return Err(AuthError::UserAlreadyExists);
         }
 
-        let registration_token = self
-            .registration_token_service
-            .generate_registration_token(
-                existing_user.id,
-                request.email.clone(),
-                existing_user.auth_epoch,
-            )
+        self.registration_token_service
+            .generate_registration_token(existing_user.id, request.email, existing_user.auth_epoch)
             .await
-            .map_err(AuthError::RepositoryError)?;
-        Ok(SignupResponse::RegistrationRequired {
-            user: IncompleteUserProfile {
-                id: existing_user.id,
-                email: request.email,
-            },
-            registration_token,
-            requires_username: true,
-            message: "Account created. Please choose a username to complete registration"
-                .to_string(),
-        })
+            .map_err(AuthError::RepositoryError)
     }
 
-    async fn signup_new_user(&self, request: SignupRequest) -> Result<SignupResponse, AuthError> {
+    async fn signup_new_user(&self, request: SignupRequest) -> Result<String, AuthError> {
         let password_hash = self
             .password_service
             .hash_password(&request.password)
@@ -491,71 +391,10 @@ where
             created_user
         };
 
-        let registration_token = self
-            .registration_token_service
-            .generate_registration_token(
-                created_user.id,
-                request.email.clone(),
-                created_user.auth_epoch,
-            )
+        self.registration_token_service
+            .generate_registration_token(created_user.id, request.email, created_user.auth_epoch)
             .await
-            .map_err(AuthError::RepositoryError)?;
-        Ok(SignupResponse::RegistrationRequired {
-            user: IncompleteUserProfile {
-                id: created_user.id,
-                email: request.email,
-            },
-            registration_token,
-            requires_username: true,
-            message: "Account created. Please choose a username to complete registration"
-                .to_string(),
-        })
-    }
-
-    /// Authenticate an email/password account.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AuthError`] if credentials are invalid, the email is not verified,
-    /// the user cannot be loaded, password verification fails, or token generation fails.
-    pub async fn login(&self, request: LoginRequest) -> Result<LoginResponse, AuthError> {
-        let (user, user_email) = self
-            .verify_password_candidate(&request.email, &request.password)
-            .await?;
-        let writer = self.session_writer()?;
-        let password_hash = user
-            .password_hash
-            .as_deref()
-            .ok_or(AuthError::InvalidCredentials)?;
-
-        // Check registration before email verification, preserving the legacy continuation.
-        if user.username.is_none() {
-            if !writer
-                .can_continue_password_registration(user.id, password_hash)
-                .await?
-            {
-                return Err(AuthError::InvalidCredentials);
-            }
-            let registration_token = self
-                .registration_token_service
-                .generate_registration_token(user.id, request.email.clone(), user.auth_epoch)
-                .await
-                .map_err(AuthError::RepositoryError)?;
-            return Ok(LoginResponse::RegistrationIncomplete {
-                registration_token,
-                message: "Account exists but registration is incomplete. Please complete registration with a username.".to_string(),
-            });
-        }
-        if !user_email.is_verified {
-            return Err(AuthError::EmailNotVerified);
-        }
-        let proof = self
-            .totp_store()
-            .map_err(AuthError::Totp)?
-            .verify_login(user.id, password_hash, request.totp_code.as_deref())
-            .await
-            .map_err(password_factor_error)?;
-        self.complete_login(user, request.email, proof).await
+            .map_err(AuthError::RepositoryError)
     }
 
     async fn verify_password_candidate(
@@ -674,50 +513,6 @@ where
         self.totp_store()?
             .verify_login(snapshot.user_id, &snapshot.password_hash, code)
             .await
-    }
-
-    async fn complete_login(
-        &self,
-        user: User,
-        email: String,
-        proof: PasswordFactorProof,
-    ) -> Result<LoginResponse, AuthError> {
-        let access_token = self
-            .token_service
-            .generate_access_token(user.id, user.auth_epoch)
-            .await
-            .map_err(|e| AuthError::TokenServiceError(Box::new(e)))?;
-        let refresh_token = self
-            .token_service
-            .generate_refresh_token(user.id, user.auth_epoch)
-            .await
-            .map_err(|e| AuthError::TokenServiceError(Box::new(e)))?;
-
-        self.totp_store()
-            .map_err(AuthError::Totp)?
-            .issue_password_session(
-                &refresh_token,
-                user.password_hash
-                    .as_deref()
-                    .ok_or(AuthError::InvalidCredentials)?,
-                proof,
-            )
-            .await
-            .map_err(password_factor_error)?;
-
-        self.publish_password_login(user.id, email.clone()).await;
-
-        Ok(LoginResponse::Success {
-            user: UserProfile {
-                id: user.id,
-                username: user.username.clone(),
-                email,
-                avatar: user.avatar_url,
-            },
-            access_token: access_token.token,
-            expires_in: Self::expires_in_secs(access_token.expires_at),
-            refresh_token: refresh_token.token,
-        })
     }
 
     /// Publish the existing event only after the password session is committed.

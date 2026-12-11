@@ -15,6 +15,7 @@ GITLAB = ORIGIN + "/iam/api/auth/gitlab/callback"
 GITLAB_SIGNUP = ORIGIN + "/iam/api/auth/gitlab/signup-callback"
 GITHUB = ORIGIN + "/iam/api/auth/github/callback"
 GITHUB_RELINK = ORIGIN + "/iam/api/auth/github/relink-callback"
+GITHUB_SIGNUP = ORIGIN + "/iam/api/auth/github/signup-callback"
 
 
 def load(name, path):
@@ -93,7 +94,7 @@ class LinkEmailFixtureTests(unittest.TestCase):
 
     def test_only_closed_authorize_choices_and_exact_redirects_are_admitted(self):
         provider = self.provider()
-        for redirect, selector in ((GITHUB, {}), (GITLAB, {"fixture_account": "link-attested"}),
+        for redirect, selector in ((GITHUB_SIGNUP, {"fixture_account": "link-attested"}), (GITLAB, {"fixture_account": "link-attested"}),
                                    (GITHUB, {"fixture_account": "owner-attested"}),
                                    (GITHUB, {"fixture_account": "external@example.com"}),
                                    (GITHUB_RELINK, {"fixture_account": "link-attested"}),
@@ -107,22 +108,22 @@ class LinkEmailFixtureTests(unittest.TestCase):
             with self.assertRaises(self.simulator.Rejected):
                 self.exchange(provider, GITHUB, code)
 
-    def test_hosted_configuration_uses_real_second_connector_without_exempting_link_start(self):
+    def test_hosted_configuration_uses_only_the_browser_connector(self):
         config, provider, target = self.inputs.configuration(self.values)
         iam = tomllib.loads(config["iam"])["idp"]["connectors"]
         oauth = tomllib.loads(config["oauth"])["providers"]
-        self.assertEqual([row["id"] for row in iam], ["gitlab", "github"])
-        self.assertEqual([row["id"] for row in oauth], ["gitlab", "github"])
-        self.assertEqual(iam[1]["redirect_uris"], [GITHUB, GITHUB_RELINK])
-        self.assertTrue(iam[1]["base_url"].endswith("/oauth-connect/github"))
-        self.assertEqual(oauth[1]["redirect_uris"], iam[1]["redirect_uris"])
-        self.assertEqual(oauth[1]["transport_security"], "verified")
-        self.assertEqual(oauth[1]["hmac_secret"], iam[1]["hmac_secret"])
-        self.assertEqual(oauth[1]["client_id"], provider["client_id"])
-        self.assertEqual(oauth[1]["profile"]["authorization_url"], target["provider"])
-        self.assertEqual(oauth[1]["profile"]["claims"]["email_verified"],
+        self.assertEqual([row["id"] for row in iam], ["github"])
+        self.assertEqual([row["id"] for row in oauth], ["github"])
+        self.assertEqual(iam[0]["redirect_uris"], [GITHUB, GITHUB_SIGNUP])
+        self.assertTrue(iam[0]["base_url"].endswith("/oauth-connect/github"))
+        self.assertEqual(oauth[0]["redirect_uris"], iam[0]["redirect_uris"])
+        self.assertEqual(oauth[0]["transport_security"], "verified")
+        self.assertEqual(oauth[0]["hmac_secret"], iam[0]["hmac_secret"])
+        self.assertEqual(oauth[0]["client_id"], provider["client_id"])
+        self.assertEqual(oauth[0]["profile"]["authorization_url"], target["provider"])
+        self.assertEqual(oauth[0]["profile"]["claims"]["email_verified"],
                          {"api": "user", "json_path": "$.email_verified"})
-        self.assertTrue(oauth[1]["pkce_supported"] and iam[1]["pkce_supported"])
+        self.assertTrue(oauth[0]["pkce_supported"] and iam[0]["pkce_supported"])
 
         envoy = yaml.safe_load((K6 / "ci/config/envoy.yaml").read_text(encoding="utf-8"))
         manager = envoy["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"]

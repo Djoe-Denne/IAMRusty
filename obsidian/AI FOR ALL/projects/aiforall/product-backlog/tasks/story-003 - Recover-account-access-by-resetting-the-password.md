@@ -4,7 +4,7 @@ title: Recover account access by resetting the password
 status: In Progress
 assignee: []
 created_date: '2026-11-21T16:33:04Z'
-updated_date: '2026-12-10T16:27:26Z'
+updated_date: '2026-12-11T08:00:52Z'
 labels: []
 dependencies: []
 references:
@@ -18,6 +18,8 @@ documentation:
     ALL/projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/adr/0320-password-sign-in-disablement.md
   - docs/adr/0417-browser-only-platform-user-access.md
+  - docs/adr/0418-retire-platform-user-bearer-authentication.md
+  - docs/contracts/platform-user-auth-retirement.md
 ordinal: 3000
 ---
 
@@ -59,4 +61,6 @@ E6 is delivered by PR #68. IAM disables password sign-in after ten consecutive d
 PR #104 delivered the previously deferred Web interface. Local k6 (15 checks) and live Chromium verified real HTTPS Envoy, Telegraph delivery to MailHog, reset confirmation, separate sign-in, and recovery from a consumed link. Chromium fixtures also verify the expired-link path. E3 stays open: the historical hosted preview and native IAM witnesses do not qualify the five-second guarantee across every supported path. E5 stays open: the Web proof-bound change has fixture coverage, but the live signed-in change has not been qualified.
 
 The public platform-user access model is browser-only on desktop and mobile (ADR 0417). The previous platform access JWT results remain historical evidence. E3 stays open until browser-session admission is qualified through the supported edge under controlled replication failure.
+
+The earlier STORY-003.03 closure records access-JWT evidence. It does not qualify browser admission. The browser retirement contract requires immediate renewal refusal and a separate protected-access refusal after the five-second bound, with independent witnesses for a stalled subscriber, no upstream forwarding, and recovery of the admission path.
 <!-- SECTION:NOTES:END -->

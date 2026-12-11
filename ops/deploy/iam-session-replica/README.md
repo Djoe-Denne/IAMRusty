@@ -94,15 +94,11 @@ overlay replaces these mounts with per-workload certificate inputs and removes
 the host port for Check.
 
 `IAM_BROWSER__REPLICATED_ACCOUNT=true` selects the IAM account handler that
-accepts the principal from the configured mesh gateway, leaves legacy
-credential issuance and refresh routes unregistered, and exposes the private
-`POST /iam/internal/auth/browser-session/fallback` handler on IAM. Browser
-Check does not accept a platform access JWT on protected routes. The
-non-browser development profiles are not public platform user entry points.
-Check uses the existing reserved fallback client identity and dedicated
-capability (`EXT_AUTHZ_RESERVED_FALLBACK=true`). The two fallback handlers
-share the reserved writer pool and dispatch limits. Do not route the
-private fallback through the public gateway.
+accepts the principal from the configured mesh gateway and exposes the private
+`POST /iam/internal/auth/browser-session/fallback` handler on IAM. Check uses
+the reserved fallback client identity and dedicated capability
+(`EXT_AUTHZ_RESERVED_FALLBACK=true`). The fallback uses the reserved writer
+pool and dispatch limits. Do not route it through the public gateway.
 Configure `IAM_BROWSER__CHALLENGE_KEY`, `IAM_BROWSER__CHALLENGE_GENERATION`
 and `IAM_BROWSER__REPLAY_DSN` to identify the same challenge key, generation
 and ledger as the worker. IAM consumes renewal and logout proofs itself.
@@ -156,19 +152,15 @@ qualification. Verify the served path before using it for an account.
   `EXT_AUTHZ_REPLICA_GENERATION` must match the UUID installed by the
   subscriber operator. Use a single trusted subscriber endpoint; never leave
   the generation unchanged while retargeting an endpoint to a restored copy.
-- Configure the existing IAM liveness fallback and exact platform issuer.
-  Use the private HTTPS URL for `/iam/internal/auth/session-liveness`, directly
-  on the same fenced IAM authority. The fallback client accepts
-  `EXT_AUTHZ_LIVENESS_CA_FILE` and `EXT_AUTHZ_LIVENESS_IDENTITY_FILE` for its
-  private CA and client identity. Reserve up to
+- Configure the browser fallback on the same fenced IAM writer. Set
+  `EXT_AUTHZ_RESERVED_FALLBACK_URL` to the private HTTPS URL ending in
+  `/iam/internal/auth/browser-session/fallback`. Reserve up to
   40 fallback starts per second and eight outstanding calls per running
   gateway, plus one checkpoint per second per gateway. The worker rejects
   excess rather than queueing it. Checkpoint creation is separately bounded
   by IAM and retires markers beyond the last 128 in writer order. Validate
   that the configured gateway count and marker traffic preserve at least
   the proof window and the aggregate IAM capacity reservation.
-  `EXT_AUTHZ_LIVENESS_TIMEOUT_MS` can further limit each fallback request
-  below the 600 ms internal ceiling.
 - Use the gateway's periodic `session admission totals` log to measure
   replica, authority and unavailable decision count deltas. It includes
   current proof age when known and no token or account labels.

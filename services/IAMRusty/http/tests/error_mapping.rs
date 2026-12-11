@@ -179,7 +179,6 @@ fn command_failure_helpers_cover_oauth_and_auth_branches() {
     let _ = AuthError::oauth_login_failed("login", &connector);
     let _ = AuthError::oauth_link_failed("link", &connector, "github");
     let _ = AuthError::oauth_start_failed(&connector, "github");
-    let _ = AuthError::link_provider_failed(&connector, "github");
     let _ = AuthError::oauth_login_failed("login", &validation);
     let _ = AuthError::oauth_login_failed("login", &provider_error);
     let _ = AuthError::oauth_login_failed("login", &retry);
@@ -194,9 +193,6 @@ fn command_failure_helpers_cover_oauth_and_auth_branches() {
     let _ = AuthError::oauth_link_failed("link", &timeout, "github");
 
     let _ = AuthError::oauth_start_failed(&timeout, "github");
-    let _ = AuthError::link_provider_failed(&already_same, "github");
-    let _ = AuthError::link_provider_failed(&already_other, "github");
-    let _ = AuthError::link_provider_failed(&timeout, "github");
     let _ = AuthError::signup_failed(&validation);
     let _ = AuthError::signup_failed(&timeout);
     let _ = AuthError::login_failed(&auth_failed);

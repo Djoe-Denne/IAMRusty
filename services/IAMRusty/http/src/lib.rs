@@ -15,8 +15,6 @@ use std::sync::Arc;
 use crate::handlers::mesh_echo::mesh_echo_headers;
 use crate::handlers::profile_email_verification;
 use crate::handlers::session_checkpoint::session_checkpoint;
-use crate::handlers::session_fallback::session_fallback;
-use crate::handlers::session_liveness::session_liveness;
 use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
 
@@ -33,7 +31,7 @@ pub mod security_context;
 pub mod validation;
 
 #[cfg(test)]
-mod session_liveness_route_tests;
+mod browser_admission_route_tests;
 
 pub use error::{ApiError, AuthError};
 pub use handlers::reset_delivery::ResetDeliveryCapability;
@@ -41,11 +39,8 @@ pub use handlers::session_checkpoint::SessionCheckpoint;
 pub use handlers::session_fallback::{SessionFallback, SessionFallbackLimits};
 pub use handlers::{
     auth::{
-        check_username, complete_registration, confirm_provider_signup,
-        generate_relink_provider_start_url, internal_provider_token, jwks, login, oauth_callback,
-        oauth_link_start, oauth_login_start, oauth_signup_callback, oauth_signup_start,
-        relink_provider_callback, resend_verification_email, revoke_provider_token, signup,
-        verify_email,
+        check_username, internal_provider_token, jwks, oauth_callback, oauth_signup_callback,
+        resend_verification_email, revoke_provider_token, verify_email,
     },
     organization_signer::{
         configure_organization_signer, create_organization_managed_identity,
@@ -56,7 +51,6 @@ pub use handlers::{
         request_password_reset, reset_password_authenticated, reset_password_unauthenticated,
         validate_reset_token,
     },
-    token::refresh_token,
     user::{get_user, patch_profile},
 };
 pub use oauth_state::{configure_oauth_state_secret, OAuthState};
@@ -82,7 +76,7 @@ pub fn create_router(
         .as_ref()
         .is_some_and(|browser| browser.replicated_account());
     let browser = browser_session::router(state.clone(), browser_context);
-    let builder = auth_routes(RouteBuilder::new(state).health_check(), replicated_account)
+    let builder = auth_routes(RouteBuilder::new(state).health_check())
         // Internal org-signer RPC — NOT `.authenticated()`; token gate only.
         .post(
             "/internal/organizations/{org_id}/signer/configure",
@@ -104,8 +98,7 @@ pub fn create_router(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
         );
-    let fallback = security.session_fallback();
-    let builder = session_liveness_routes(builder, fallback.clone())
+    let builder = internal_routes(builder, security.session_fallback())
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
         .authenticated()
@@ -146,7 +139,7 @@ pub fn create_router(
         .authenticated();
 
     let builder = if replicated_account {
-        replicated_browser_routes(builder, fallback)
+        replicated_browser_routes(builder)
     } else {
         builder
     };
@@ -166,22 +159,10 @@ pub fn create_router(
     attach_security_context(router, security)
 }
 
-fn replicated_browser_routes(
-    builder: RouteBuilder,
-    fallback: Option<Arc<SessionFallback>>,
-) -> RouteBuilder {
-    let builder = builder
+fn replicated_browser_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
         .get("/api/browser/account", browser_session::replicated_account)
-        .authenticated();
-    match fallback {
-        Some(lane) => builder.route(
-            "/internal/auth/browser-session/fallback",
-            post(handlers::session_fallback::browser_fallback)
-                .route_layer(DefaultBodyLimit::max(256))
-                .route_layer(Extension(lane)),
-        ),
-        None => builder,
-    }
+        .authenticated()
 }
 
 fn attach_security_context(router: Router, security: &IamHttpSecurityContext) -> Router {
@@ -192,13 +173,12 @@ fn attach_security_context(router: Router, security: &IamHttpSecurityContext) ->
         .layer(Extension(security.oauth()))
         .layer(Extension(security.profile_email_verification()))
         .layer(Extension(security.totp()))
-        .layer(Extension(security.session_liveness()))
         .layer(Extension(security.session_checkpoint()))
         .layer(Extension(security.reset_delivery()))
 }
 
-fn auth_routes(builder: RouteBuilder, browser_only: bool) -> RouteBuilder {
-    let builder = builder
+fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
         .get("/.well-known/jwks.json", jwks)
         .get("/api/auth/verify", verify_email)
         .post("/api/auth/resend-verification", resend_verification_email)
@@ -213,39 +193,10 @@ fn auth_routes(builder: RouteBuilder, browser_only: bool) -> RouteBuilder {
         .get(
             "/api/auth/{provider_name}/signup-callback",
             oauth_signup_callback,
-        );
-    if browser_only {
-        return builder;
-    }
-
-    builder
-        .post("/api/auth/signup", signup)
-        .post("/api/auth/login", login)
-        .post("/api/auth/complete-registration", complete_registration)
-        .get("/api/auth/{provider_name}/login", oauth_login_start)
-        .get("/api/auth/{provider_name}/signup", oauth_signup_start)
-        .get("/api/auth/{provider_name}/link", oauth_link_start)
-        .authenticated()
-        .get(
-            "/api/auth/{provider_name}/relink-start",
-            generate_relink_provider_start_url,
         )
-        .authenticated()
-        .get(
-            "/api/auth/{provider_name}/relink-callback",
-            relink_provider_callback,
-        )
-        .route(
-            "/api/auth/provider-signup/confirm",
-            post(confirm_provider_signup).layer(DefaultBodyLimit::max(1024)),
-        )
-        .post("/api/token/refresh", refresh_token)
 }
 
-fn session_liveness_routes(
-    builder: RouteBuilder,
-    fallback: Option<Arc<SessionFallback>>,
-) -> RouteBuilder {
+fn internal_routes(builder: RouteBuilder, fallback: Option<Arc<SessionFallback>>) -> RouteBuilder {
     let builder = builder
         .route(
             RESET_DELIVERY_CLAIM_PATH,
@@ -256,18 +207,14 @@ fn session_liveness_routes(
             post(handlers::reset_delivery::complete).layer(DefaultBodyLimit::max(512)),
         )
         .route(
-            "/internal/auth/session-liveness",
-            post(session_liveness).layer(DefaultBodyLimit::max(1024)),
-        )
-        .route(
             "/internal/auth/session-liveness/checkpoint",
             post(session_checkpoint).layer(DefaultBodyLimit::max(256)),
         );
     match fallback {
         Some(lane) => builder.route(
-            "/internal/auth/session-liveness/fallback",
-            post(session_fallback)
-                .route_layer(DefaultBodyLimit::max(1024))
+            "/internal/auth/browser-session/fallback",
+            post(handlers::session_fallback::browser_fallback)
+                .route_layer(DefaultBodyLimit::max(256))
                 .route_layer(Extension(lane)),
         ),
         None => builder,

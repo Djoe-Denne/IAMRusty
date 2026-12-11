@@ -2,12 +2,10 @@ use async_trait::async_trait;
 use iam_domain::entity::{
     provider::{Provider, ProviderTokens},
     provider_link::ProviderLink,
-    token::RefreshToken,
     user::User,
 };
 use iam_domain::port::repository::{
-    RefreshTokenReadRepository, RefreshTokenWriteRepository, TokenReadRepository,
-    TokenWriteRepository, UserReadRepository, UserWriteRepository,
+    TokenReadRepository, TokenWriteRepository, UserReadRepository, UserWriteRepository,
 };
 use sea_orm::DbErr;
 use uuid::Uuid;
@@ -181,80 +179,5 @@ where
         self.write_repo
             .delete_provider_tokens(user_id, provider)
             .await
-    }
-}
-
-/// Combined `RefreshToken` Repository that delegates to separate read/write implementations
-#[derive(Clone)]
-pub struct CombinedRefreshTokenRepository<R, W>
-where
-    R: RefreshTokenReadRepository<Error = DbErr>,
-    W: RefreshTokenWriteRepository<Error = DbErr>,
-{
-    read_repo: R,
-    write_repo: W,
-}
-
-impl<R, W> CombinedRefreshTokenRepository<R, W>
-where
-    R: RefreshTokenReadRepository<Error = DbErr>,
-    W: RefreshTokenWriteRepository<Error = DbErr>,
-{
-    /// Create a new combined repository
-    pub const fn new(read_repo: R, write_repo: W) -> Self {
-        Self {
-            read_repo,
-            write_repo,
-        }
-    }
-}
-
-#[async_trait]
-impl<R, W> RefreshTokenReadRepository for CombinedRefreshTokenRepository<R, W>
-where
-    R: RefreshTokenReadRepository<Error = DbErr> + Send + Sync,
-    W: RefreshTokenWriteRepository<Error = DbErr> + Send + Sync,
-{
-    type Error = DbErr;
-
-    async fn find_by_token(&self, token: &str) -> Result<Option<RefreshToken>, Self::Error> {
-        self.read_repo.find_by_token(token).await
-    }
-
-    async fn find_by_user_id(&self, user_id: Uuid) -> Result<Vec<RefreshToken>, Self::Error> {
-        self.read_repo.find_by_user_id(user_id).await
-    }
-}
-
-#[async_trait]
-impl<R, W> RefreshTokenWriteRepository for CombinedRefreshTokenRepository<R, W>
-where
-    R: RefreshTokenReadRepository<Error = DbErr> + Send + Sync,
-    W: RefreshTokenWriteRepository<Error = DbErr> + Send + Sync,
-{
-    type Error = DbErr;
-
-    async fn create(&self, token: RefreshToken) -> Result<RefreshToken, Self::Error> {
-        self.write_repo.create(token).await
-    }
-
-    async fn update_validity(&self, token_id: Uuid, is_valid: bool) -> Result<(), Self::Error> {
-        self.write_repo.update_validity(token_id, is_valid).await
-    }
-
-    async fn delete_by_id(&self, token_id: Uuid) -> Result<(), Self::Error> {
-        self.write_repo.delete_by_id(token_id).await
-    }
-
-    async fn rotate(
-        &self,
-        old_token_id: Uuid,
-        new_token: RefreshToken,
-    ) -> Result<Option<RefreshToken>, Self::Error> {
-        self.write_repo.rotate(old_token_id, new_token).await
-    }
-
-    async fn delete_by_user_id(&self, user_id: Uuid) -> Result<u64, Self::Error> {
-        self.write_repo.delete_by_user_id(user_id).await
     }
 }

@@ -137,7 +137,7 @@ All tests use standardized HTTP client:
 
 ### Basic Test Structure
 
-**Standard Pattern** (see `tests/auth_oauth_start.rs`):
+See `tests/browser_session.rs` for the TLS listener and fixture cleanup:
 
 1. **Setup**: Get test server, database, and HTTP client
 2. **Mock Setup**: Create external service fixtures if needed
@@ -147,27 +147,15 @@ All tests use standardized HTTP client:
 
 ### OAuth Flow Testing
 
-**Example Files**: `tests/auth_oauth_start.rs`, `tests/auth_oauth_callback.rs`
-
-**Pattern**:
-```rust
-#[tokio::test]
-#[serial]
-async fn test_oauth_flow() {
-    let (_fixture, base_url, client) = setup_test_server().await?;
-    let _github = GitHubFixtures::service().await;
-    
-    let response = client
-        .get(&format!("{}/api/auth/github/login", base_url))
-        .send().await?;
-    
-    // Verify redirect, state, parameters, etc.
-}
-```
+Use `BrowserSession` for signed start, callback cookies and proof-bound
+completion. `tests/support/browser_github_session.rs` verifies binding, PKCE,
+and replay; `tests/support/browser_github_signup.rs` verifies account creation
+and first session. The hosted Chromium campaign also uses the deployed gateway.
 
 ### Username/Password Flow Testing
 
-**Example Files**: `tests/auth_username_flow.rs`, `tests/auth_email_password.rs`
+**Examples:** `tests/auth_email_password.rs` and
+`tests/support/browser_email_signup.rs`.
 
 **Pattern**: Tests authentication with database entities and validation.
 
@@ -219,12 +207,9 @@ assert!(email.check(db.clone()).await?);
 
 ### URL Parsing and Validation
 
-**Helper Functions** (see `tests/auth_oauth_start.rs`):
-
-```rust
-fn parse_redirect_url(location: &str) -> Result<(String, HashMap<String, String>), Box<dyn std::error::Error>>
-fn decode_oauth_state(state: &str) -> Result<Value, Box<dyn std::error::Error>>
-```
+Parse the GitHub authorization URL returned by signed start and treat the
+OAuth state as opaque. Drive refusals through the bound callback, as in
+`tests/support/browser_github_session.rs`.
 
 ### Response Validation
 
@@ -365,9 +350,8 @@ let response = client
 
 ### OAuth and Authentication
 
-- **OAuth Start Flow**: `tests/auth_oauth_start.rs`
-- **OAuth Callback**: `tests/auth_oauth_callback.rs`
-- **Username Flow**: `tests/auth_username_flow.rs`
+- **GitHub start, callback and completion:** `tests/browser_session.rs`
+- **Signup username and draft:** `tests/support/browser_email_signup.rs`
 - **Email/Password**: `tests/auth_email_password.rs`
 
 ### Registration and Verification
@@ -400,4 +384,4 @@ let response = client
 - **JWT Utils**: `tests/common/jwt_test_utils.rs`
 - **Fixtures**: `tests/fixtures/` directory
 
-This testing approach ensures comprehensive coverage of the IAM system while maintaining test isolation, performance, and reliability. 
+This testing approach ensures comprehensive coverage of the IAM system while maintaining test isolation, performance, and reliability.

@@ -13,7 +13,7 @@ spec:
   ports: [{name: https, port: 8443, targetPort: https}]
 {{ range $role := list "ext-authz" "browser-check" }}
 {{- $browser := eq $role "browser-check" }}
-{{- $secret := printf "%s-%s" $v.name (ternary "browser-check-env" "replica-env" $browser) }}
+{{- $secret := printf "%s-browser-check-env" $v.name }}
 ---
 apiVersion: v1
 kind: Service
@@ -62,9 +62,9 @@ spec:
             - {name: EXT_AUTHZ_TLS_CA, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_TLS_CERT, value: /app/certs/{{ $role }}.crt}
             - {name: EXT_AUTHZ_TLS_KEY, value: /app/certs/{{ $role }}.key}
+            {{- if $browser }}
             - {name: EXT_AUTHZ_CHECKPOINT_CA_FILE, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_CHECKPOINT_IDENTITY_FILE, value: /app/replica/workload.pem}
-            {{- if $browser }}
             - {name: EXT_AUTHZ_RESERVED_FALLBACK, value: "true"}
             - {name: EXT_AUTHZ_RESERVED_FALLBACK_CA_FILE, value: /app/certs/ca.crt}
             - {name: EXT_AUTHZ_RESERVED_FALLBACK_IDENTITY_FILE, value: /app/replica/workload.pem}
@@ -73,18 +73,10 @@ spec:
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: {{ $key }}}}
             {{- end }}
-            {{- else }}
-            - {name: EXT_AUTHZ_LIVENESS_CA_FILE, value: /app/certs/ca.crt}
-            - {name: EXT_AUTHZ_LIVENESS_IDENTITY_FILE, value: /app/replica/workload.pem}
-            - {name: EXT_AUTHZ_LIVENESS_TOKEN_ENV, value: K6_EXT_AUTHZ_LIVENESS_TOKEN}
-            {{- range $key := list "EXT_AUTHZ_LIVENESS_URL" "K6_EXT_AUTHZ_LIVENESS_TOKEN" }}
-            - name: {{ $key }}
-              valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: {{ $key }}}}
-            {{- end }}
-            {{- end }}
             {{- range $key := list "EXT_AUTHZ_REPLICA_DSN" "EXT_AUTHZ_REPLICA_GENERATION" "EXT_AUTHZ_CHECKPOINT_URL" "EXT_AUTHZ_CHECKPOINT_TOKEN" }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: {{ $key }}}}
+            {{- end }}
             {{- end }}
           ports: [{name: https, containerPort: 8090}]
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 2, timeoutSeconds: 2}
@@ -94,15 +86,19 @@ spec:
             limits: {cpu: "1", memory: 256Mi}
           volumeMounts:
             - {name: tls, mountPath: /app/certs, readOnly: true}
+            {{- if $browser }}
             - {name: workload, mountPath: /app/replica, readOnly: true}
+            {{- end }}
       volumes:
         - name: tls
           secret: {secretName: "{{ $v.name }}-{{ $role }}-tls", defaultMode: 0440}
+        {{- if $browser }}
         - name: workload
           secret:
             secretName: {{ $secret | quote }}
             defaultMode: 0440
             items: [{key: workload.pem, path: workload.pem}]
+        {{- end }}
 {{ end }}
 ---
 apiVersion: v1

@@ -6,6 +6,11 @@
 - **ADR:** [ADR 0414](../adr/0414-oauth-provider-intents.md).
 - **Shared session boundary:** [Password recovery session liveness](password-recovery-session-liveness.md) is a separate proposal.
 
+The historical JSON signup/sign-in, relink, and refresh examples below describe
+the original proposal. [ADR 0418](../adr/0418-retire-platform-user-bearer-authentication.md)
+and the [browser retirement contract](platform-user-auth-retirement.md) identify
+the current product routes and the replacement qualification for those cases.
+
 This contract defines observable behavior and mutation boundaries. Rust type
 names, SQL shape, exact new route names and final public error codes remain
 implementation/review details. Security invariants are normative; the current
@@ -362,7 +367,9 @@ for a later oracle.
 - `services/IAMRusty/tests/session_writer_concurrency.rs`
 - `ops/tests/k6/scenarios/auth/oauth-browser.js`
 - `ops/tests/k6/scenarios/auth/provider-link-email.js`
-- `ops/tests/k6/scenarios/auth/provider-link-conflicts.js`
+- Browser LINK conflicts are covered by IAM's browser callback and writer
+  tests; the old standalone GitLab k6 conflict scenario was retired with its
+  public routes.
 
 The k6 scenarios are compatibility consumers, not substitutes for PostgreSQL
 mutation or writer-failure oracles. A browser observation of a JWT is not proof

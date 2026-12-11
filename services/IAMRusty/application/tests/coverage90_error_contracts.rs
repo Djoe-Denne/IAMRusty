@@ -1,17 +1,12 @@
 //! QA coverage90 A: stable command error classification and safe authentication messages.
 use iam_application::command::{
-    password_login,
-    password_reset::PasswordResetErrorMapper,
-    provider::{LinkProviderErrorMapper, ProviderErrorMapper},
-    registration::RegistrationErrorMapper,
-    signup,
-    token::TokenErrorMapper,
-    user::UserErrorMapper,
+    password_reset::PasswordResetErrorMapper, provider::ProviderErrorMapper,
+    registration::RegistrationErrorMapper, token::TokenErrorMapper, user::UserErrorMapper,
     verify_email, CommandError, CommandErrorMapper,
 };
 use iam_application::usecase::{
-    link_provider::LinkProviderError, login::LoginError, password_reset::PasswordResetError,
-    provider::ProviderError, registration::RegistrationError, token::TokenError, user::UserError,
+    login::LoginError, password_reset::PasswordResetError, provider::ProviderError,
+    registration::RegistrationError, token::TokenError, user::UserError,
 };
 use iam_domain::error::DomainError;
 
@@ -107,29 +102,23 @@ fn login_cases() -> Vec<(LoginError, &'static str, &'static str, &'static str)> 
 }
 
 #[test]
-fn login_signup_and_verification_preserve_typed_error_contracts() {
-    let mappers: [&dyn CommandErrorMapper; 3] = [
-        &password_login::AuthErrorMapper,
-        &signup::AuthErrorMapper,
-        &verify_email::AuthErrorMapper,
-    ];
-    for mapper in mappers {
-        for (error, kind, code, message) in login_cases() {
-            assert_error(mapper.map_error(Box::new(error)), kind, code, message);
-        }
-        assert_error(
-            mapper.map_error(Box::new(std::io::Error::other("JWT error"))),
-            "validation",
-            "authentication_failed",
-            "Authentication failed: JWT error",
-        );
-        assert_error(
-            mapper.map_error(Box::new(std::io::Error::other("transport unavailable"))),
-            "infrastructure",
-            "repository_error",
-            "transport unavailable",
-        );
+fn verification_preserves_typed_error_contracts() {
+    let mapper = verify_email::AuthErrorMapper;
+    for (error, kind, code, message) in login_cases() {
+        assert_error(mapper.map_error(Box::new(error)), kind, code, message);
     }
+    assert_error(
+        mapper.map_error(Box::new(std::io::Error::other("JWT error"))),
+        "validation",
+        "authentication_failed",
+        "Authentication failed: JWT error",
+    );
+    assert_error(
+        mapper.map_error(Box::new(std::io::Error::other("transport unavailable"))),
+        "infrastructure",
+        "repository_error",
+        "transport unavailable",
+    );
 }
 
 #[test]
@@ -479,76 +468,6 @@ fn provider_token_mapper_distinguishes_missing_link_unsupported_provider_and_aut
 }
 
 #[test]
-fn linking_distinguishes_email_and_identity_conflicts_from_other_failures() {
-    let cases = [
-        (
-            LinkProviderError::AuthError("provider secret".into()),
-            "authentication",
-            "authentication_failed",
-            "Authentication failed",
-        ),
-        (
-            LinkProviderError::DomainError(DomainError::UserNotFound),
-            "authentication",
-            "user_not_found",
-            "Authentication failed",
-        ),
-        (
-            LinkProviderError::DomainError(DomainError::BusinessRuleViolation(
-                "Provider email is already associated with another user".into(),
-            )),
-            "business",
-            "provider_email_conflict",
-            "Provider email is already associated with another user",
-        ),
-        (
-            LinkProviderError::DomainError(DomainError::BusinessRuleViolation(
-                "Provider account is already linked to another user".into(),
-            )),
-            "business",
-            "provider_already_linked",
-            "Provider account is already linked to another user",
-        ),
-        (
-            LinkProviderError::DomainError(DomainError::BusinessRuleViolation(
-                "already linked to your account".into(),
-            )),
-            "business",
-            "provider_already_linked_same_user",
-            "already linked to your account",
-        ),
-        (
-            LinkProviderError::DomainError(DomainError::BusinessRuleViolation(
-                "link limit reached".into(),
-            )),
-            "business",
-            "business_rule_violation",
-            "link limit reached",
-        ),
-        (
-            LinkProviderError::DomainError(DomainError::RepositoryError("offline".into())),
-            "infrastructure",
-            "repository_error",
-            "Database error: offline",
-        ),
-        (
-            LinkProviderError::ProviderNotConfigured("github".into()),
-            "infrastructure",
-            "provider_not_configured",
-            "Provider github not configured",
-        ),
-    ];
-    for (error, kind, code, message) in cases {
-        assert_error(
-            LinkProviderErrorMapper.map_error(Box::new(error)),
-            kind,
-            code,
-            message,
-        );
-    }
-}
-
-#[test]
 fn untyped_token_and_reset_errors_retain_authentication_validation_and_transport_categories() {
     // T-1: characterization_keywords mirrors the current untyped-error heuristics,
     // not an independent authentication specification. Typed-error contracts are tested above.
@@ -590,11 +509,10 @@ fn untyped_token_and_reset_errors_retain_authentication_validation_and_transport
             &format!("Authentication failed: {cause}"),
         );
     }
-    let mappers: [(&dyn CommandErrorMapper, &str); 5] = [
+    let mappers: [(&dyn CommandErrorMapper, &str); 4] = [
         (&TokenErrorMapper, "repository_error"),
         (&PasswordResetErrorMapper, "repository_error"),
         (&RegistrationErrorMapper, "repository_error"),
-        (&LinkProviderErrorMapper, "repository_error"),
         (&ProviderErrorMapper, "database_error"),
     ];
     for (mapper, code) in mappers {

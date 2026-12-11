@@ -59,19 +59,14 @@ cleanup-containers:
     @try { docker rm iam-test-db 2>$null } catch { echo "Container already removed or not found" }
     @echo "✅ Test container cleanup completed"
 
-# Run tests with verbose output
+# Run browser integration tests with verbose output
 test-verbose:
-    $env:RUST_LOG="debug"; cargo test --test auth_oauth_callback -q -- --nocapture 2>$null
+    $env:RUST_LOG="debug"; & ../../ops/tests/it-native.ps1 -Suite iam -TestBinary browser_session
 
 # Check for running test containers
 check-containers:
     @echo "📋 Test container status:"
     @try { docker ps --filter "name=iam-test-db" } catch { echo "No test container found" }
-
-# Run a single test with cleanup
-test-single TEST:
-    @echo "🧪 Running single test: {{TEST}}"
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_start {{TEST}} -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback {{TEST}} -q -- --nocapture 2>$null } finally { just cleanup-containers }
 
 # Run tests and show container status before/after
 test-with-status:
@@ -91,78 +86,18 @@ cleanup-all-postgres:
     @echo "✅ All postgres containers cleaned up"
 
 # 🎯 Test Groups
-# Run authentication tests only
 test-auth:
-    @echo "🔐 Running authentication tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_start -q -- --nocapture 2>$null } finally { just cleanup-containers }
+    & ../../ops/tests/it-native.ps1 -Suite iam -TestBinary browser_session
 
-# Run all OAuth tests (start + callback)
-test-oauth:
-    @echo "🔐 Running all OAuth tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_start -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback -q -- --nocapture 2>$null } finally { just cleanup-containers }
+test-oauth: test-auth
 
-# Run user tests only
 test-user:
-    @echo "👤 Running user tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test user -q -- --nocapture 2>$null } finally { just cleanup-containers }
+    & ../../ops/tests/it-native.ps1 -Suite iam -TestBinary user
 
-# Run token tests only
-test-token:
-    @echo "🔒 Running token tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test token -q -- --nocapture 2>$null } finally { just cleanup-containers }
+test-provider-tokens:
+    & ../../ops/tests/it-native.ps1 -Suite iam -TestBinary internal_provider_token
 
-# Run database tests only (placeholder - no database tests exist yet)
-# test-db:
-#     @echo "🗄️ Running database tests..."
-#     @try { $env:RUN_ENV="test"; cargo test --test integration_database_test -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run OAuth start endpoint tests
-test-oauth-start:
-    @echo "🔐 Running OAuth start tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_start -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run OAuth callback endpoint tests
-test-oauth-callback:
-    @echo "🔐 Running OAuth callback tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_callback -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run OAuth callback success flow tests
-test-oauth-callback-success:
-    @echo "🔐 Running OAuth callback success tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_github_successful_flow -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_gitlab_successful_flow -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run OAuth callback linking tests
-test-oauth-callback-linking:
-    @echo "🔐 Running OAuth callback linking tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_links_external_account -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_associates_new_provider -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_prevents_linking_provider_already_bound -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run OAuth callback error tests
-test-oauth-callback-errors:
-    @echo "🔐 Running OAuth callback error tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_fails_on_invalid -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_returns_400 -q -- --nocapture 2>$null; $env:RUN_ENV="test"; cargo test --test auth_oauth_callback test_oauth_callback_returns_401 -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run OAuth callback tests with debug logging
-test-oauth-callback-debug:
-    @echo "🔐 Running OAuth callback tests with debug logging..."
-    @try { $env:RUN_ENV="test"; $env:RUST_LOG="debug"; cargo test --test auth_oauth_callback -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run user profile endpoint tests (placeholder - no user tests exist yet)
-# test-me:
-#     $env:RUN_ENV="test"; cargo test --test integration_user_test test_get_me -q -- --nocapture 2>$null
-
-# Run provider token endpoint tests (placeholder - no user tests exist yet)
-# test-provider-tokens:
-#     $env:RUN_ENV="test"; cargo test --test integration_user_test test_get_provider_token -q -- --nocapture 2>$null
-
-# Run user profile endpoint tests
-test-me:
-    @echo "👤 Running /me endpoint tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test user test_get_user -q -- --nocapture 2>$null } finally { just cleanup-containers }
-
-# Run token refresh endpoint tests  
-test-refresh:
-    @echo "🔒 Running /token/refresh endpoint tests..."
-    @try { $env:RUN_ENV="test"; cargo test --test token test_refresh_token -q -- --nocapture 2>$null } finally { just cleanup-containers }
+test-me: test-user
 
 # 📚 Example Tests
 # Run integration example tests
@@ -203,7 +138,7 @@ reset-db:
 
 # Watch tests and re-run on changes
 watch:
-    cargo watch -x "test --test auth_oauth_callback -q 2>$null"
+    cargo watch -s "just test-auth"
 
 # 🧹 Cleanup
 clean:
@@ -215,17 +150,14 @@ clean-docker:
 
 # 📊 Information
 list-tests:
-    @echo "📋 Available OAuth start tests:"
-    @cargo test --test auth_oauth_start -q -- --list 2>$null
-    @echo ""
-    @echo "📋 Available OAuth callback tests:"
-    @cargo test --test auth_oauth_callback -q -- --list 2>$null
+    @echo "Available browser authentication tests:"
+    @cargo test --test browser_session -q -- --list
     @echo ""
     @echo "📋 Available user tests:"
     @cargo test --test user -q -- --list 2>$null
     @echo ""
-    @echo "📋 Available token tests:"
-    @cargo test --test token -q -- --list 2>$null
+    @echo "Available internal provider credential tests:"
+    @cargo test --test internal_provider_token -q -- --list
     @echo ""
     @echo "📋 Available example tests:"
     @cargo test --test example_http_fixtures -q -- --list 2>$null
@@ -279,4 +211,4 @@ stop-test-server:
 # Check if test server is running
 check-test-server:
     @echo "🔍 Checking test server status..."
-    @try { $response = Invoke-WebRequest -Uri "http://127.0.0.1:8081/health" -TimeoutSec 2; echo "✅ Server is running" } catch { echo "❌ Server is not responding" } 
+    @try { $response = Invoke-WebRequest -Uri "http://127.0.0.1:8081/health" -TimeoutSec 2; echo "✅ Server is running" } catch { echo "❌ Server is not responding" }

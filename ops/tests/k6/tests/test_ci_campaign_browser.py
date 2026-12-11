@@ -248,7 +248,7 @@ class LaunchTests(unittest.TestCase):
             case = "auth-oauth-browser"
             partial = dict(version=1, run_id=RUN, phase="Chromium", cases=[case], expected=1,
                            started=1, completed=None, iterations=1, requests=0,
-                           checks={"registration-callback": dict(passes=0, fails=1)})
+                            checks={"registration-start": dict(passes=0, fails=1)})
             (output / "private/summary.json").write_text(json.dumps(partial), encoding="utf-8")
             r = runtime(root)
             r.cli = Mock()

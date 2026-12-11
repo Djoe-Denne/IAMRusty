@@ -145,10 +145,11 @@ impl TelegraphApp {
 
         info!("Telegraph application initialized successfully");
 
-        // Same HS256 secret as IAM `[jwt.secret]` — rustycog-http cannot
-        // verify IAM JWKS/RS256 (rustycog-framework 0.1.1).
-        let user_id_extractor = UserIdExtractor::new(config.auth.clone())
-            .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
+        let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
+            config.auth.clone(),
+        ))
+        .map(platform_user_auth::retire_platform_user_bearer)
+        .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
         let permission_checker = setup_permission_checker(&config)?;
 
         let state = AppState::new(command_service, user_id_extractor, permission_checker);

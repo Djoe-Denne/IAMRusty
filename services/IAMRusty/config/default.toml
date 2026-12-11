@@ -35,7 +35,7 @@ base_url = "http://127.0.0.1:8085/oauth-connect/github"
 hmac_secret = "change-me-github-connect-hmac"
 redirect_uris = [
   "http://127.0.0.1:8080/iam/api/auth/github/callback",
-  "http://127.0.0.1:8080/iam/api/auth/github/relink-callback",
+  "http://127.0.0.1:8080/iam/api/auth/github/signup-callback",
 ]
 
 [[idp.connectors]]
@@ -43,14 +43,9 @@ pkce_supported = false
 id = "gitlab"
 base_url = "http://127.0.0.1:8085/oauth-connect/gitlab"
 hmac_secret = "change-me-gitlab-connect-hmac"
-redirect_uris = [
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/callback",
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/relink-callback",
-]
 
 [jwt]
 expiration_seconds = 900  # 15 minutes
-refresh_token_expiration_seconds = 2592000  # 30 days
 issuer = "http://127.0.0.1:8080/iam"
 audience = "aiforall"
 public_base_url = "http://127.0.0.1:8080"

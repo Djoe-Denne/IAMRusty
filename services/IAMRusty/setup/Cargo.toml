@@ -14,6 +14,7 @@ iam-infra = { path = "../infra" }
 iam-http_server = { path = "../http" }
 iam-configuration = { path = "../configuration" }
 readiness = { path = "../../../crates/readiness" }
+platform-user-auth = { path = "../../../crates/platform-user-auth" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # External dependencies

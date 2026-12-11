@@ -25,6 +25,7 @@ async fn assert_registration_state(
              (SELECT COUNT(*) FROM iam_browser_states \
               WHERE user_id=u.id AND kind='session') AS sessions, \
              (SELECT COUNT(*) FROM user_email_verification WHERE email=e.email) AS verifications, \
+             (SELECT COUNT(*) FROM user_emails WHERE email=e.email) AS email_owners, \
              (SELECT COUNT(*) FROM rustycog_outbox_events \
               WHERE event_type='user_signed_up' AND aggregate_id=u.id) AS signups \
              FROM users u JOIN user_emails e ON e.user_id=u.id WHERE e.email=$1",
@@ -49,6 +50,10 @@ async fn assert_registration_state(
     ensure!(
         row.try_get::<i64>("", "verifications")? == 1,
         "registration prepares one verification record before requesting delivery"
+    );
+    ensure!(
+        row.try_get::<i64>("", "email_owners")? == 1,
+        "registration must retain a single owner for the address"
     );
     ensure!(
         row.try_get::<i64>("", "signups")? == i64::from(username.is_some()),
@@ -130,6 +135,167 @@ async fn e2_email_signup_requires_username_then_verification_without_authenticat
         }),
     )
     .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn signup_retry_keeps_one_draft_account_and_only_one_completion() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let email = "signup-draft-retry@example.invalid";
+            let password = "OriginalSignupPassword1!";
+            let mut first = BrowserSession::new(client.clone(), &base)?;
+            let response = submit_signup(&mut first, email, password).await?;
+            assert_pending_response(&mut first, response, "username_required").await?;
+            let owner = assert_registration_state(&fixture, email, None).await?;
+
+            let mut wrong = BrowserSession::new(client.clone(), &base)?;
+            let wrong_password = "WrongSignupPassword2!";
+            let denied = error(
+                submit_signup(&mut wrong, email, wrong_password).await?,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )
+            .await?;
+            ensure!(!denied.to_string().contains(wrong_password));
+            assert_eq!(
+                assert_registration_state(&fixture, email, None).await?,
+                owner
+            );
+
+            let mut second = BrowserSession::new(client, &base)?;
+            let response = submit_signup(&mut second, email, password).await?;
+            assert_pending_response(&mut second, response, "username_required").await?;
+            assert_eq!(
+                assert_registration_state(&fixture, email, None).await?,
+                owner
+            );
+
+            let delayed = first
+                .signed(Method::POST, "signup/complete")
+                .await?
+                .json(&json!({"username": "losingdraft"}));
+            let won = second
+                .signed(Method::POST, "signup/complete")
+                .await?
+                .json(&json!({"username": "retrieddraft"}))
+                .send()
+                .await?;
+            assert_pending_response(&mut second, won, "verification_required").await?;
+            error(
+                delayed.send().await?,
+                StatusCode::CONFLICT,
+                "flow_unavailable",
+            )
+            .await?;
+            assert_eq!(
+            assert_registration_state(&fixture, email, Some("retrieddraft")).await?,
+            owner,
+            "retries must complete the original account with one delivery intent and no session",
+        );
+            Ok(())
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn signup_rejects_bad_addresses_and_cannot_attach_a_password_to_an_existing_account(
+) -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let existing = DbFixtures::user().arthur().commit(db.clone()).await?;
+            let address = DbFixtures::user_email()
+                .arthur_primary(existing.id())
+                .commit(db.clone())
+                .await?;
+            let linked = DbFixtures::provider_token()
+                .arthur_github(existing.id())
+                .commit(db.clone())
+                .await?;
+            let password = "SignupValidationPassword1!";
+            let before = signup_counts(&db).await?;
+            for email in [
+                address.email(),
+                "",
+                "no-domain",
+                "@example.invalid",
+                "no-host@",
+                "space here@example.invalid",
+                "two@@example.invalid",
+            ] {
+                let mut browser = BrowserSession::new(client.clone(), &base)?;
+                let response = submit_signup(&mut browser, email, password).await?;
+                error(response, StatusCode::BAD_REQUEST, "invalid_request").await?;
+            }
+            assert_eq!(
+                signup_counts(&db).await?,
+                before,
+                "refused signup must not write business state"
+            );
+            let row = db
+                .query_one_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT password_hash FROM users WHERE id=$1",
+                    [existing.id().into()],
+                ))
+                .await?
+                .context("existing account must survive")?;
+            assert!(row
+                .try_get::<Option<String>>("", "password_hash")?
+                .is_none());
+            assert!(linked.check(db.clone()).await?);
+            for email in [
+                "valid@example.invalid",
+                "user.name@example.invalid",
+                "user+tag@example.invalid",
+                "UPPERCASE@EXAMPLE.INVALID",
+                "  whitespace@example.invalid  ",
+            ] {
+                let mut browser = BrowserSession::new(client.clone(), &base)?;
+                let response = submit_signup(&mut browser, email, password).await?;
+                assert_pending_response(&mut browser, response, "username_required").await?;
+            }
+            assert_eq!(
+                signup_counts(&db).await?,
+                (before.0 + 5, before.1 + 5, before.2)
+            );
+            Ok(())
+        }),
+    )
+    .await
+}
+
+async fn submit_signup(
+    browser: &mut BrowserSession,
+    email: &str,
+    password: &str,
+) -> anyhow::Result<reqwest::Response> {
+    Ok(browser
+        .signed(Method::POST, "signup")
+        .await?
+        .json(&json!({"email": email, "password": password}))
+        .send()
+        .await?)
+}
+
+async fn signup_counts(db: &sea_orm::DatabaseConnection) -> anyhow::Result<(i64, i64, i64)> {
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
+        "SELECT (SELECT COUNT(*) FROM users) AS users,
+                (SELECT COUNT(*) FROM user_email_verification) AS verifications,
+                (SELECT COUNT(*) FROM rustycog_outbox_events WHERE event_type='user_signed_up') AS signups",
+    )).await?.context("missing signup state")?;
+    Ok((
+        row.try_get("", "users")?,
+        row.try_get("", "verifications")?,
+        row.try_get("", "signups")?,
+    ))
 }
 
 async fn assert_username_conflict_is_retryable(

@@ -5,10 +5,43 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-// Re-export AuthErrorCode from password_login module
-pub use super::password_login::AuthErrorCode;
+enum AuthErrorCode {
+    InvalidCredentials,
+    EmailNotVerified,
+    UserAlreadyExists,
+    UserNotFound,
+    WeakPassword,
+    InvalidEmail,
+    EmailNotFound,
+    EmailAlreadyVerified,
+    InvalidVerificationToken,
+    VerificationTokenExpired,
+    RepositoryError,
+    AuthenticationFailed,
+    ValidationFailed,
+}
 
-/// Error mapper for authentication-related commands (signup, password login, verify email)
+impl AuthErrorCode {
+    const fn as_str(&self) -> &'static str {
+        match self {
+            Self::InvalidCredentials => "invalid_credentials",
+            Self::EmailNotVerified => "email_not_verified",
+            Self::UserAlreadyExists => "user_already_exists",
+            Self::UserNotFound => "user_not_found",
+            Self::WeakPassword => "weak_password",
+            Self::InvalidEmail => "invalid_email",
+            Self::EmailNotFound => "email_not_found",
+            Self::EmailAlreadyVerified => "email_already_verified",
+            Self::InvalidVerificationToken => "invalid_verification_token",
+            Self::VerificationTokenExpired => "verification_token_expired",
+            Self::RepositoryError => "repository_error",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::ValidationFailed => "validation_failed",
+        }
+    }
+}
+
+/// Error mapper for email verification.
 pub struct AuthErrorMapper;
 
 impl CommandErrorMapper for AuthErrorMapper {
@@ -69,10 +102,6 @@ impl CommandErrorMapper for AuthErrorMapper {
                 LoginError::VerificationTokenExpired => CommandError::validation(
                     AuthErrorCode::VerificationTokenExpired.as_str(),
                     "Verification token has expired",
-                ),
-                LoginError::Totp(_) => CommandError::infrastructure(
-                    AuthErrorCode::RepositoryError.as_str(),
-                    "Unexpected authenticator outcome",
                 ),
                 LoginError::AuthServiceError(msg) => {
                     if Self::is_authentication_related_error(msg) {

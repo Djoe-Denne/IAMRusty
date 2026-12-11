@@ -15,3 +15,15 @@
    records the decision. Historical fixtures and trust domains still use JWTs
    where applicable. Browser-only admission is not evidence that the five-second
    recovery requirement has already been qualified on the deployed browser path.
+5. [ADR-0418](../adr/0418-retire-platform-user-bearer-authentication.md) records
+   the follow-up retirement of compatibility paths. The old hosted campaign's
+   `303` GitLab redirect and access-JWT cutoff were observations of the earlier
+   design. They are retained as history while the active scenarios are
+   replaced with evidence through the browser contract.
+
+The earlier compatibility fixture code can be inspected at
+[`c5f7773e`](https://github.com/Djoe-Denne/IAMRusty/tree/c5f7773e4d64fc5955b07c2c68b0a71ed1d8a332).
+Its JSON refresh, registration-bearer and liveness-RPC assertions describe that
+protocol. The current equivalents are browser renewal and replay refusal,
+proof-bound registration without session issuance, and the browser writer
+fallback. Key publication still has its own JWKS and organization controls.

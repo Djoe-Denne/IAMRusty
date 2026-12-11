@@ -1,5 +1,5 @@
 use super::logical_postgres::{epoch, execute, scalar_bool, wait_bool, LogicalPostgres};
-use iam_infra::repository::SeaOrmSessionLivenessChecker;
+use iam_infra::repository::SeaOrmSessionCheckpointWriter;
 use iammigration::{Migrator, MigratorTrait as _};
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait as _};
 use std::sync::Arc;
@@ -134,7 +134,7 @@ async fn verify_checkpoint_retention(writer: &DatabaseConnection) {
     let restricted = Arc::new(sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(
         pool,
     ));
-    let checkpoint_writer = SeaOrmSessionLivenessChecker::new(restricted, "fixture".into());
+    let checkpoint_writer = SeaOrmSessionCheckpointWriter::new(restricted);
     let challenge = Uuid::new_v4();
     assert!(checkpoint_writer
         .write_checkpoint(challenge)

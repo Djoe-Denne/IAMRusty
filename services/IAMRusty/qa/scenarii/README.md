@@ -1,5 +1,9 @@
 # QA Test Scenarios
 
+These are historical QA scenarios for IAM's original JSON and bearer API.
+For current browser, internal provider, and recovery coverage, use the
+[retirement contract](../../../../docs/contracts/platform-user-auth-retirement.md).
+
 This directory contains comprehensive test scenarios for the IAM Service API, organized by functional area.
 
 ## User Creation (Primary Authentication)
@@ -68,4 +72,4 @@ Each scenario file follows a consistent format:
 - **How**: Step-by-step API calls and data flow
 - **Expectation**: Expected results and status codes
 
-These scenarios can be implemented using any testing framework that can make HTTP requests and validate responses. 
+These scenarios can be implemented using any testing framework that can make HTTP requests and validate responses.

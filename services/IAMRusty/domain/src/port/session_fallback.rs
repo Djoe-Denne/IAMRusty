@@ -4,11 +4,11 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rustycog::http::{SessionLivenessError, SessionLivenessOutcome, SessionLivenessQuery};
+use rustycog::http::SessionLivenessError;
 use serde::Serialize;
 use uuid::Uuid;
 
-pub enum ReservedCompletion<T = SessionLivenessOutcome> {
+pub enum ReservedCompletion<T> {
     /// No SQL work was dispatched.
     NotDispatched,
     /// The database replied and the connection was confirmed ready for reuse.
@@ -43,23 +43,14 @@ pub struct BrowserSessionView {
 
 #[async_trait]
 pub trait ReservedSessionChecker: Send + Sync {
-    /// Run against the reserved writer and confirm terminal state by the
-    /// absolute deadline. An ambiguous error must be `Unconfirmed`.
-    async fn check_reserved(
-        &self,
-        query: &SessionLivenessQuery,
-        deadline: Instant,
-    ) -> ReservedCompletion;
-
     /// Fetch by digest. Only logout confirmation may use the immutable key of
     /// a terminated session or a previous epoch before absolute expiration.
+    /// An ambiguous database completion must be `Unconfirmed`.
     async fn lookup_browser_reserved(
         &self,
-        _issuer: &str,
-        _digest: &str,
-        _confirming_logout: bool,
-        _deadline: Instant,
-    ) -> ReservedCompletion<BrowserSessionView> {
-        ReservedCompletion::NotDispatched
-    }
+        issuer: &str,
+        digest: &str,
+        confirming_logout: bool,
+        deadline: Instant,
+    ) -> ReservedCompletion<BrowserSessionView>;
 }

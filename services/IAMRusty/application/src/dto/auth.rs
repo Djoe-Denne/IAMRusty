@@ -32,28 +32,6 @@ impl From<ProviderTokens> for ProviderTokenResponseDto {
     }
 }
 
-/// Request for completing user registration with username
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompleteRegistrationRequest {
-    /// RSA-signed JWT registration token
-    pub registration_token: String,
-    /// Chosen username
-    pub username: String,
-}
-
-/// Response for completed registration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompleteRegistrationResponse {
-    /// User profile
-    pub user: UserDto,
-    /// Access token
-    pub access_token: String,
-    /// Token expiration in seconds
-    pub expires_in: u64,
-    /// Refresh token
-    pub refresh_token: String,
-}
-
 /// User DTO for responses
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserDto {

@@ -1,11 +1,8 @@
-//! Credential mutation and refresh issuance share the writer's actual user-row lock.
+//! Credential mutation shares the account row lock with browser admission.
 
 use async_trait::async_trait;
 use iam_domain::{
-    entity::{
-        token::{parse_auth_epoch, RefreshToken},
-        user::User,
-    },
+    entity::{token::parse_auth_epoch, user::User},
     error::DomainError,
     port::repository::AuthenticationSessionWriter,
 };
@@ -16,7 +13,7 @@ use sea_orm::{
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::entity::{password_reset_tokens, refresh_tokens, users};
+use super::entity::{password_reset_tokens, users};
 use super::user_read::UserReadRepositoryImpl;
 
 const PASSWORD_FAILURE_LIMIT: i32 = 10;
@@ -32,7 +29,7 @@ impl SeaOrmAuthenticationSessionWriter {
     }
 }
 
-/// Every refresh mutation (issue/rotate/revoke/reset) must take this lock first.
+/// Serialize credential and browser session mutations on the account writer.
 pub(crate) async fn lock_user(
     tx: &DatabaseTransaction,
     user_id: Uuid,
@@ -106,8 +103,7 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
         user_id: Uuid,
         expected_password_hash: Option<String>,
         username: String,
-        token: Option<RefreshToken>,
-        expected_password_epoch: Option<u64>,
+        expected_password_epoch: u64,
     ) -> Result<User, DomainError> {
         let tx = self.writer.begin().await.map_err(storage_error)?;
         let user = lock_user(&tx, user_id).await.map_err(storage_error)?;
@@ -115,23 +111,10 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
             return Err(DomainError::InvalidToken);
         }
         let auth_epoch = read_epoch(&user.auth_epoch).map_err(storage_error)?;
-        let issues_password_session = expected_password_epoch.is_some() && token.is_some();
-        if expected_password_epoch.is_some_and(|epoch| epoch != auth_epoch)
-            || (issues_password_session && user.password_sign_in_disabled)
-        {
+        if expected_password_epoch != auth_epoch {
             return Err(DomainError::InvalidToken);
         }
-        if token
-            .as_ref()
-            .is_some_and(|token| token.auth_epoch != auth_epoch)
-        {
-            return Err(DomainError::InvalidToken);
-        }
-        let clear_streak = issues_password_session && user.password_failure_count != 0;
         let mut updated: users::ActiveModel = user.into();
-        if clear_streak {
-            updated.password_failure_count = Set(0);
-        }
         updated.username = Set(Some(username));
         updated.updated_at = Set(chrono::Utc::now().naive_utc());
         let updated = updated.update(&tx).await.map_err(|error| {
@@ -141,24 +124,6 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
                 storage_error(error)
             }
         })?;
-        if let Some(token) = token {
-            if token.user_id != user_id || !token.is_valid || token.expires_at <= chrono::Utc::now()
-            {
-                return Err(DomainError::InvalidToken);
-            }
-            refresh_tokens::ActiveModel {
-                id: Set(token.id),
-                user_id: Set(user_id),
-                token: Set(RefreshToken::hash_token(&token.token)),
-                is_valid: Set(true),
-                created_at: Set(token.created_at.into()),
-                expires_at: Set(token.expires_at.into()),
-                auth_epoch: Set(auth_epoch.to_string()),
-            }
-            .insert(&tx)
-            .await
-            .map_err(storage_error)?;
-        }
         tx.commit().await.map_err(storage_error)?;
         Ok(iam_domain::entity::user::User {
             id: updated.id,
@@ -175,45 +140,6 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
                 chrono::Utc,
             ),
         })
-    }
-
-    async fn issue(
-        &self,
-        token: RefreshToken,
-        expected_password_hash: Option<String>,
-    ) -> Result<(), DomainError> {
-        let tx = self.writer.begin().await.map_err(storage_error)?;
-        let user = lock_user(&tx, token.user_id).await.map_err(storage_error)?;
-        // Recheck the account snapshot and local factor under the same lock
-        // used for recovery and authenticator enrollment.
-        if user.password_hash != expected_password_hash
-            || read_epoch(&user.auth_epoch).map_err(storage_error)? != token.auth_epoch
-            || !token.is_valid
-            || token.expires_at <= chrono::Utc::now()
-        {
-            return Err(DomainError::InvalidToken);
-        }
-        if super::totp::active(token.user_id)
-            .one(&tx)
-            .await
-            .map_err(storage_error)?
-            .is_some()
-        {
-            return Err(DomainError::TotpRequired);
-        }
-        refresh_tokens::ActiveModel {
-            id: Set(token.id),
-            user_id: Set(token.user_id),
-            token: Set(RefreshToken::hash_token(&token.token)),
-            is_valid: Set(true),
-            created_at: Set(token.created_at.into()),
-            expires_at: Set(token.expires_at.into()),
-            auth_epoch: Set(token.auth_epoch.to_string()),
-        }
-        .insert(&tx)
-        .await
-        .map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
     }
 
     async fn change_password(
@@ -295,11 +221,6 @@ impl SeaOrmAuthenticationSessionWriter {
         updated.password_hash = Set(Some(new_password_hash));
         updated.updated_at = Set(chrono::Utc::now().naive_utc());
         updated.update(&tx).await.map_err(storage_error)?;
-        refresh_tokens::Entity::delete_many()
-            .filter(refresh_tokens::Column::UserId.eq(user_id))
-            .exec(&tx)
-            .await
-            .map_err(storage_error)?;
         password_reset_tokens::Entity::delete_many()
             .filter(password_reset_tokens::Column::UserId.eq(user_id))
             .exec(&tx)
@@ -346,8 +267,7 @@ mod tests {
                 user_id,
                 Some("current-password-proof".into()),
                 "registered".into(),
-                Some(refresh(user_id)),
-                Some(0),
+                0,
             )
             .await;
         assert!(matches!(result, Err(DomainError::InvalidToken)));
@@ -394,19 +314,6 @@ mod tests {
         assert!(!log.contains("COMMIT"));
     }
 
-    fn refresh(user_id: Uuid) -> RefreshToken {
-        let now = chrono::Utc::now();
-        RefreshToken {
-            auth_epoch: 0,
-            id: Uuid::new_v4(),
-            user_id,
-            token: "unit-refresh-secret".into(),
-            is_valid: true,
-            created_at: now,
-            expires_at: now + chrono::Duration::hours(1),
-        }
-    }
-
     #[tokio::test]
     async fn registration_username_write_failure_is_not_reported_as_a_collision() {
         let id = Uuid::new_v4();
@@ -420,13 +327,7 @@ mod tests {
         );
         let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
         let result = writer
-            .complete_registration(
-                id,
-                Some("current-hash".into()),
-                "requested".into(),
-                Some(refresh(id)),
-                Some(0),
-            )
+            .complete_registration(id, Some("current-hash".into()), "requested".into(), 0)
             .await;
         assert!(matches!(result, Err(DomainError::RepositoryError(message))
             if message == "authentication session transaction failed"));
@@ -458,13 +359,7 @@ mod tests {
             };
             assert!(matches!(
                 writer
-                    .complete_registration(
-                        id,
-                        Some(proof.into()),
-                        "requested".into(),
-                        Some(refresh(id)),
-                        Some(0),
-                    )
+                    .complete_registration(id, Some(proof.into()), "requested".into(), 0,)
                     .await,
                 Err(DomainError::InvalidToken)
             ));
@@ -477,164 +372,7 @@ mod tests {
             assert!(!log.contains("INSERT INTO"));
             assert!(log.contains("ROLLBACK"));
             assert!(!log.contains("COMMIT"));
-            assert!(!log.contains("unit-refresh-secret"));
         }
-    }
-
-    #[tokio::test]
-    async fn complete_registration_wrong_owner_invalid_or_expired_refresh_rolls_back_username() {
-        for case in 0..3 {
-            let id = Uuid::new_v4();
-            let mut current = owner(id, "verified-hash");
-            current.username = None;
-            let mut proposed = current.clone();
-            proposed.username = Some("requested".into());
-            let mut token = refresh(id);
-            match case {
-                0 => token.user_id = Uuid::new_v4(),
-                1 => token.is_valid = false,
-                _ => token.expires_at = chrono::Utc::now() - chrono::Duration::seconds(1),
-            }
-            let db = Arc::new(
-                MockDatabase::new(DbBackend::Postgres)
-                    .append_query_results([vec![current], vec![proposed]])
-                    .into_connection(),
-            );
-            let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
-            assert!(matches!(
-                writer
-                    .complete_registration(
-                        id,
-                        Some("verified-hash".into()),
-                        "requested".into(),
-                        Some(token),
-                        Some(0),
-                    )
-                    .await,
-                Err(DomainError::InvalidToken)
-            ));
-            drop(writer);
-            let transactions = Arc::try_unwrap(db).unwrap().into_transaction_log();
-            assert_eq!(transactions.len(), 1);
-            let log = format!("{transactions:?}").replace("\\\"", "\"");
-            assert!(log.find("FOR UPDATE").unwrap() < log.find("UPDATE \"users\"").unwrap());
-            assert!(!log.contains("INSERT INTO"));
-            assert!(log.contains("ROLLBACK"));
-            assert!(!log.contains("COMMIT"));
-            assert!(!log.contains("unit-refresh-secret"));
-        }
-    }
-
-    #[tokio::test]
-    async fn complete_registration_insert_error_rolls_back_username_and_no_session_is_returned() {
-        let id = Uuid::new_v4();
-        let mut current = owner(id, "verified-hash");
-        current.username = None;
-        let mut proposed = current.clone();
-        proposed.username = Some("requested".into());
-        let db = Arc::new(
-            MockDatabase::new(DbBackend::Postgres)
-                .append_query_results([vec![current], vec![proposed]])
-                .append_query_errors([DbErr::Custom("unit-refresh-secret database echo".into())])
-                .into_connection(),
-        );
-        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
-        let error = writer
-            .complete_registration(
-                id,
-                Some("verified-hash".into()),
-                "requested".into(),
-                Some(refresh(id)),
-                Some(0),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(error, DomainError::RepositoryError(_)));
-        assert!(!format!("{error:?} {error}").contains("unit-refresh-secret"));
-        drop(writer);
-        let transactions = Arc::try_unwrap(db).unwrap().into_transaction_log();
-        assert_eq!(transactions.len(), 1);
-        let log = format!("{transactions:?}").replace("\\\"", "\"");
-        assert!(log.find("FOR UPDATE").unwrap() < log.find("UPDATE \"users\"").unwrap());
-        assert!(log.contains("INSERT INTO"));
-        assert!(log.contains("ROLLBACK"));
-        assert!(!log.contains("COMMIT"));
-        assert!(!log.contains("unit-refresh-secret"));
-    }
-
-    #[tokio::test]
-    async fn reset_winning_user_lock_invalidates_previous_password_proof() {
-        let id = Uuid::new_v4();
-        let db = Arc::new(
-            MockDatabase::new(DbBackend::Postgres)
-                .append_query_results([vec![owner(id, "new-password-hash")]])
-                .into_connection(),
-        );
-        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
-        assert!(matches!(
-            writer
-                .issue(refresh(id), Some("previous-password-hash".into()))
-                .await,
-            Err(DomainError::InvalidToken)
-        ));
-        drop(writer);
-        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
-        assert!(log.contains("FOR UPDATE"));
-        assert!(!log.contains("INSERT INTO"));
-        assert!(!log.contains("unit-refresh-secret"));
-    }
-
-    #[tokio::test]
-    async fn insert_failure_propagates_instead_of_returning_an_unpersisted_session() {
-        let id = Uuid::new_v4();
-        let db = Arc::new(
-            MockDatabase::new(DbBackend::Postgres)
-                .append_query_results([vec![owner(id, "verified-password-hash")]])
-                .append_query_results([Vec::<super::super::entity::totp_credentials::Model>::new()])
-                .append_query_errors([DbErr::Custom(
-                    "unit-refresh-secret deliberately echoed by database".into(),
-                )])
-                .into_connection(),
-        );
-        let writer = SeaOrmAuthenticationSessionWriter::new(db);
-        let error = writer
-            .issue(refresh(id), Some("verified-password-hash".into()))
-            .await
-            .unwrap_err();
-        assert!(!error.to_string().contains("unit-refresh-secret"));
-        assert!(matches!(error, DomainError::RepositoryError(_)));
-    }
-
-    #[tokio::test]
-    async fn active_authenticator_prevents_unfactored_session_issuance() {
-        let id = Uuid::new_v4();
-        let factor = super::super::entity::totp_credentials::Model {
-            user_id: id,
-            enrollment_id: Uuid::new_v4(),
-            sealed_seed: Vec::new(),
-            expires_at: chrono::Utc::now(),
-            last_used_step: Some(0),
-            login_window_started_at: None,
-            login_attempts: 0,
-        };
-        let db = Arc::new(
-            MockDatabase::new(DbBackend::Postgres)
-                .append_query_results([vec![owner(id, "verified-password-hash")]])
-                .append_query_results([vec![factor]])
-                .into_connection(),
-        );
-        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
-        assert!(matches!(
-            writer
-                .issue(refresh(id), Some("verified-password-hash".into()))
-                .await,
-            Err(DomainError::TotpRequired)
-        ));
-        drop(writer);
-        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
-        assert!(log.find("FOR UPDATE").unwrap() < log.find("totp_credentials").unwrap());
-        assert!(!log.contains("INSERT INTO"));
-        assert!(log.contains("ROLLBACK"));
     }
 
     #[tokio::test]
@@ -658,7 +396,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn password_update_and_both_global_purges_share_one_committed_transaction() {
+    async fn password_update_and_recovery_proof_deletion_share_one_committed_transaction() {
         use sea_orm::MockExecResult;
         let id = Uuid::new_v4();
         let mut updated = owner(id, "new-hash");
@@ -666,16 +404,10 @@ mod tests {
         let db = Arc::new(
             MockDatabase::new(DbBackend::Postgres)
                 .append_query_results([vec![owner(id, "old-hash")], vec![updated]])
-                .append_exec_results([
-                    MockExecResult {
-                        last_insert_id: 0,
-                        rows_affected: 3,
-                    },
-                    MockExecResult {
-                        last_insert_id: 0,
-                        rows_affected: 2,
-                    },
-                ])
+                .append_exec_results([MockExecResult {
+                    last_insert_id: 0,
+                    rows_affected: 2,
+                }])
                 .into_connection(),
         );
         let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
@@ -688,9 +420,9 @@ mod tests {
         assert_eq!(transactions.len(), 1);
         let log = format!("{transactions:?}");
         assert!(log.contains("FOR UPDATE"));
-        assert!(log.contains("refresh_tokens"));
+        assert!(!log.contains("refresh_tokens"));
         assert!(log.contains("password_reset_tokens"));
-        assert_eq!(log.matches("DELETE FROM").count(), 2);
+        assert_eq!(log.matches("DELETE FROM").count(), 1);
         assert!(log.contains("COMMIT"));
     }
 }

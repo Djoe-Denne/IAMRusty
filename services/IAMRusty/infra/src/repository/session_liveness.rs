@@ -1,13 +1,10 @@
-//! Authoritative primary-store session-liveness adapter for IAM.
+//! Primary-store browser admission fallback and replication checkpoint writer.
 
 use async_trait::async_trait;
 use iam_domain::port::session_fallback::{
     BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
 };
-use rustycog::http::{
-    SessionLivenessChecker, SessionLivenessDecision, SessionLivenessError, SessionLivenessOutcome,
-    SessionLivenessQuery,
-};
+use rustycog::http::SessionLivenessError;
 use sea_orm::sqlx::{
     self,
     pool::PoolConnection,
@@ -15,9 +12,7 @@ use sea_orm::sqlx::{
     query::Query,
     Connection, FromRow as _, PgPool, Postgres, Row as _,
 };
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -26,26 +21,17 @@ use tokio::time::timeout_at;
 use uuid::Uuid;
 
 use super::authentication_session::read_epoch;
-use super::entity::users::Entity as Users;
-
-/// Reads the current account epoch from the authoritative primary connection.
-///
-/// The adapter performs no caching and never falls back to a read replica or
-/// JWT-only validation.
+/// Writes replication checkpoints on the authoritative primary connection.
 #[derive(Clone)]
-pub struct SeaOrmSessionLivenessChecker {
+pub struct SeaOrmSessionCheckpointWriter {
     db: Arc<DatabaseConnection>,
-    platform_issuer: String,
 }
 
-impl SeaOrmSessionLivenessChecker {
-    /// Construct a checker bound to the primary writer connection.
+impl SeaOrmSessionCheckpointWriter {
+    /// Bind the marker writer to the primary connection.
     #[must_use]
-    pub const fn new(db: Arc<DatabaseConnection>, platform_issuer: String) -> Self {
-        Self {
-            db,
-            platform_issuer,
-        }
+    pub const fn new(db: Arc<DatabaseConnection>) -> Self {
+        Self { db }
     }
 
     /// Persist a marker on the same writer and in the same stream as account epochs.
@@ -94,49 +80,6 @@ impl SeaOrmSessionLivenessChecker {
         tx.commit().await?;
         Ok(true)
     }
-}
-
-#[async_trait]
-impl SessionLivenessChecker for SeaOrmSessionLivenessChecker {
-    async fn check(
-        &self,
-        query: &SessionLivenessQuery,
-    ) -> Result<SessionLivenessOutcome, SessionLivenessError> {
-        if query.issuer != self.platform_issuer {
-            return Ok(SessionLivenessOutcome::new(
-                SessionLivenessDecision::NotApplicable,
-            ));
-        }
-        let user = Users::find_by_id(query.subject)
-            .one(self.db.as_ref())
-            .await
-            .map_err(|_| SessionLivenessError::unavailable("primary epoch read failed"))?;
-        epoch_outcome(query, user.as_ref().map(|user| user.auth_epoch.as_str()))
-    }
-}
-
-fn epoch_outcome(
-    query: &SessionLivenessQuery,
-    epoch: Option<&str>,
-) -> Result<SessionLivenessOutcome, SessionLivenessError> {
-    let Some(epoch) = epoch else {
-        return Ok(SessionLivenessOutcome::new(
-            SessionLivenessDecision::Revoked,
-        ));
-    };
-    let current_epoch = read_epoch(epoch)
-        .map_err(|_| SessionLivenessError::unavailable("stored epoch is invalid"))?;
-    let decision = if query.auth_epoch == Some(current_epoch)
-        || (query.auth_epoch.is_none() && current_epoch == 0)
-    {
-        SessionLivenessDecision::Live
-    } else {
-        SessionLivenessDecision::Revoked
-    };
-    Ok(SessionLivenessOutcome::with_current_epoch(
-        decision,
-        current_epoch,
-    ))
 }
 
 /// PostgreSQL adapter for an independently bounded authoritative writer pool.
@@ -224,24 +167,6 @@ impl Drop for ReservedCheckout<'_> {
 
 #[async_trait]
 impl ReservedSessionChecker for PostgresReservedSessionChecker {
-    async fn check_reserved(
-        &self,
-        query: &SessionLivenessQuery,
-        deadline: Instant,
-    ) -> ReservedCompletion {
-        let statement = sqlx::query(
-            "SELECT pg_is_in_recovery(), host(inet_server_addr()), inet_server_port(),
-                    current_database()::text, extract(epoch FROM pg_postmaster_start_time())::text,
-                    account.auth_epoch
-             FROM (SELECT 1) anchor LEFT JOIN public.users account ON account.id = $1",
-        )
-        .bind(query.subject);
-        self.run_read(statement, deadline).await.and_then(|row| {
-            let epoch = row.try_get("auth_epoch").map_err(reserved_decode_error)?;
-            epoch_outcome(query, epoch)
-        })
-    }
-
     async fn lookup_browser_reserved(
         &self,
         issuer: &str,
@@ -295,7 +220,7 @@ impl PostgresReservedSessionChecker {
         }
         let connection = match timeout_at(work_end.into(), self.pool.acquire()).await {
             Ok(Ok(connection)) => connection,
-            // No epoch statement (or timeout-setting SQL) was dispatched.
+            // Neither the lookup nor timeout-setting SQL was dispatched.
             Err(_) | Ok(Err(sqlx::Error::PoolTimedOut)) => {
                 return ReservedCompletion::NotDispatched
             }

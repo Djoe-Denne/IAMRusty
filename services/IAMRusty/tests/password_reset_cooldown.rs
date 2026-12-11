@@ -3,6 +3,10 @@
 //!
 //! Real HTTP and writer state qualify issuance; the injected publisher only witnesses
 //! broker-publication attempts, not SMTP sends. See Telegraph's separate delivery probe.
+#[path = "support/browser_session_client.rs"]
+mod browser_session_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
 mod common;
 #[path = "support/fixture_cleanup.rs"]
 mod fixture_cleanup;
@@ -12,6 +16,7 @@ mod fixtures;
 mod owned_task;
 mod utils;
 
+use browser_session_client::BrowserSession;
 use common::{
     setup_test_replica, setup_test_server, setup_test_server_with_mock_events,
     setup_test_server_with_rate_limits,
@@ -21,7 +26,7 @@ use iam_configuration::security::AuthRateLimitConfig;
 use iam_domain::port::ResetDeliveryAuthority;
 use iam_events::reset_delivery::ResetDeliveryOutcome;
 use iam_infra::reset_delivery::PostgresResetDeliveryAuthority;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -667,73 +672,70 @@ async fn failed_publication_is_retried_on_the_same_event_without_a_second_issuan
 /// account. Passes at base; it must keep passing.
 #[tokio::test]
 #[serial]
-async fn reset_requests_never_end_sessions_or_lock_the_account() {
-    let (fixture, base, client) = Box::pin(setup_test_server())
-        .await
-        .expect("IAM HTTP/Postgres harness");
-    fixture_cleanup::run(&fixture, async {
-        let db = fixture.db();
-        let address = address("cooldown-session");
-        let user = password_account(&db, &address, &unique("cdsession")).await;
-        let login = client
-            .post(format!("{base}/api/auth/login"))
-            .json(&json!({ "email": address, "password": PASSWORD }))
-            .send()
-            .await
-            .expect("sign-in");
-        assert_eq!(login.status(), StatusCode::OK);
-        let login: Value = login.json().await.expect("sign-in JSON");
-        let refresh = login["refresh_token"]
-            .as_str()
-            .expect("issued refresh")
-            .to_owned();
-        let valid = "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id = $1 AND is_valid";
-        assert_eq!(count(db.as_ref(), valid, user.id()).await, 1);
-        let (admitted, _) = request(&client, &base, &address).await;
-        let (suppressed, _) = request(&client, &base, &address).await;
-        assert_eq!((admitted, suppressed), (StatusCode::OK, StatusCode::OK));
-        assert_eq!(
-            count(db.as_ref(), valid, user.id()).await,
-            1,
-            "a reset request neither ends nor creates sessions"
-        );
-        let rotated = client
-            .post(format!("{base}/api/token/refresh"))
-            .json(&json!({ "refresh_token": refresh }))
-            .send()
-            .await
-            .expect("renewal");
-        assert_eq!(
-            rotated.status(),
-            StatusCode::OK,
-            "the earlier session can still renew"
-        );
-        let renewed: Value = rotated.json().await.expect("renewal JSON");
-        let renewed = renewed["refresh_token"]
-            .as_str()
-            .expect("renewed refresh")
-            .to_owned();
-        assert_eq!(count(db.as_ref(), valid, user.id()).await, 1);
-        let signed_in = client
-            .post(format!("{base}/api/auth/login"))
-            .json(&json!({ "email": address, "password": PASSWORD }))
-            .send()
-            .await
-            .expect("sign-in after reset requests");
-        assert_eq!(
-            signed_in.status(),
-            StatusCode::OK,
-            "the account is not locked and the password is unchanged"
-        );
-        let renewed_again = client
-            .post(format!("{base}/api/token/refresh"))
-            .json(&json!({ "refresh_token": renewed }))
-            .send()
-            .await
-            .expect("second renewal");
-        assert_eq!(renewed_again.status(), StatusCode::OK);
-    })
-    .await;
+async fn reset_requests_never_end_sessions_or_lock_the_account() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let address = address("cooldown-session");
+            let user = password_account(&db, &address, &unique("cdsession")).await;
+            let mut browser = BrowserSession::new(client.clone(), &base)?;
+            let login = browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({ "email": address, "password": PASSWORD }))
+                .send()
+                .await?;
+            assert_eq!(login.status(), StatusCode::OK);
+            browser.remember_cookies(&login)?;
+            let valid = "SELECT COUNT(*) AS count FROM iam_browser_session_admission
+                     WHERE user_id = $1 AND NOT terminated";
+            assert_eq!(count(db.as_ref(), valid, user.id()).await, 1);
+            let (admitted, _) = request(&client, &base, &address).await;
+            let (suppressed, _) = request(&client, &base, &address).await;
+            assert_eq!((admitted, suppressed), (StatusCode::OK, StatusCode::OK));
+            assert_eq!(
+                count(db.as_ref(), valid, user.id()).await,
+                1,
+                "a reset request neither ends nor creates sessions"
+            );
+            let rotated = browser
+                .signed(Method::POST, "renew")
+                .await?
+                .json(&json!({}))
+                .send()
+                .await?;
+            assert_eq!(
+                rotated.status(),
+                StatusCode::NO_CONTENT,
+                "the earlier session can still renew"
+            );
+            browser.remember_cookies(&rotated)?;
+            assert_eq!(count(db.as_ref(), valid, user.id()).await, 1);
+            let mut fresh_browser = BrowserSession::new(client, &base)?;
+            let signed_in = fresh_browser
+                .signed(Method::POST, "password")
+                .await?
+                .json(&json!({ "email": address, "password": PASSWORD }))
+                .send()
+                .await?;
+            assert_eq!(
+                signed_in.status(),
+                StatusCode::OK,
+                "the account is not locked and the password is unchanged"
+            );
+            let renewed_again = browser
+                .signed(Method::POST, "renew")
+                .await?
+                .json(&json!({}))
+                .send()
+                .await?;
+            assert_eq!(renewed_again.status(), StatusCode::NO_CONTENT);
+            Ok(())
+        }),
+    )
+    .await
 }
 
 /// Address variants share one window, while a distinct address for the same user does not.

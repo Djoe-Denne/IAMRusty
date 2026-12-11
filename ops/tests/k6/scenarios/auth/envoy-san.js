@@ -12,7 +12,7 @@ if (!['good', 'bad', 'restored'].includes(PHASE)) throw new Error('AUTH_SAN_PHAS
 const CASE = `auth-envoy-san-${PHASE}`;
 const contract = scenarioContract(CASE);
 const target = campaignTarget();
-const LOGIN = target.origin + '/iam/api/auth/gitlab/login';
+const IAM_HEALTH = target.origin + '/iam/health';
 const status = new Gauge('san_observed_status');
 const errorKind = new Gauge('san_observed_error_kind');
 const ERROR_KINDS = [
@@ -41,7 +41,7 @@ export default function () {
   contract.start();
   if (__ENV.K6_ORIGIN !== target.origin || !/^[a-f0-9]{32}$/.test(__ENV.K6_RUN_ID)
       || !__ENV.K6_SUMMARY_PATH) throw new Error('AUTH_INPUT_INVALID');
-  const response = http.get(LOGIN, {
+  const response = http.get(IAM_HEALTH, {
     redirects: 0, timeout: '5s', tags: { name: CASE }, responseType: 'text',
   });
   status.add(response.status);
@@ -51,8 +51,8 @@ export default function () {
   }
   errorKind.add(Math.max(0, ERROR_KINDS.indexOf(code)));
   contract.check(response, {
-    'san-status': (r) => r.status === (PHASE === 'bad' ? 503 : 303),
-    'san-no-redirect': (r) => r.url === LOGIN,
+    'san-status': (r) => r.status === (PHASE === 'bad' ? 503 : 200),
+    'san-no-redirect': (r) => r.url === IAM_HEALTH,
   });
   contract.finish();
 }

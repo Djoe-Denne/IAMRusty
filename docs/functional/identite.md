@@ -61,9 +61,9 @@ Ces routes restent authentifiées (`/internal/{provider}/token`). Ne pas les exp
 
 ## API (rappel)
 
-The [public platform-user entry point](../adr/0417-browser-only-platform-user-access.md)
-is the browser on desktop and mobile. Browser signup, sign-in, provider
-callbacks, verification, recovery and renewal use IAM HTTP endpoints. The
-browser-serving profile does not expose the legacy JSON platform credential
-issuance and refresh API. Authenticated browser operations require a bound
-session and proof; internal token routes keep their workload authorization.
+Platform users on desktop and mobile use the browser. IAM HTTP endpoints
+support browser signup, sign-in, provider callbacks, verification, recovery
+and renewal. Protected operations require a bound browser session and proof.
+Internal token routes retain their workload authorization. See
+[ADR-0418](../adr/0418-retire-platform-user-bearer-authentication.md) for the
+retired platform-user credential routes.

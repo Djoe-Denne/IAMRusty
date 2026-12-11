@@ -569,7 +569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_edge_refuses_a_valid_platform_bearer_on_a_companion_route() {
+    async fn valid_platform_bearer_is_refused_even_without_browser_admission() {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/.well-known/jwks.json"))
@@ -581,8 +581,8 @@ mod tests {
             .await;
         let subject = Uuid::new_v4();
         let token = create_rs256_jwt_token_with_issuer(subject, ISSUER);
-        let legacy = AuthzState::new(check_config(&mock)).unwrap();
-        let legacy = axum_test::TestServer::new(check_router(Arc::new(legacy))).unwrap();
+        let standalone = AuthzState::new(check_config(&mock)).unwrap();
+        let standalone = axum_test::TestServer::new(check_router(Arc::new(standalone))).unwrap();
         let browser = account_check_fixture(
             &mock,
             subject,
@@ -592,17 +592,14 @@ mod tests {
         );
         let authorization = format!("Bearer {token}");
         let path = "/hive/api/organizations";
-        legacy
-            .get(path)
-            .add_header(header::AUTHORIZATION, &authorization)
-            .await
-            .assert_status_ok();
-        let refused = browser
-            .get(path)
-            .add_header(header::AUTHORIZATION, authorization)
-            .await;
-        refused.assert_status(axum::http::StatusCode::FORBIDDEN);
-        assert!(refused.maybe_header("x-principal-sub").is_none());
+        for server in [standalone, browser] {
+            let refused = server
+                .get(path)
+                .add_header(header::AUTHORIZATION, &authorization)
+                .await;
+            refused.assert_status(axum::http::StatusCode::FORBIDDEN);
+            assert!(refused.maybe_header("x-principal-sub").is_none());
+        }
     }
 
     #[tokio::test]

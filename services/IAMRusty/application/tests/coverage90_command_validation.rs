@@ -1,14 +1,11 @@
 //! QA coverage90 A: rejected inputs, accepted boundaries, secret-safe diagnostics.
 use iam_application::command::{
-    password_login::PasswordLoginCommand,
     password_reset::{
         RequestPasswordResetCommand, ResetPasswordAuthenticatedCommand,
         ResetPasswordUnauthenticatedCommand, ValidateResetTokenCommand,
     },
-    registration::{CheckUsernameCommand, CompleteRegistrationCommand},
+    registration::CheckUsernameCommand,
     resend_verification_email::ResendVerificationEmailCommand,
-    signup::SignupCommand,
-    token::{RefreshTokenCommand, RevokeTokenCommand},
     verify_email::VerifyEmailCommand,
     Command, CommandError,
 };
@@ -24,56 +21,6 @@ fn rejected(result: Result<(), CommandError>, expected_code: &str, expected_mess
         }
         other => panic!("expected validation {expected_code}: {expected_message}, got {other:?}"),
     }
-}
-
-#[test]
-fn login_rejects_empty_credentials_and_malformed_email() {
-    for email in ["", " ", "\t\r\n"] {
-        rejected(
-            PasswordLoginCommand::new(email.into(), "not-empty".into()).validate(),
-            "validation_failed",
-            "Email cannot be empty",
-        );
-    }
-    for password in ["", " ", "\t\r\n"] {
-        rejected(
-            PasswordLoginCommand::new("reader@aiforall.test".into(), password.into()).validate(),
-            "validation_failed",
-            "Password cannot be empty",
-        );
-    }
-    for email in ["reader.aiforall.test", "reader@localhost"] {
-        rejected(
-            PasswordLoginCommand::new(email.into(), "not-empty".into()).validate(),
-            "invalid_email",
-            "Invalid email format",
-        );
-    }
-    assert!(
-        PasswordLoginCommand::new("reader@aiforall.test".into(), "not-empty".into())
-            .validate()
-            .is_ok()
-    );
-}
-
-#[test]
-fn signup_requires_credentials_but_leaves_password_strength_to_domain() {
-    rejected(
-        SignupCommand::new(" \t".into(), "short".into()).validate(),
-        "validation_failed",
-        "Email cannot be empty",
-    );
-    rejected(
-        SignupCommand::new("reader@aiforall.test".into(), String::new()).validate(),
-        "validation_failed",
-        "Password cannot be empty",
-    );
-    // Command sanity validation is not the HTTP format/domain strength validator.
-    assert!(
-        SignupCommand::new("reader@aiforall.test".into(), "short".into())
-            .validate()
-            .is_ok()
-    );
 }
 
 #[test]
@@ -150,30 +97,14 @@ fn resend_and_reset_request_reject_empty_and_malformed_addresses() {
 }
 
 #[test]
-fn refresh_revoke_and_reset_validation_reject_blank_tokens_without_parsing_opaque_values() {
+fn reset_validation_rejects_blank_tokens_without_parsing_opaque_values() {
     for token in ["", " ", "\n\t"] {
-        rejected(
-            RefreshTokenCommand::new(token.into()).validate(),
-            "validation_failed",
-            "Refresh token cannot be empty",
-        );
-        rejected(
-            RevokeTokenCommand::new(token.into()).validate(),
-            "validation_failed",
-            "Refresh token cannot be empty",
-        );
         rejected(
             ValidateResetTokenCommand::new(token.into()).validate(),
             "invalid_token",
             "Reset token cannot be empty",
         );
     }
-    assert!(RefreshTokenCommand::new("opaque-not-a-jwt".into())
-        .validate()
-        .is_ok());
-    assert!(RevokeTokenCommand::new("opaque-not-a-jwt".into())
-        .validate()
-        .is_ok());
     assert!(ValidateResetTokenCommand::new("opaque-not-a-jwt".into())
         .validate()
         .is_ok());
@@ -227,46 +158,6 @@ fn password_reset_validates_token_and_password_before_domain_execution() {
 }
 
 #[test]
-fn complete_registration_enforces_length_charset_and_at_least_one_letter() {
-    for (username, message) in [
-        (" \t".to_string(), "Username is required"),
-        ("ab".into(), "Username must be between 3 and 50 characters"),
-        (
-            "a".repeat(51),
-            "Username must be between 3 and 50 characters",
-        ),
-        (
-            "reader.name".into(),
-            "Username can only contain letters, numbers, underscores, and hyphens",
-        ),
-        (
-            "reader name".into(),
-            "Username can only contain letters, numbers, underscores, and hyphens",
-        ),
-        ("123_-".into(), "Username must contain at least one letter"),
-    ] {
-        rejected(
-            CompleteRegistrationCommand::new("registration-ticket".into(), username).validate(),
-            "validation_failed",
-            message,
-        );
-    }
-    rejected(
-        CompleteRegistrationCommand::new(" \t".into(), "reader".into()).validate(),
-        "validation_failed",
-        "Registration token is required",
-    );
-    for username in ["abc".to_string(), "a".repeat(50), "reader_01-team".into()] {
-        assert!(
-            CompleteRegistrationCommand::new("registration-ticket".into(), username.clone())
-                .validate()
-                .is_ok(),
-            "username {username}"
-        );
-    }
-}
-
-#[test]
 fn username_availability_allows_partial_input_but_rejects_empty_and_overlong_queries() {
     rejected(
         CheckUsernameCommand::new(" \t".into()).validate(),
@@ -294,18 +185,7 @@ fn secret_bearing_command_debug_never_exposes_credentials_or_personal_data() {
     let secret = "sentinel-credential-do-not-log";
     let current = "sentinel-current-password";
     let debug = [
-        format!("{:?}", SignupCommand::new(email.into(), secret.into())),
-        format!(
-            "{:?}",
-            PasswordLoginCommand::new(email.into(), secret.into())
-        ),
         format!("{:?}", VerifyEmailCommand::new(email.into(), secret.into())),
-        format!("{:?}", RefreshTokenCommand::new(secret.into())),
-        format!("{:?}", RevokeTokenCommand::new(secret.into())),
-        format!(
-            "{:?}",
-            CompleteRegistrationCommand::new(secret.into(), "private-username".into())
-        ),
         format!(
             "{:?}",
             ResetPasswordUnauthenticatedCommand::new(secret.into(), current.into())
@@ -324,7 +204,7 @@ fn secret_bearing_command_debug_never_exposes_credentials_or_personal_data() {
             diagnostic.contains("command_id"),
             "diagnostic must retain correlation: {diagnostic}"
         );
-        for sensitive in [email, secret, current, "private-username"] {
+        for sensitive in [email, secret, current] {
             assert!(
                 !diagnostic.contains(sensitive),
                 "sensitive data leaked in {diagnostic}"

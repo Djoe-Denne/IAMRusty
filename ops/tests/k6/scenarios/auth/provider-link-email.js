@@ -1,42 +1,61 @@
 import http from 'k6/http';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { scenarioContract } from '../../lib/case-contract.js';
+import { authorization } from '../../lib/browser-oauth.js';
+import {
+  browserSession, header, iamSessionRefused, identity, json, logoutConfirmed, noStore, tokenless,
+} from '../../lib/browser-session.js';
 
 const CASE = 'auth-provider-link-email';
 const contract = scenarioContract(CASE);
-const { origin, provider, cookieName, run_id: run } = campaignTarget();
-const iam = `${origin}/iam/api/auth`;
-const profiles = [
-  { kind: 'attested', verified: true },
-  { kind: 'false', verified: false },
-  { kind: 'omitted', verified: false },
-];
+const target = campaignTarget();
+const { origin, provider, run_id: run } = target;
+const kinds = ['attested', 'false', 'omitted'];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const callback = `${origin}/iam/api/auth/github/callback`;
+const emailsPath = '/iam/api/me/email-addresses';
+const fixture = loadFixture();
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: '70s', gracefulStop: '2s' } },
-  setupTimeout: '100s',
+    maxDuration: '150s', gracefulStop: '2s' } },
   maxRedirects: 0,
-  discardResponseBodies: true,
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
 
-function request(name, headers = {}, responseType = 'none') {
-  return { headers, responseType, redirects: 0, timeout: '7s', tags: { name } };
+function loadFixture() {
+  try {
+    if (!__ENV.K6_CAMPAIGN_FILE || !__ENV.K6_BROWSER_FIXTURE_FILE
+        || __ENV.K6_ORIGIN !== origin || __ENV.K6_RUN_ID !== run
+        || !/^[a-f0-9]{32}$/.test(run) || !__ENV.K6_SUMMARY_PATH) throw new Error();
+    const text = open(__ENV.K6_BROWSER_FIXTURE_FILE);
+    if (text.length > 8192) throw new Error();
+    const value = JSON.parse(text);
+    if (!value || Object.keys(value).sort().join(',') !== 'accounts,run_id'
+        || value.run_id !== run || !value.accounts
+        || Object.keys(value.accounts).sort().join(',') !== 'attested,false,omitted') throw new Error();
+    for (const kind of kinds) {
+      const account = value.accounts[kind];
+      if (!account || Object.keys(account).sort().join(',') !== 'email,id,password'
+          || typeof account.id !== 'string' || !uuid.test(account.id)
+          || account.email !== `${run}-owner-${kind}@example.invalid`
+          || typeof account.password !== 'string' || !account.password.length
+          || account.password.length > 256) throw new Error();
+    }
+    if (new Set(kinds.map((kind) => value.accounts[kind].id)).size !== 3) throw new Error();
+    return value;
+  } catch { throw new Error('BROWSER_LINK_FIXTURE_INVALID'); }
 }
 
-function json(response) {
-  try { return response.json(); } catch { return null; }
+function expect(name, condition) {
+  if (!contract.check(Boolean(condition), { [name]: (value) => value })) {
+    throw new Error('BROWSER_LINK_FAILED');
+  }
 }
 
-function record(name, condition) {
-  return contract.check(Boolean(condition), { [name]: (passed) => passed });
-}
-
-function requireCheck(name, condition) {
-  if (!record(name, condition)) throw new Error('EXPLICIT_LINK_PREREQUISITE_FAILED');
+function params(name, jar) {
+  return { jar, headers: {}, responseType: 'text', redirects: 0, timeout: '7s', tags: { name } };
 }
 
 function queryAt(url, exact) {
@@ -54,86 +73,119 @@ function queryAt(url, exact) {
   return result;
 }
 
-function authorization(providerId, action, choice, label, bearer) {
-  const callback = `${iam}/${providerId}/${action === 'signup' ? 'signup-callback' : 'callback'}`;
-  const jar = http.cookieJar();
-  jar.clear(origin);
-  const start = http.get(`${iam}/${providerId}/${action}`,
-    request(`${action}-start`, bearer ? { Authorization: `Bearer ${bearer}` } : {}));
-  const location = start.headers.Location;
-  const query = queryAt(location, provider);
-  const nonce = jar.cookiesForURL(callback)[cookieName];
-  requireCheck(`${label}-start`, start.status === 303 && query?.redirect_uri === callback
-    && query.response_type === 'code' && /^[a-f0-9]{64}$/.test(query.client_id)
-    && query.state && query.code_challenge_method === 'S256' && /^[A-Za-z0-9_-]{43}$/.test(query.code_challenge)
-    && !Object.prototype.hasOwnProperty.call(query, 'fixture_account')
-    && nonce?.length === 1 && /^[A-Za-z0-9_-]{43}$/.test(nonce[0])
-    && Object.keys(jar.cookiesForURL(provider)).length === 0);
-
-  // The bounded choice belongs only to the disposable external IdP. IAM's
-  // access token stays on the LINK start; its cookie is host-only.
-  const approved = http.get(`${location}&fixture_account=${choice}`, request('idp-authorize'));
-  const returned = approved.headers.Location;
-  const fields = queryAt(returned, callback);
-  requireCheck(`${label}-redirect`, approved.status === 303 && fields?.state === query.state
-    && /^[A-Za-z0-9_-]{43}$/.test(fields.code) && Object.keys(fields).length === 2);
-  return http.get(returned, request(`${action}-callback`, {}, 'text'));
+function addresses(response) {
+  const body = json(response);
+  return response.status === 200 && tokenless(response) && Array.isArray(body) ? body : null;
 }
 
-export function setup() {
-  if (!__ENV.K6_CAMPAIGN_FILE || __ENV.K6_ORIGIN !== origin || __ENV.K6_RUN_ID !== run
-      || !__ENV.K6_SUMMARY_PATH) throw new Error('EXPLICIT_LINK_INPUT_INVALID');
-  const observations = http.get(provider.replace(/\/oauth\/authorize$/, '/observations'),
-    request('hosted-link-fixture', {}, 'text'));
-  const fixture = json(observations);
-  requireCheck('hosted-link-fixture', observations.status === 200
-    && fixture?.run_id === run && fixture.fixture_profile === 'hosted-link-email');
-  const denied = http.get(`${iam}/github/link`, request('unauthenticated-link-start'));
-  requireCheck('link-start-requires-authentication', denied.status === 403
-    && denied.headers.Location === undefined && denied.headers['Set-Cookie'] === undefined);
-
-  // There is no account-deletion API. The admitted disposable campaign owns
-  // all partial writes, including a failure in setup before teardown can run.
-  return profiles.map(({ kind }) => {
-    const choice = `owner-${kind}`;
-    const username = `s502-${kind}-${run}`;
-    const primary = `${run}-${choice}@example.invalid`;
-    const callback = authorization('gitlab', 'signup', choice, `${kind}-owner`);
-    const registration = json(callback);
-    requireCheck(`${kind}-registration-required`, callback.status === 202
-      && registration?.operation === 'signup_prepared'
-      && typeof registration.preparation_token === 'string' && registration.preparation_token.length > 0);
-    const response = http.post(`${iam}/provider-signup/confirm`, JSON.stringify({
-      preparation_token: registration.preparation_token, username,
-    }), request('owner-complete-registration', { 'Content-Type': 'application/json' }, 'text'));
-    const account = json(response);
-    requireCheck(`${kind}-owner-registered`, response.status === 200 && uuid.test(account?.user?.id)
-      && account.user.username === username && account.user.email === primary
-      && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(account.access_token));
-    return { id: account.user.id, token: account.access_token, primary, username };
-  });
+function rowsEqual(left, right) {
+  return left && right && left.length === right.length && left.every((row) =>
+    right.some((other) => row.id === other.id && row.email === other.email
+      && row.is_primary === other.is_primary && row.is_verified === other.is_verified));
 }
 
-export default function (owners) {
+function oauthCookieAttributes(response, value) {
+  const cookie = header(response, 'Set-Cookie');
+  return typeof cookie === 'string' && cookie.startsWith(`__Host-iam-oauth-browser=${value};`)
+    && /;\s*Secure(?:;|$)/i.test(cookie) && /;\s*HttpOnly(?:;|$)/i.test(cookie)
+    && /;\s*SameSite=Lax(?:;|$)/i.test(cookie) && /;\s*Path=\/(?:;|$)/i.test(cookie)
+    && /;\s*Max-Age=600(?:;|$)/i.test(cookie) && !/;\s*Domain=/i.test(cookie);
+}
+
+export default async function () {
   contract.start();
-  record('distinct-link-owners', new Set(owners.map(({ id }) => id)).size === profiles.length);
-  for (const [index, { kind, verified }] of profiles.entries()) {
-    const owner = owners[index];
-    const choice = `link-${kind}`;
-    const secondary = `${run}-${choice}@example.invalid`;
-    const response = authorization('github', 'link', choice, `${kind}-link`, owner.token);
-    const result = json(response);
-    record(`${kind}-explicit-link`, response.status === 200 && result?.operation === 'link'
-      && result.user?.id === owner.id && result.user?.username === owner.username);
-    const emails = Array.isArray(result?.emails) ? result.emails : [];
-    const first = emails.filter((row) => row?.is_primary === true);
-    const added = emails.filter((row) => row?.email === secondary);
-    record(`${kind}-primary-preserved`, result?.user?.email === owner.primary && first.length === 1
-      && first[0].email === owner.primary && first[0].is_verified === true && uuid.test(first[0].id));
-    record(`${kind}-new-secondary`, result?.new_email_added === true && result.new_email === secondary
-      && emails.length === 2 && added.length === 1 && added[0].is_primary === false
-      && uuid.test(added[0].id) && added[0].id !== first[0]?.id);
-    record(`${kind}-secondary-verification`, added.length === 1 && added[0].is_verified === verified);
+  try {
+    // This jar is never the owner's jar, even though provider and IAM are loopback.
+    const providerJar = new http.CookieJar();
+    const observed = http.get(provider.replace(/\/oauth\/authorize$/, '/observations'),
+      params('hosted-link-fixture', providerJar));
+    const observations = json(observed);
+    expect('hosted-link-fixture', observed.status === 200 && observations?.run_id === run
+      && observations.fixture_profile === 'hosted-link-email');
+    const unauthenticated = http.post(`${origin}/iam/api/browser/github/link/start`, '{}', {
+      ...params('unauthenticated-link-start', new http.CookieJar()),
+      headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' },
+    });
+    expect('link-start-requires-authentication', iamSessionRefused(unauthenticated));
+    expect('distinct-link-owners', new Set(kinds.map((kind) => fixture.accounts[kind].id)).size === 3);
+
+    for (const kind of kinds) {
+      const owner = fixture.accounts[kind];
+      const secondary = `${run}-link-${kind}@example.invalid`;
+      const client = await browserSession(origin);
+      try {
+        expect(`${kind}-password-session`, identity(await client.password(owner, `${kind}-password`), owner, true)
+          && Boolean(client.sessionCookie()));
+        const session = client.sessionCookie();
+        expect(`${kind}-owner-account-before`, identity(await client.account(`${kind}-account-before`), owner));
+        const before = addresses(await client.resource('GET', emailsPath, undefined, `${kind}-emails-before`));
+        expect(`${kind}-owner-primary-before`, before?.length === 1 && uuid.test(before[0]?.id)
+          && before[0].email === owner.email && before[0].is_primary === true && before[0].is_verified === true);
+
+        const started = await client.githubLink('start', `${kind}-link-start`);
+        const start = json(started);
+        const query = queryAt(start?.authorization_url, provider);
+        expect(`${kind}-link-start`, started.status === 200 && noStore(started) && tokenless(started)
+          && Object.keys(start || {}).join(',') === 'authorization_url'
+          && /^[a-f0-9]{64}$/.test(query?.client_id || '')
+          && authorization(start?.authorization_url, provider, callback));
+        const oauthCookie = client.oauthCookie();
+        expect(`${kind}-link-cookie`, /^[A-Za-z0-9_-]{43}$/.test(oauthCookie || '')
+          && oauthCookieAttributes(started, oauthCookie) && client.sessionCookie() === session
+          && Object.keys(providerJar.cookiesForURL(provider)).length === 0);
+
+        // The only account selector is on the approved synthetic provider's
+        // authorization hop. It is not sent to IAM or the token exchange.
+        const approved = http.get(`${start.authorization_url}&fixture_account=link-${kind}`,
+          params(`${kind}-idp-authorize`, providerJar));
+        const returned = header(approved, 'Location');
+        const fields = queryAt(returned, callback);
+        expect(`${kind}-link-redirect`, approved.status === 303 && fields?.state === query.state
+          && /^[A-Za-z0-9_-]{43}$/.test(fields?.code || '') && Object.keys(fields || {}).length === 2
+          && Object.keys(providerJar.cookiesForURL(provider)).length === 0);
+        const completedCallback = client.githubCallback(returned, `${kind}-link-callback`);
+        expect(`${kind}-link-callback`, completedCallback.status === 303
+          && header(completedCallback, 'Location') === '/account/settings' && noStore(completedCallback)
+          && completedCallback.body === ''
+          && !String(header(completedCallback, 'Set-Cookie') || '').includes('__Host-oodhive_session=')
+          && client.sessionCookie() === session);
+
+        const previewed = await client.githubLink('complete', `${kind}-link-preview`);
+        const preview = json(previewed);
+        expect(`${kind}-link-preview`, previewed.status === 200 && noStore(previewed) && tokenless(previewed)
+          && Object.keys(preview || {}).sort().join(',') === 'email,provider,provider_login,state'
+          && preview.state === 'link_confirmation_required' && preview.provider === 'github'
+          && preview.provider_login === `${run}-link-${kind}` && preview.email === secondary);
+        const pending = addresses(await client.resource('GET', emailsPath, undefined, `${kind}-emails-pending`));
+        expect(`${kind}-preview-no-write`, rowsEqual(before, pending));
+
+        const confirmed = await client.githubLink('confirm', `${kind}-link-confirm`);
+        const result = json(confirmed);
+        expect(`${kind}-explicit-link`, confirmed.status === 200 && noStore(confirmed) && tokenless(confirmed)
+          && Object.keys(result || {}).sort().join(',') === 'provider,state'
+          && result.state === 'linked' && result.provider === 'github');
+        expect(`${kind}-owner-account-after`, identity(await client.account(`${kind}-account-after`), owner));
+        const after = addresses(await client.resource('GET', emailsPath, undefined, `${kind}-emails-after`));
+        const primary = after?.filter((row) => row.is_primary === true) || [];
+        const added = after?.filter((row) => row.email === secondary) || [];
+        expect(`${kind}-primary-preserved`, primary.length === 1
+          && rowsEqual(before, primary));
+        expect(`${kind}-new-secondary`, after?.length === 2 && added.length === 1
+          && uuid.test(added[0].id) && added[0].id !== before[0].id && added[0].is_primary === false);
+        expect(`${kind}-secondary-verification`, added.length === 1 && added[0].is_verified === (kind === 'attested'));
+        expect(`${kind}-session-preserved`, client.sessionCookie() === session);
+      } finally {
+        // Compensate a successful/ambiguous authentication even after assertion
+        // failure. The parent still owns disposal of all persisted account rows.
+        if (client.sessionCookie()) {
+          expect(`${kind}-logout-confirmed`, logoutConfirmed(await client.logout(`${kind}-cleanup`)));
+          expect(`${kind}-logout-session-refused`, iamSessionRefused(client.accountChallenge(`${kind}-after-logout`)));
+        }
+      }
+    }
+  } catch {
+    // Never propagate provider URLs, code/state, cookies, credentials or bodies.
+    throw new Error('BROWSER_LINK_FAILED');
   }
   contract.finish();
 }

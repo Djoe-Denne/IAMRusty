@@ -6,7 +6,6 @@ pub mod prelude;
 pub mod identities;
 pub mod oauth_transactions;
 pub mod provider_tokens;
-pub mod refresh_tokens;
 pub mod signing_keys;
 pub(crate) mod totp_credentials;
 pub mod user_email_verification;

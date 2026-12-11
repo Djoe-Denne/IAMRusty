@@ -56,7 +56,8 @@ class Provider:
         if fixture_profile == HOSTED_LINK_EMAIL:
             self.link_redirect = origin + "/iam/api/auth/github/callback"
             self.owner_redirect = origin + "/iam/api/auth/gitlab/signup-callback"
-            self.redirects = self.redirects | {self.link_redirect}
+            self.browser_signup_redirect = origin + "/iam/api/auth/github/signup-callback"
+            self.redirects = self.redirects | {self.link_redirect, self.browser_signup_redirect}
         self.user_id = int.from_bytes(hashlib.sha256(run_id.encode()).digest()[:8], "big") & ((1 << 63) - 1)
         self.fixture_profile = fixture_profile
         self.clock, self.lock = clock, threading.Lock()
@@ -77,7 +78,7 @@ class Provider:
             raise Rejected()
         redirect = values.get("redirect_uri")
         if self.fixture_profile == HOSTED_LINK_EMAIL:
-            if redirect == self.link_redirect:
+            if redirect == self.link_redirect and "fixture_account" in values:
                 if account not in LINK_CHOICES:
                     raise Rejected()
             elif "fixture_account" in values and (redirect != self.owner_redirect or account not in OWNER_CHOICES):

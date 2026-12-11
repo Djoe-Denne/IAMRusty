@@ -180,7 +180,7 @@ end. Its scoped results are in the [campaign report](../missions/20261113-covera
 
 Jalon **IAM-IdP** : le template P0–P6 Apparatus ne s’applique pas. IAM reste l’IdP *plateforme* ([0400](0400-iamrusty-identite-hexagonale.md)) ; les Connect sont des *federated authenticators*. **0009** est Apparatus (gate pré-prod) — **interdit** de le réutiliser pour IAM. **Ne pas** réécrire 0100–0502.
 
-Next available services/runtime number: **0418+**. The 0412 browser transaction
+Next available services/runtime number: **0419+**. The 0412 browser transaction
 was qualified locally, not for production or HA. See 0413 below for the
 current OAuthConnect and IAM rollout boundaries.
 
@@ -199,6 +199,7 @@ Wiki (pointeurs, pas canon) : `obsidian/AI FOR ALL/projects/iamrusty/decisions/`
 | [0415](0415-iam-browser-session-proof-binding.md) | IAM-owned proof-bound browser sessions, narrow protected account adapter, and required provider factor gate; [observable contract](../contracts/iam-browser-session.md) | Proposed | Partial |
 | [0416](0416-iam-browser-signup-and-link-finalization.md) | IAM-owned browser signup and explicit provider linking; [observable contract](../contracts/web-signup-account.md) | Proposed | Partial |
 | [0417](0417-browser-only-platform-user-access.md) | Public platform user access is browser-only; legacy issuance and bearer admission are excluded from the browser-serving profile | Accepted | Pending deployed qualification |
+| [0418](0418-retire-platform-user-bearer-authentication.md) | Retire the platform-user bearer path and compatibility fixture profile; [observable contract](../contracts/platform-user-auth-retirement.md) | Proposed | In progress |
 
 **0413 was accepted on 2026-11-06** after the user chose « Valider v2 et nonce
 (Recommandé) » and « Email primaire seul ». The v2 authorize/complete API,

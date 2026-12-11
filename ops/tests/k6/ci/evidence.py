@@ -107,10 +107,13 @@ CASES = {case: (record["phase"], frozenset(record["checks"]), record["requests"]
          for case, record in CATALOG.items()}
 OAUTH_CHECKS = CASES["auth-oauth-browser"][1]
 LINK_EMAIL_CASE = "auth-provider-link-email"
-LINK_EMAIL_STATE = dict(owners=3, primary_preserved=3, attested_secondary=1, unproved_secondary=2,
-                        existing_method=3, new_method=3, extra_rows=0)
-LINK_EMAIL_CORRELATION = dict(iam_delta=15, ext_authz_delta=4, provider_delta=6, pkce_delta=6,
-                              users_delta=3, outbox_delta=0, **LINK_EMAIL_STATE)
+LINK_EMAIL_BASELINE = dict(owners=3, primary_preserved=3, password_owners=3,
+                           attested_secondary=0, unproved_secondary=0, new_method=0,
+                           saved_emails=3, refreshes=0, active_sessions=0, closed_sessions=0, extra_rows=0)
+LINK_EMAIL_STATE = LINK_EMAIL_BASELINE | dict(attested_secondary=1, unproved_secondary=2,
+                                             new_method=3, saved_emails=6, closed_sessions=3)
+LINK_EMAIL_CORRELATION = dict(iam_delta=37, browser_check_delta=45, provider_delta=3, pkce_delta=3,
+                              users_delta=0, outbox_delta=0, **LINK_EMAIL_STATE)
 
 
 def selection_receipt(run_id, harness_sha, target_sha):
@@ -194,31 +197,46 @@ def accept_san(good, bad, restored, incarnations):
         raise EvidenceError("SAN_RESTORATION")
 
 
+OAUTH_CORRELATION = dict(iam_delta=16, browser_check_delta=9, provider_delta=2,
+                         pkce_delta=2, users_delta=1, outbox_delta=0)
+BROWSER_RECOVERY_CORRELATION = dict(stalled_apply=True, writer_unavailable_refused=True,
+                                    caught_up=True, iam_requests=11)
+
+
 def accept_oauth(before, after, provider_before, provider_after, db_before, db_after, run_id):
-    if (delta(before, after, "cluster.iam.upstream_rq_total") != 7
-            or delta(before, after, "cluster.ext_authz.upstream_rq_total") != 4
+    if (delta(before, after, "cluster.iam.upstream_rq_total") != OAUTH_CORRELATION["iam_delta"]
+            or delta(before, after, "cluster.browser_check.upstream_rq_total") != OAUTH_CORRELATION["browser_check_delta"]
+            or delta(before, after, "cluster.ext_authz.upstream_rq_total") != 0
+            or delta(before, after, "cluster.browser_check.upstream_rq_5xx") != 0
             or delta(before, after, "cluster.iam.upstream_rq_5xx") != 0):
         raise EvidenceError("OAUTH_EDGE_CARDINALITY")
-    for cluster in ("iam", "ext_authz"):
+    for cluster in ("iam", "browser_check", "ext_authz"):
         for counter in ("upstream_cx_connect_fail", "upstream_cx_connect_timeout",
                         "ssl.fail_verify_san", "ssl.fail_verify_error"):
             if delta(before, after, f"cluster.{cluster}.{counter}") != 0:
                 raise EvidenceError("OAUTH_TRANSPORT")
-    if provider_before.get("run_id") != run_id or provider_after.get("run_id") != run_id:
-        raise EvidenceError("PROVIDER_RUN_ID")
+    for observation in (provider_before, provider_after):
+        if observation.get("run_id") != run_id or observation.get("fixture_profile") != "hosted-link-email":
+            raise EvidenceError("PROVIDER_RUN_ID")
     for name in ("authorize", "token", "profile", "pkce_validated"):
-        if delta(provider_before, provider_after, name) != 3:
+        if delta(provider_before, provider_after, name) != OAUTH_CORRELATION["provider_delta"]:
             raise EvidenceError("PROVIDER_CARDINALITY")
     if delta(db_before, db_after, "users") != 1 or delta(db_before, db_after, "outbox") != 0:
         raise EvidenceError("DATABASE_EFFECTS")
+    expected = {"matching_accounts": 1, "terminated_sessions": 2}
+    if any(db_before.get(name) != 0 or db_after.get(name) != count for name, count in expected.items()):
+        raise EvidenceError("OAUTH_BROWSER_STATE")
+    return OAUTH_CORRELATION.copy()
 
 
 def accept_link_email(before, after, provider_before, provider_after, db_before, db_after, run_id):
     if (delta(before, after, "cluster.iam.upstream_rq_total") != LINK_EMAIL_CORRELATION["iam_delta"]
-            or delta(before, after, "cluster.ext_authz.upstream_rq_total") != LINK_EMAIL_CORRELATION["ext_authz_delta"]
+            or delta(before, after, "cluster.browser_check.upstream_rq_total") != LINK_EMAIL_CORRELATION["browser_check_delta"]
+            or delta(before, after, "cluster.ext_authz.upstream_rq_total") != 0
+            or delta(before, after, "cluster.browser_check.upstream_rq_5xx") != 0
             or delta(before, after, "cluster.iam.upstream_rq_5xx") != 0):
         raise EvidenceError("LINK_EMAIL_EDGE_CARDINALITY")
-    for cluster in ("iam", "ext_authz"):
+    for cluster in ("iam", "browser_check", "ext_authz"):
         for counter in ("upstream_cx_connect_fail", "upstream_cx_connect_timeout",
                         "ssl.fail_verify_san", "ssl.fail_verify_error"):
             if delta(before, after, f"cluster.{cluster}.{counter}") != 0:
@@ -235,7 +253,8 @@ def accept_link_email(before, after, provider_before, provider_after, db_before,
            or not all(integer(count) for count in view.values())
            for view in (db_before, db_after)):
         raise EvidenceError("LINK_EMAIL_DATABASE_OBSERVATION")
-    if (any(db_before[name] != 0 or db_after[name] != count for name, count in LINK_EMAIL_STATE.items())
+    if (any(db_before[name] != LINK_EMAIL_BASELINE[name] or db_after[name] != count
+            for name, count in LINK_EMAIL_STATE.items())
             or delta(db_before, db_after, "users") != LINK_EMAIL_CORRELATION["users_delta"]
             or delta(db_before, db_after, "outbox") != LINK_EMAIL_CORRELATION["outbox_delta"]):
         raise EvidenceError("LINK_EMAIL_DATABASE_EFFECTS")

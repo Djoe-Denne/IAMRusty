@@ -5,6 +5,9 @@ use crate::common::{
     IAMRustyTestDescriptor, IamTestListenerLease, MockEventPublisher, TestFixture,
 };
 use anyhow::{ensure, Context as _};
+use axum::Router;
+use iam_configuration::security::AuthRateLimitConfig;
+use iam_configuration::AppConfig;
 use iam_http_server::SERVICE_PREFIX;
 use iam_setup::app::IAMRustyApp;
 use rcgen::{
@@ -62,7 +65,7 @@ pub async fn setup_test_server_browser_tls() -> anyhow::Result<(TestFixture, Str
 pub async fn setup_test_server_browser_tls_with_events(
     events: Arc<MockEventPublisher>,
 ) -> anyhow::Result<(TestFixture, String, Client)> {
-    setup_test_server_browser_tls_options(events, None).await
+    setup_test_server_browser_tls_options(events, |_| {}, std::convert::identity).await
 }
 
 /// Enable only an explicitly chosen fixture Link policy on the existing TLS router.
@@ -74,18 +77,101 @@ pub async fn setup_test_server_browser_tls_with_link_policy(
 ) -> anyhow::Result<(TestFixture, String, Client)> {
     setup_test_server_browser_tls_options(
         Arc::new(MockEventPublisher::new()),
-        Some(maximum_auth_age),
+        |config| {
+            config.browser.link.enabled = true;
+            config.browser.link.maximum_auth_age_seconds = Some(maximum_auth_age);
+        },
+        std::convert::identity,
     )
     .await
 }
 
-async fn setup_test_server_browser_tls_options(
+/// Start the browser TLS listener with the supplied enabled rate-limit policy.
+///
+/// # Errors
+/// Returns an error if the policy is disabled or listener setup fails.
+pub async fn setup_test_server_browser_tls_with_rate_limits(
+    limits: AuthRateLimitConfig,
+) -> anyhow::Result<(TestFixture, String, Client)> {
+    ensure!(
+        !limits.disabled,
+        "rate-limit fixture requires enabled policy"
+    );
+    setup_test_server_browser_tls_options(
+        Arc::new(MockEventPublisher::new()),
+        |config| config.security.rate_limit = limits,
+        std::convert::identity,
+    )
+    .await
+}
+
+/// Start the browser TLS listener with request instrumentation.
+///
+/// # Errors
+/// Returns an error if fixture setup or listener startup fails.
+pub async fn setup_test_server_browser_tls_with_layer(
+    layer: impl FnOnce(Router) -> Router + Send,
+) -> anyhow::Result<(TestFixture, String, Client)> {
+    setup_test_server_browser_tls_options(Arc::new(MockEventPublisher::new()), |_| {}, layer).await
+}
+
+pub async fn setup_test_server_browser_tls_options(
     events: Arc<MockEventPublisher>,
-    link_policy: Option<NonZeroU32>,
+    configure: impl FnOnce(&mut AppConfig) + Send,
+    layer: impl FnOnce(Router) -> Router + Send,
 ) -> anyhow::Result<(TestFixture, String, Client)> {
     prepare_primary_fixture().await?;
     let fixture = TestFixture::new(Arc::new(IAMRustyTestDescriptor)).await?;
-    let fixture_db = fixture_writer(&fixture)?;
+    let (base, client) = start_browser_tls(&fixture, Some(events), configure, layer).await?;
+    Ok((fixture, base, client))
+}
+
+/// Start a browser listener through the real queue publisher selected by the test.
+///
+/// # Errors
+/// Returns an error if fixture, queue publisher, TLS startup or trusted readiness fails.
+pub async fn setup_test_server_browser_tls_with_queue(
+    descriptor: Arc<impl rustycog::testing::ServiceTestDescriptor<TestFixture> + 'static>,
+    configure: impl FnOnce(&mut AppConfig) + Send,
+) -> anyhow::Result<(TestFixture, String, Client)> {
+    prepare_primary_fixture().await?;
+    let fixture = TestFixture::new(descriptor).await?;
+    let (base, client) =
+        start_browser_tls(&fixture, None, configure, std::convert::identity).await?;
+    Ok((fixture, base, client))
+}
+
+/// Start an independent TLS listener for the same public authority and writer.
+///
+/// # Errors
+/// Returns an error if configuration, TLS startup or trusted readiness fails.
+pub async fn setup_browser_tls_replica(
+    fixture: &TestFixture,
+    primary_base: &str,
+    configure: impl FnOnce(&mut AppConfig) + Send,
+) -> anyhow::Result<(String, Client)> {
+    let public_origin = primary_base
+        .strip_suffix(SERVICE_PREFIX)
+        .context("primary fixture must use the IAM prefix")?;
+    start_browser_tls(
+        fixture,
+        Some(Arc::new(MockEventPublisher::new())),
+        |config| {
+            config.jwt.public_base_url = public_origin.to_owned();
+            configure(config);
+        },
+        std::convert::identity,
+    )
+    .await
+}
+
+async fn start_browser_tls(
+    fixture: &TestFixture,
+    events: Option<Arc<MockEventPublisher>>,
+    configure: impl FnOnce(&mut AppConfig) + Send,
+    layer: impl FnOnce(Router) -> Router + Send,
+) -> anyhow::Result<(String, Client)> {
+    let fixture_db = fixture_writer(fixture)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let origin = format!("https://{address}");
@@ -98,17 +184,17 @@ async fn setup_test_server_browser_tls_options(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()?;
-    let mut config = fixture_config(&fixture)?;
-    if let Some(maximum_auth_age) = link_policy {
-        config.browser.link.enabled = true;
-        config.browser.link.maximum_auth_age_seconds = Some(maximum_auth_age);
-    }
+    let mut config = fixture_config(fixture)?;
+    let files = create_fixture_pem_files(&mut config)?;
+    config.totp_key_file = Some(create_fixture_totp_key(&files)?);
+    config.jwt.public_base_url = origin.clone();
+    configure(&mut config);
     config.server.port = address.port();
     config.server.tls_port = address.port();
     config.server.tls_enabled = true;
-    config.jwt.public_base_url = origin.clone();
     config.jwt.issuer = config.jwt.platform_issuer();
-    config.jwt.jwks_url = Some(format!("{origin}{SERVICE_PREFIX}/.well-known/jwks.json"));
+    let issuer = &config.jwt.issuer;
+    config.jwt.jwks_url = Some(format!("{issuer}/.well-known/jwks.json"));
     config.auth.jwt.platform_issuer = Some(config.jwt.platform_issuer());
     config.auth.jwt.jwks_url = config.jwt.jwks_url.clone();
     config.auth.jwt.hs256_secret = None;
@@ -116,24 +202,19 @@ async fn setup_test_server_browser_tls_options(
     for connector in &mut config.idp.connectors {
         for redirect in &mut connector.redirect_uris {
             let uri = url::Url::parse(redirect)?;
-            *redirect = format!("{origin}{}", uri.path());
+            *redirect = format!("{}{}", config.jwt.public_base_url, uri.path());
         }
     }
-    let files = create_fixture_pem_files(&mut config)?;
-    config.totp_key_file = Some(create_fixture_totp_key(&files)?);
-    let app = Arc::new(
-        Box::pin(iam_setup::app::build_app_state_with_event_publisher(
-            config.clone(),
-            mock_publisher(events),
-            readiness::ComponentStatus::Injected,
-            None,
-        ))
-        .await?,
-    );
+    let publisher = events.map(mock_publisher);
+    let app = Arc::new(Box::pin(iam_setup::app::build_app_state(config.clone(), publisher)).await?);
     let handle = axum_server::Handle::new();
     let (shutdown, receiver) = watch::channel(false);
+    let router = layer(iam_http_server::browser_session::for_tls_listener(
+        Router::new().nest(SERVICE_PREFIX, app.router()),
+    ));
     let task = tokio::spawn(serve_tls(
         app.clone(),
+        router,
         listener,
         tls,
         handle.clone(),
@@ -166,14 +247,15 @@ async fn setup_test_server_browser_tls_options(
     }
     .await;
     if let Err(error) = ready {
-        crate::common::cleanup_test_servers(&fixture).await?;
+        crate::common::cleanup_test_servers(fixture).await?;
         return Err(error.context("direct IAM TLS fixture startup"));
     }
-    Ok((fixture, base, client))
+    Ok((base, client))
 }
 
 async fn serve_tls(
     app: Arc<IAMRustyApp>,
+    router: Router,
     listener: TcpListener,
     tls: axum_server::tls_rustls::RustlsConfig,
     handle: axum_server::Handle,
@@ -185,9 +267,6 @@ async fn serve_tls(
             .iter()
             .map(tokio::task::JoinHandle::abort_handle)
             .collect(),
-    );
-    let router = iam_http_server::browser_session::for_tls_listener(
-        axum::Router::new().nest(SERVICE_PREFIX, app.router()),
     );
     let server = axum_server::from_tcp_rustls(listener, tls)
         .handle(handle.clone())

@@ -119,8 +119,11 @@ impl Application {
         let iam_signer_client = overrides.iam_organization_signer;
 
         // Share the verifier's exact policy with internal UUID-only consumers.
-        let user_id_extractor = UserIdExtractor::new(config.auth.clone())
-            .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
+        let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
+            config.auth.clone(),
+        ))
+        .map(platform_user_auth::retire_platform_user_bearer)
+        .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
         let principal_policy = user_id_extractor
             .principal_policy()
             .cloned()

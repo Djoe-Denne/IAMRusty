@@ -62,9 +62,6 @@ pub trait UserUseCase: Send + Sync {
     async fn get_user(&self, id: Uuid) -> Result<UserProfile, UserError>;
 
     async fn patch_profile(&self, id: Uuid, patch: ProfilePatch) -> Result<UserProfile, UserError>;
-
-    /// Validate a user's JWT token and return the user ID
-    async fn validate_access_token(&self, token: &str) -> Result<Uuid, UserError>;
 }
 
 /// User use case implementation - thin orchestration layer
@@ -100,13 +97,5 @@ where
 
     async fn patch_profile(&self, id: Uuid, patch: ProfilePatch) -> Result<UserProfile, UserError> {
         Ok(self.user_service.patch_profile(id, patch).await?.into())
-    }
-
-    async fn validate_access_token(&self, token: &str) -> Result<Uuid, UserError> {
-        // Delegate to domain service
-        self.user_service
-            .validate_access_token(token)
-            .await
-            .map_err(Into::into)
     }
 }

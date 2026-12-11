@@ -6,8 +6,6 @@ use iam_application::usecase::{
     login::LoginUseCase, profile_email_verification::ProfileEmailVerification,
 };
 
-use rustycog::http::SessionLivenessChecker;
-
 use crate::{
     handlers::{session_checkpoint::SessionCheckpoint, session_fallback::SessionFallback},
     oauth_browser::OAuthRouteContext,
@@ -22,7 +20,6 @@ pub struct IamHttpSecurityContext {
     oauth: Arc<OAuthRouteContext>,
     profile_email_verification: Arc<ProfileEmailVerification>,
     totp: Arc<dyn LoginUseCase>,
-    session_liveness: Arc<dyn SessionLivenessChecker>,
     session_checkpoint: Option<Arc<SessionCheckpoint>>,
     session_fallback: Option<Arc<SessionFallback>>,
     reset_delivery: Option<Arc<crate::handlers::reset_delivery::ResetDeliveryCapability>>,
@@ -37,7 +34,6 @@ impl IamHttpSecurityContext {
         oauth: Arc<OAuthRouteContext>,
         profile_email_verification: Arc<ProfileEmailVerification>,
         totp: Arc<dyn LoginUseCase>,
-        session_liveness: Arc<dyn SessionLivenessChecker>,
     ) -> Self {
         Self {
             platform_issuer,
@@ -45,7 +41,6 @@ impl IamHttpSecurityContext {
             oauth,
             profile_email_verification,
             totp,
-            session_liveness,
             session_checkpoint: None,
             session_fallback: None,
             reset_delivery: None,
@@ -120,9 +115,5 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn totp(&self) -> Arc<dyn LoginUseCase> {
         self.totp.clone()
-    }
-
-    pub(crate) fn session_liveness(&self) -> Arc<dyn SessionLivenessChecker> {
-        self.session_liveness.clone()
     }
 }

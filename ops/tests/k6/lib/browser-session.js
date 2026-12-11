@@ -106,7 +106,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
 
   async function prepare(operation, method, path, name, pending = false) {
     const payload = operation === 'request' ? { operation, method, target: path }
-      : { operation, ...(operation === 'password' ? { public_jwk: jwk } : {}) };
+      : { operation, ...(['password', 'signup'].includes(operation) ? { public_jwk: jwk } : {}) };
     const issuedBefore = Date.now();
     const response = send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
       payload, `${name}-challenge`);
@@ -139,6 +139,14 @@ export async function browserSession(origin, fixtureSessionCookie) {
 
   return {
     prepare, submit,
+    signup(account, name) {
+      return operation('signup', 'POST', '/iam/api/browser/signup',
+        { email: account.email, password: account.password }, name, true);
+    },
+    completeSignup(username, name) {
+      return operation('signup_complete', 'POST', '/iam/api/browser/signup/complete',
+        { username }, name, true);
+    },
     password(account, name) {
       return operation('password', 'POST', '/iam/api/browser/password',
         { email: account.email, password: account.password }, name, true);
@@ -157,6 +165,22 @@ export async function browserSession(origin, fixtureSessionCookie) {
     },
     resource(method, path, body, name) {
       return operation('request', method, path, body, name);
+    },
+    githubLink(stage, name) {
+      if (!['start', 'complete', 'confirm'].includes(stage)) throw new Error('BROWSER_LINK_STAGE_INVALID');
+      return operation(`github_link_${stage}`, 'POST', `/iam/api/browser/github/link/${stage}`, {}, name);
+    },
+    githubCallback(url, name) {
+      // Only a previously validated provider redirect may use the owner's jar.
+      // No automatic following: a callback is not the settings shell.
+      if (typeof url !== 'string'
+          || !url.startsWith(`${origin}/iam/api/auth/github/callback?`)
+          || url.includes('#') || url.length > 4096) throw new Error('BROWSER_CALLBACK_INVALID');
+      return http.get(url, { jar, redirects: 0, timeout: '7s', responseType: 'text', tags: { name } });
+    },
+    oauthCookie() {
+      const cookies = jar.cookiesForURL(`${origin}/iam/api/auth/github/callback`)['__Host-iam-oauth-browser'];
+      return cookies?.length === 1 ? cookies[0] : undefined;
     },
     accountChallenge(name) {
       return send('POST', '/iam/api/browser/session-challenge', { operation: 'account' }, name);

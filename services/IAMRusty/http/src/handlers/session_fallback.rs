@@ -11,9 +11,7 @@ use axum::{
 use iam_domain::port::session_fallback::{
     BrowserSessionView, ReservedCompletion, ReservedSessionChecker,
 };
-use rustycog::http::{
-    PeerClientCertificate, SessionLivenessDecision, SessionLivenessError, SessionLivenessOutcome,
-};
+use rustycog::http::{PeerClientCertificate, SessionLivenessError};
 use serde::Deserialize;
 use std::future::Future;
 use tokio::{
@@ -21,7 +19,6 @@ use tokio::{
     time::{timeout_at, Instant as ResponseClock},
 };
 
-use super::session_liveness::{liveness_reply, parse_query, SessionLivenessResponse};
 use crate::{rate_limit::constant_time_token_eq, PlatformIssuer};
 
 const CAPABILITY_HEADER: &str = "x-iam-session-fallback-token";
@@ -178,39 +175,6 @@ impl SessionFallback {
         .await
         .map_err(|_| unavailable)?
     }
-}
-
-pub async fn session_fallback(
-    Extension(lane): Extension<Arc<SessionFallback>>,
-    Extension(issuer): Extension<PlatformIssuer>,
-    request: Request,
-) -> Result<(HeaderMap, Json<SessionLivenessResponse>), StatusCode> {
-    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-    let (deadline, work_deadline) = lane.deadlines()?;
-    let reply = timeout_at(deadline, async move {
-        lane.authenticate(request.headers())?;
-        let query = parse_query(Json::from_request(request, &()).await)?;
-        if issuer.as_str() != query.issuer {
-            return liveness_reply(
-                false,
-                Ok(SessionLivenessOutcome::new(
-                    SessionLivenessDecision::NotApplicable,
-                )),
-            );
-        }
-        let outcome = lane
-            .run(work_deadline, |checker, deadline| async move {
-                checker.check_reserved(&query, deadline).await
-            })
-            .await?;
-        liveness_reply(true, outcome)
-    })
-    .await
-    .map_err(|_| unavailable)?;
-    if ResponseClock::now() >= deadline {
-        return Err(unavailable);
-    }
-    reply
 }
 
 #[derive(Deserialize)]
