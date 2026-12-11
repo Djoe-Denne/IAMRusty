@@ -1180,7 +1180,7 @@ where
             registration_token_service,
             outbox_unit_of_work,
             identity_repo: identity_repo.clone(),
-            platform_issuer: platform_issuer.clone(),
+            platform_issuer,
         },
     );
     let (provider, user, token) = setup_provider_user_token(

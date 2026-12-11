@@ -12,7 +12,7 @@ mod utils;
 
 use anyhow::Context as _;
 use browser_session_client::{check_status, error, safe_json, BrowserSession};
-use reqwest::{header, Method, StatusCode};
+use reqwest::{header, Client, Method, StatusCode};
 use serde_json::json;
 use serial_test::serial;
 use std::{
@@ -42,11 +42,9 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
     }
 }
 
-#[tokio::test]
-#[serial]
-async fn real_request_logs_do_not_expose_credentials_raw_oauth_urls_states_or_vendor_body(
-) -> anyhow::Result<()> {
-    let capture = Capture::default();
+async fn setup_captured_browser_server(
+    capture: &Capture,
+) -> anyhow::Result<(common::TestFixture, String, Client)> {
     let subscriber = Arc::new(
         tracing_subscriber::fmt()
             .with_ansi(false)
@@ -54,7 +52,7 @@ async fn real_request_logs_do_not_expose_credentials_raw_oauth_urls_states_or_ve
             .with_writer(capture.clone())
             .finish(),
     );
-    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls_with_layer(
+    Box::pin(browser_tls::setup_test_server_browser_tls_with_layer(
         |router| {
             router.layer(axum::middleware::from_fn(
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -68,7 +66,34 @@ async fn real_request_logs_do_not_expose_credentials_raw_oauth_urls_states_or_ve
             ))
         },
     ))
-    .await?;
+    .await
+}
+
+fn assert_redacted_logs(capture: &Capture, state: &str, location: &str, cookies: &str) {
+    let captured = capture.0.lock().expect("capture lock").clone();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(
+        logs.matches("e4_request_capture").count() >= 7,
+        "request-level subscriber must witness the fixture requests"
+    );
+    for secret in ["SentinelABC", state, location].into_iter().chain(
+        cookies
+            .split("; ")
+            .filter_map(|pair| pair.split_once('=').map(|(_, value)| value)),
+    ) {
+        assert!(
+            !logs.contains(secret),
+            "DEBUG logs must redact credential data"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn real_request_logs_do_not_expose_credentials_raw_oauth_urls_states_or_vendor_body(
+) -> anyhow::Result<()> {
+    let capture = Capture::default();
+    let (fixture, base, client) = setup_captured_browser_server(&capture).await?;
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
@@ -158,22 +183,7 @@ async fn real_request_logs_do_not_expose_credentials_raw_oauth_urls_states_or_ve
                 .send()
                 .await?;
             check_status(&rejected, StatusCode::UNAUTHORIZED, "bearer rejection")?;
-            let guard = capture.0.lock().expect("capture lock");
-            let logs = String::from_utf8_lossy(&guard);
-            assert!(
-                logs.matches("e4_request_capture").count() >= 7,
-                "request-level subscriber must witness the fixture requests"
-            );
-            for secret in ["SentinelABC", state.as_str(), location].into_iter().chain(
-                cookies
-                    .split("; ")
-                    .filter_map(|pair| pair.split_once('=').map(|(_, value)| value)),
-            ) {
-                assert!(
-                    !logs.contains(secret),
-                    "DEBUG logs must redact credential data"
-                );
-            }
+            assert_redacted_logs(&capture, &state, location, &cookies);
             Ok(())
         }),
     )
