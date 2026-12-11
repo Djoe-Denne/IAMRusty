@@ -38,7 +38,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
         password: async () => reply(200, account),
         sessionCookie: () => `session-${owner}`,
         account: async () => reply(200, account),
-        prepare: async (operation, method, route, name) => ({ owner, name, validUntil: now + 60_000 }),
+        prepare: async (operation, method, route, name) => ({ owner, name, preparedAt: now, validUntil: now + 60_000 }),
         submit: (proof) => {
           assert.equal(proof.owner, owner);
           assert.ok(!submissions.some((entry) => entry.proof === proof));
@@ -48,6 +48,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
             case 'old-cutoff': now += cutoffDelay; return reply(cutoffStatus);
             case 'old-post-bound': return reply(403);
             case 'old-unavailable': return reply(outageStatus);
+            case 'fresh-account': return reply(200, account);
             default: assert.fail(proof.name);
           }
         },
@@ -77,6 +78,9 @@ test('cutoff uses unused proofs and measures both bounds on the reset commit', {
   assert.equal(submissions[1].start, resetStarted + 4_000);
   assert.equal(submissions[2].start, resetReceived + 5_000);
   assert.notEqual(submissions[1].owner, submissions[2].owner);
+  const fresh = submissions.find(({ proof }) => proof.name === 'fresh-account');
+  assert.ok(fresh, 'the new session must submit a prepared account proof');
+  assert.ok(fresh.start - fresh.proof.preparedAt >= 25);
   await assert.rejects(exercise({ cutoffStatus: 200 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ cutoffDelay: 1_001 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ outageStatus: 403 }), /unavailable-authority-refuses-without-identity/);
