@@ -75,6 +75,25 @@ test('browser operations use purpose-bound signed proofs, never platform authori
     JSON.parse(Buffer.from(calls[index].proof.split('.')[1], 'base64url')).jti)).size, 3);
 });
 
+test('bodyless account GET reaches fetch across the k6 evaluate boundary', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push(new Request(url, options));
+    return new Response(null, { status: 403 });
+  });
+  const page = { async evaluate(run, input) {
+    // k6 exports present undefined object properties as JSON null.
+    return run(JSON.parse(JSON.stringify(input, (_key, value) => value === undefined ? null : value)));
+  } };
+  const client = await browserOAuth(page, origin);
+  const response = await client.send('/iam/api/browser/account', undefined, undefined, 'GET');
+  assert.equal(response.status, 403);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'GET');
+  assert.equal(requests[0].body, null);
+  assert.equal(requests[0].headers.has('DPoP'), false);
+});
+
 test('invalid challenge cannot trigger the protected operation', async () => {
   for (const invalid of [
     { status: 401, noStore: true, body: {} },

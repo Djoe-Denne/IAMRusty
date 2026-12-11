@@ -38,6 +38,8 @@ export async function browserOAuth(page, origin) {
   const exported = await crypto.subtle.exportKey('jwk', keys.publicKey);
   const jwk = { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y };
   async function send(path, body, proof, method = 'POST') {
+    // k6 serializes a present undefined property as null across page.evaluate.
+    const request = { url: origin + path, proof, method, ...(body === undefined ? {} : { body }) };
     return page.evaluate(async ({ url, body, proof, method }) => {
       const response = await fetch(url, {
         method, credentials: 'same-origin', redirect: 'error',
@@ -50,7 +52,7 @@ export async function browserOAuth(page, origin) {
         isJSON, contentType: response.headers.get('content-type') || '',
         principalHeaders: Array.from(response.headers.keys()).some((name) => name.startsWith('x-principal-')),
         noStore: /(?:^|,)\s*no-store\s*(?:,|$)/i.test(response.headers.get('cache-control') || '') };
-    }, { url: origin + path, body, proof, method });
+    }, request);
   }
   async function signed(operation, route, body = {}, pending = true, method = 'POST') {
     const starts = ['github_start', 'github_signup_start'].includes(operation);
