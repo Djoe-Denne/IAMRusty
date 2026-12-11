@@ -57,8 +57,14 @@ static_resources:
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
+                        # Keep the browser and GitHub groups below Envoy's RE2 program size limit.
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout|complete|signup(/complete)?|github/(start|(link|signup)/(start|complete|confirm)))$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout|complete|signup(/complete)?)$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/github/(start|(link|signup)/(start|complete|confirm))$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
