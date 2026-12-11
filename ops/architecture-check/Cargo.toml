@@ -1,0 +1,13 @@
+[package]
+name = "oodhive-architecture-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keep the checker runnable without resolving or compiling the application.
+[workspace]
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", features = ["full", "visit"] }
+toml = "0.8"

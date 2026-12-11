@@ -19,7 +19,7 @@ Trigger when:
 
 Do **not** use this skill when:
 
-- The test only needs to assert what the service *would have sent* under controlled responses. Reach for [.cursor/skills/creating-wiremock-fixtures/SKILL.md](../creating-wiremock-fixtures/SKILL.md) instead — it's faster, more deterministic, and parallelizes better.
+- The test only needs to assert what the service *would have sent* under controlled responses. Use the [WireMock fixture skill](../creating-wiremock-fixtures/SKILL.md) for a faster, deterministic test that parallelizes better.
 - The collaborator is internal to the same service. Prefer an in-process trait + fake.
 - The protocol is HTTP and a wiremock fake would suffice. Telegraph keeps both an `SmtpService` (wiremock) and a `TestSmtp` (MailHog testcontainer) — that's the right shape only when you genuinely need both.
 
@@ -438,10 +438,10 @@ Read these only when the situation calls for it — not up-front.
 
 ## Sister skill
 
-When the test only needs to assert "what the service would have sent" rather than round-tripping the protocol, use [.cursor/skills/creating-wiremock-fixtures/SKILL.md](../creating-wiremock-fixtures/SKILL.md) instead. Telegraph deliberately keeps both an `SmtpService` (wiremock) and a `TestSmtp` (MailHog testcontainer) side by side because they answer different questions.
+When the test only needs to assert "what the service would have sent" rather than round-tripping the protocol, use the [WireMock fixture skill](../creating-wiremock-fixtures/SKILL.md). Telegraph keeps both an `SmtpService` (WireMock) and a `TestSmtp` (MailHog testcontainer) because they answer different questions.
 
 ## Related
 
-- The `rustycog` project skill (`.cursor/skills/rustycog/SKILL.md`) for surrounding RustyCog wiring decisions.
+- The [RustyCog skill](../rustycog/SKILL.md) for framework wiring decisions.
 - `rustycog/references/using-rustycog-testing.md` for the broader test-server bootstrap path that fixtures plug into.
 - Wiki page `obsidian/AI FOR ALL/skills/creating-testcontainer-fixtures.md` for the prose rationale behind each step here.

@@ -18,9 +18,14 @@ Crates : `domain`, `application`, `infra`, `http`, `setup`, `configuration`, `te
 - Setup : `router()` (unprefixed) + `start_background_tasks` / `stop_background_tasks` pour le monolithe.
 - Logging : un seul `setup_logging` **ou** tracing maison, pas les deux. Manifesto utilise encore le tracing maison (écart à trancher).
 
-## 2. JWT consommateur
+## 2. Choose the authentication boundary
 
-TOML `[auth.jwt]` aligné sur IAM (`hs256_secret`, `issuer = "iamrusty"`, `audience = "aiforall"`). Recette : [jwt-consommateur.md](jwt-consommateur.md).
+Public platform users enter through the gateway with a bound browser session
+under [ADR 0417](../adr/0417-browser-only-platform-user-access.md). Keep service
+listeners behind the gateway. Configure workload credentials and isolated
+test credentials according to their respective trust domains. Use the
+[JWT verification guide](jwt-consommateur.md) only for profiles that explicitly
+require IAM JWT verification.
 
 ## 3. OpenFGA
 
@@ -55,4 +60,6 @@ Si l’event change l’AuthZ : bras dans `workers/sentinel-sync/src/translator/
 
 ## Ordre recommandé
 
-Config JWT → composition root (DB, commands, checker) → une route authentifiée + test → events + translator si AuthZ → nest monolithe → compose.
+Authentication boundary → composition root (DB, commands, checker) → protected
+route with tests → events and translator when authorization state changes →
+monolith nest → Compose.

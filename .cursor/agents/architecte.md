@@ -65,10 +65,10 @@ Qualifier : locale / module / cross-file / cross-module / API-contrat / architec
 
 | Si le sujet… | Skill |
 |---|---|
-| Hexagone, `setup`, ports, rustycog-* | `.cursor/skills/rustycog/SKILL.md` (dispatch, pas toutes les refs) |
-| Nouveau bounded context / compose / FGA / monolith | `.cursor/skills/aiforall-new-service/SKILL.md` |
-| Pin framework | `.cursor/skills/rustycog-submodule/SKILL.md` |
-| Politique fmt/Clippy/Sonar comme contrainte | `.cursor/skills/aiforall-sonar-policy/SKILL.md` |
+| Hexagonal boundaries, `setup`, ports, RustyCog crates | `.agents/skills/rustycog/SKILL.md` (use the relevant references) |
+| New bounded context, Compose, OpenFGA, or monolith wiring | `.agents/skills/aiforall-new-service/SKILL.md` |
+| Framework pin | `.agents/skills/rustycog-submodule/SKILL.md` |
+| Formatting, Clippy, and Sonar constraints | `.agents/skills/aiforall-sonar-policy/SKILL.md` |
 | Preuve IT (décision de test, pas implémenter) | `creating-testcontainer-fixtures` / `creating-wiremock-fixtures` |
 
 ## Outils

@@ -19,9 +19,7 @@ CLI `npx skills add` : skills **v1.7.0**. Helm CLI : **absente** (volontaire).
 
 ## Skills
 
-Le CLI Cursor installe les skills **projet** sous **`.agents/skills/`** (pas `.cursor/skills`). Emplacement **conservé**. Les skills RustyCog / oodhive existants dans `.cursor/skills` et `.agents/skills` n'ont **pas** été déplacés.
-
-Skill maison (chemin demandé) : `.cursor/skills/envoy-runtime-debug/`.
+Project skills, including the repository's Envoy procedure, live in `.agents/skills/`.
 
 | Skill | Source | Chemin |
 |---|---|---|
@@ -34,7 +32,7 @@ Skill maison (chemin demandé) : `.cursor/skills/envoy-runtime-debug/`.
 | observability | iuliandita/skills | `.agents/skills/observability` |
 | debug-triage | iuliandita/skills | `.agents/skills/debug-triage` |
 | ci-cd | iuliandita/skills | `.agents/skills/ci-cd` |
-| envoy-runtime-debug | ce dépôt | `.cursor/skills/envoy-runtime-debug` |
+| envoy-runtime-debug | This repository | `.agents/skills/envoy-runtime-debug` |
 
 Lockfile : `skills-lock.json` à la racine.
 

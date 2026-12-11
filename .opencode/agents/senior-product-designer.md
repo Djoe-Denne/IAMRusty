@@ -8,18 +8,6 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: edit
-    resource: "PRODUCT.md"
-    effect: allow
-  - action: edit
-    resource: "DESIGN.md"
-    effect: allow
-  - action: edit
-    resource: "docs/design/**"
-    effect: allow
 ---
 
 Lead UX and visual design, not production implementation. The primary

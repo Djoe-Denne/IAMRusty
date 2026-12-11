@@ -3,6 +3,8 @@ name: docker-build-strategies
 description: Use this skill when writing, reviewing, or optimizing Dockerfiles, even if the user just says their image is too large, their build is slow, or they need to harden a container for production. Covers multi-stage builds, layer caching, .dockerignore, non-root users, and image size optimization.
 license: Apache-2.0
 compatibility: Requires Docker 23.0+ (BuildKit default). On Docker 20.10–22.x, set DOCKER_BUILDKIT=1 before building.
+metadata:
+  opencode/autoinvoke: false
 ---
 
 # Docker Build Strategies

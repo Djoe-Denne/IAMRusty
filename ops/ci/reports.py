@@ -24,7 +24,7 @@ def clippy_packages(scope):
             for arg in ("-p", package)]
 
 
-def clippy_evidence(directory, environment=os.environ):
+def complete_clippy_report(directory):
     directory = Path(directory)
     lanes = []
     for name in ("production", "tests"):
@@ -39,6 +39,11 @@ def clippy_evidence(directory, environment=os.environ):
     combined = (directory / "clippy.json").read_bytes()
     if combined != b"".join(lanes):
         raise ValueError("Combined Clippy report differs from its complete lanes")
+    return combined
+
+
+def clippy_evidence(directory, environment=os.environ):
+    combined = complete_clippy_report(directory)
     receipt = {
         "schema": "aiforall.ci-clippy/v1",
         "identity": evidence_identity(environment),

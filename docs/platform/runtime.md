@@ -22,7 +22,10 @@ docker compose --profile tools run --rm list-databases
 
 ## Standalone (dev crate)
 
-Chaque service lit `RUST_ENVIRONMENT` (`development` / `test` / …) et le TOML sous `<Service>/config/`. Préfixe env : `IAM_`, `HIVE_`, `TELEGRAPH_`, `MANIFESTO_`.
+RustyCog selects the TOML profile under `<Service>/config/` using `RUN_ENV`
+(`development`, `test`, etc.). The loader defaults to `development`.
+Service-specific overrides use prefixes such as `IAM_`, `HIVE_`, `TELEGRAPH_`,
+and `MANIFESTO_`.
 
 Exemples :
 

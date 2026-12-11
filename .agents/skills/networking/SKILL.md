@@ -5,6 +5,7 @@ description: >
 license: MIT
 compatibility: "Requires Linux. Tools vary by task: nftables, WireGuard, dig, mtr, tcpdump"
 metadata:
+  opencode/autoinvoke: false
   source: iuliandita/skills
   date_added: "2026-03-25"
   effort: high

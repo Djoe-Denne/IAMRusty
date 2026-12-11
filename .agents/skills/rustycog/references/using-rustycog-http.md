@@ -4,8 +4,8 @@ Use this guide when wiring `rustycog-http` (Axum-based HTTP layer with `RouteBui
 
 ## Workflow
 
-- Build `UserIdExtractor` from `[auth.jwt]` (`hs256_secret`, optional `issuer` / `audience`) then `AppState::new(command_service, user_id_extractor, permission_checker)`. The checker is the OpenFGA-backed `Arc<dyn PermissionChecker>` from `using-rustycog-permission.md`.
-- The extractor is **HS256-only**. It does not fetch `/iam/.well-known/jwks.json`. Non-empty `issuer` / `audience` become required claims (`iss=iamrusty`, `aud=aiforall` on this platform). Clients send `Authorization: Bearer`. See `docs/platform/authn-jwt.md` and `docs/guides/jwt-consommateur.md`.
+- Follow [ADR 0417](../../../../docs/adr/0417-browser-only-platform-user-access.md) for public platform users: use the gateway with a bound browser session and preserve the authenticated principal's authority downstream. Do not expose a bypass through a JWT-capable service listener.
+- Wire the authentication path and the shared OpenFGA-backed `Arc<dyn PermissionChecker>` in the service's composition root. For a profile that explicitly requires IAM JWT verification, see the scoped [JWT verification guide](../../../../docs/guides/jwt-consommateur.md).
 - Compose routes through `RouteBuilder` and pick the auth mode per route chain (`.authenticated()` or `.might_be_authenticated()`).
 - For every protected route call `.with_permission_on(Permission::X, "<openfga_type>")` immediately after the auth-mode call. There is no `permissions_dir`, no `resource(...)`, and no `with_permission_fetcher(...)`.
 - Keep `health_check` and the standard tracing/correlation middleware in the builder path.
@@ -17,8 +17,8 @@ Use this guide when wiring `rustycog-http` (Axum-based HTTP layer with `RouteBui
 - Using a non-UUID path parameter for the resource id — the middleware only binds the deepest UUID-shaped segment into `ResourceRef`.
 - Naming an `object_type` that is not defined in `openfga/model.fga` — every check returns 403 with an upstream error logged.
 - Trying to wire a per-route checker. The single composition-root checker on `AppState` is shared across every request.
-- Expecting RS256 / JWKS verification in a consumer service. Mint HS256 with the shared HMAC until rustycog-http grows a JWKS path. IAM's composition root refuses an RS256 issuer for this reason.
-- Omitting `iss`/`aud` on test tokens while `[auth.jwt]` sets them — `create_jwt_token` already emits `iamrusty` / `aiforall`.
+- Treating a successful isolated bearer fixture as proof of browser admission. Verify browser admission and platform bearer rejection through the deployed browser-serving profile.
+- Hardcoding an issuer or reducing a verified principal to its bare UUID. Preserve authority as required by [ADR 0314](../../../../docs/adr/0314-principal-authority-through-openfga.md).
 
 ## Source files
 
@@ -31,6 +31,6 @@ Use this guide when wiring `rustycog-http` (Axum-based HTTP layer with `RouteBui
 
 - `RouteBuilder` — fluent route composition with auth/permission/middleware
 - `AppState` — shared state holding command service, user-id extractor, and permission checker
-- `UserIdExtractor` — HS256 bearer verifier (`sub` UUID, `exp`, `iat`, `jti`, optional `iss`/`aud`)
+- `UserIdExtractor` — JWT verification for profiles using that credential; see the scoped guide above
 - `authenticated()` / `might_be_authenticated()` — explicit auth-mode selectors
 - `with_permission_on(Permission, object_type)` — route permission guard backed by the `AppState` checker
