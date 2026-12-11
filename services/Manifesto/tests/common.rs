@@ -76,17 +76,6 @@ pub struct ManifestoServerFixture {
     fixture: TestFixture,
 }
 
-pub struct LegacyRefusalServer {
-    _server: rustycog::http::OwnedHttpServer,
-    app: manifesto_setup::Application,
-}
-
-impl Drop for LegacyRefusalServer {
-    fn drop(&mut self) {
-        self.app.apparatus_runtime.abort();
-    }
-}
-
 impl std::ops::Deref for ManifestoServerFixture {
     type Target = TestFixture;
 
@@ -96,58 +85,26 @@ impl std::ops::Deref for ManifestoServerFixture {
 }
 
 impl ManifestoServerFixture {
-    /// Exercise retirement itself, not just the missing-gateway-peer guard.
-    pub async fn legacy_bearer_server(
-        &self,
-        jwks_url: String,
-    ) -> anyhow::Result<(LegacyRefusalServer, String)> {
-        let mut config = self.app.config.clone();
-        config.auth.mesh.trusted_gateway_san.clear();
-        config.auth.jwt.allowed_algorithms = vec!["RS256".into()];
-        config.auth.jwt.jwks_url = Some(jwks_url);
-        let app = manifesto_setup::Application::new(config).await?;
-        let (server, url) = match start_direct_router(app.router()).await {
-            Ok(started) => started,
-            Err(error) => {
-                app.apparatus_runtime.abort();
-                return Err(error);
-            }
-        };
-        Ok((
-            LegacyRefusalServer {
-                _server: server,
-                app,
-            },
-            url,
-        ))
-    }
-
     /// A separate direct listener has no TLS peer provenance. Only refusal
     /// controls should use it; business requests use the gateway transport.
     pub async fn direct_server(&self) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String)> {
-        start_direct_router(self.app.router()).await
+        let server = rustycog::http::start_router_owned(
+            self.app.router(),
+            ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                tls_enabled: false,
+                ..ServerConfig::default()
+            },
+        )
+        .await?;
+        let addr = server
+            .local_addrs()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("direct refusal listener did not bind"))?;
+        Ok((server, format!("http://{addr}{SERVICE_PREFIX}")))
     }
-}
-
-async fn start_direct_router(
-    router: axum::Router,
-) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String)> {
-    let server = rustycog::http::start_router_owned(
-        router,
-        ServerConfig {
-            host: "127.0.0.1".into(),
-            port: 0,
-            tls_enabled: false,
-            ..ServerConfig::default()
-        },
-    )
-    .await?;
-    let addr = server
-        .local_addrs()
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("direct refusal listener did not bind"))?;
-    Ok((server, format!("http://{addr}{SERVICE_PREFIX}")))
 }
 
 impl Drop for ManifestoServerFixture {

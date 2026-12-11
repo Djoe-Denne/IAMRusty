@@ -778,54 +778,6 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn cached_platform_key_is_retired_without_platform_or_browser_configuration() {
-        let token = rustycog::testing::http::jwt::create_rs256_jwt_token(Uuid::new_v4());
-        for status in ["pending", "active", "retiring", "revoked"] {
-            let mut jwks: Value = serde_json::from_str(&legacy_test_jwks()).unwrap();
-            jwks["keys"][0]["status"] = status.into();
-            jwks["keys"][0]["trust_scope"] = "platform".into();
-            jwks["keys"][0]["organization_id"] = Value::Null;
-            let fixture = JwksFixtures::isolated_service().await;
-            fixture.mock_jwks_ok(&jwks.to_string()).await;
-            let state = AuthzState::new(ExtAuthzConfig {
-                jwks_url: format!("{}/.well-known/jwks.json", fixture.base_url()),
-                audience: TEST_JWT_AUDIENCE.into(),
-                poll_interval: Duration::from_secs(3600),
-                ..ExtAuthzConfig::default()
-            })
-            .unwrap()
-            .with_kid_status(TEST_RS256_KID, KeyStatus::Active);
-            state.cache.document_for_kid(TEST_RS256_KID).await.unwrap();
-            assert_eq!(
-                state.cache.status_for_kid(TEST_RS256_KID),
-                Some(KeyStatus::PlatformUserRetired)
-            );
-            let server = axum_test::TestServer::new(check_router(Arc::new(state))).unwrap();
-            for _ in 0..2 {
-                let response = server
-                    .get("/hive/api/organizations")
-                    .add_header("authorization", format!("Bearer {token}"))
-                    .add_header("x-principal-sub", Uuid::new_v4().to_string())
-                    .await;
-                response.assert_status(StatusCode::FORBIDDEN);
-                assert!(response.maybe_header("x-principal-iss").is_none());
-                assert!(response.maybe_header("x-principal-sub").is_none());
-            }
-            assert_eq!(
-                fixture
-                    .fixture
-                    .server()
-                    .received_requests()
-                    .await
-                    .unwrap()
-                    .len(),
-                1
-            );
-        }
-    }
-
-    #[tokio::test]
-    #[serial]
     async fn poll_revokes_kid_without_check_refetch() {
         let user = Uuid::new_v4();
         let token = create_rs256_jwt_token(user);

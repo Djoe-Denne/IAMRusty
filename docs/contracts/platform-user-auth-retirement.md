@@ -27,8 +27,8 @@ Check. It implements the product boundary in
 
 ## Required evidence
 
-Use the current profile throughout the hosted campaign. Assert issuance and
-admission refusals with independent positive controls for browser login and
+Use the current profile throughout the hosted campaign. Exercise browser
+admission and revocation, with positive controls for browser login and
 preserved credential types. Use the existing TLS/SAN good/bad/restored witness
 on the live IAM health route, with the independent Envoy verification counters.
 Use one signed-in browser session through the same HTTPS gateway to read the

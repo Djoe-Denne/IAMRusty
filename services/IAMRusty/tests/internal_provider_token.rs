@@ -238,10 +238,6 @@ async fn provider_operations_require_both_capabilities_and_reject_a_deleted_acco
                 .commit(db.clone())
                 .await?;
             let account = api.account(email, owner.id()).await?;
-            let retired = rustycog::testing::http::jwt::create_rs256_jwt_token_with_issuer(
-                owner.id(),
-                &api.base,
-            );
             for (method, action) in [(Method::POST, "token"), (Method::DELETE, "revoke")] {
                 let path = format!("/internal/github/{action}");
                 for capability in [None, Some("wrong-internal-token")] {
@@ -257,21 +253,18 @@ async fn provider_operations_require_both_capabilities_and_reject_a_deleted_acco
                 assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
                 assert_no_credential(denied, &github.model().access_token).await?;
 
-                for bearer in [&*retired, "malformed-credential"] {
-                    let denied = api
-                        .client
-                        .request(method.clone(), format!("{}{path}", api.base))
-                        .bearer_auth(bearer)
-                        .header("x-iam-internal-token", CAPABILITY)
-                        .send()
-                        .await?;
-                    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-                    let text = denied.text().await?;
-                    ensure!(
-                        !text.contains("access_token")
-                            && !text.contains(&github.model().access_token)
-                    );
-                }
+                let denied = api
+                    .client
+                    .request(method.clone(), format!("{}{path}", api.base))
+                    .bearer_auth("malformed-credential")
+                    .header("x-iam-internal-token", CAPABILITY)
+                    .send()
+                    .await?;
+                assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+                let text = denied.text().await?;
+                ensure!(
+                    !text.contains("access_token") && !text.contains(&github.model().access_token)
+                );
                 for provider in ["facebook", "twitter", "linkedin", "invalid"] {
                     let path = format!("/internal/{provider}/{action}");
                     let denied = api

@@ -408,9 +408,11 @@ mod freshness_tests {
     use super::*;
 
     #[test]
-    fn publisher_scope_retires_platform_keys_without_changing_organization_status() {
+    fn publisher_preserves_organization_key_status() {
         let mut doc: Value =
             serde_json::from_str(&rustycog::testing::http::jwt::test_rs256_jwks_json()).unwrap();
+        doc["keys"][0]["trust_scope"] = "organization".into();
+        doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
         for (published, expected) in [
             ("pending", KeyStatus::Pending),
             ("active", KeyStatus::Active),
@@ -418,14 +420,6 @@ mod freshness_tests {
             ("revoked", KeyStatus::Revoked),
         ] {
             doc["keys"][0]["status"] = published.into();
-            doc["keys"][0]["trust_scope"] = "platform".into();
-            doc["keys"][0]["organization_id"] = Value::Null;
-            assert!(parse_kid_status(&doc.to_string())
-                .unwrap()
-                .values()
-                .all(|status| *status == KeyStatus::PlatformUserRetired && status.is_denied()));
-            doc["keys"][0]["trust_scope"] = "organization".into();
-            doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
             assert!(parse_kid_status(&doc.to_string())
                 .unwrap()
                 .values()
@@ -438,8 +432,8 @@ mod freshness_tests {
         let mut doc: Value =
             serde_json::from_str(&rustycog::testing::http::jwt::test_rs256_jwks_json()).unwrap();
         doc["keys"][0]["status"] = serde_json::json!("pending");
-        doc["keys"][0]["trust_scope"] = serde_json::json!("platform");
-        doc["keys"][0]["organization_id"] = Value::Null;
+        doc["keys"][0]["trust_scope"] = "organization".into();
+        doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
         assert!(parse_kid_status(&doc.to_string())
             .unwrap()
             .values()

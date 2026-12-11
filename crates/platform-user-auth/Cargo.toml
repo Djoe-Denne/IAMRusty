@@ -10,9 +10,5 @@ async-trait.workspace = true
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["http"] }
 
 [dev-dependencies]
-axum.workspace = true
-jsonwebtoken.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
-tower.workspace = true
 uuid.workspace = true

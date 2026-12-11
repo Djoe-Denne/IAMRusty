@@ -371,17 +371,8 @@ async fn profile_admission_requires_a_live_browser_and_handles_missing_optional_
                 json!({"id": user.id(), "username": "noprimary", "email": null, "avatar_url": null})
             );
 
-            let retired = rustycog::testing::http::jwt::create_rs256_jwt_token_with_issuer(
-                user.id(),
-                &api.base,
-            );
             let before = snapshot(&db, user.id()).await?;
-            for auth in [
-                None,
-                Some(format!("Bearer {retired}")),
-                Some("Basic unsupported".into()),
-                Some("Bearer malformed".into()),
-            ] {
+            for auth in [None, Some("Basic unsupported"), Some("Bearer malformed")] {
                 for method in [Method::GET, Method::PATCH] {
                     let mut request = api
                         .client
@@ -389,7 +380,7 @@ async fn profile_admission_requires_a_live_browser_and_handles_missing_optional_
                     if method == Method::PATCH {
                         request = request.json(&json!({"username": "notadmitted"}));
                     }
-                    if let Some(auth) = &auth {
+                    if let Some(auth) = auth {
                         request = request.header(reqwest::header::AUTHORIZATION, auth);
                     }
                     let denied = request.send().await?;

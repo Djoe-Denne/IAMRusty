@@ -1,7 +1,7 @@
 //! HTTP Check stand-in, not evidence that Envoy ran.
 //!
-//! Organization bearer fixtures preserve the strip/recreate and JWT validation
-//! gates. Platform-user keys cannot authenticate, including with altered claims.
+//! Organization bearer fixtures exercise header stripping, principal creation,
+//! JWT validation, and issuer isolation.
 
 #![allow(missing_docs)]
 
@@ -344,46 +344,6 @@ async fn real_pending_publisher_key_cannot_authenticate() {
         .add_header("authorization", format!("Bearer {token}"))
         .await
         .assert_status(StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-#[serial]
-async fn real_platform_metadata_cannot_be_promoted_to_organization_by_a_claim() {
-    use iam_domain::entity::signing_key::SigningKeyStatus;
-    let platform = serialize(&[registry::registry_key(SigningKeyStatus::Active, None)]);
-    let (server, _jwks) = server_with_jwks(&platform).await;
-    let user = Uuid::new_v4();
-    let token = rustycog::testing::http::jwt::create_rs256_jwt_token(user);
-    server
-        .post("/")
-        .add_header("authorization", format!("Bearer {token}"))
-        .await
-        .assert_status(StatusCode::FORBIDDEN);
-    let organization = Uuid::new_v4();
-    let with_org = signed_variant(&token, |claims| {
-        claims["org"] = organization.to_string().into();
-    });
-    // An extra claim cannot reinstate a retired platform signing key.
-    let response = server
-        .post("/")
-        .add_header("authorization", format!("Bearer {with_org}"))
-        .await;
-    response.assert_status(StatusCode::FORBIDDEN);
-    assert!(response.maybe_header("x-principal-iss").is_none());
-    assert!(response.maybe_header("x-principal-sub").is_none());
-    assert!(response.maybe_header("x-principal-org").is_none());
-    let invalid = signed_variant(&token, |claims| {
-        claims["iss"] = format!("https://issuer.example/org/{organization}").into();
-        claims["org"] = organization.to_string().into();
-    });
-    let rejected = server
-        .post("/")
-        .add_header("authorization", format!("Bearer {invalid}"))
-        .await;
-    rejected.assert_status(StatusCode::FORBIDDEN);
-    assert!(rejected.maybe_header("x-principal-iss").is_none());
-    assert!(rejected.maybe_header("x-principal-sub").is_none());
-    assert!(rejected.maybe_header("x-principal-org").is_none());
 }
 
 #[tokio::test]

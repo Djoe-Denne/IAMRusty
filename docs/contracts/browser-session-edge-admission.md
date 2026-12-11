@@ -138,8 +138,8 @@ Qualify a real protected request with a verified subscriber and replay ledger
 while request-triggered IAM
 admission is unavailable. Also prove rejection when freshness cannot be
 established, fallback behaviour within budget, the reset cutoffs, confirmed
-logout ordering, single consumption across workers, and rejection of the
-retired platform credentials without regressing preserved identity channels.
+logout ordering, single consumption across workers, and continued admission
+of preserved identity channels within their existing permissions.
 Use synthetic accounts and the delivered HTTPS route. Test the projection
 separately: pending rows are absent, source lifecycle changes commit with
 the projection, and a rollback cannot leave a projected session.

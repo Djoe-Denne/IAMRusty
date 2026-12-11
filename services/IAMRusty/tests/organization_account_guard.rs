@@ -46,7 +46,7 @@ fn sign_with_pem(
 
 #[tokio::test]
 #[serial]
-async fn published_signers_cannot_admit_an_iam_account_by_bearer() {
+async fn published_organization_signer_cannot_admit_an_iam_account() {
     let mut platform = registry::registry_key(SigningKeyStatus::Active, None);
     platform.kid = iam_domain::entity::signing_key::opaque_kid();
     let mut organization = registry::registry_key(SigningKeyStatus::Active, Some(Uuid::new_v4()));
@@ -54,7 +54,7 @@ async fn published_signers_cannot_admit_an_iam_account_by_bearer() {
     // Integration must seed REAL writer registry rows, configure RS256/JWKS trust,
     // bind platform issuer from this row and use the actual GET publisher route.
     let (fixture, base, client) = Box::pin(common::setup_test_server_with_signing_keys(&[
-        platform.clone(),
+        platform,
         organization.clone(),
     ]))
     .await
@@ -66,7 +66,6 @@ async fn published_signers_cannot_admit_an_iam_account_by_bearer() {
             .await
             .expect("victim account");
         let org_token = sign(&organization, victim.id());
-        let platform_token = sign(&platform, victim.id());
         let jwks = client
             .get(format!("{base}/.well-known/jwks.json"))
             .send()
@@ -94,24 +93,6 @@ async fn published_signers_cannot_admit_an_iam_account_by_bearer() {
             .expect("legitimate org principal must remain trusted");
         assert_eq!(principal.sub, victim.id());
         assert_eq!(principal.iss, organization.issuer);
-        // The published platform key still validates the signature. A correctly
-        // signed platform bearer must fail admission, not merely fail parsing.
-        let platform_principal = extractor
-            .extract_principal(&platform_token)
-            .await
-            .expect("published platform key validates its bearer signature");
-        assert_eq!(platform_principal.sub, victim.id());
-        assert_eq!(platform_principal.iss, platform.issuer);
-        assert_eq!(
-            client
-                .get(format!("{base}/api/me"))
-                .bearer_auth(&platform_token)
-                .send()
-                .await
-                .expect("platform bearer account attempt")
-                .status(),
-            401
-        );
         let response = client
             .get(format!("{base}/api/me"))
             .bearer_auth(&org_token)

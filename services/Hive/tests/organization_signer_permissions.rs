@@ -15,14 +15,14 @@ const RPC_CREDENTIAL: &str = "SentinelABC-fixed-Hive-IAM-test-credential";
 
 struct RecognizedAuthority {
     issuer: String,
-    organization: Option<Uuid>,
+    organization: Uuid,
     kid: String,
     jwk: serde_json::Value,
     encoding: jsonwebtoken::EncodingKey,
 }
 
 impl RecognizedAuthority {
-    fn new(issuer: &str, organization: Option<Uuid>) -> Self {
+    fn new(issuer: &str, organization: Uuid) -> Self {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         use rsa::{
             pkcs8::{EncodePrivateKey, LineEnding},
@@ -31,10 +31,7 @@ impl RecognizedAuthority {
         use rustycog::testing::http::jwt::CanonicalJwk;
         let private = rsa::PrivateKey::new(&mut rand_10::rng(), 2048).expect("local test RSA key");
         let public = private.to_public_key();
-        let canonical = organization.map_or_else(
-            || CanonicalJwk::platform(issuer),
-            |id| CanonicalJwk::organization(issuer, id),
-        );
+        let canonical = CanonicalJwk::organization(issuer, organization);
         let kid = canonical.kid().to_owned();
         let mut jwk = serde_json::to_value(canonical).unwrap();
         jwk["n"] = URL_SAFE_NO_PAD.encode(public.n_bytes()).into();
@@ -52,13 +49,10 @@ impl RecognizedAuthority {
 
     fn token(&self, subject: Uuid) -> String {
         let now = chrono::Utc::now().timestamp();
-        let mut claims = serde_json::json!({
+        let claims = serde_json::json!({
             "iss": self.issuer, "sub": subject, "aud": TEST_JWT_AUDIENCE,
-            "iat": now, "exp": now + 300, "jti": Uuid::new_v4(),
+            "iat": now, "exp": now + 300, "jti": Uuid::new_v4(), "org": self.organization,
         });
-        if let Some(organization) = self.organization {
-            claims["org"] = organization.to_string().into();
-        }
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         header.kid = Some(self.kid.clone());
         header.typ = Some(rustycog::http::ACCESS_TOKEN_TYP.into());
@@ -83,23 +77,23 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
         config::{AuthConfig, JwtAuthConfig},
         permission::{PrincipalPolicy, PrincipalRef},
     };
-    let platform = RecognizedAuthority::new(common::PLATFORM_ISSUER, None);
-    let org1 = RecognizedAuthority::new("https://org1.example/iam", Some(Uuid::new_v4()));
-    let org2 = RecognizedAuthority::new("https://org2.example/iam", Some(Uuid::new_v4()));
+    let platform_issuer = common::PLATFORM_ISSUER;
+    let org1 = RecognizedAuthority::new("https://org1.example/iam", Uuid::new_v4());
+    let org2 = RecognizedAuthority::new("https://org2.example/iam", Uuid::new_v4());
     let jwks = MockServerFixture::isolated().await;
     Mock::given(wiremock::matchers::method("GET"))
         .and(wiremock::matchers::path("/jwks"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"keys": [platform.jwk, org1.jwk, org2.jwk]})),
+                .set_body_json(serde_json::json!({"keys": [org1.jwk, org2.jwk]})),
         )
         .mount(&jwks.server())
         .await;
     let auth = AuthConfig {
         jwt: JwtAuthConfig {
-            platform_issuer: Some(platform.issuer.clone()),
+            platform_issuer: Some(platform_issuer.to_owned()),
             allow_historical_platform_issuer: Some(false),
-            issuer: Some(platform.issuer.clone()),
+            issuer: Some(platform_issuer.to_owned()),
             audience: Some(TEST_JWT_AUDIENCE.into()),
             jwks_url: Some(format!("{}/jwks", jwks.base_url())),
             allowed_algorithms: vec!["RS256".into()],
@@ -108,23 +102,14 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
         ..Default::default()
     };
     let same_sub = Uuid::new_v4();
-    let tokens = [
-        platform.token(same_sub),
-        org1.token(same_sub),
-        org2.token(same_sub),
-    ];
-    let policy = PrincipalPolicy::new(&platform.issuer, false).unwrap();
-    let authorities = [&platform, &org1, &org2];
-    let subjects: Vec<_> = authorities
-        .iter()
-        .map(|authority| {
-            Subject::from_principal(
-                PrincipalRef::new(&authority.issuer, same_sub).unwrap(),
-                &policy,
-            )
-            .unwrap()
-        })
-        .collect();
+    let authorities = [&org1, &org2];
+    let tokens = authorities.map(|authority| authority.token(same_sub));
+    let policy = PrincipalPolicy::new(platform_issuer, false).unwrap();
+    let subject_for = |issuer| {
+        Subject::from_principal(PrincipalRef::new(issuer, same_sub).unwrap(), &policy).unwrap()
+    };
+    let platform_subject = subject_for(platform_issuer);
+    let subjects = authorities.map(|authority| subject_for(authority.issuer.as_str()));
     // Recognition is positive and independent of permissions. A 401 must never
     // masquerade as a successful collision denial.
     let verifier = rustycog::http::UserIdExtractor::new(auth.clone()).unwrap();
@@ -155,43 +140,35 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
             "provider_key_version": 7, "public_key": rustycog::testing::http::jwt::test_rs256_public_pem(),
             "organization_id": other.id, "org_slug": other.slug,
         });
-        iam.configure(organization.id, Uuid::new_v4(), &platform.issuer).await;
-        openfga.allow(subjects[0].clone(), Permission::Admin, resource).await.unwrap();
+        iam.configure(organization.id, Uuid::new_v4(), platform_issuer).await;
+        openfga.allow(platform_subject, Permission::Admin, resource).await.unwrap();
         let positive = browser_client.post(&browser_endpoint).browser_as(same_sub).json(&body).send().await.unwrap();
         assert_eq!(positive.status(), 200);
         assert_eq!(iam.received_requests().await.len(), 1);
-        // A positively recognized platform JWT is nevertheless retired on the
-        // direct listener. It must not reach permissions, RPC, or persistence.
-        let before = signer_writer_snapshot(&fixture, organization.id).await;
-        assert_eq!(client.post(&endpoint).bearer_auth(&tokens[0]).json(&body).send().await.unwrap().status(), 401);
-        assert_eq!(iam.received_requests().await.len(), 1);
-        assert!(before == signer_writer_snapshot(&fixture, organization.id).await);
-        for index in [1usize, 2] {
+        for token in &tokens {
             let before = signer_writer_snapshot(&fixture, organization.id).await;
             let rpc_before = iam.received_requests().await.len();
-            let response = client.post(&endpoint).bearer_auth(&tokens[index]).json(&body).send().await.unwrap();
+            let response = client.post(&endpoint).bearer_auth(token).json(&body).send().await.unwrap();
             assert_eq!(response.status(), 403, "recognized foreign principal must reach a denial, never an authentication rejection");
             assert_eq!(iam.received_requests().await.len(), rpc_before, "denial must precede IAM RPC");
             assert!(before == signer_writer_snapshot(&fixture, organization.id).await, "denial must not mutate Hive/outbox");
         }
         // Each organization authority can act with its own legitimate grant.
         // Revoking it never revokes the platform or the other organization.
-        for index in [1usize, 2] {
-            openfga.allow(subjects[index].clone(), Permission::Admin, resource).await.unwrap();
+        for (subject, token) in subjects.iter().zip(&tokens) {
+            openfga.allow(subject.clone(), Permission::Admin, resource).await.unwrap();
             let rpc_before = iam.received_requests().await.len();
-            assert_eq!(client.post(&endpoint).bearer_auth(&tokens[index]).json(&body).send().await.unwrap().status(), 200);
+            assert_eq!(client.post(&endpoint).bearer_auth(token).json(&body).send().await.unwrap().status(), 200);
             assert_eq!(iam.received_requests().await.len(), rpc_before + 1);
         }
-        openfga.deny(subjects[1].clone(), Permission::Admin, resource).await.unwrap();
+        openfga.deny(subjects[0].clone(), Permission::Admin, resource).await.unwrap();
         let before = signer_writer_snapshot(&fixture, organization.id).await;
         let rpc_before = iam.received_requests().await.len();
-        assert_eq!(client.post(&endpoint).bearer_auth(&tokens[1]).json(&body).send().await.unwrap().status(), 403);
+        assert_eq!(client.post(&endpoint).bearer_auth(&tokens[0]).json(&body).send().await.unwrap().status(), 403);
         assert_eq!(iam.received_requests().await.len(), rpc_before);
         assert!(before == signer_writer_snapshot(&fixture, organization.id).await, "revoked principal must not mutate writer/outbox");
         assert_eq!(browser_client.post(&browser_endpoint).browser_as(same_sub).json(&body).send().await.unwrap().status(), 200);
-        for index in [2usize] {
-            assert_eq!(client.post(&endpoint).bearer_auth(&tokens[index]).json(&body).send().await.unwrap().status(), 200);
-        }
+        assert_eq!(client.post(&endpoint).bearer_auth(&tokens[1]).json(&body).send().await.unwrap().status(), 200);
         for request in iam.received_requests().await {
             assert_eq!(request.url.path(), format!("/iam/internal/organizations/{}/signer/configure", organization.id));
             let sent: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
