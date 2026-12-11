@@ -4,35 +4,16 @@ use std::sync::Arc;
 use super::IamOutboxUnitOfWork;
 use crate::entity::{
     events::{DomainEvent, UserSignedUpEvent},
-    user::User,
     user_email::UserEmail,
 };
 use crate::error::DomainError;
 use crate::port::{
-    repository::{
-        EmailVerificationRepository, UserEmailRepository, UserReadRepository, UserWriteRepository,
-    },
-    service::{AuthTokenService, RegistrationTokenService},
+    repository::{EmailVerificationRepository, UserEmailRepository, UserReadRepository},
+    service::RegistrationTokenService,
 };
 use crate::utils;
 use rustycog::events::event::EventPublisher;
-
-/// Registration completion result
-#[derive(Debug)]
-pub struct RegistrationCompletionResult {
-    pub user: User,
-    pub user_email: UserEmail,
-    pub access_token: String,
-    pub refresh_token: String,
-    pub expires_in: u64,
-}
-
-/// Browser registration must never mint credentials, including verified drafts.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RegistrationCompletionMode {
-    LegacySession,
-    BrowserVerificationOnly,
-}
+use uuid::Uuid;
 
 /// Username check result
 #[derive(Debug)]
@@ -94,103 +75,79 @@ impl UsernameValidator {
 /// Registration service trait
 #[async_trait]
 pub trait RegistrationService: Send + Sync {
-    /// Complete user registration with username
+    /// Complete a browser draft and return its user ID without issuing a session.
     async fn complete_registration(
         &self,
         registration_token: &str,
         username: String,
-    ) -> Result<RegistrationCompletionResult, DomainError>;
-
-    /// Alternate implementations must explicitly opt in to token-free completion.
-    async fn complete_registration_with_mode(
-        &self,
-        _registration_token: &str,
-        _username: String,
-        _mode: RegistrationCompletionMode,
-    ) -> Result<RegistrationCompletionResult, DomainError> {
-        Err(DomainError::InvalidToken)
-    }
+    ) -> Result<Uuid, DomainError>;
 
     /// Check username availability
     async fn check_username(&self, username: &str) -> Result<UsernameCheckResult, DomainError>;
 }
 
 /// Registration service implementation
-pub struct RegistrationServiceImpl<UR, UW, UER, EVR, RTS, TS, EP>
+pub struct RegistrationServiceImpl<UR, UER, EVR, RTS, EP>
 where
     UR: UserReadRepository,
-    UW: UserWriteRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     RTS: RegistrationTokenService,
-    TS: AuthTokenService,
     EP: EventPublisher<DomainError>,
 {
     user_read_repo: Arc<UR>,
-    _user_write_repo: Arc<UW>,
     user_email_repo: Arc<UER>,
     email_verification_repo: Arc<EVR>,
     registration_token_service: Arc<RTS>,
-    token_service: Arc<TS>,
     event_publisher: Arc<EP>,
     outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
     session_writer: Option<Arc<dyn crate::port::repository::AuthenticationSessionWriter>>,
 }
 
-pub struct RegistrationServiceDependencies<UR, UW, UER, EVR, RTS, TS, EP>
+pub struct RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>
 where
     UR: UserReadRepository,
-    UW: UserWriteRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     RTS: RegistrationTokenService,
-    TS: AuthTokenService,
     EP: EventPublisher<DomainError>,
 {
     pub user_read_repo: Arc<UR>,
-    pub user_write_repo: Arc<UW>,
     pub user_email_repo: Arc<UER>,
     pub email_verification_repo: Arc<EVR>,
     pub registration_token_service: Arc<RTS>,
-    pub token_service: Arc<TS>,
     pub event_publisher: Arc<EP>,
 }
 
-impl<UR, UW, UER, EVR, RTS, TS, EP> RegistrationServiceImpl<UR, UW, UER, EVR, RTS, TS, EP>
+impl<UR, UER, EVR, RTS, EP> RegistrationServiceImpl<UR, UER, EVR, RTS, EP>
 where
     UR: UserReadRepository + Send + Sync,
-    UW: UserWriteRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     EVR: EmailVerificationRepository + Send + Sync,
     RTS: RegistrationTokenService + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
 {
     #[must_use]
-    pub fn new(
-        dependencies: RegistrationServiceDependencies<UR, UW, UER, EVR, RTS, TS, EP>,
-    ) -> Self {
+    pub fn new(dependencies: RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>) -> Self {
         Self::from_parts(dependencies, None)
     }
 
     pub fn new_with_outbox_unit_of_work(
-        dependencies: RegistrationServiceDependencies<UR, UW, UER, EVR, RTS, TS, EP>,
+        dependencies: RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>,
         outbox_unit_of_work: Arc<dyn IamOutboxUnitOfWork>,
     ) -> Self {
         Self::from_parts(dependencies, Some(outbox_unit_of_work))
     }
 
     fn from_parts(
-        dependencies: RegistrationServiceDependencies<UR, UW, UER, EVR, RTS, TS, EP>,
+        dependencies: RegistrationServiceDependencies<UR, UER, EVR, RTS, EP>,
         outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
     ) -> Self {
         Self {
             user_read_repo: dependencies.user_read_repo,
-            _user_write_repo: dependencies.user_write_repo,
             user_email_repo: dependencies.user_email_repo,
             email_verification_repo: dependencies.email_verification_repo,
             registration_token_service: dependencies.registration_token_service,
-            token_service: dependencies.token_service,
             event_publisher: dependencies.event_publisher,
             outbox_unit_of_work,
             session_writer: None,
@@ -259,66 +216,25 @@ where
             tracing::warn!("Failed to record/publish UserSignedUp event: {}", e);
         }
     }
-
-    async fn completion_tokens(
-        &self,
-        user: &User,
-        email_verified: bool,
-        mode: RegistrationCompletionMode,
-    ) -> Result<(String, String, Option<crate::entity::token::RefreshToken>), DomainError> {
-        if !email_verified || mode == RegistrationCompletionMode::BrowserVerificationOnly {
-            return Ok((String::new(), String::new(), None));
-        }
-        let access = self
-            .token_service
-            .generate_access_token(user.id, user.auth_epoch)
-            .await
-            .map_err(|error| DomainError::TokenServiceError(error.to_string()))?;
-        let refresh = self
-            .token_service
-            .generate_refresh_token(user.id, user.auth_epoch)
-            .await
-            .map_err(|error| DomainError::TokenServiceError(error.to_string()))?;
-        Ok((access.token, refresh.token.clone(), Some(refresh)))
-    }
 }
 
 #[async_trait]
-impl<UR, UW, UER, EVR, RTS, TS, EP> RegistrationService
-    for RegistrationServiceImpl<UR, UW, UER, EVR, RTS, TS, EP>
+impl<UR, UER, EVR, RTS, EP> RegistrationService for RegistrationServiceImpl<UR, UER, EVR, RTS, EP>
 where
     UR: UserReadRepository + Send + Sync,
-    UW: UserWriteRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     EVR: EmailVerificationRepository + Send + Sync,
     RTS: RegistrationTokenService + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
     <UR as UserReadRepository>::Error: std::error::Error + Send + Sync + 'static,
-    <UW as UserWriteRepository>::Error: std::error::Error + Send + Sync + 'static,
     <UER as UserEmailRepository>::Error: std::error::Error + Send + Sync + 'static,
     <EVR as EmailVerificationRepository>::Error: std::error::Error + Send + Sync + 'static,
-    <TS as AuthTokenService>::Error: std::error::Error + Send + Sync + 'static,
 {
     async fn complete_registration(
         &self,
         registration_token: &str,
         username: String,
-    ) -> Result<RegistrationCompletionResult, DomainError> {
-        self.complete_registration_with_mode(
-            registration_token,
-            username,
-            RegistrationCompletionMode::LegacySession,
-        )
-        .await
-    }
-
-    async fn complete_registration_with_mode(
-        &self,
-        registration_token: &str,
-        username: String,
-        mode: RegistrationCompletionMode,
-    ) -> Result<RegistrationCompletionResult, DomainError> {
+    ) -> Result<Uuid, DomainError> {
         UsernameValidator::validate(&username)?;
 
         let token_claims = self
@@ -329,9 +245,10 @@ where
             return Err(DomainError::InvalidToken);
         }
 
-        // Legacy tokens omitted the epoch. Treat those as epoch zero so
-        // they cannot cross a verified password recovery.
-        let epoch = token_claims.auth_epoch.as_deref().unwrap_or("0");
+        let epoch = token_claims
+            .auth_epoch
+            .as_deref()
+            .ok_or(DomainError::InvalidToken)?;
         let expected_password_epoch =
             crate::entity::token::parse_auth_epoch(epoch).ok_or(DomainError::InvalidToken)?;
 
@@ -366,34 +283,21 @@ where
             .find(|email| email.is_primary)
             .ok_or_else(|| DomainError::RepositoryError("Primary email not found".to_string()))?;
 
-        let (access_token, refresh_token, session) = self
-            .completion_tokens(&user, user_email.is_verified, mode)
-            .await?;
-        let updated_user = self
-            .session_writer
+        self.session_writer
             .as_ref()
             .ok_or_else(|| DomainError::RepositoryError("session writer not configured".into()))?
             .complete_registration(
                 user_id,
                 user.password_hash,
                 username.clone(),
-                session,
-                Some(expected_password_epoch),
+                expected_password_epoch,
             )
             .await?;
 
         self.record_user_signed_up(user_id, &user_email, &username)
             .await;
 
-        let expires_in = if access_token.is_empty() { 0 } else { 900 };
-
-        Ok(RegistrationCompletionResult {
-            user: updated_user,
-            user_email,
-            access_token,
-            refresh_token,
-            expires_in,
-        })
+        Ok(user_id)
     }
 
     async fn check_username(&self, username: &str) -> Result<UsernameCheckResult, DomainError> {

@@ -10,7 +10,7 @@ mod common;
 use reqwest::StatusCode;
 use serial_test::serial;
 
-use common::setup_test_server;
+use common::setup_direct_test_server as setup_test_server;
 
 #[tokio::test]
 #[serial]

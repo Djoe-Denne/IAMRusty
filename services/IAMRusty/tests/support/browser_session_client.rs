@@ -4,6 +4,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
+use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSION: &str = "__Host-oodhive_session";
@@ -23,6 +24,11 @@ pub struct BrowserSession {
 
 impl BrowserSession {
     pub fn new(client: Client, base: &str) -> anyhow::Result<Self> {
+        Self::at_listener(client, base, base)
+    }
+
+    /// Send directly to a fixture replica while keeping the shared public origin.
+    pub fn at_listener(client: Client, base: &str, public_base: &str) -> anyhow::Result<Self> {
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let public = pair.public_key_raw();
         ensure!(
@@ -36,7 +42,7 @@ impl BrowserSession {
         });
         let signing_key = EncodingKey::from_ec_pem(pair.serialize_pem().as_bytes())
             .map_err(|_| anyhow::anyhow!("could not initialize fixture proof signer"))?;
-        let origin = base
+        let origin = public_base
             .strip_suffix("/iam")
             .context("expected prefixed IAM base")?
             .to_owned();
@@ -210,7 +216,7 @@ impl BrowserSession {
             &header,
             &json!({
                 "htm": method.as_str(),
-                "htu": format!("{}/api/browser/{operation}", self.base),
+                 "htu": format!("{}/iam/api/browser/{operation}", self.origin),
                 "iat": SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
                 "jti": uuid::Uuid::new_v4().simple().to_string(),
                 "nonce": nonce,
@@ -280,6 +286,21 @@ impl BrowserSession {
 
     pub const fn has_session(&self) -> bool {
         self.session_cookie.is_some()
+    }
+
+    pub fn session_digest(&self) -> anyhow::Result<String> {
+        let reference = self
+            .session_cookie
+            .as_deref()
+            .and_then(|cookie| cookie.strip_prefix("__Host-oodhive_session="))
+            .context("missing authenticated browser reference")?;
+        let digest = browser_session_proof::reference::session_digest(reference)
+            .map_err(|_| anyhow::anyhow!("invalid authenticated browser reference"))?;
+        let mut encoded = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            write!(&mut encoded, "{byte:02x}")?;
+        }
+        Ok(encoded)
     }
 
     pub fn copy_session_from(&mut self, other: &Self) {

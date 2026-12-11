@@ -36,6 +36,133 @@ use reqwest::Client;
 use rustycog::config::ServerConfig;
 use std::sync::Arc;
 
+#[path = "../../../crates/platform-user-auth/tests/support/browser_gateway.rs"]
+pub mod browser_gateway;
+pub use browser_gateway::PLATFORM_ISSUER;
+
+/// Explicit identity metadata on the authenticated gateway connection.
+/// This deliberately does not mint or accept a platform-user bearer.
+pub trait BrowserSessionRequest {
+    #[must_use]
+    fn browser_session(self, subject: impl AsRef<str>) -> Self;
+}
+
+impl BrowserSessionRequest for reqwest::RequestBuilder {
+    fn browser_session(self, subject: impl AsRef<str>) -> Self {
+        browser_gateway::admitted(
+            self,
+            uuid::Uuid::parse_str(subject.as_ref()).expect("browser fixture subject UUID"),
+        )
+    }
+}
+
+#[must_use]
+pub fn browser_subject(user_id: uuid::Uuid) -> String {
+    user_id.to_string()
+}
+
+/// Build the platform subject used for matching the gateway's `OpenFGA` grants.
+///
+/// # Panics
+///
+/// Panics if the fixture issuer or subject fails principal validation.
+#[must_use]
+pub fn platform_subject(user_id: uuid::Uuid) -> rustycog::permission::Subject {
+    use rustycog::permission::{PrincipalPolicy, PrincipalRef, Subject};
+    Subject::from_principal(
+        PrincipalRef::new(PLATFORM_ISSUER, user_id).expect("fixture principal"),
+        &PrincipalPolicy::new(PLATFORM_ISSUER, false).expect("fixture principal policy"),
+    )
+    .expect("fixture subject")
+}
+
+/// Keep the application and its background tasks alive for the entire test.
+pub struct ManifestoServerFixture {
+    _server: rustycog::http::OwnedHttpServer,
+    app: manifesto_setup::Application,
+    tasks: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    fixture: TestFixture,
+}
+
+impl std::ops::Deref for ManifestoServerFixture {
+    type Target = TestFixture;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fixture
+    }
+}
+
+impl ManifestoServerFixture {
+    /// A separate direct listener has no TLS peer provenance. Only refusal
+    /// controls should use it; business requests use the gateway transport.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the direct listener fails to bind.
+    pub async fn direct_server(&self) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String)> {
+        let server = rustycog::http::start_router_owned(
+            axum::Router::new().nest(SERVICE_PREFIX, self.app.router()),
+            ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                tls_enabled: false,
+                ..ServerConfig::default()
+            },
+        )
+        .await?;
+        let addr = server
+            .local_addrs()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("direct refusal listener did not bind"))?;
+        Ok((server, format!("http://{addr}{SERVICE_PREFIX}")))
+    }
+}
+
+impl Drop for ManifestoServerFixture {
+    fn drop(&mut self) {
+        self.app.apparatus_runtime.abort();
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// Start the Manifesto browser listener with its application and background tasks.
+///
+/// # Errors
+///
+/// Returns an error if the auth configuration, application, or listener cannot start.
+pub async fn start_browser_server(
+    fixture: TestFixture,
+    mut config: ManifestoConfig,
+    publisher: Option<
+        Arc<dyn rustycog::events::EventPublisher<rustycog::core::error::DomainError>>,
+    >,
+) -> anyhow::Result<(ManifestoServerFixture, String, Client)> {
+    browser_gateway::configure(&mut config.auth)?;
+    let app =
+        manifesto_setup::Application::new_with_maybe_event_publisher(config, publisher).await?;
+    let router = axum::Router::new().nest(SERVICE_PREFIX, app.router());
+    let (server, url, client) = match browser_gateway::start(router, SERVICE_PREFIX).await {
+        Ok(started) => started,
+        Err(error) => {
+            app.apparatus_runtime.abort();
+            return Err(error);
+        }
+    };
+    let tasks = app.start_background_tasks();
+    Ok((
+        ManifestoServerFixture {
+            fixture,
+            _server: server,
+            app,
+            tasks,
+        },
+        url,
+        client,
+    ))
+}
 pub struct ManifestoTestDescriptor;
 
 #[path = "common/migration_roundtrip.rs"]
@@ -104,10 +231,11 @@ impl ServiceTestDescriptor<TestFixture> for ManifestoTestDescriptor {
 /// component-gated route depends on.
 ///
 /// Returns a 5-tuple:
-/// 1. `TestFixture` — owns the test DB, the singleton `openfga/openfga`
-///    testcontainer, and the migration lifecycle.
-/// 2. `String` — base URL of the live HTTP server.
-/// 3. `Client` — `reqwest` client preconfigured for the test server.
+/// 1. `ManifestoServerFixture` — owns the test DB, the singleton
+///    `openfga/openfga` testcontainer, migration lifecycle, live application,
+///    HTTP listener and background tasks.
+/// 2. `String` — base URL of the live mTLS HTTP server.
+/// 3. `Client` — `reqwest` gateway client; principal metadata must be explicit.
 /// 4. `TestOpenFga` (clone) — typed handle exposing `allow` / `deny` /
 ///    `read_tuples` against the real `OpenFGA` Check pipeline. The harness
 ///    writes **no** permissive default — each test must explicitly grant
@@ -135,7 +263,7 @@ impl ServiceTestDescriptor<TestFixture> for ManifestoTestDescriptor {
 /// Returns an error if the test fixture, component-catalog fake, or HTTP server fails to start.
 pub async fn setup_test_server() -> Result<
     (
-        TestFixture,
+        ManifestoServerFixture,
         String,
         Client,
         TestOpenFga,
@@ -159,18 +287,8 @@ pub async fn setup_test_server() -> Result<
         components.base_url(),
     );
 
-    let (server_url, client) =
-        rustycog::testing::setup_test_server::<ManifestoTestDescriptor, TestFixture>(descriptor)
-            .await?;
-    Ok((
-        fixture,
-        prefixed_url(&server_url),
-        client,
-        openfga,
-        components,
-    ))
-}
-
-fn prefixed_url(server_url: &str) -> String {
-    format!("{server_url}{SERVICE_PREFIX}")
+    let config = rustycog::config::load_config_fresh::<ManifestoConfig>()?;
+    let (fixture, server_url, client) =
+        Box::pin(start_browser_server(fixture, config, None)).await?;
+    Ok((fixture, server_url, client, openfga, components))
 }

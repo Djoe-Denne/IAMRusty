@@ -1,9 +1,7 @@
 use crate::entity::oauth_transaction::{
-    ConsumeOAuthTransaction, ConsumedOAuthTransaction, OAuthTransaction, OAuthTransactionError,
+    ConsumeOAuthTransaction, OAuthTransaction, OAuthTransactionError,
 };
-use crate::entity::{token::RefreshToken, user::User};
 use async_trait::async_trait;
-use idp_connect_contract::ProviderAuthentication;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderSignupError {
@@ -48,32 +46,4 @@ pub trait OAuthTransactionWriteRepository: Send + Sync {
         &self,
         input: &ConsumeOAuthTransaction,
     ) -> Result<Option<OAuthTransaction>, OAuthTransactionError>;
-
-    async fn prepare_signup(
-        &self,
-        _consumed: &ConsumedOAuthTransaction,
-        _authentication: ProviderAuthentication,
-    ) -> Result<String, ProviderSignupError> {
-        Err(ProviderSignupError::Storage)
-    }
-
-    async fn confirm_signup(
-        &self,
-        _handle: &str,
-        _browser_hash: [u8; 32],
-        _username: String,
-        _refresh: &RefreshToken,
-        _issuer: &str,
-    ) -> Result<(User, String), ProviderSignupError> {
-        Err(ProviderSignupError::Storage)
-    }
-
-    /// Check the binding before any signing. Confirmation rechecks under the lock.
-    async fn check_signup_preparation(
-        &self,
-        _handle: &str,
-        _browser_hash: [u8; 32],
-    ) -> Result<(), ProviderSignupError> {
-        Err(ProviderSignupError::Storage)
-    }
 }

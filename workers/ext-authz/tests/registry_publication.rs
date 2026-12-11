@@ -14,12 +14,13 @@ use registry_serialization::serialize;
 use rustycog::testing::http::jwt::TEST_RS256_KID;
 use serial_test::serial;
 use std::time::Duration;
+use uuid::Uuid;
 
 #[tokio::test]
 #[serial]
 async fn actual_publisher_last_key_revoke_is_authoritative_empty() {
     let fixture = JwksFixtures::service().await;
-    let mut key = registry_key(SigningKeyStatus::Active, None);
+    let mut key = registry_key(SigningKeyStatus::Active, Some(Uuid::new_v4()));
     fixture.mock_jwks_ok(&serialize(&[key.clone()])).await;
     let cache = JwksCache::new(
         format!("{}/.well-known/jwks.json", fixture.base_url()),
@@ -27,10 +28,11 @@ async fn actual_publisher_last_key_revoke_is_authoritative_empty() {
         Duration::ZERO,
     )
     .expect("cache");
-    cache
+    let snapshot = cache
         .document_for_kid(TEST_RS256_KID)
         .await
         .expect("active publisher key");
+    assert!(cache.still_authorizes(TEST_RS256_KID, &snapshot));
     key.status = SigningKeyStatus::Revoked;
     let empty = serialize(&[key]);
     assert_eq!(
@@ -58,7 +60,7 @@ async fn actual_publisher_last_key_revoke_is_authoritative_empty() {
 #[serial]
 async fn outage_bounds_all_known_kids_and_recovery_replaces_snapshot() {
     let fixture = JwksFixtures::service().await;
-    let first = registry_key(SigningKeyStatus::Active, None);
+    let first = registry_key(SigningKeyStatus::Active, Some(Uuid::new_v4()));
     let mut second = first.clone();
     second.kid = "second-known-kid".into();
     fixture
@@ -70,19 +72,22 @@ async fn outage_bounds_all_known_kids_and_recovery_replaces_snapshot() {
         Duration::ZERO,
     )
     .expect("cache");
-    cache.document_for_kid(&first.kid).await.expect("first key");
-    cache
+    let snapshot = cache.document_for_kid(&first.kid).await.expect("first key");
+    assert!(cache.still_authorizes(&first.kid, &snapshot));
+    let snapshot = cache
         .document_for_kid(&second.kid)
         .await
         .expect("second key");
+    assert!(cache.still_authorizes(&second.kid, &snapshot));
     fixture.fixture.reset().await; // Unmatched HTTP request => outage, NOT an empty JSON snapshot.
     cache.poll_if_due().await;
     tokio::time::sleep(Duration::from_secs(59)).await;
     for kid in [&first.kid, &second.kid] {
-        cache
+        let snapshot = cache
             .document_for_kid(kid)
             .await
             .expect("fresh snapshot within 60-second budget");
+        assert!(cache.still_authorizes(kid, &snapshot));
     }
     // Real monotonic time, no claim that tokio's paused clock advances std::Instant.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -97,10 +102,11 @@ async fn outage_bounds_all_known_kids_and_recovery_replaces_snapshot() {
     fixture.mock_jwks_ok(&serialize(&[recovered.clone()])).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     cache.poll_if_due().await;
-    cache
+    let snapshot = cache
         .document_for_kid(&recovered.kid)
         .await
         .expect("new snapshot recovered");
+    assert!(cache.still_authorizes(&recovered.kid, &snapshot));
     assert!(
         cache.document_for_kid(&second.kid).await.is_err(),
         "old kid must stay absent after recovery"

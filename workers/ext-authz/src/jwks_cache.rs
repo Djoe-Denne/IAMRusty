@@ -21,6 +21,7 @@ pub enum KeyStatus {
     Active,
     Retiring,
     Revoked,
+    PlatformUserRetired,
 }
 
 impl KeyStatus {
@@ -36,7 +37,10 @@ impl KeyStatus {
 
     #[must_use]
     pub const fn is_denied(self) -> bool {
-        matches!(self, Self::Pending | Self::Revoked)
+        matches!(
+            self,
+            Self::Pending | Self::Revoked | Self::PlatformUserRetired
+        )
     }
 }
 
@@ -352,7 +356,6 @@ fn parse_kid_status(raw: &str) -> Result<HashMap<String, KeyStatus>, String> {
         if !matches!(status_raw, "pending" | "active" | "retiring" | "revoked") {
             return Err("JWKS unknown status".into());
         }
-        let status = KeyStatus::parse(status_raw);
         if key
             .get("iss")
             .and_then(Value::as_str)
@@ -360,8 +363,10 @@ fn parse_kid_status(raw: &str) -> Result<HashMap<String, KeyStatus>, String> {
         {
             return Err("JWKS missing issuer".into());
         }
-        match key.get("trust_scope").and_then(Value::as_str) {
-            Some("platform") if key.get("organization_id").is_some_and(Value::is_null) => {}
+        let status = match key.get("trust_scope").and_then(Value::as_str) {
+            Some("platform") if key.get("organization_id").is_some_and(Value::is_null) => {
+                KeyStatus::PlatformUserRetired
+            }
             Some("organization") => {
                 let raw = key
                     .get("organization_id")
@@ -372,9 +377,10 @@ fn parse_kid_status(raw: &str) -> Result<HashMap<String, KeyStatus>, String> {
                 if owner.to_string() != raw {
                     return Err("JWKS noncanonical organization owner".into());
                 }
+                KeyStatus::parse(status_raw)
             }
             _ => return Err("JWKS invalid trust scope".into()),
-        }
+        };
         if key.get("kty").and_then(Value::as_str) != Some("RSA")
             || key
                 .get("alg")
@@ -402,12 +408,32 @@ mod freshness_tests {
     use super::*;
 
     #[test]
+    fn publisher_preserves_organization_key_status() {
+        let mut doc: Value =
+            serde_json::from_str(&rustycog::testing::http::jwt::test_rs256_jwks_json()).unwrap();
+        doc["keys"][0]["trust_scope"] = "organization".into();
+        doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
+        for (published, expected) in [
+            ("pending", KeyStatus::Pending),
+            ("active", KeyStatus::Active),
+            ("retiring", KeyStatus::Retiring),
+            ("revoked", KeyStatus::Revoked),
+        ] {
+            doc["keys"][0]["status"] = published.into();
+            assert!(parse_kid_status(&doc.to_string())
+                .unwrap()
+                .values()
+                .all(|status| *status == expected));
+        }
+    }
+
+    #[test]
     fn canonical_publisher_metadata_is_required_and_pending_is_not_trusted() {
         let mut doc: Value =
             serde_json::from_str(&rustycog::testing::http::jwt::test_rs256_jwks_json()).unwrap();
         doc["keys"][0]["status"] = serde_json::json!("pending");
-        doc["keys"][0]["trust_scope"] = serde_json::json!("platform");
-        doc["keys"][0]["organization_id"] = Value::Null;
+        doc["keys"][0]["trust_scope"] = "organization".into();
+        doc["keys"][0]["organization_id"] = "d710db5b-4b24-4989-bc0c-54da9bcd8441".into();
         assert!(parse_kid_status(&doc.to_string())
             .unwrap()
             .values()

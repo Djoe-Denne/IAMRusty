@@ -63,7 +63,7 @@ class SessionReplicaTests(unittest.TestCase):
         self.assertEqual(rules[-1], original.strip())
 
     def test_gateway_gets_only_subscriber_and_scoped_http_capabilities(self):
-        gateway = self.replica.gateway_secret(b"fixture-identity")
+        gateway = self.replica.browser_gateway_secret(b"fixture-identity", "a" * 64)
         dsn = gateway["EXT_AUTHZ_REPLICA_DSN"]
         self.assertIn("iam_session_admission:", dsn)
         self.assertIn(f"/{self.replica.subscriber}?", dsn)
@@ -72,7 +72,7 @@ class SessionReplicaTests(unittest.TestCase):
         self.assertEqual(gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"],
                          self.replica.iam_secret()["K6_IAM_CHECKPOINT_TOKEN"])
         self.assertNotEqual(gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"],
-                            gateway["K6_EXT_AUTHZ_LIVENESS_TOKEN"])
+                            gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"])
 
     def test_browser_gateway_uses_a_separate_fallback_and_shares_only_the_replay_inputs(self):
         gateway = self.replica.browser_gateway_secret(b"fixture-identity", "a" * 64)
@@ -80,6 +80,7 @@ class SessionReplicaTests(unittest.TestCase):
         self.assertNotIn("EXT_AUTHZ_LIVENESS_URL", gateway)
         self.assertNotIn("K6_EXT_AUTHZ_LIVENESS_TOKEN", gateway)
         self.assertEqual(gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"], iam["K6_IAM_FALLBACK_TOKEN"])
+        self.assertTrue(gateway["EXT_AUTHZ_RESERVED_FALLBACK_URL"].endswith("/iam/internal/auth/browser-session/fallback"))
         self.assertNotEqual(gateway["EXT_AUTHZ_RESERVED_FALLBACK_TOKEN"], gateway["EXT_AUTHZ_CHECKPOINT_TOKEN"])
         for field in ("CHALLENGE_KEY", "CHALLENGE_GENERATION", "REPLAY_DSN"):
             self.assertEqual(gateway["EXT_AUTHZ_BROWSER_" + field], iam["IAM_BROWSER__" + field])

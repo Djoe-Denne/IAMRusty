@@ -1,49 +1,21 @@
 import { browser } from 'k6/browser';
-import encoding from 'k6/encoding';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
+import { authorization, browserOAuth, header, safeBody } from '../../lib/browser-oauth.js';
 
-// k6 2.3.0 only: page.on(request/response), allHeaders(), context.cookies(),
-// page.evaluate() and browser.version(); no Playwright API or Node Buffer.
-// Parent admission/loaded-config and same-run IAM/IdP/PKCE correlation remain
-// mandatory. This browser result alone is NOT a campaign PASS (0412 stays IT).
-// Planned parent deltas: IAM +7, ext-authz +4, authorize/token/profile/PKCE +3
-// each, only after confirming loaded routes and excluding concurrent traffic.
-// Closed checks: every named expect() below must have passes=1, fails=0 (26).
-// browser-version, registration-callback, registration-required,
-// registration-nonce, registration-completed, login-callback, login-identity,
-// login-authority, login-nonce, relink-start, relink-callback, relink-identity,
-// relink-nonce, negative-link, negative-relink-start, negative-relink-alias,
-// oauth-observations, oauth-iam-cardinality, login-redirects,
-// oauth-cookie-attributes, oauth-callback-headers, registration-request-headers,
-// relink-start-authorization, provider-authorizations, provider-no-credentials,
-// negative-headers.
-// No raw body, URL, header, token, nonce or exception is exported by project().
+// Real Chromium -> IAM -> OAuthConnect -> approved synthetic provider.
+// Independent parent counters and database correspondence remain mandatory.
 const target = campaignTarget();
 const contract = scenarioContract('auth-oauth-browser');
-const ORIGIN = target.origin;
-const PROVIDER = target.provider;
-const LOGIN = '/iam/api/auth/gitlab/login';
-const CALLBACK = '/iam/api/auth/gitlab/callback';
-const SIGNUP = '/iam/api/auth/gitlab/signup';
-const SIGNUP_CALLBACK = '/iam/api/auth/gitlab/signup-callback';
-const REGISTER = '/iam/api/auth/provider-signup/confirm';
-const START = '/iam/api/auth/gitlab/relink-start';
-const RELINK = '/iam/api/auth/gitlab/relink-callback';
-const NEGATIVES = [
-  ['/iam/api/auth/gitlab/link', 'negative-link'],
-  [START, 'negative-relink-start'],
-  ['/iam/api/auth/gitlab/relink/callback', 'negative-relink-alias'],
-];
-const PATHS = [LOGIN, CALLBACK, SIGNUP, SIGNUP_CALLBACK, REGISTER, START, RELINK, ...NEGATIVES.map(([path]) => path)];
+const origin = target.origin;
+const sessionName = '__Host-oodhive_session';
+const oauthName = '__Host-iam-oauth-browser';
+const signupCallback = '/iam/api/auth/github/signup-callback';
+const loginCallback = '/iam/api/auth/github/callback';
 
 export const options = {
-  scenarios: {
-    'auth-oauth-browser': {
-      executor: 'per-vu-iterations', vus: 1, iterations: 1,
-      maxDuration: '90s', gracefulStop: '3s', options: { browser: { type: 'chromium' } },
-    },
-  },
+  scenarios: { 'auth-oauth-browser': { executor: 'per-vu-iterations', vus: 1, iterations: 1,
+    maxDuration: '90s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
@@ -52,200 +24,129 @@ function expect(name, condition) {
   if (!contract.check(Boolean(condition), { [name]: (value) => value })) throw new Error('AUTH_OAUTH_FAILED');
 }
 
-function exactPath(url, path) {
-  return url === ORIGIN + path || url.startsWith(ORIGIN + path + '?');
+function privateResult(response, status = 200) {
+  return response.status === status && response.noStore && safeBody(response.body);
 }
 
-function header(headers, name) {
-  const key = Object.keys(headers).find((value) => value.toLowerCase() === name);
-  return key === undefined ? undefined : headers[key];
-}
-
-function nonceValue(cookie) {
-  return typeof cookie === 'string'
-    ? cookie.match(new RegExp('(?:^|;\\s*)' + target.cookieName + '=([^;\\s]+)'))?.[1] : undefined;
-}
-
-function cookieAttributes(cookie) {
-  return typeof cookie === 'string' && cookie.startsWith(target.cookieName + '=')
-    && Boolean(nonceValue(cookie)) && /;\s*HttpOnly(?:;|$)/i.test(cookie)
-    && /;\s*SameSite=Lax(?:;|$)/i.test(cookie) && /;\s*Max-Age=600(?:;|$)/i.test(cookie)
-    && new RegExp(';\\s*Path=' + target.cookiePath + '(?:;|$)', 'i').test(cookie) && !/;\s*Domain=/i.test(cookie)
-    && /;\s*Secure(?:;|$)/i.test(cookie) === target.secureCookie;
-}
-
-function authorization(url, redirect) {
-  // Fixed origin/path, no rewriting or authority fallback; retain the URL intact.
-  if (typeof url !== 'string' || !url.startsWith(PROVIDER + '?') || url.includes('#')) return false;
-  const params = Object.create(null);
-  for (const field of url.slice(PROVIDER.length + 1).split('&')) {
-    const equal = field.indexOf('=');
-    if (equal < 1) return false;
-    const key = decodeURIComponent(field.slice(0, equal).replace(/\+/g, ' '));
-    if (Object.prototype.hasOwnProperty.call(params, key)) return false;
-    params[key] = decodeURIComponent(field.slice(equal + 1).replace(/\+/g, ' '));
-  }
-  return params.response_type === 'code' && Boolean(params.client_id) && Boolean(params.state)
-    && params.redirect_uri === ORIGIN + redirect && params.code_challenge_method === 'S256'
-    && typeof params.code_challenge === 'string' && /^[A-Za-z0-9_-]{43}$/.test(params.code_challenge);
+function cookieValid(cookie) {
+  return cookie && cookie.domain === '127.0.0.1' && cookie.path === '/'
+    && cookie.httpOnly && cookie.secure && String(cookie.sameSite) === 'Lax' && Boolean(cookie.value);
 }
 
 export default async function () {
   contract.start();
   let context, page;
   try {
-    if (__ENV.K6_ORIGIN !== ORIGIN || !/^[a-f0-9]{32}$/.test(__ENV.K6_RUN_ID)
+    if (!__ENV.K6_CAMPAIGN_FILE || __ENV.K6_ORIGIN !== origin
+        || !/^[a-f0-9]{32}$/.test(target.run_id) || __ENV.K6_RUN_ID !== target.run_id
         || !__ENV.K6_SUMMARY_PATH) throw new Error('AUTH_INPUT_INVALID');
-    const runId = __ENV.K6_RUN_ID;
-    const expectedEmail = `${runId}@example.invalid`;
+    const email = `${target.run_id}@example.invalid`;
     context = await browser.newContext();
     expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
       && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     page = await context.newPage();
-    const requests = [], responses = [], providerRequests = [], pending = [], nonces = [];
+    // Establish same-origin fetch context; no shell UI or application JS is used.
+    await page.goto(origin + '/login', { timeout: 15000 });
+    const client = await browserOAuth(page, origin);
+    const providers = [], callbacks = [], iamRequests = [], pending = [], nonces = [];
     let observationFailed = false;
     page.on('request', (request) => {
-      try {
-        const url = request.url();
-        const path = PATHS.find((candidate) => exactPath(url, candidate));
-        const provider = url === PROVIDER || url.startsWith(PROVIDER + '?');
-        if (!path && !provider) return;
-        const record = { url, path, method: request.method(), headers: null };
-        (provider ? providerRequests : requests).push(record);
-        pending.push(request.allHeaders().then((headers) => { record.headers = headers; })
-          .catch(() => { observationFailed = true; }));
-      } catch { observationFailed = true; }
+      const url = request.url();
+      const provider = url === target.provider || url.startsWith(target.provider + '?');
+      if (!provider && !url.startsWith(origin + '/iam/api/')) return;
+      const row = { url, method: request.method(), headers: null };
+      (provider ? providers : iamRequests).push(row);
+      pending.push(request.allHeaders().then((headers) => { row.headers = headers; })
+        .catch(() => { observationFailed = true; }));
     });
     page.on('response', (response) => {
-      try {
-        const path = PATHS.find((candidate) => exactPath(response.url(), candidate));
-        if (!path) return;
-        const record = { path, status: response.status(), headers: null };
-        responses.push(record);
-        pending.push(response.allHeaders().then((headers) => { record.headers = headers; })
-          .catch(() => { observationFailed = true; }));
-      } catch { observationFailed = true; }
+      const path = [signupCallback, loginCallback].find((item) => response.url().startsWith(origin + item + '?'));
+      if (!path) return;
+      const row = { path, status: response.status(), headers: null };
+      callbacks.push(row);
+      pending.push(response.allHeaders().then((headers) => { row.headers = headers; })
+        .catch(() => { observationFailed = true; }));
     });
-    async function observeNonce(name) {
-      // Fetch the fresh context's cookies, then check identity/domain/path
-      // explicitly. k6 2.3's URL-filtered call hid the existing __Host cookie.
-      const all = await context.cookies();
-      const cookies = all.filter((cookie) => cookie.name === target.cookieName);
-      const nonce = cookies[0];
-      const valid = cookies.length === 1 && Boolean(nonce.value) && nonce.domain === '127.0.0.1'
-        && nonce.path === target.cookiePath && nonce.httpOnly && nonce.secure === target.secureCookie && String(nonce.sameSite) === 'Lax';
-      if (!valid) {
-        // Closed diagnostics only. Never expose a cookie value, header or URL.
-        console.error('OAUTH_COOKIE_DIAGNOSTIC ' + JSON.stringify({
-          count: cookies.length, allCount: all.length,
-          allExpectedName: all.filter(c => c.name === target.cookieName).length,
-          allLegacyName: all.filter(c => c.name === 'iam-oauth-browser').length,
-          valuePresent: Boolean(nonce?.value), domainExpected: nonce?.domain === '127.0.0.1',
-          pathExpected: nonce?.path === target.cookiePath, httpOnly: Boolean(nonce?.httpOnly),
-          secureExpected: nonce?.secure === target.secureCookie, sameSiteExpected: String(nonce?.sameSite) === 'Lax',
-          sameSiteType: typeof nonce?.sameSite,
-          sameSiteValue: ['Lax', 'Strict', 'None', 'lax', 'strict', 'none', ''].includes(String(nonce?.sameSite))
-            ? String(nonce?.sameSite) : 'OTHER',
-        }));
-      }
-      expect(name, valid);
-      nonces.push(nonce.value);
-    }
-    const first = await page.goto(ORIGIN + SIGNUP, { timeout: 15000 });
-    expect('registration-callback', first && first.status() === 202 && exactPath(first.url(), SIGNUP_CALLBACK));
-    const registration = await first.json();
-    expect('registration-required', registration.operation === 'signup_prepared'
-      && typeof registration.preparation_token === 'string' && registration.preparation_token.length > 0);
-    await observeNonce('registration-nonce');
-    const registered = await page.evaluate(async ({ preparation_token, username, url }) => {
-      const response = await fetch(url, {
-        method: 'POST', credentials: 'same-origin', redirect: 'error',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ preparation_token, username }),
-      });
-      return response.status;
-    }, { preparation_token: registration.preparation_token, username: runId, url: REGISTER });
-    expect('registration-completed', registered === 200);
-
-    // A fresh navigation is required: 202 preparation is never accepted as login.
-    const login = await page.goto(ORIGIN + LOGIN, { timeout: 15000 });
-    expect('login-callback', login && login.status() === 200 && exactPath(login.url(), CALLBACK));
-    const result = await login.json();
-    expect('login-identity', result.operation === 'login' && typeof result.access_token === 'string'
-      && result.access_token.length > 0 && result.user?.email === expectedEmail && Boolean(result.user?.id));
-    // Observation, not local trust verification: this exact token must pass Envoy at START.
-    const claims = JSON.parse(encoding.b64decode(result.access_token.split('.')[1], 'rawurl', 's'));
-    expect('login-authority', claims.iss === target.issuer && claims.aud === target.audience);
-    await observeNonce('login-nonce');
-    const start = await page.evaluate(async (token) => {
-      const response = await fetch('/iam/api/auth/gitlab/relink-start', {
-        method: 'GET', credentials: 'same-origin', redirect: 'error',
-        headers: { Authorization: 'Bearer ' + token },
-      });
-      return { status: response.status, body: await response.json() };
-    }, result.access_token);
-    expect('relink-start', start.status === 200 && authorization(start.body.auth_url, RELINK));
-    const relink = await page.goto(start.body.auth_url, { timeout: 15000 });
-    expect('relink-callback', relink && relink.status() === 200 && exactPath(relink.url(), RELINK));
-    const linked = await relink.json();
-    expect('relink-identity', linked.user?.id === result.user.id && linked.user?.email === expectedEmail
-      && Array.isArray(linked.emails));
-    await observeNonce('relink-nonce');
-    for (const [path, name] of NEGATIVES) {
-      const status = await page.evaluate(async (path) => {
-        const response = await fetch(path, { method: 'GET', credentials: 'same-origin', redirect: 'error' });
-        return response.status;
-      }, path);
-      expect(name, status === 403);
-    }
+    const cookies = async (name) => (await context.cookies()).filter((cookie) => cookie.name === name);
+    const start = await client.signed('github_signup_start', 'github/signup/start');
+    expect('registration-start', privateResult(start)
+      && Object.keys(start.body).join(',') === 'authorization_url'
+      && authorization(start.body.authorization_url, target.provider, origin + signupCallback));
+    expect('registration-no-session', (await cookies(sessionName)).length === 0);
+    const oauth = await cookies(oauthName);
+    expect('oauth-cookie-attributes', oauth.length === 1 && cookieValid(oauth[0]));
+    nonces.push(oauth[0].value);
+    await page.goto(start.body.authorization_url, { timeout: 15000 });
+    expect('registration-shell', page.url() === origin + '/signup/complete');
+    const prepared = await client.signed('github_signup_complete', 'github/signup/complete');
+    expect('registration-required', privateResult(prepared) && prepared.body?.state === 'signup_required'
+      && prepared.body.email === email && prepared.body.email_required === false
+      && typeof prepared.body.username_suggestion === 'string');
+    expect('preparation-no-session', (await cookies(sessionName)).length === 0);
+    const confirmed = await client.signed('github_signup_confirm', 'github/signup/confirm',
+      { username: target.run_id });
+    const user = confirmed.body?.user;
+    expect('registration-completed', privateResult(confirmed) && confirmed.body?.state === 'authenticated'
+      && confirmed.body.return_to === '/' && user?.email === email && user.username === target.run_id
+      && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(user.id));
+    const session = await cookies(sessionName);
+    expect('session-cookie-attributes', session.length === 1 && cookieValid(session[0]));
+    const noProof = await client.send('/iam/api/browser/account', undefined, undefined, 'GET');
+    expect('session-proof-required', noProof.status === 403 && noProof.body === null
+      && !noProof.isJSON && !/json/i.test(noProof.contentType) && !noProof.principalHeaders);
+    const account = await client.signed('account', 'account', undefined, false, 'GET');
+    expect('registration-account', privateResult(account) && account.body?.id === user.id && account.body.email === email);
+    const logout = await client.signed('logout', 'logout', {}, false);
+    expect('registration-logout', logout.status === 204 && logout.noStore);
+    const retired = await client.send('/iam/api/browser/session-challenge', { operation: 'account' });
+    expect('logout-session-retired', retired.status === 403 && retired.noStore
+      && retired.body === null && !retired.principalHeaders);
+    const login = await client.signed('github_start', 'github/start', { return_to: '/status' });
+    expect('login-start', privateResult(login)
+      && authorization(login.body?.authorization_url, target.provider, origin + loginCallback));
+    const loginOAuth = await cookies(oauthName);
+    expect('login-oauth-cookie', loginOAuth.length === 1 && cookieValid(loginOAuth[0]));
+    nonces.push(loginOAuth[0].value);
+    await page.goto(login.body.authorization_url, { timeout: 15000 });
+    expect('login-shell', page.url() === origin + '/login/complete');
+    const afterCallback = await cookies(sessionName);
+    expect('callback-no-session', afterCallback.length === 1 && afterCallback[0].value === session[0].value);
+    const completed = await client.signed('complete', 'complete');
+    expect('login-identity', privateResult(completed) && completed.body?.state === 'authenticated'
+      && completed.body.return_to === '/status' && completed.body.user?.id === user.id
+      && completed.body.user?.email === email);
+    const loggedIn = await client.signed('account', 'account', undefined, false, 'GET');
+    expect('login-account', privateResult(loggedIn) && loggedIn.body?.id === user.id && loggedIn.body.email === email);
     await Promise.all(pending);
     expect('oauth-observations', !observationFailed
-      && [...requests, ...responses, ...providerRequests].every((record) => record.headers !== null));
-    const req = (path) => requests.filter((record) => record.path === path);
-    const res = (path) => responses.filter((record) => record.path === path);
-    const cardinalities = [[SIGNUP, 1], [SIGNUP_CALLBACK, 1], [LOGIN, 1], [CALLBACK, 1],
-      [REGISTER, 1], [START, 2], [RELINK, 1],
-      [NEGATIVES[0][0], 1], [NEGATIVES[2][0], 1]];
-    expect('oauth-iam-cardinality', requests.length === 10 && responses.length === 10
-      && cardinalities.every(([path, count]) => req(path).length === count && res(path).length === count));
-    const publicStarts = requests.filter((record) => [SIGNUP, LOGIN].includes(record.path));
-    expect('login-redirects', [[SIGNUP, SIGNUP_CALLBACK], [LOGIN, CALLBACK]].every(([path, redirect], index) => {
-      const request = publicStarts[index];
-      const response = res(path)[0];
-      return request?.path === path && request.method === 'GET'
-        && header(request.headers, 'authorization') === undefined && response?.status === 303
-        && authorization(header(response.headers, 'location'), redirect)
-        && header(response.headers, 'location') === providerRequests[index]?.url;
-    }));
-    const cookieResponses = [...res(SIGNUP), ...res(LOGIN), ...res(START).filter((r) => r.status === 200)];
-    expect('oauth-cookie-attributes', cookieAttributes(header(res(SIGNUP)[0].headers, 'set-cookie'))
-      && cookieResponses.every((r) => header(r.headers, 'set-cookie') === undefined
-        || cookieAttributes(header(r.headers, 'set-cookie'))));
-    const callbackPaths = [SIGNUP_CALLBACK, CALLBACK, RELINK];
-    const callbacks = requests.filter((record) => callbackPaths.includes(record.path));
-    expect('oauth-callback-headers', callbacks.length === 3 && callbacks.every((r, index) =>
-      r.path === callbackPaths[index] && r.method === 'GET'
-       && header(r.headers, 'authorization') === undefined && nonceValue(header(r.headers, 'cookie')) === nonces[index])
-      && callbackPaths.flatMap(res).every((r) => header(r.headers, 'set-cookie') === undefined));
-    expect('registration-request-headers', req(REGISTER)[0].method === 'POST'
-      && header(req(REGISTER)[0].headers, 'authorization') === undefined
-      && nonceValue(header(req(REGISTER)[0].headers, 'cookie')) === nonces[0]);
-    const authenticated = req(START).filter((r) => header(r.headers, 'authorization') !== undefined);
-    expect('relink-start-authorization', authenticated.length === 1 && authenticated[0].method === 'GET'
-      && header(authenticated[0].headers, 'authorization') === 'Bearer ' + result.access_token);
-    expect('provider-authorizations', providerRequests.length === 3
-       && providerRequests.every((r, index) => r.method === 'GET' && authorization(r.url, callbackPaths[index]))
-      && providerRequests[2].url === start.body.auth_url);
-    expect('provider-no-credentials', providerRequests.every((r) => header(r.headers, 'authorization') === undefined
-      && header(r.headers, 'cookie') === undefined));
-    expect('negative-headers', NEGATIVES.every(([path]) => {
-      const negative = req(path).filter((r) => header(r.headers, 'authorization') === undefined);
-      const denied = res(path).filter((r) => r.status === 403);
-      return negative.length === 1 && negative[0].method === 'GET' && denied.length === 1
-        && header(denied[0].headers, 'set-cookie') === undefined;
-    }));
+      && [...providers, ...callbacks, ...iamRequests].every((row) => row.headers !== null));
+    expect('provider-authorizations', providers.length === 2
+      && providers.every((row, index) => row.method === 'GET'
+        && authorization(row.url, target.provider, origin + [signupCallback, loginCallback][index])));
+    expect('provider-no-credentials', providers.every((row) =>
+      header(row.headers, 'authorization') === undefined && header(row.headers, 'cookie') === undefined));
+    expect('oauth-callback-headers', callbacks.length === 2
+      && callbacks.every((row, index) => row.path === [signupCallback, loginCallback][index]
+        && row.status === 303 && header(row.headers, 'location') === ['/signup/complete', '/login/complete'][index]
+        && /no-store/i.test(header(row.headers, 'cache-control') || '')
+        && !String(header(row.headers, 'set-cookie') || '').includes(sessionName + '=')));
+    const finalLogout = await client.signed('logout', 'logout', {}, false);
+    expect('final-logout', finalLogout.status === 204 && finalLogout.noStore);
+    const refused = await client.send('/iam/api/browser/session-challenge', { operation: 'account' });
+    expect('logout-session-refused', refused.status === 403 && refused.noStore
+      && refused.body === null && !refused.principalHeaders);
+    await Promise.all(pending);
+    expect('oauth-iam-cardinality', iamRequests.length === 23);
+    expect('browser-no-bearer', !observationFailed && iamRequests.every((row) =>
+      row.headers !== null && header(row.headers, 'authorization') === undefined));
+    const callbackRequests = iamRequests.filter((row) =>
+      [signupCallback, loginCallback].some((path) => row.url.startsWith(origin + path + '?')));
+    expect('callback-request-headers', callbackRequests.length === 2
+      && callbackRequests.every((row, index) => row.method === 'GET'
+        && String(header(row.headers, 'cookie') || '').split(/;\s*/)
+          .includes(`${oauthName}=${nonces[index]}`)));
   } catch {
-    // Native errors may contain OAuth URLs/code/state or bodies; never propagate.
+    // Browser errors may include private URLs, codes, cookies or bodies.
     throw new Error('AUTH_OAUTH_FAILED');
   } finally {
     try {

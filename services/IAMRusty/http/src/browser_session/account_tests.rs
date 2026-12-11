@@ -52,10 +52,6 @@ impl UserUseCase for AccountFixture {
     ) -> Result<UserProfile, UserError> {
         Err(UserError::RepositoryError("unexpected mutation".into()))
     }
-
-    async fn validate_access_token(&self, _: &str) -> Result<uuid::Uuid, UserError> {
-        Err(UserError::InvalidToken)
-    }
 }
 
 fn account_router(fixture: Arc<AccountFixture>) -> Router {
@@ -84,7 +80,7 @@ fn account_router(fixture: Arc<AccountFixture>) -> Router {
         UserIdExtractor::new(auth).expect("fixture verifier"),
         Arc::new(InMemoryPermissionChecker::new()),
     );
-    crate::replicated_browser_routes(RouteBuilder::new(state), None)
+    crate::replicated_browser_routes(RouteBuilder::new(state))
         .into_router()
         .layer(Extension(
             crate::PlatformIssuer::new(ISSUER.into()).expect("issuer"),

@@ -1,15 +1,21 @@
+#[path = "support/browser_session_client.rs"]
+mod browser_session_client;
+#[path = "support/browser_signup_client.rs"]
+mod browser_signup_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
+mod common;
+#[path = "support/fixture_cleanup.rs"]
+mod fixture_cleanup;
 mod fixtures;
 
 use async_trait::async_trait;
-use iam_configuration::{AppConfig, ServerConfig};
-use iam_http_server::SERVICE_PREFIX;
-use iam_setup::app::build_and_run;
+use iam_configuration::{AppConfig, QueueConfig, ServerConfig};
 use iammigration::{Migrator, MigratorTrait};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 use fixtures::DbFixtures;
@@ -19,12 +25,6 @@ const TELEGRAPH_QUEUE: &str = "test-telegraph-events";
 const DEFAULT_QUEUE: &str = "test-iam-default-events";
 
 struct IamSqsTestDescriptor;
-
-fn enable_sqs_for_this_test_binary() {
-    unsafe {
-        std::env::set_var("IAM_QUEUE__ENABLED", "true");
-    }
-}
 
 #[async_trait]
 impl ServiceTestDescriptor<TestFixture> for IamSqsTestDescriptor {
@@ -39,7 +39,7 @@ impl ServiceTestDescriptor<TestFixture> for IamSqsTestDescriptor {
     }
 
     async fn run_app(&self, config: AppConfig, server_config: ServerConfig) -> anyhow::Result<()> {
-        Box::pin(build_and_run(config, server_config, None)).await
+        Box::pin(iam_setup::app::build_and_run(config, server_config, None)).await
     }
 
     async fn run_migrations_up(
@@ -71,36 +71,17 @@ impl ServiceTestDescriptor<TestFixture> for IamSqsTestDescriptor {
     }
 }
 
-async fn setup_sqs_test_server() -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>>
-{
-    enable_sqs_for_this_test_binary();
-
-    let mut last_error: Option<String> = None;
-    for _ in 1..=3 {
-        let setup_error = match try_setup_sqs_test_server().await {
-            Ok(result) => return Ok(result),
-            Err(error) => error.to_string(),
-        };
-        last_error = Some(setup_error);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-
-    Err(format!(
-        "failed to setup IAM SQS test server: {}",
-        last_error.unwrap_or_else(|| "unknown error".to_string())
-    )
-    .into())
-}
-
-async fn try_setup_sqs_test_server(
-) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
-    let descriptor = Arc::new(IamSqsTestDescriptor);
-    let fixture = TestFixture::new(descriptor.clone()).await?;
-    let (server_url, client) =
-        rustycog::testing::setup_test_server::<IamSqsTestDescriptor, TestFixture>(descriptor)
-            .await?;
-
-    Ok((fixture, format!("{server_url}{SERVICE_PREFIX}"), client))
+async fn setup_sqs_test_server() -> anyhow::Result<(TestFixture, String, Client)> {
+    Box::pin(browser_tls::setup_test_server_browser_tls_with_queue(
+        Arc::new(IamSqsTestDescriptor),
+        |config| {
+            let QueueConfig::Sqs(sqs) = &mut config.queue else {
+                panic!("IAM routing fixture requires SQS configuration");
+            };
+            sqs.enabled = true;
+        },
+    ))
+    .await
 }
 
 async fn clear_routing_queues(fixture: &TestFixture) {
@@ -142,54 +123,35 @@ async fn routes_iam_events_to_telegraph_queue() {
     let (fixture, base_url, client) = setup_sqs_test_server()
         .await
         .expect("failed to setup IAM SQS test server");
-    clear_routing_queues(&fixture).await;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(assert_signup_and_reset_events(&fixture, &base_url, client)),
+    )
+    .await;
+}
 
+async fn assert_signup_and_reset_events(fixture: &TestFixture, base_url: &str, client: Client) {
+    clear_routing_queues(fixture).await;
     let short_id = &Uuid::new_v4().to_string()[..8];
     let email = format!("sqs-user-{short_id}@example.com");
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&json!({
-            "email": email,
-            "password": "securePassword123"
-        }))
-        .send()
-        .await
-        .expect("failed to send signup request");
-    assert_eq!(signup_response.status(), StatusCode::ACCEPTED);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("signup body should be JSON");
-    let registration_token = signup_body["registration_token"]
-        .as_str()
-        .expect("signup should return registration token");
-
-    let short_id = &Uuid::new_v4().to_string()[..8];
     let username = format!("sqsuser{short_id}");
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&json!({
-            "registration_token": registration_token,
-            "username": username
-        }))
-        .send()
+    browser_signup_client::register(client.clone(), base_url, &email, &username)
         .await
-        .expect("failed to complete registration");
-    assert_eq!(completion_response.status(), StatusCode::OK);
-
-    let event = wait_for_single_event(&fixture, "user_signed_up").await;
-    assert_eq!(
-        event_payload(&event)["email"].as_str(),
-        Some(email.as_str())
-    );
-    assert_eq!(
-        event_payload(&event)["username"].as_str(),
-        Some(username.as_str())
-    );
-    clear_routing_queues(&fixture).await;
+        .expect("complete browser signup");
+    let event = wait_for_single_event(fixture, "user_signed_up").await;
+    for field in ["event_id", "aggregate_id"] {
+        assert!(event[field]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some());
+    }
+    assert!(event["occurred_at"].is_string());
+    let payload = event_payload(&event);
+    assert_eq!(payload["user_id"], event["aggregate_id"]);
+    assert_eq!(payload["email_verified"], false);
+    assert_eq!(payload["email"], email);
+    assert_eq!(payload["username"], username);
+    clear_routing_queues(fixture).await;
 
     let short_id = &Uuid::new_v4().to_string()[..8];
     let email = format!("sqs-reset-{short_id}@example.com");
@@ -211,7 +173,7 @@ async fn routes_iam_events_to_telegraph_queue() {
         .expect("failed to request password reset");
     assert_eq!(response.status(), StatusCode::OK);
 
-    let event = wait_for_single_event(&fixture, "password_reset_requested").await;
+    let event = wait_for_single_event(fixture, "password_reset_requested").await;
     assert_eq!(
         event_payload(&event)["email"].as_str(),
         Some(email.as_str())
@@ -221,12 +183,20 @@ async fn routes_iam_events_to_telegraph_queue() {
 #[tokio::test]
 #[serial]
 async fn routes_user_email_verified_to_telegraph_queue() {
-    use sea_orm::ConnectionTrait;
-
     let (fixture, base_url, client) = setup_sqs_test_server()
         .await
         .expect("failed to setup IAM SQS test server");
-    clear_routing_queues(&fixture).await;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(assert_email_verified_event(&fixture, &base_url, client)),
+    )
+    .await;
+}
+
+async fn assert_email_verified_event(fixture: &TestFixture, base_url: &str, client: Client) {
+    use sea_orm::ConnectionTrait;
+
+    clear_routing_queues(fixture).await;
 
     let db = fixture.db();
     let user = DbFixtures::user()
@@ -267,7 +237,7 @@ async fn routes_user_email_verified_to_telegraph_queue() {
         .expect("failed to verify email");
     assert_eq!(response.status(), StatusCode::OK);
 
-    let event = wait_for_single_event(&fixture, "user_email_verified").await;
+    let event = wait_for_single_event(fixture, "user_email_verified").await;
     assert_eq!(
         event_payload(&event)["email"].as_str(),
         Some("sqs-verified@example.com")

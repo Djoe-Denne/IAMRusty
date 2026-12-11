@@ -1,4 +1,8 @@
 //! §14 real PostgreSQL admission/HTTP publisher regressions, parent-final IT only.
+#[path = "support/browser_session_client.rs"]
+mod browser_session_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
 mod common;
 #[path = "support/fixture_cleanup.rs"]
 mod fixture_cleanup;
@@ -173,31 +177,44 @@ where
     );
 }
 
-async fn assert_platform_receiver(base: &str, issuer: &str, access: &str) {
-    use rustycog::{
-        config::{AuthConfig, JwtAuthConfig},
-        http::UserIdExtractor,
-    };
-    // A fresh, unseeded SDK receiver MUST fetch this live URL. Reconstruction is
-    // not a claim that a warm snapshot's60s lease has elapsed/been extended.
-    let receiver = UserIdExtractor::new(AuthConfig {
-        jwt: JwtAuthConfig {
-            allowed_algorithms: vec!["RS256".into()],
-            issuer: Some(issuer.into()),
-            platform_issuer: Some(issuer.into()),
-            allow_historical_platform_issuer: Some(false),
-            audience: Some(rustycog::testing::http::jwt::TEST_JWT_AUDIENCE.into()),
-            jwks_url: Some(format!("{base}/.well-known/jwks.json")),
-            ..JwtAuthConfig::default()
-        },
-        ..AuthConfig::default()
-    })
-    .expect("actual URL-bound SDK receiver");
-    let principal = receiver
-        .extract_principal(access)
+async fn signed_in_browser(
+    fixture: &common::TestFixture,
+    client: &reqwest::Client,
+    base: &str,
+) -> anyhow::Result<(browser_session_client::BrowserSession, Uuid)> {
+    let email = "signing-admission-control@example.invalid";
+    let password = "SigningAdmission-Test1a!";
+    let user = fixtures::DbFixtures::create_user_with_email_password(
+        &fixture.db(),
+        email,
+        password,
+        Some("signingadmission"),
+    )
+    .await?;
+    let mut browser = browser_session_client::BrowserSession::new(client.clone(), base)?;
+    let response = browser
+        .signed(reqwest::Method::POST, "password")
+        .await?
+        .json(&serde_json::json!({"email": email, "password": password}))
+        .send()
+        .await?;
+    browser_session_client::check_status(&response, reqwest::StatusCode::OK, "password sign-in")?;
+    browser.remember_cookies(&response)?;
+    Ok((browser, user.id()))
+}
+
+async fn assert_browser_account(browser: &mut browser_session_client::BrowserSession, owner: Uuid) {
+    let response = browser
+        .signed(reqwest::Method::GET, "account")
         .await
-        .expect("platform signature/trust accepted after live JWKS fetch");
-    assert_eq!(principal.iss, issuer);
+        .unwrap()
+        .send()
+        .await
+        .expect("signed browser account read");
+    browser_session_client::check_status(&response, reqwest::StatusCode::OK, "browser account")
+        .unwrap();
+    let body = browser_session_client::safe_json(response).await.unwrap();
+    assert_eq!(body["id"], owner.to_string());
 }
 
 #[tokio::test]
@@ -434,28 +451,18 @@ async fn simultaneous_last_rate_slot_has_one_winner_and_four_persisted_epochs() 
 #[tokio::test]
 #[serial]
 async fn cross_org_last_budget_slot_is_atomic_platform_reserve_and_publisher_survive_rejection() {
-    let (fixture, base, client) = Box::pin(common::setup_test_server())
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls())
         .await
         .expect("real primary HTTP harness");
     fixture_cleanup::run(&fixture, async {
         let (writer, ttl) = common::fixture_signing_registry(&fixture)
             .expect("root writer and actual TTL");
-        let access = common::fixture_platform_access_token(&fixture)
+        let (mut browser, owner) = signed_in_browser(&fixture, &client, &base)
             .await
-            .expect("persisted account, actual shared platform mint");
-        assert_eq!(
-            client
-                .get(format!("{base}/api/me"))
-                .bearer_auth(&access)
-                .send()
-                .await
-                .expect("positive account HTTP")
-                .status(),
-            200
-        );
+            .expect("persisted account and browser sign-in");
         let root=writer.find_active_platform_key().await.expect("primary platform").expect("one root Active");
         signing_prefill::assert_sql_slots(fixture.db().as_ref(),ttl,0,1).await.unwrap();
-        assert_platform_receiver(&base,&root.issuer,&access).await;
+        assert_browser_account(&mut browser, owner).await;
         let large = |org| {
             let mut key = candidate(Some(org), Status::Pending);
             key.issuer = format!("https://issuer.example/{}/{}", org, "x".repeat(900));
@@ -537,17 +544,7 @@ async fn cross_org_last_budget_slot_is_atomic_platform_reserve_and_publisher_sur
             assert_eq!(signing_prefill::database_state(fixture.db().as_ref()).await.unwrap(),last_good,"platform refusal has zero partial effects");
         }
         assert_complete_publication(CompletePublicationAssert { writer: writer.as_ref(), db: fixture.db().as_ref(), client: &client, base: &base, expected: &expected, ttl, org: 175, platform: 16 }).await;
-        assert_platform_receiver(&base,&root.issuer,&access).await;
-        assert_eq!(
-            client
-                .get(format!("{base}/api/me"))
-                .bearer_auth(&access)
-                .send()
-                .await
-                .expect("unrelated platform remains usable after rejected churn")
-                .status(),
-            200
-        );
+        assert_browser_account(&mut browser, owner).await;
     })
     .await;
 }
@@ -555,15 +552,13 @@ async fn cross_org_last_budget_slot_is_atomic_platform_reserve_and_publisher_sur
 #[tokio::test]
 #[serial]
 async fn platform_seventeenth_slot_is_refused_even_with175_unused_org_slots() {
-    let (fixture, base, client) = Box::pin(common::setup_test_server())
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls())
         .await
         .expect("real primary HTTP harness");
     fixture_cleanup::run(&fixture, async {
         let (writer, ttl) = common::fixture_signing_registry(&fixture).unwrap();
         let root = writer.find_active_platform_key().await.unwrap().unwrap();
-        let access = common::fixture_platform_access_token(&fixture)
-            .await
-            .unwrap();
+        let (mut browser, owner) = signed_in_browser(&fixture, &client, &base).await.unwrap();
         let mut expected = vec![root.clone()];
         assert_complete_publication(CompletePublicationAssert {
             writer: writer.as_ref(),
@@ -576,16 +571,7 @@ async fn platform_seventeenth_slot_is_refused_even_with175_unused_org_slots() {
             platform: 1,
         })
         .await;
-        assert_eq!(
-            client
-                .get(format!("{base}/api/me"))
-                .bearer_auth(&access)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
+        assert_browser_account(&mut browser, owner).await;
         for _ in 1..16 {
             let mut pending = root.clone();
             pending.id = Uuid::new_v4();
@@ -659,17 +645,7 @@ async fn platform_seventeenth_slot_is_refused_even_with175_unused_org_slots() {
             platform: 16,
         })
         .await;
-        assert_platform_receiver(&base, &root.issuer, &access).await;
-        assert_eq!(
-            client
-                .get(format!("{base}/api/me"))
-                .bearer_auth(&access)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
+        assert_browser_account(&mut browser, owner).await;
     })
     .await;
 }

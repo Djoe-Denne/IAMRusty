@@ -63,27 +63,9 @@ data:
                                   "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                                   disabled: true
                             - match:
-                                path: /iam/api/auth/signup
-                                headers: [{name: ':method', string_match: {exact: POST}}]
-                              route:
-                                cluster: iam
-                              typed_per_filter_config:
-                                envoy.filters.http.ext_authz:
-                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
-                                  disabled: true
-                            - match:
-                                path: /iam/api/auth/login
-                                headers: [{name: ':method', string_match: {exact: POST}}]
-                              route:
-                                cluster: iam
-                              typed_per_filter_config:
-                                envoy.filters.http.ext_authz:
-                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
-                                  disabled: true
-                            - match:
                                 safe_regex:
                                   google_re2: {}
-                                  regex: '^/iam/api/auth/(verify|username/check|[^/]+/(login|callback)|(github|gitlab)/(signup|signup-callback))$'
+                                  regex: '^/iam/api/auth/(verify|username/check|github/(callback|signup-callback))$'
                                 headers: [{name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}]
                               route:
                                 cluster: iam
@@ -93,17 +75,6 @@ data:
                                   disabled: true
                             - match:
                                 path: /iam/api/auth/resend-verification
-                                headers: [{name: ':method', string_match: {exact: POST}}]
-                              route:
-                                cluster: iam
-                              typed_per_filter_config:
-                                envoy.filters.http.ext_authz:
-                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
-                                  disabled: true
-                            - match:
-                                safe_regex:
-                                  google_re2: {}
-                                  regex: '^/iam/api/auth/(complete-registration|provider-signup/confirm)$'
                                 headers: [{name: ':method', string_match: {exact: POST}}]
                               route:
                                 cluster: iam
@@ -132,34 +103,6 @@ data:
                             - match:
                                 path: /iam/api/auth/password/reset-confirm
                                 headers: [{name: ':method', string_match: {exact: POST}}]
-                              route:
-                                cluster: iam
-                              typed_per_filter_config:
-                                envoy.filters.http.ext_authz:
-                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
-                                  disabled: true
-                            - match:
-                                path: /iam/api/token/refresh
-                                headers: [{name: ':method', string_match: {exact: POST}}]
-                              route:
-                                cluster: iam
-                              typed_per_filter_config:
-                                envoy.filters.http.ext_authz:
-                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
-                                  disabled: true
-                            # State/browser-DB authenticated callbacks; deploy with A2 only.
-                            - match:
-                                path: /iam/api/auth/github/relink-callback
-                                headers: [{name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}]
-                              route:
-                                cluster: iam
-                              typed_per_filter_config:
-                                envoy.filters.http.ext_authz:
-                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
-                                  disabled: true
-                            - match:
-                                path: /iam/api/auth/gitlab/relink-callback
-                                headers: [{name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}]
                               route:
                                 cluster: iam
                               typed_per_filter_config:

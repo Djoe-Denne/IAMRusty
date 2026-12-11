@@ -21,7 +21,7 @@ use super::oauth::{OAuthError, OAuthUseCase};
 use super::registration::{RegistrationError, RegistrationUseCase};
 use super::user::UserProfile;
 use crate::command::{user::GetUserCommand, CommandContext, GenericCommandService};
-use iam_domain::service::auth_service::{SignupRequest, SignupResponse};
+use iam_domain::service::auth_service::SignupRequest;
 
 // Begin only after the writer commit: three seconds of proof age plus one
 // second of Check delivery. HTTP separately enforces the eight-second response.
@@ -122,7 +122,7 @@ impl BrowserSessionUseCase {
             .await?;
         let _permit = admit()?;
         writer_budget(self.store.begin_signup(&grant)).await?;
-        let response = self
+        let registration_token = self
             .login
             .signup(SignupRequest { email, password })
             .await
@@ -132,12 +132,6 @@ impl BrowserSessionUseCase {
                 | LoginError::UserAlreadyExists => BrowserSessionError::InvalidRequest,
                 _ => BrowserSessionError::Unavailable,
             })?;
-        let SignupResponse::RegistrationRequired {
-            registration_token, ..
-        } = response
-        else {
-            return Err(BrowserSessionError::Unavailable);
-        };
         writer_budget(self.store.save_signup(&grant, &registration_token)).await
     }
 

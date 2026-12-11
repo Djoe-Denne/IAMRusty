@@ -355,7 +355,7 @@ pub fn validate_authorization_pkce(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iam_application::usecase::oauth::{OAuthError, OAuthResponse};
+    use iam_application::usecase::oauth::OAuthError;
     use iam_domain::{
         entity::oauth_transaction::{OAuthTransaction, OAuthTransactionError},
         port::repository::OAuthTransactionWriteRepository,
@@ -469,15 +469,6 @@ mod tests {
             _begun: &BegunOAuthTransaction,
         ) -> Result<String, OAuthError> {
             Err(OAuthTransactionError::InvalidTransaction.into())
-        }
-        async fn oauth_login(
-            &self,
-            _provider: Provider,
-            _code: String,
-            _redirect: String,
-            _consumed: ConsumedOAuthTransaction,
-        ) -> Result<OAuthResponse, OAuthError> {
-            panic!("browser binding unit tests must never exchange a vendor code")
         }
     }
 

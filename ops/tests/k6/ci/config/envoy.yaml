@@ -48,22 +48,28 @@ static_resources:
                               '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
                               disabled: true
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/gitlab/(login|callback|relink-callback|signup|signup-callback)$'}
-                            headers: [{name: ':method', string_match: {exact: GET}}]
-                          route: {cluster: iam}
-                          typed_per_filter_config: *public_route
-                        - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/(signup|complete-registration|provider-signup/confirm)$'}
-                            headers: [{name: ':method', string_match: {exact: POST}}]
-                          route: {cluster: iam}
-                          typed_per_filter_config: *public_route
-                        - match:
                             path: /iam/api/auth/github/callback
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout)$'}
+                            path: /iam/api/auth/github/signup-callback
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        # Keep the browser and GitHub groups below Envoy's RE2 program size limit.
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout|complete|signup(/complete)?)$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/github/(start|(link|signup)/(start|complete|confirm))$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/password/(reset-request|reset-confirm)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
@@ -73,12 +79,19 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
+                            safe_regex: {google_re2: {}, regex: '^/(login(/complete)?|signup/complete)$'}
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          direct_response: {status: 200, body: {inline_string: '<!doctype html><title>Qualification shell</title>'}}
+                          response_headers_to_add:
+                            - header: {key: content-type, value: 'text/html; charset=utf-8'}
+                          typed_per_filter_config: *public_route
+                        - match:
                             path: /iam/api/browser/session-challenge
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: browser_check, timeout: 1s}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/(browser/account|me/totp)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/(browser/account|me/(totp|email-addresses))$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: &browser_only
@@ -98,14 +111,10 @@ static_resources:
                             headers: [{name: ':method', string_match: {exact: DELETE}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *browser_only
-                        # Neither reserved writer lookup is reachable from public ingress.
-                        - match: {path: /iam/internal/auth/session-liveness/fallback}
-                          direct_response: {status: 404}
-                          typed_per_filter_config: *public_route
+                         # Keep the reserved writer lookup off public ingress.
                         - match: {path: /iam/internal/auth/browser-session/fallback}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
-                        # link, relink and relink-start deliberately not exempted.
                         - match: {prefix: /iam/}
                           route: {cluster: iam}
                 http_filters:
@@ -152,48 +161,9 @@ static_resources:
                         authorization_response:
                           allowed_upstream_headers:
                             patterns: [{exact: x-principal-iss}, {exact: x-principal-sub}, {exact: x-principal-browser-session}]
-                  - &router
-                    name: envoy.filters.http.router
+                  - name: envoy.filters.http.router
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
-    # Only the gateway's separate workload client uses this mTLS listener.
-    # Keep the liveness RPC out of the browser listener and count only this hop.
-    - name: ci_session_authority
-      address:
-        socket_address: {address: 0.0.0.0, port_value: 18447}
-      filter_chains:
-        - transport_socket:
-            name: envoy.transport_sockets.tls
-            typed_config:
-              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
-              require_client_certificate: true
-              common_tls_context:
-                tls_certificates:
-                  - certificate_chain: {filename: /app/certs/envoy-mesh.crt}
-                    private_key: {filename: /app/certs/envoy-mesh.key}
-                validation_context:
-                  trusted_ca: {filename: /app/certs/ca.crt}
-                  match_typed_subject_alt_names:
-                    - san_type: DNS
-                      matcher: {exact: ext-authz}
-          filters:
-            - name: envoy.filters.network.http_connection_manager
-              typed_config:
-                '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                stat_prefix: ci_session_authority
-                route_config:
-                  name: ci_session_authority
-                  virtual_hosts:
-                    - name: ci_session_authority
-                      domains: ['*']
-                      routes:
-                        - match:
-                            path: /iam/internal/auth/session-liveness
-                            headers: [{name: ':method', string_match: {exact: POST}}]
-                          route: {cluster: session_authority}
-                        - match: {prefix: /}
-                          direct_response: {status: 404}
-                http_filters: [*router]
   clusters:
     - name: iam
       connect_timeout: 5s
@@ -218,28 +188,6 @@ static_resources:
               trusted_ca: {filename: /app/certs/ca.crt}
               match_typed_subject_alt_names:
                 - {san_type: DNS, matcher: {exact: iam.aiforall-local-full.svc.cluster.local}}
-    - name: session_authority
-      connect_timeout: 5s
-      type: STRICT_DNS
-      load_assignment:
-        cluster_name: session_authority
-        endpoints:
-          - lb_endpoints:
-              - endpoint:
-                  address:
-                    socket_address: {address: iam.aiforall-local-full.svc.cluster.local, port_value: 8443}
-      transport_socket:
-        name: envoy.transport_sockets.tls
-        typed_config:
-          '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
-          sni: iam.aiforall-local-full.svc.cluster.local
-          common_tls_context:
-            tls_certificates: *client_certificate
-            validation_context:
-              trusted_ca: {filename: /app/certs/ca.crt}
-              match_typed_subject_alt_names:
-                - san_type: DNS
-                  matcher: {exact: iam.aiforall-local-full.svc.cluster.local}
     - name: ext_authz
       connect_timeout: 5s
       type: STRICT_DNS

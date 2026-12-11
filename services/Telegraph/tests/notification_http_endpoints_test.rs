@@ -12,7 +12,6 @@ mod common;
 use axum::http::{header, StatusCode};
 use common::fixtures::db::NotificationFixtureBuilder;
 use common::*;
-use rustycog::testing::http::jwt::create_jwt_token;
 use sea_orm::EntityTrait;
 use serde_json::Value;
 use serial_test::serial;
@@ -23,14 +22,13 @@ use uuid::Uuid;
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_success_default_pagination() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     // Create test user
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create test notifications for this user
     let _notification1 = NotificationFixtureBuilder::new()
@@ -62,7 +60,7 @@ async fn test_get_notifications_success_default_pagination() {
     // Make request to get notifications
     let response = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -113,13 +111,12 @@ async fn test_get_notifications_success_default_pagination() {
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_unread_only_filter() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create mix of read and unread notifications
     let _unread1 = NotificationFixtureBuilder::new()
@@ -149,7 +146,7 @@ async fn test_get_notifications_unread_only_filter() {
     // Test unread_only=true
     let response = client
         .get(format!("{base_url}/api/notifications?unread_only=true"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -177,13 +174,12 @@ async fn test_get_notifications_unread_only_filter() {
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_pagination() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create 5 notifications
     for i in 1..=5 {
@@ -198,7 +194,7 @@ async fn test_get_notifications_pagination() {
     // Test first page with per_page=2
     let response = client
         .get(format!("{base_url}/api/notifications?page=0&per_page=2"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -221,7 +217,7 @@ async fn test_get_notifications_pagination() {
     // Test second page
     let response = client
         .get(format!("{base_url}/api/notifications?page=1&per_page=2"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -279,16 +275,15 @@ async fn test_get_notifications_invalid_auth() {
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_validation_error() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let response = client
         .get(format!("{base_url}/api/notifications?per_page=150")) // Exceeds max of 100
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -300,13 +295,12 @@ async fn test_get_notifications_validation_error() {
 #[tokio::test]
 #[serial]
 async fn test_get_unread_count_success() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create mix of read and unread notifications
     let _unread1 = NotificationFixtureBuilder::new()
@@ -341,7 +335,7 @@ async fn test_get_unread_count_success() {
 
     let response = client
         .get(format!("{base_url}/api/notifications/unread-count"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -362,16 +356,15 @@ async fn test_get_unread_count_success() {
 #[tokio::test]
 #[serial]
 async fn test_get_unread_count_empty() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let response = client
         .get(format!("{base_url}/api/notifications/unread-count"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -408,13 +401,12 @@ async fn test_get_unread_count_auth_required() {
 #[tokio::test]
 #[serial]
 async fn test_mark_notification_read_success() {
-    let (fixture, base_url, client, openfga) = setup_test_server()
+    let (fixture, base_url, client, openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create unread notification
     let notification = NotificationFixtureBuilder::new()
@@ -460,7 +452,7 @@ async fn test_mark_notification_read_success() {
         .put(format!(
             "{base_url}/api/notifications/{notification_id}/read"
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -509,12 +501,11 @@ async fn test_mark_notification_read_success() {
 #[tokio::test]
 #[serial]
 async fn test_mark_notification_read_not_found() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
     let nonexistent_id = Uuid::new_v4();
 
     // The test asserts `403 FORBIDDEN`: a user trying to mark a
@@ -529,7 +520,7 @@ async fn test_mark_notification_read_not_found() {
         .put(format!(
             "{base_url}/api/notifications/{nonexistent_id}/read"
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -541,14 +532,13 @@ async fn test_mark_notification_read_not_found() {
 #[tokio::test]
 #[serial]
 async fn test_mark_notification_read_unauthorized() {
-    let (fixture, base_url, client, openfga) = setup_test_server()
+    let (fixture, base_url, client, openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let owner_user_id = Uuid::new_v4();
     let other_user_id = Uuid::new_v4();
-    let other_user_jwt = create_jwt_token(other_user_id);
 
     // Create notification owned by owner_user_id
     let notification = NotificationFixtureBuilder::new()
@@ -581,7 +571,7 @@ async fn test_mark_notification_read_unauthorized() {
             base_url,
             notification.id()
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {other_user_jwt}"))
+        .admitted_as(other_user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -630,13 +620,12 @@ async fn test_mark_notification_read_missing_auth() {
 #[tokio::test]
 #[serial]
 async fn test_mark_notification_read_idempotent() {
-    let (fixture, base_url, client, openfga) = setup_test_server()
+    let (fixture, base_url, client, openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create already read notification
     let notification = NotificationFixtureBuilder::new()
@@ -678,7 +667,7 @@ async fn test_mark_notification_read_idempotent() {
         .put(format!(
             "{base_url}/api/notifications/{notification_id}/read"
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -715,13 +704,12 @@ async fn test_mark_notification_read_idempotent() {
 #[tokio::test]
 #[serial]
 async fn test_notification_lifecycle_complete() {
-    let (fixture, base_url, client, openfga) = setup_test_server()
+    let (fixture, base_url, client, openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Step 1: Create some notifications
     let notification1 = NotificationFixtureBuilder::new()
@@ -764,7 +752,7 @@ async fn test_notification_lifecycle_complete() {
     // Step 2: Check unread count (should be 2)
     let response = client
         .get(format!("{base_url}/api/notifications/unread-count"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -777,7 +765,7 @@ async fn test_notification_lifecycle_complete() {
     // Step 3: Get all notifications (should see both unread)
     let response = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -797,7 +785,7 @@ async fn test_notification_lifecycle_complete() {
             base_url,
             notification1.id()
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -807,7 +795,7 @@ async fn test_notification_lifecycle_complete() {
     // Step 5: Check unread count again (should be 1)
     let response = client
         .get(format!("{base_url}/api/notifications/unread-count"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -820,7 +808,7 @@ async fn test_notification_lifecycle_complete() {
     // Step 6: Get only unread notifications (should see only one)
     let response = client
         .get(format!("{base_url}/api/notifications?unread_only=true"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");

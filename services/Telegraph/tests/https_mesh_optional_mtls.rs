@@ -16,6 +16,9 @@ use rustycog::http::{serve_router, AppState, UserIdExtractor};
 use rustycog::permission::{InMemoryPermissionChecker, PermissionChecker};
 use telegraph_http_server::{create_prefixed_router, SERVICE_PREFIX};
 
+#[path = "../../../crates/platform-user-auth/tests/support/browser_gateway.rs"]
+mod browser_gateway;
+
 struct TestPki {
     _dir: tempfile::TempDir,
     server_cert_path: String,
@@ -201,6 +204,58 @@ async fn assert_2xx(client: &reqwest::Client, url: &str) {
         response.status().is_success(),
         "expected 2xx, got {}",
         response.status()
+    );
+}
+
+#[tokio::test]
+async fn browser_fixture_authenticates_the_principal_only_with_its_gateway_certificate() {
+    use axum::{middleware, routing::get, Json, Router};
+    use rustycog::config::{AuthConfig, JwtAuthConfig};
+    use rustycog::http::{auth_middleware, AuthPrincipal};
+
+    let mut auth = AuthConfig {
+        jwt: JwtAuthConfig {
+            hs256_secret: Some("rustycog-test-hs256-secret".into()),
+            platform_issuer: Some(browser_gateway::PLATFORM_ISSUER.into()),
+            allow_historical_platform_issuer: Some(false),
+            ..JwtAuthConfig::default()
+        },
+        ..AuthConfig::default()
+    };
+    browser_gateway::configure(&mut auth).unwrap();
+    let verifier = Arc::new(UserIdExtractor::new(auth).unwrap());
+    let router = Router::new().route(
+        "/who",
+        get(
+            |AuthPrincipal { principal, .. }: AuthPrincipal| async move {
+                Json((principal.issuer, principal.subject))
+            },
+        )
+        .layer(middleware::from_fn_with_state(verifier, auth_middleware)),
+    );
+    let (_server, base, client) = browser_gateway::start(router, "").await.unwrap();
+    let url = format!("{base}/who");
+    let user = uuid::Uuid::new_v4();
+
+    let owner = browser_gateway::admitted(client.get(&url), user)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<(String, uuid::Uuid)>()
+        .await
+        .unwrap();
+    assert_eq!(owner, (browser_gateway::PLATFORM_ISSUER.into(), user));
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        browser_gateway::admitted(https_client(None).get(&url), user)
+            .send()
+            .await
+            .is_err()
     );
 }
 

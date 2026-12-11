@@ -174,7 +174,7 @@ pub async fn reset_password_unauthenticated(
 ///
 /// # Errors
 ///
-/// Returns [`AuthError`] when the JWT is invalid, the current password is rejected,
+/// Returns [`AuthError`] when the authenticated principal or current password is rejected,
 /// or the authenticated reset command fails.
 pub async fn reset_password_authenticated(
     State(state): State<AppState>,

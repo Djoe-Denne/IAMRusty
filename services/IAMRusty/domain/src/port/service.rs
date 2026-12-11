@@ -1,6 +1,6 @@
 use crate::entity::{
     registration_token::RegistrationTokenClaims,
-    token::{JwkSet, JwtToken, RefreshToken, TokenClaims},
+    token::{JwkSet, TokenClaims},
 };
 use crate::error::DomainError;
 use async_trait::async_trait;
@@ -14,7 +14,7 @@ pub use idp_connect_contract::{
 /// JWT token encoder/decoder
 ///
 /// `encode` is async so RS256 can call [`crate::port::SigningProvider::sign_digest`]
-/// (PEM local or `OpenBao` Transit) on the login/refresh path only.
+/// (local PEM or `OpenBao` Transit).
 #[async_trait]
 pub trait JwtTokenEncoder: Send + Sync {
     /// Encode a token with the given claims.
@@ -74,31 +74,4 @@ pub trait RegistrationTokenService: Send + Sync {
 
     /// Check if a registration token is valid and not expired
     async fn is_registration_token_valid(&self, token: &str) -> bool;
-}
-
-/// Token service for handling JWT tokens
-#[async_trait]
-pub trait AuthTokenService: Send + Sync {
-    /// Error type returned by this service
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Generate an access token for a user
-    async fn generate_access_token(
-        &self,
-        user_id: Uuid,
-        auth_epoch: u64,
-    ) -> Result<JwtToken, Self::Error>;
-
-    /// Generate a refresh token for a user
-    async fn generate_refresh_token(
-        &self,
-        user_id: Uuid,
-        auth_epoch: u64,
-    ) -> Result<RefreshToken, Self::Error>;
-
-    /// Validate an access token and extract the user ID
-    async fn validate_access_token(&self, token: &str) -> Result<Uuid, Self::Error>;
-
-    /// Validate a refresh token
-    async fn validate_refresh_token(&self, token: &str) -> Result<RefreshToken, Self::Error>;
 }

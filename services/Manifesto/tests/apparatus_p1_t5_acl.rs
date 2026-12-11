@@ -12,14 +12,10 @@ mod fixtures;
 
 use common::*;
 use fixtures::DbFixtures;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serial_test::serial;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 #[test]
 fn t5_model_has_no_new_apparatus_type() {
@@ -60,7 +56,7 @@ async fn t5_project_grants_unchanged_by_component_write() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -74,14 +70,14 @@ async fn t5_project_grants_unchanged_by_component_write() {
         .expect("lecture tuples avant");
     assert!(!before.is_empty(), "grant arrangé présent");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "taskboard"}))
         .send()
@@ -126,13 +122,13 @@ async fn t5_revoke_is_fail_closed_403_after_db_commit() {
             .expect("composant");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let url = format!(
         "{}/api/projects/{}/components/{}",
         base_url,
@@ -141,7 +137,7 @@ async fn t5_revoke_is_fail_closed_403_after_db_commit() {
     );
     let ok = client
         .patch(&url)
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"status": "configured"}))
         .send()
@@ -151,7 +147,7 @@ async fn t5_revoke_is_fail_closed_403_after_db_commit() {
 
     openfga
         .deny(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -160,7 +156,7 @@ async fn t5_revoke_is_fail_closed_403_after_db_commit() {
 
     let denied = client
         .patch(&url)
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"status": "active"}))
         .send()
@@ -214,20 +210,20 @@ async fn t5_extension_row_commits_with_component_write() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()

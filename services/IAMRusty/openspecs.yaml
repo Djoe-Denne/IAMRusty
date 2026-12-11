@@ -1,130 +1,260 @@
 openapi: 3.1.0
 info:
-  title: IAM Service API
-  version: 1.3.0
+  title: IAM Browser and Internal Service API
+  version: 2.0.0
   description: |
-    This API allows third-party clients to authenticate users via OAuth2 providers (e.g., GitHub, GitLab) and retrieve basic user profile information.
-    
-    **Token Management:**
-    - JWT access tokens have a configurable expiration time (default: 15 minutes)
-    - Refresh tokens have a configurable expiration time (default: 30 days)
-    - Refresh token rotation is implemented for enhanced security - each refresh operation generates a new refresh token and invalidates the old one
-    
-    **User Model Update:**
-    - Users are now provider-agnostic and can link multiple OAuth2 providers to a single account.
-    - Email addresses are managed in a separate entity (`user_emails`).
-    - The `email` field in user responses always returns the user's primary email (if available).
-    - Users can have multiple emails, but only one is primary.
-    - The system supports multi-provider login and account linking.
-    
-    **Provider authentication:**
-    - Login, Signup, Link and Relink have separate START routes.
-    - Login and Link share a callback. Signup and Relink each have a dedicated callback.
-    - Signed state and the browser cookie bind each callback to its original operation.
-    
-    It also supports issuing JWT tokens and serving public keys for token validation.
+    Service contract for the first-party browser and internal platform components.
+    A platform user signs in with a browser-bound key proof and an opaque session
+    cookie. Protected account routes use the platform gateway's browser admission.
+    Public email verification and password recovery do not issue credentials.
 
 servers:
   - url: https://iam.example.com
 
 paths:
-  /api/auth/signup:
-    post:
-      summary: Sign up with email and password
-      description: |
-        Creates user account. Returns 202 for new user (requires username selection via /auth/complete-registration).
-        Returns 409 if email already has password authentication.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                email: {type: string, format: email}
-                password: {type: string, minLength: 8}
-              required: [email, password]
-      responses:
-        "202":
-          description: New user created - username required
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user:
-                    type: object
-                    properties:
-                      id: {type: string}
-                      email: {type: string}
-                  registration_token: {type: string, description: "RSA-signed JWT"}
-                  requires_username: {type: boolean, example: true}
-                  message: {type: string}
-        "409":
-          description: Email already has password authentication
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: {type: string}
-                  message: {type: string}
-        "422":
-          description: Validation error (invalid email format, weak password, missing fields)
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: {type: string}
-                  message: {type: string}
 
-  /api/auth/login:
+  /api/browser/challenge:
     post:
-      summary: Log in with email and password
-      description: Only works for users with completed registration (have username). Returns 423 if registration incomplete.
+      summary: Obtain a nonce for a browser authentication operation
+      description: >
+        Start a pending flow with the browser's public key, or obtain the next
+        nonce on the same pending flow. Use session-challenge for established
+        sessions at the gateway.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              additionalProperties: false
+              required: [operation]
+              properties:
+                operation:
+                  enum: [password, signup, signup_complete, github_start, complete, mfa, github_signup_start, github_signup_complete, github_signup_confirm]
+                public_jwk: {type: object}
+                guided_existing: {type: boolean}
+      responses:
+        "200": {description: "Short-lived proof nonce, key identifier, server time and lifetime"}
+        "400": {description: Invalid operation or request}
+        "403": {description: Browser origin rejected}
+        "429": {description: Challenge rate limit reached}
+  /api/browser/password:
+    post:
+      summary: Prove the password of an existing account
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
               properties:
                 email: {type: string, format: email}
-                password: {type: string}
-              required: [email, password]
+                password: {type: string, format: password}
+                return_to: {type: string}
       responses:
-        "200":
-          description: Authentication successful
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user:
-                    type: object
-                    properties:
-                      id: {type: string}
-                      username: {type: string}
-                      email: {type: string}
-                  access_token: {type: string}
-                  expires_in: {type: integer}
-                  refresh_token: {type: string}
-        "401":
-          description: Invalid credentials
-        "422":
-          description: Validation error (missing fields, invalid format)
-        "423":
-          description: Account exists but registration incomplete
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: {type: string, example: "registration_incomplete"}
-                  message: {type: string}
-                  registration_token: {type: string, description: "RSA-signed JWT"}
-          
+        "200": {description: Authenticated user and browser session cookie}
+        "202": {description: Local TOTP proof is required}
+        "401": {description: Credentials or proof rejected}
+        "409": {description: Pending registration or email verification required}
+  /api/browser/mfa:
+    post:
+      summary: Complete browser authentication with a local TOTP code
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        "200": {description: Authenticated user and browser session cookie}
+        "400": {description: Invalid code or request}
+        "429": {description: Factor proof rate limit reached}
+  /api/browser/signup:
+    post:
+      summary: Begin email and password registration
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string, format: password}
+      responses:
+        "202": {description: Username required on the same pending browser flow}
+        "400": {description: Invalid input}
+        "409": {description: Existing account or unavailable pending flow}
+  /api/browser/signup/complete:
+    post:
+      summary: Submit the username on the pending registration
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username: {type: string}
+      responses:
+        "202": {description: Email verification is required; no session is issued}
+        "400": {description: Invalid input}
+        "409": {description: Username taken or pending flow unavailable}
+  /api/browser/github/start:
+    post:
+      summary: Start browser sign-in with a linked GitHub account
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/BrowserReturnTarget"}
+      responses:
+        "200": {description: Provider authorization URL and OAuth binding cookie}
+        "401": {description: Missing or invalid browser proof}
+        "503": {description: Authorization start unavailable}
+  /api/browser/complete:
+    post:
+      summary: Complete GitHub browser sign-in after the provider callback
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "200": {description: Authenticated user and browser session cookie}
+        "202": {description: Local TOTP proof is required}
+        "409": {description: Pending flow unavailable}
+  /api/browser/github/signup/start:
+    post:
+      summary: Start GitHub registration in this browser
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/BrowserReturnTarget"}
+      responses:
+        "200": {description: Provider authorization URL and OAuth binding cookie}
+        "503": {description: Authorization start unavailable}
+  /api/browser/github/signup/complete:
+    post:
+      summary: Read the browser-bound registration preparation
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "200": {description: "Signup confirmation required, with username and email hints"}
+        "409": {description: Signup preparation unavailable or sign-in required}
+  /api/browser/github/signup/confirm:
+    post:
+      summary: Confirm registration with GitHub in this browser
+      security: [{pendingBrowser: [], browserProof: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username: {type: string}
+                email: {type: string, format: email}
+      responses:
+        "200": {description: Authenticated user and browser session cookie}
+        "409": {description: Signup conflict or preparation unavailable}
+  /api/auth/github/callback:
+    get:
+      summary: Process a GitHub sign-in or linking callback bound to this browser
+      parameters: &githubCallbackParameters
+        - {in: query, name: state, required: true, schema: {type: string}}
+        - {in: query, name: code, schema: {type: string}}
+        - {in: query, name: error, schema: {type: string}}
+      responses:
+        "303": {description: Redirect to the browser sign-in completion or account settings page}
+        "400": {description: Invalid state or provider response}
+  /api/auth/github/signup-callback:
+    get:
+      summary: Process a GitHub registration callback bound to this browser
+      parameters: *githubCallbackParameters
+      responses:
+        "303": {description: Redirect to the browser signup completion page}
+        "400": {description: Invalid state or provider response}
+  /api/browser/session-challenge:
+    post:
+      summary: Obtain an established-session nonce from the platform gateway
+      security: [{browserSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation]
+              properties:
+                operation:
+                  enum: [account, renew, logout, github_link_start, github_link_complete, github_link_confirm, request]
+                method: {type: string, description: Required with the request operation}
+                target: {type: string, description: Required with the request operation; includes the service prefix and exact query}
+      responses:
+        "200": {description: "Short-lived nonce bound to the exact operation, method and target"}
+        "400": {description: Invalid operation or target}
+        "403": {description: Session or origin rejected}
+        "503": {description: Admission unavailable}
+  /api/browser/account:
+    get:
+      summary: Read the admitted browser account and whether GitHub is linked
+      security: [{browserSession: [], browserProof: []}]
+      responses:
+        "200": {description: "User identifier, username, primary email, avatar URL and GitHub-link status"}
+        "401": {description: Invalid browser session or proof}
+        "403": {description: Gateway admission refused}
+  /api/browser/renew:
+    post:
+      summary: Renew the current session with its existing browser key
+      security: [{browserSession: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "204": {description: Session renewed without issuing new credentials}
+        "401": {description: Session no longer current or proof rejected}
+        "503": {description: Session writer unavailable}
+  /api/browser/logout:
+    post:
+      summary: End the current browser session
+      security: [{browserSession: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "204": {description: Session ended}
+        "401": {description: Session or proof rejected}
+        "503": {description: Session writer unavailable}
+  /api/browser/github/link/start:
+    post:
+      summary: Start linking GitHub to the current account
+      security: [{browserSession: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "200": {description: Provider authorization URL and OAuth binding cookie}
+        "409": {description: "Reauthentication or verified address required, or linking conflicts"}
+  /api/browser/github/link/complete:
+    post:
+      summary: Review the browser-bound GitHub linking result
+      security: [{browserSession: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "200": {description: "Linking confirmation required, with provider login and email"}
+        "409": {description: Link conflict or pending flow unavailable}
+  /api/browser/github/link/confirm:
+    post:
+      summary: Confirm the GitHub link for the current browser account
+      security: [{browserSession: [], browserProof: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmptyObject"}
+      responses:
+        "200": {description: GitHub linked to the current account}
+        "409": {description: Link conflict or pending flow unavailable}
   /api/auth/verify:
     get:
       summary: Verify user email with a token
@@ -354,7 +484,8 @@ paths:
         who have received a reset token via email.
         
         **Security:** The reset token is consumed (invalidated) upon successful password reset.
-        All existing refresh tokens for the user are also invalidated for security.
+        Earlier browser sessions cannot renew after the reset commits. Protected
+        access using those sessions is refused within five seconds of the commit.
       requestBody:
         required: true
         content:
@@ -383,24 +514,6 @@ paths:
                   message:
                     type: string
                     example: "Password successfully reset"
-                  user:
-                    type: object
-                    properties:
-                      id:
-                        type: string
-                      username:
-                        type: string
-                      email:
-                        type: string
-                  access_token:
-                    type: string
-                    description: New JWT access token
-                  expires_in:
-                    type: integer
-                    description: Access token expiration in seconds
-                  refresh_token:
-                    type: string
-                    description: New refresh token
         "400":
           description: Invalid or expired token
           content:
@@ -432,469 +545,6 @@ paths:
                       status:
                         type: integer
                         example: 422
-
-  /api/auth/{provider}/login:
-    get:
-      summary: Start linked-provider Login
-      description: |
-        Starts Login with the configured provider and redirects to its authorization page.
-        The route always selects Login. To link a provider, call the authenticated `/link` route.
-      parameters:
-        - in: path
-          name: provider
-          required: true
-          description: The OAuth2 provider to use (github, gitlab). Case-insensitive.
-          schema:
-            type: string
-            enum: [github, gitlab]
-      responses:
-        "303":
-          $ref: '#/components/responses/ProviderAuthorizationRedirect'
-        "400":
-          description: Invalid provider syntax or browser binding
-          content: &oauthErrorContent
-            application/json:
-              schema: {$ref: '#/components/schemas/OAuthError'}
-        "422":
-          description: Provider or Login redirect is not configured
-          content: *oauthErrorContent
-        "500":
-          description: Unable to generate a valid provider authorization redirect
-          content: *oauthErrorContent
-        "503":
-          description: OAuth transaction storage unavailable
-          content: *oauthErrorContent
-
-  /api/auth/{provider}/link:
-    get:
-      summary: Start explicit provider Link
-      description: Requires a platform Bearer token. Binds the Link transaction to that account and redirects to the provider.
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/OAuthProvider'
-      responses:
-        "303":
-          $ref: '#/components/responses/ProviderAuthorizationRedirect'
-        "400":
-          description: Invalid provider syntax or browser binding
-          content: *oauthErrorContent
-        "401":
-          description: Platform account authentication required or invalid
-        "403":
-          description: Platform account admission refused
-        "422":
-          description: Provider or shared callback redirect is not configured
-          content: *oauthErrorContent
-        "500":
-          description: Unable to generate a valid provider authorization redirect
-          content: *oauthErrorContent
-        "503":
-          description: OAuth transaction storage unavailable
-          content: *oauthErrorContent
-
-  /api/auth/{provider}/callback:
-    get:
-      summary: OAuth2 callback handler for login and provider linking
-      description: |
-        Requires the browser cookie from START and signed state bound to this provider and redirect.
-        Accepts only Login and Link transactions. A valid callback consumes its transaction once.
-        Login resolves the exact configured provider and opaque subject of a complete linked account.
-        It returns the saved primary email (or null), regardless of the provider's returned email.
-        Login does not create, link or update an account. Link adds a provider to the account
-        bound at authenticated Link START and may add the provider address as a secondary address.
-        The callback does not require a Bearer token. A valid cancellation consumes the transaction
-        without an authorization-code exchange.
-      parameters:
-        - in: path
-          name: provider
-          required: true
-          description: The OAuth2 provider (github, gitlab). Case-insensitive.
-          schema:
-            type: string
-            enum: [github, gitlab]
-        - in: query
-          name: code
-          required: false
-          description: Authorization code received from the provider; required on success.
-          schema:
-            type: string
-        - in: query
-          name: state
-          required: true
-          description: Signed state from START.
-          schema:
-            type: string
-        - $ref: '#/components/parameters/OAuthProviderError'
-      responses:
-        "200":
-          description: Successfully processed OAuth callback
-          content:
-            application/json:
-              schema:
-                oneOf:
-                - title: Login Response
-                  description: Response for login operations (existing user)
-                  type: object
-                  properties:
-                    operation:
-                      type: string
-                      enum: [login]
-                    user:
-                      type: object
-                      properties:
-                        id:
-                          type: string
-                        username:
-                          type: string
-                        email:
-                          type: [string, 'null']
-                          description: Saved primary email address, or null
-                        avatar_url:
-                          type: [string, 'null']
-                    access_token:
-                      type: string
-                      description: JWT access token
-                    expires_in:
-                      type: integer
-                      description: Access token expiration in seconds
-                    refresh_token:
-                      type: string
-                      description: Refresh token for getting new access tokens
-                  example:
-                    operation: "login"
-                    user:
-                      id: "123e4567-e89b-12d3-a456-426614174000"
-                      username: "henri"
-                      email: "henri@example.com"
-                      avatar_url: "https://gitlab.com/uploads/avatar.png"
-                    access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                    expires_in: 900
-                    refresh_token: "def502004f8c7..."
-                - title: Link Provider Response
-                  description: Response for provider linking operations
-                  type: object
-                  properties:
-                    operation:
-                      type: string
-                      enum: [link]
-                    message:
-                      type: string
-                      example: "Provider successfully linked"
-                    user:
-                      type: object
-                      properties:
-                        id:
-                          type: string
-                        username:
-                          type: string
-                        email:
-                          type: [string, 'null']
-                        avatar_url:
-                          type: [string, 'null']
-                    emails:
-                      type: array
-                      items:
-                        type: object
-                        properties:
-                          id:
-                            type: string
-                          email:
-                            type: string
-                          is_primary:
-                            type: boolean
-                          is_verified:
-                            type: boolean
-                    new_email_added:
-                      type: boolean
-                      description: Whether a new email was added from this provider
-                    new_email:
-                      type: string
-                      nullable: true
-                      description: The new email that was added (if any)
-                  example:
-                    operation: "link"
-                    message: "GitHub successfully linked"
-                    user:
-                      id: "123e4567-e89b-12d3-a456-426614174000"
-                      username: "henri"
-                      email: "henri@example.com"
-                      avatar_url: "https://gitlab.com/uploads/avatar.png"
-                    emails:
-                      - id: "456e7890-e89b-12d3-a456-426614174001"
-                        email: "henri@example.com"
-                        is_primary: true
-                        is_verified: true
-                      - id: "789e0123-e89b-12d3-a456-426614174002"
-                        email: "henri@github.com"
-                        is_primary: false
-                        is_verified: false
-                    new_email_added: true
-                    new_email: "henri@github.com"
-        "400":
-          description: Missing code/state, invalid browser transaction, or provider cancellation (`oauth_provider_error`)
-          content: *oauthErrorContent
-        "401":
-          description: Provider completion refused or no eligible complete linked account (`authentication_failed`)
-          content: *oauthErrorContent
-        "409":
-          description: Explicit provider linking conflict. The response does not identify another account.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [error]
-                properties:
-                  error:
-                    type: object
-                    required: [error_code, message, status]
-                    properties:
-                      error_code: {type: string}
-                      message: {type: string}
-                      status: {type: integer, enum: [409]}
-              examples:
-                already_linked_same_user:
-                  summary: Provider already linked to same user
-                  value:
-                    error:
-                      error_code: "provider_already_linked_same_user"
-                      message: "github is already linked to your account"
-                      status: 409
-                already_linked_different_user:
-                  summary: Provider linked to different user
-                  value:
-                    error:
-                      error_code: "provider_already_linked"
-                      message: "This github account is already linked to another user"
-                      status: 409
-                email_unavailable:
-                  summary: The provider email address cannot be used
-                  value:
-                    error:
-                      error_code: "provider_email_conflict"
-                      message: "Provider email address cannot be used"
-                      status: 409
-        "422":
-          description: Unconfigured provider or shared callback redirect, or invalid query fields
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/OAuthError'}
-        "500":
-          description: Unable to process Login or Link
-          content: *oauthErrorContent
-        "503":
-          description: OAuth transaction storage unavailable
-          content: *oauthErrorContent
-
-  /api/auth/{provider}/signup:
-    get:
-      summary: Start provider Signup
-      description: Selects Signup and redirects to the provider with its exact registered Signup callback.
-      parameters:
-        - $ref: '#/components/parameters/OAuthProvider'
-      responses:
-        "303":
-          $ref: '#/components/responses/ProviderAuthorizationRedirect'
-        "400":
-          description: Invalid provider syntax or browser binding
-          content: *oauthErrorContent
-        "422":
-          description: Provider or Signup redirect is not configured (`connector_not_configured`)
-          content: *oauthErrorContent
-        "500":
-          description: Unable to generate a valid provider authorization redirect
-          content: *oauthErrorContent
-        "503":
-          description: OAuth transaction storage unavailable
-          content: *oauthErrorContent
-
-  /api/auth/{provider}/signup-callback:
-    get:
-      summary: Prepare provider Signup
-      description: |
-        Requires the browser cookie from START and accepts only signed, unexpired Signup state
-        for this provider and redirect. After one successful provider completion, an available
-        supplied address yields a preparation without creating an account or session.
-        A valid cancellation consumes the transaction without an authorization-code exchange.
-      parameters:
-        - $ref: '#/components/parameters/OAuthProvider'
-        - in: query
-          name: state
-          required: true
-          schema: {type: string}
-        - in: query
-          name: code
-          description: Authorization code; required on success.
-          schema: {type: string}
-        - $ref: '#/components/parameters/OAuthProviderError'
-      responses:
-        "202":
-          description: Browser-bound preparation, valid until the original START deadline
-          headers:
-            Cache-Control:
-              schema: {type: string, const: no-store}
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [operation, preparation_token]
-                properties:
-                  operation: {type: string, const: signup_prepared}
-                  preparation_token: {type: string, description: Opaque single-use Signup handle}
-        "400":
-          description: Missing code/state or invalid browser transaction
-          content: *oauthErrorContent
-        "401":
-          description: Provider cancellation or failed provider completion (`authentication_failed`)
-          content: *oauthErrorContent
-        "409":
-          description: |
-            The identity is already linked (`provider_sign_in_required`) or the supplied address
-            is already registered (`existing_account`). No account details or preparation are returned.
-          content: *oauthErrorContent
-        "422":
-          description: Missing supplied email (`provider_email_required`), unconfigured provider/redirect, or invalid query fields
-          content: *oauthErrorContent
-        "503":
-          description: OAuth transaction or Signup preparation storage unavailable
-          content: *oauthErrorContent
-
-  /api/auth/provider-signup/confirm:
-    post:
-      summary: Confirm provider Signup and issue the first session
-      description: |
-        Send the same OAuth browser cookie used for Signup START and callback
-        (`__Host-iam-oauth-browser` on HTTPS; `iam-oauth-browser` in local HTTP mode).
-        No Bearer token is needed. Confirmation creates the account and first session in one commit.
-        Verification is set only from trusted proof for the supplied address. An unverified
-        supplied address does not prevent successful provider Signup or first-session issuance.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [preparation_token, username]
-              properties:
-                preparation_token: {type: string}
-                username: {type: string}
-      responses:
-        "200":
-          description: Confirmed account and first committed platform session
-          headers:
-            Cache-Control:
-              schema: {type: string, const: no-store}
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [user, access_token, expires_in, refresh_token]
-                properties:
-                  user:
-                    type: object
-                    required: [id, username, email, avatar_url]
-                    properties:
-                      id: {type: string, format: uuid}
-                      username: {type: string}
-                      email: {type: string}
-                      avatar_url: {type: [string, 'null']}
-                  access_token: {type: string}
-                  expires_in: {type: integer, description: Remaining access-token lifetime in seconds}
-                  refresh_token: {type: string}
-        "400":
-          description: Invalid, expired, used or unmatched preparation/browser binding (`invalid_preparation`); malformed JSON is rejected by the HTTP extractor.
-          content:
-            <<: *oauthErrorContent
-            text/plain:
-              schema: {type: string}
-        "409":
-          description: Non-identifying account uniqueness conflict (`signup_conflict`)
-          content: *oauthErrorContent
-        "413":
-          description: Confirmation body exceeds the route body limit
-        "415":
-          description: Request content type is not JSON
-        "422":
-          description: Invalid username (`invalid_username`) or invalid JSON body shape
-          content:
-            <<: *oauthErrorContent
-            text/plain:
-              schema: {type: string}
-        "503":
-          description: Signup could not be completed (`signup_unavailable`)
-          content: *oauthErrorContent
-
-  /api/auth/complete-registration:
-    post:
-      summary: Complete email/password registration with username choice
-      description: |
-        Accepts only a password registration token. Retired OAuth registration tokens
-        and provider Signup preparations are refused. Provider Signup uses `/provider-signup/confirm`.
-        Password registration retains its email verification requirement for session issuance.
-        Completion with an unverified address can succeed with empty access and refresh tokens
-        and `expires_in: 0`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                registration_token:
-                  type: string
-                  description: Signed password registration JWT
-                username:
-                  type: string
-                  minLength: 3
-                  maxLength: 50
-                  pattern: '^[a-zA-Z0-9_-]+$'
-              required: [registration_token, username]
-      responses:
-        "200":
-          description: Registration completed successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user:
-                    type: object
-                    properties:
-                      id: {type: string}
-                      username: {type: string}
-                      email: {type: string}
-                      avatar: {type: string, nullable: true}
-                  access_token: {type: string}
-                  expires_in: {type: integer}
-                  refresh_token: {type: string}
-        "400":
-          description: Invalid, expired or wrong-purpose registration token
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: 
-                    type: object
-                    properties:
-                      error_code: {type: string}
-                      message: {type: string}
-              examples:
-                expired_token:
-                  value:
-                    error:
-                      error_code: "token_expired"
-                      message: "Registration token has expired"
-                invalid_signature:
-                  value:
-                    error:
-                      error_code: "invalid_token"
-                      message: "Invalid registration token signature"
-        "409":
-          description: Username already taken
-        "422":
-          description: Invalid username format or missing required fields
 
   /api/auth/username/check:
     get:
@@ -930,70 +580,16 @@ paths:
         "422":
           description: Username validation error (length or character rules)
 
-  /api/token/refresh:
-    post:
-      summary: Refresh access token
-      description: |
-        Exchanges a valid refresh token for a new JWT access token and a new refresh token. 
-        The old refresh token is invalidated and deleted from the database when a new one is issued.
-        The new refresh token resets the expiration period (default: 30 days).
-        
-        **Security Note:** Each refresh operation generates a new refresh token and invalidates the previous one,
-        implementing refresh token rotation for enhanced security.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [refresh_token]
-              properties:
-                refresh_token:
-                  type: string
-                  description: The refresh token issued at login or from a previous refresh.
-      responses:
-        "200":
-          description: New access token and refresh token issued
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  access_token:
-                    type: string
-                    description: New JWT access token
-                  expires_in:
-                    type: integer
-                    description: "Access token expiration in seconds (default: 900 = 15 minutes)"
-                  refresh_token:
-                    type: string
-                    description: New refresh token (replaces the old one)
-                  refresh_expires_in:
-                    type: integer
-                    description: "Refresh token expiration in seconds (default: 2592000 = 30 days)"
-              example:
-                access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                expires_in: 900
-                refresh_token: "def502004f8c7abc123..."
-                refresh_expires_in: 2592000
-        "400":
-          description: Malformed or missing refresh token / malformed JSON / wrong content type
-        "401":
-          description: Invalid or expired refresh token
-        "422":
-          description: Empty refresh token field
-
   /api/auth/password/reset-authenticated:
     post:
       summary: Reset password (authenticated user)
       description: |
         Allows an authenticated user to change their password without requiring a reset token.
-        This endpoint requires a valid JWT token for authentication.
-        
-        **Security:** All existing refresh tokens for the user are invalidated after password change
-        for security purposes. The user will need to re-authenticate after this operation.
+        This endpoint requires an admitted browser session. Earlier sessions
+        are invalidated and the user signs in again.
       security:
-        - bearerAuth: []
+        - browserSession: []
+          browserProof: []
       requestBody:
         required: true
         content:
@@ -1022,24 +618,6 @@ paths:
                   message:
                     type: string
                     example: "Password successfully changed"
-                  user:
-                    type: object
-                    properties:
-                      id:
-                        type: string
-                      username:
-                        type: string
-                      email:
-                        type: string
-                  access_token:
-                    type: string
-                    description: New JWT access token
-                  expires_in:
-                    type: integer
-                    description: Access token expiration in seconds
-                  refresh_token:
-                    type: string
-                    description: New refresh token
         "400":
           description: Current password is incorrect
           content:
@@ -1057,7 +635,7 @@ paths:
                         type: integer
                         example: 400
         "401":
-          description: Invalid or expired JWT token / missing Authorization header
+          description: No valid browser session admission
         "422":
           description: Validation error (weak password, missing fields)
           content:
@@ -1078,7 +656,8 @@ paths:
     get:
       summary: Get current authenticated user
       security:
-        - bearerAuth: []
+        - browserSession: []
+          browserProof: []
       responses:
         "200":
           description: Authenticated user's profile
@@ -1087,19 +666,19 @@ paths:
               schema:
                 type: object
                 properties:
-                  id: {type: string}
+                  id: {type: string, format: uuid}
                   username: {type: string}
                   email: {type: string, description: "Primary email address", nullable: true}
                   avatar_url: {type: string, nullable: true}
               example:
-                id: "github_9876"
+                id: "6f31cf47-09e7-4321-9998-f97423cb57bc"
                 username: "djoe-denne"
                 avatar_url: "https://avatars.githubusercontent.com/u/1234"
                 email: "dj@example.com"  # This is the primary email
               
               # Note: The `email` field is always the user's primary email (if available). Users may have multiple emails.
         "401":
-          description: Invalid or expired JWT token / missing Authorization header / malformed token
+          description: No valid browser session admission
     patch:
       summary: Update the authenticated human account's profile
       description: |
@@ -1107,7 +686,8 @@ paths:
         Use null to clear the avatar. Username cannot be null. Email and account
         identifiers are read-only and are rejected in the request.
       security:
-        - bearerAuth: []
+        - browserSession: []
+          browserProof: []
       requestBody:
         required: true
         content:
@@ -1138,7 +718,7 @@ paths:
     get:
       summary: JSON Web Key Set (JWKS)
       description: |
-        Public keys used to verify JWT tokens issued by this IAM service. This endpoint can be used by reverse proxies or services like Istio to validate token signatures.
+        Public verification keys and lifecycle metadata for the IAM signing registry.
       responses:
         "200":
           description: Public keys
@@ -1168,7 +748,7 @@ paths:
             type: string
             enum: [github, gitlab]
       security:
-        - bearerAuth: []
+        - internalCapability: []
       responses:
         "200":
           description: Access token for the authenticated user and specified provider
@@ -1183,7 +763,9 @@ paths:
                 access_token: "gho_xyz..."
                 expires_in: 3600
         "401":
-          description: Invalid or expired JWT token / missing Authorization header / user not found
+          description: No trusted principal or account
+        "403":
+          description: Internal service capability is missing or invalid
         "404":
           description: No token available for the user and provider
         "422":
@@ -1207,7 +789,7 @@ paths:
             type: string
             enum: [github, gitlab]
       security:
-        - bearerAuth: []
+        - internalCapability: []
       responses:
         "200":
           description: Provider access token revoked successfully
@@ -1220,159 +802,48 @@ paths:
               example:
                 message: "Provider GitHub token revoked successfully"
         "401":
-          description: Invalid or expired JWT token / missing Authorization header
+          description: No trusted principal
+        "403":
+          description: Internal service capability is missing or invalid
         "404":
           description: No token available for the user and provider / user not found
         "422":
           description: Unsupported provider
 
-  /api/auth/{provider}/relink-start:
-    get:
-      summary: Generate OAuth authorization URL for relinking provider
-      description: |
-        Generates an OAuth2 authorization URL for relinking an existing provider to the user's account.
-        This replaces the existing provider token with new credentials.
-        
-        **Use Case**: When a user wants to update their provider authorization or when their existing token has been revoked.
-        
-        **Note**: This endpoint does not require authentication - it simply generates the authorization URL.
-        The actual relinking happens in the callback endpoint which requires authentication.
-      parameters:
-        - in: path
-          name: provider
-          required: true
-          description: OAuth2 provider name (github, gitlab). Case-insensitive.
-          schema:
-            type: string
-            enum: [github, gitlab]
-      responses:
-        "200":
-          description: Authorization URL for provider relinking
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  auth_url: {type: string}
-              example:
-                auth_url: "https://github.com/login/oauth/authorize?client_id=..."
-        "422":
-          description: Unsupported provider
-
-  /api/auth/{provider}/relink-callback:
-    get:
-      summary: Handle OAuth callback for provider relinking
-      description: |
-        Handles the OAuth2 callback for relinking a provider to the authenticated user's account.
-        This replaces the existing provider token with the new authorization.
-        
-        **Security**: Requires JWT authentication to ensure only the token owner can relink their provider.
-        
-        **Business Rule**: The provider must already be linked to the user's account. To link a new provider,
-        use the standard `/api/auth/{provider}/callback` endpoint instead.
-      parameters:
-        - in: path
-          name: provider
-          required: true
-          description: OAuth2 provider name (github, gitlab). Case-insensitive.
-          schema:
-            type: string
-            enum: [github, gitlab]
-        - in: query
-          name: code
-          required: true
-          description: Authorization code from OAuth provider
-          schema:
-            type: string
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Provider successfully relinked
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user:
-                    type: object
-                    properties:
-                      id: {type: string}
-                      username: {type: string}
-                      email: {type: string}
-                      avatar_url: {type: string, nullable: true}
-                  emails:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        id: {type: string}
-                        email: {type: string}
-                        is_primary: {type: boolean}
-                        is_verified: {type: boolean}
-                  new_email_added: {type: boolean}
-                  new_email: {type: string, nullable: true}
-              example:
-                user:
-                  id: "123e4567-e89b-12d3-a456-426614174000"
-                  username: "john_doe"
-                  email: "john@example.com"
-                  avatar_url: "https://github.com/johndoe.png"
-                emails:
-                  - id: "email_1"
-                    email: "john@example.com"
-                    is_primary: true
-                    is_verified: true
-                new_email_added: false
-                new_email: null
-        "401":
-          description: Invalid or expired JWT token / missing Authorization header
-        "422":
-          description: |
-            Validation error or business rule violation:
-            - Unsupported provider
-            - Missing authorization code
-            - Provider not currently linked to user
-            - OAuth flow error
-        "500":
-          description: Internal server error during OAuth flow
-
 components:
-  parameters:
-    OAuthProvider:
-      in: path
-      name: provider
+  requestBodies:
+    BrowserReturnTarget:
       required: true
-      description: Configured provider instance slug, case-insensitive.
-      schema: {type: string}
-    OAuthProviderError:
-      in: query
-      name: error
-      description: Provider cancellation or failure instead of an authorization code.
-      schema: {type: string}
-  responses:
-    ProviderAuthorizationRedirect:
-      description: Redirect to the provider authorization URL
-      headers:
-        Location:
-          schema: {type: string, format: uri}
-        Set-Cookie:
-          description: HttpOnly OAuth browser cookie used to bind callback and Signup confirmation.
-          schema: {type: string}
-  schemas:
-    OAuthError:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [error_code, message, status]
-          properties:
-            error_code: {type: string}
-            message: {type: string}
-            status: {type: integer}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              return_to: {type: string}
+    EmptyObject:
+      required: true
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false}
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+    pendingBrowser:
+      type: apiKey
+      in: cookie
+      name: __Host-oodhive_login
+      description: A pending browser-flow reference. It does not grant account access.
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: __Host-oodhive_session
+      description: An opaque browser session reference. It requires a matching key proof.
+    browserProof:
+      type: apiKey
+      in: header
+      name: DPoP
+      description: The browser's single-use proof for the exact request.
+    internalCapability:
+      type: apiKey
+      in: header
+      name: X-Iam-Internal-Token
+      description: Additional internal provider capability. A trusted principal is also required.

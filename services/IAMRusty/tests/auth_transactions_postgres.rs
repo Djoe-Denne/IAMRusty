@@ -1,4 +1,4 @@
-//! E-2..E-5 + CORE-C2: real PostgreSQL, causal locks, actual migration/ports.
+//! OAuth and registration transactions: real PostgreSQL, causal locks, and migrations.
 mod common;
 #[path = "support/fixture_cleanup.rs"]
 mod fixture_cleanup;
@@ -18,16 +18,12 @@ use iam_domain::{
             OAuthTransactionError,
         },
         provider::Provider,
-        token::RefreshToken,
     },
-    port::repository::{
-        AuthenticationSessionWriter, OAuthTransactionWriteRepository, RefreshTokenWriteRepository,
-    },
+    port::repository::{AuthenticationSessionWriter, OAuthTransactionWriteRepository},
 };
 use iam_infra::repository::{
     authentication_session::SeaOrmAuthenticationSessionWriter,
     oauth_transaction_write::SeaOrmOAuthTransactionWriteRepository,
-    refresh_token_write::RefreshTokenWriteRepositoryImpl,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use serial_test::serial;
@@ -260,17 +256,6 @@ async fn registered_upgrade_preserves_legacy_transactions_accounts_and_constrain
     }).await;
 }
 
-fn refresh(user: Uuid) -> RefreshToken {
-    RefreshToken {
-        auth_epoch: 0,
-        id: Uuid::new_v4(),
-        user_id: user,
-        token: Uuid::new_v4().to_string(),
-        is_valid: true,
-        created_at: chrono::Utc::now(),
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-    }
-}
 fn transaction() -> OAuthTransaction {
     let nonce = Uuid::new_v4().to_string();
     let hash = iam_domain::entity::oauth_transaction::hash_oauth_bytes(nonce.as_bytes());
@@ -299,51 +284,6 @@ fn consume(record: &OAuthTransaction) -> ConsumeOAuthTransaction {
         redirect_uri: record.redirect_uri.clone(),
         expires_at: record.expires_at,
     }
-}
-
-#[tokio::test]
-#[serial]
-async fn e2_same_refresh_rotation_has_one_winner_and_no_orphan() {
-    let (fixture, _, _) = Box::pin(common::setup_test_server())
-        .await
-        .expect("Postgres harness");
-    fixture_cleanup::run(&fixture, async {
-    let db = fixture.db();
-    let user = DbFixtures::user()
-        .arthur()
-        .commit(db.clone())
-        .await
-        .expect("user");
-    let writer = Arc::new(RefreshTokenWriteRepositoryImpl::new(db.clone()));
-    let old = refresh(user.id());
-    writer
-        .create(old.clone())
-        .await
-        .expect("real initial session");
-    let separate = writer_barrier::independent_writer(db.as_ref()).await;
-    let (held, holder) = writer_barrier::hold(&separate, "users", user.id()).await;
-    let mut tasks = Vec::new();
-    for _ in 0..2 {
-        let writer = writer.clone();
-        let next = refresh(user.id());
-        let old_id = old.id;
-        tasks.push(owned_task::spawn(
-            async move { writer.rotate(old_id, next).await },
-        ));
-    }
-    writer_barrier::wait_for_blocked(db.as_ref(), holder, 2).await;
-    held.commit().await.expect("release rotation barrier");
-    let first = tasks.remove(0).await.expect("rotation task one").expect("first rotation storage result");
-    let second = tasks.remove(0).await.expect("rotation task two").expect("second rotation storage result");
-    assert_eq!(usize::from(first.is_some()) + usize::from(second.is_some()), 1);
-    let winner = first.or(second).expect("rotation winner");
-    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-        "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE id=$2 AND is_valid) AS winner, COUNT(*) FILTER (WHERE id=$3) AS old FROM refresh_tokens WHERE user_id=$1",
-        [user.id().into(), winner.id.into(), old.id.into()])).await.expect("rotation state").expect("count row");
-    assert_eq!(row.try_get::<i64>("", "total").expect("total"), 1);
-    assert_eq!(row.try_get::<i64>("", "winner").expect("winner"), 1);
-    assert_eq!(row.try_get::<i64>("", "old").expect("old"), 0);
-    }).await;
 }
 
 #[tokio::test]
@@ -597,7 +537,7 @@ async fn e4_login_target_check_rejects_real_existing_user_target() {
 
 #[tokio::test]
 #[serial]
-async fn e5_stale_registration_password_cannot_write_username_or_refresh() {
+async fn e5_stale_registration_password_cannot_write_username() {
     let (fixture, _, _) = Box::pin(common::setup_test_server())
         .await
         .expect("Postgres harness");
@@ -615,8 +555,7 @@ async fn e5_stale_registration_password_cannot_write_username_or_refresh() {
             user.id(),
             Some("pre-reset-stale-proof".into()),
             "mustnotpersist".into(),
-            Some(refresh(user.id())),
-            Some(0),
+            0,
         )
         .await;
     assert!(matches!(
@@ -624,7 +563,7 @@ async fn e5_stale_registration_password_cannot_write_username_or_refresh() {
         Err(iam_domain::error::DomainError::InvalidToken)
     ));
     let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-        "SELECT username IS NULL AS unchanged, (SELECT COUNT(*) FROM refresh_tokens WHERE user_id=$1) AS sessions FROM users WHERE id=$1", [user.id().into()]))
+        "SELECT username IS NULL AS unchanged, (SELECT COUNT(*) FROM iam_browser_session_admission WHERE user_id=$1) AS sessions FROM users WHERE id=$1", [user.id().into()]))
         .await.expect("registration effects").expect("user row");
     assert!(row.try_get::<bool>("", "unchanged").expect("username"));
     assert_eq!(row.try_get::<i64>("", "sessions").expect("sessions"), 0);
@@ -655,16 +594,13 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
             .await
             .expect("incomplete account");
         let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
-        let session = refresh(applicant.id());
-
         // Bypass the availability probe: the same collision can occur after a successful probe.
         let result = writer
             .complete_registration(
                 applicant.id(),
                 applicant.model().password_hash.clone(),
                 claimed.into(),
-                Some(session.clone()),
-                Some(0),
+                0,
             )
             .await;
         assert!(matches!(result, Err(DomainError::UsernameTaken)));
@@ -679,7 +615,7 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
         let row = db
             .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                "SELECT COUNT(*) AS total FROM refresh_tokens WHERE user_id=$1",
+                "SELECT COUNT(*) AS total FROM iam_browser_session_admission WHERE user_id=$1",
                 [applicant.id().into()],
             ))
             .await
@@ -687,14 +623,13 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
             .expect("session count row");
         assert_eq!(row.try_get::<i64>("", "total").expect("session count"), 0);
 
-        // Same writer, account and session succeed when only the requested name changes.
+        // The same writer and account succeed when only the requested name changes.
         let recovered = writer
             .complete_registration(
                 applicant.id(),
                 applicant.model().password_hash.clone(),
                 "available-registration-name".into(),
-                Some(session),
-                Some(0),
+                0,
             )
             .await
             .expect("complete registration with a free username");

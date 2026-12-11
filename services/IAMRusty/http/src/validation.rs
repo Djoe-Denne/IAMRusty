@@ -348,39 +348,10 @@ pub fn validate_oauth_code(code: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Custom validation function for refresh tokens.
-///
-/// # Errors
-///
-/// Returns a [`ValidationError`] when the token is empty or whitespace-only
-/// (`empty_refresh_token`) or its length is outside `10..=1000`
-/// (`invalid_refresh_token_length`).
-pub fn validate_refresh_token(token: &str) -> Result<(), ValidationError> {
-    debug!("Validating refresh token");
-
-    if token.trim().is_empty() {
-        warn!("Refresh token is empty or whitespace only");
-        return Err(ValidationError::new("empty_refresh_token"));
-    }
-
-    // Basic format check - should be a reasonable length and contain valid characters
-    if token.len() < 10 || token.len() > 1000 {
-        warn!(
-            "Refresh token invalid length: {} characters (should be 10-1000)",
-            token.len()
-        );
-        return Err(ValidationError::new("invalid_refresh_token_length"));
-    }
-
-    debug!("Refresh token is valid");
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::handlers::auth::OAuthCallbackQuery;
-    use crate::handlers::token::RefreshTokenRequest;
     use validator::Validate;
 
     #[test]
@@ -416,7 +387,6 @@ mod tests {
             ] {
                 let _ = validate_non_empty_string(&credential);
                 let _ = validate_oauth_code(&credential);
-                let _ = validate_refresh_token(&credential);
                 let _ = validate_reset_token_format(&credential);
                 let _ = validate_verification_token(&credential);
             }
@@ -455,41 +425,5 @@ mod tests {
             error_description: None,
         };
         assert!(long_state_query.validate().is_err());
-    }
-
-    #[test]
-    fn test_refresh_token_validation() {
-        // Valid refresh token
-        let valid_token = RefreshTokenRequest {
-            refresh_token: "valid_refresh_token_123456789".to_string(),
-        };
-        assert!(valid_token.validate().is_ok());
-
-        // Token too short
-        let short_token = RefreshTokenRequest {
-            refresh_token: "short".to_string(),
-        };
-        assert!(short_token.validate().is_err());
-
-        // Token too long
-        let long_token = RefreshTokenRequest {
-            refresh_token: "a".repeat(1001),
-        };
-        assert!(long_token.validate().is_err());
-
-        // Empty token
-        let empty_token = RefreshTokenRequest {
-            refresh_token: String::new(),
-        };
-        assert!(empty_token.validate().is_err());
-    }
-
-    #[test]
-    fn test_custom_validation_functions() {
-        // Test refresh token validation
-        assert!(validate_refresh_token("valid_token_123").is_ok());
-        assert!(validate_refresh_token("short").is_err());
-        assert!(validate_refresh_token("").is_err());
-        assert!(validate_refresh_token(&"a".repeat(1001)).is_err());
     }
 }

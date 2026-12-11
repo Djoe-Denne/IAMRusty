@@ -15,8 +15,9 @@ import evidence
 from campaign_browser import accept_result
 
 HERE = Path(__file__).resolve().parent
-CORRELATION = dict(iam_delta=7, ext_authz_delta=4, provider_delta=3, pkce_delta=3,
-                    users_delta=1, outbox_delta=0, san_delta=1, restoration="PASS",
+CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
+                     browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,
+                     browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
                     link_email=evidence.LINK_EMAIL_CORRELATION)
 K6_THRESHOLDS_FAILED = 99
 
@@ -121,6 +122,7 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
         pass
     correlation = read(source / "correlation.json")
     correlation_ok = (correlation == CORRELATION
+                      and all(evidence.integer(value) for value in correlation["browser_logout"].values())
                       and all(evidence.integer(value) for value in correlation["link_email"].values()))
     all_cases_accepted = source_ok and len(accepted) == len(evidence.CASES)
     link_state_failed = all_cases_accepted and report.get("diagnostic") == "LINK_EMAIL_DATABASE_EFFECTS"

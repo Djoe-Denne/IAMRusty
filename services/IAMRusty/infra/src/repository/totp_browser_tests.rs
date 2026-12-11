@@ -1,5 +1,6 @@
 //! Pure regression cases for the original password factor attempt boundary.
-use super::{credentials, step, users, SeaOrmTotpStore, TotpCipher, MAX_ATTEMPTS};
+use super::{credentials, step, SeaOrmTotpStore, TotpCipher, MAX_ATTEMPTS};
+use crate::repository::entity::users;
 use chrono::{Duration, Utc};
 use iam_domain::port::totp::{TotpError, TotpStore};
 use sea_orm::{DbBackend, MockDatabase};

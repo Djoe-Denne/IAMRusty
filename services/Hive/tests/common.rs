@@ -16,6 +16,37 @@ use hive_http::SERVICE_PREFIX;
 use hive_migration::{Migrator, MigratorTrait};
 use hive_setup::app::AppBuilder;
 
+#[path = "../../../crates/platform-user-auth/tests/support/browser_gateway.rs"]
+pub mod browser_gateway;
+pub use browser_gateway::PLATFORM_ISSUER;
+
+/// Keep reqwest's request/response semantics while selecting an admitted browser user.
+pub trait BrowserRequest {
+    #[must_use]
+    fn browser_as(self, subject: impl std::borrow::Borrow<uuid::Uuid>) -> Self;
+}
+
+impl BrowserRequest for reqwest::RequestBuilder {
+    fn browser_as(self, subject: impl std::borrow::Borrow<uuid::Uuid>) -> Self {
+        browser_gateway::admitted(self, *subject.borrow())
+    }
+}
+
+/// Build the same platform subject that the gateway presents to `OpenFGA`.
+///
+/// # Panics
+///
+/// Panics if the fixture issuer or subject fails principal validation.
+#[must_use]
+pub fn browser_subject(subject: uuid::Uuid) -> Subject {
+    use rustycog::permission::{PrincipalPolicy, PrincipalRef};
+    Subject::from_principal(
+        PrincipalRef::new(PLATFORM_ISSUER, subject).unwrap(),
+        &PrincipalPolicy::new(PLATFORM_ISSUER, false).unwrap(),
+    )
+    .unwrap()
+}
+
 // Re-export the real OpenFGA testcontainer fixture so tests can arrange
 // `Check` decisions by writing real relationship tuples without pulling
 // `rustycog::testing::common::openfga_testcontainer` paths into every file.
@@ -33,6 +64,8 @@ pub use rustycog::permission::{Permission, ResourceRef, Subject};
 pub mod fixtures;
 
 static APP: std::sync::Mutex<Option<hive_setup::app::Application>> = std::sync::Mutex::new(None);
+static BROWSER_SERVER: std::sync::Mutex<Option<(rustycog::http::OwnedHttpServer, String, Client)>> =
+    std::sync::Mutex::new(None);
 
 /// `Hive` test descriptor following [`rustycog::testing`] patterns
 pub struct HiveTestDescriptor;
@@ -43,10 +76,19 @@ impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
 
     async fn build_app(
         &self,
-        config: AppConfig,
+        mut config: AppConfig,
         _server_config: ServerConfig,
     ) -> anyhow::Result<()> {
+        browser_gateway::configure(&mut config.auth)?;
         let app = AppBuilder::new(config).build().await?;
+        let browser = browser_gateway::start(
+            axum::Router::new().nest(SERVICE_PREFIX, app.router()),
+            SERVICE_PREFIX,
+        )
+        .await?;
+        *BROWSER_SERVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(browser);
         APP.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(app);
@@ -104,6 +146,7 @@ impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
 
 /// Hive-specific test fixture
 pub struct HiveTestFixture {
+    browser_server: Option<rustycog::http::OwnedHttpServer>,
     pub fixture: rustycog::testing::common::TestFixture,
 }
 
@@ -117,7 +160,10 @@ impl HiveTestFixture {
         descriptor: Arc<HiveTestDescriptor>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let fixture = rustycog::testing::common::TestFixture::new(descriptor).await?;
-        Ok(Self { fixture })
+        Ok(Self {
+            fixture,
+            browser_server: None,
+        })
     }
 
     /// Get the database connection
@@ -155,23 +201,35 @@ pub async fn setup_test_server(
     // Bring up the OpenFGA testcontainer + database first so the env
     // vars are populated before the app boots.
     let descriptor = Arc::new(HiveTestDescriptor);
-    let fixture = HiveTestFixture::new(descriptor.clone()).await?;
+    let mut fixture = HiveTestFixture::new(descriptor.clone()).await?;
     let openfga = fixture.openfga().clone();
 
-    let (server_url, client) =
+    let _direct =
         rustycog::testing::setup_test_server::<HiveTestDescriptor, HiveTestFixture>(descriptor)
             .await?;
-
-    Ok((fixture, prefixed_url(&server_url), client, openfga))
+    let (server, base, client) = BROWSER_SERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| anyhow!("browser listener was not built"))?;
+    fixture.browser_server = Some(server);
+    Ok((fixture, base, client, openfga))
 }
 
-fn prefixed_url(server_url: &str) -> String {
-    format!("{server_url}{SERVICE_PREFIX}")
+/// Keep public readiness checks off the browser-only transport.
+///
+/// # Errors
+///
+/// Returns an error if the fixture or its direct listener cannot start.
+pub async fn setup_direct_test_server(
+) -> Result<(HiveTestFixture, String, Client, TestOpenFga), Box<dyn std::error::Error>> {
+    let (fixture, base, client, openfga, _) = Box::pin(setup_owned_test_server(None, None)).await?;
+    Ok((fixture, base, client, openfga))
 }
 
 struct HiveListenerLease {
     db: Arc<sea_orm::DatabaseConnection>,
-    _app: Arc<hive_setup::app::Application>,
+    app: Arc<hive_setup::app::Application>,
     shutdown: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
@@ -331,7 +389,40 @@ pub async fn setup_test_server_with_iam_service(
     ),
     Box<dyn std::error::Error>,
 > {
-    Box::pin(setup_test_server_with_auth_and_iam(iam, None)).await
+    let (mut fixture, _direct_base, _direct_client, openfga, mut auth) =
+        Box::pin(setup_test_server_with_auth_and_iam(iam, None)).await?;
+    let (server, base, client) = Box::pin(browser_listener_for(&fixture)).await?;
+    browser_gateway::configure(&mut auth)?;
+    fixture.browser_server = Some(server);
+    Ok((fixture, base, client, openfga, auth))
+}
+
+/// Add a browser listener without changing the direct workload verifier.
+/// Both application instances use the fixture's real writer and `OpenFGA`.
+///
+/// # Errors
+///
+/// Returns an error if the fixture lacks an owned app or the browser listener cannot start.
+pub async fn browser_listener_for(
+    fixture: &HiveTestFixture,
+) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
+    let db = fixture.db();
+    let mut config = owned_listeners()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|lease| Arc::ptr_eq(&db, &lease.db))
+        .ok_or_else(|| anyhow!("owned Hive app not found"))?
+        .app
+        .config
+        .clone();
+    browser_gateway::configure(&mut config.auth)?;
+    let app = AppBuilder::new(config).build().await?;
+    browser_gateway::start(
+        axum::Router::new().nest(SERVICE_PREFIX, app.router()),
+        SERVICE_PREFIX,
+    )
+    .await
 }
 
 /// Same real harness and lifecycle, with an explicit verifier configuration for
@@ -343,6 +434,22 @@ pub async fn setup_test_server_with_iam_service(
 /// application, or HTTP server initialization fails.
 pub async fn setup_test_server_with_auth_and_iam(
     iam: hive_configuration::IamServiceConfig,
+    auth: Option<rustycog::config::AuthConfig>,
+) -> Result<
+    (
+        HiveTestFixture,
+        String,
+        Client,
+        TestOpenFga,
+        rustycog::config::AuthConfig,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    Box::pin(setup_owned_test_server(Some(iam), auth)).await
+}
+
+async fn setup_owned_test_server(
+    iam: Option<hive_configuration::IamServiceConfig>,
     auth: Option<rustycog::config::AuthConfig>,
 ) -> Result<
     (
@@ -376,7 +483,9 @@ pub async fn setup_test_server_with_auth_and_iam(
     let db = database.get_connection();
     let mut config = rustycog::config::load_config_fresh::<AppConfig>()?;
     apply_fixture_database_url(&mut config, &database.database_url)?;
-    config.iam_service = iam;
+    if let Some(iam) = iam {
+        config.iam_service = iam;
+    }
     if let Some(auth) = auth {
         config.auth = auth;
     }
@@ -403,7 +512,7 @@ pub async fn setup_test_server_with_auth_and_iam(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(HiveListenerLease {
             db,
-            _app: app,
+            app,
             shutdown,
             task,
         });

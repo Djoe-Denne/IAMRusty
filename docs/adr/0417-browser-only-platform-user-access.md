@@ -5,6 +5,10 @@
 - Supersedes the public non-browser compatibility decision in
   [ADR-0415](0415-iam-browser-session-proof-binding.md).
 
+[ADR-0418](0418-retire-platform-user-bearer-authentication.md) replaces the
+compatibility allowance with retirement from all supported profiles and tests.
+The decisions below describe the preceding browser-profile cutover.
+
 ## Context
 
 The product has no public non-browser client API at present. Desktop and mobile

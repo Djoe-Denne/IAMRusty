@@ -1,13 +1,22 @@
-"""The companion route matcher from the opt-in Kind Envoy configuration."""
+"""Run-owned standalone companions behind the browser campaign gateway."""
 
 from copy import deepcopy
+import secrets
 
 import yaml
 
-from binaries import ROOT, require
+from binaries import RECOVERY_ROLE, ROOT, require
 from pki import COMPANIONS, mesh_hostname
+from runtime import NS
 
 KIND_ENVOY = ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml"
+TLS_MOUNT = {"name": "tls", "mountPath": "/app/certs", "readOnly": True}
+CONFIG_MOUNT = {"name": "config", "mountPath": "/app/config", "readOnly": True}
+POSTGRES_ENV = [
+    {"name": "PGSSLMODE", "value": "verify-full"},
+    {"name": "PGSSLROOTCERT", "value": "/app/certs/ca.crt"},
+    {"name": "SSL_CERT_FILE", "value": "/app/certs/ca-bundle.crt"},
+]
 
 
 def routes(config, listener_name):
@@ -24,8 +33,14 @@ def add_companions(config, run_id):
                 if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "envoy-mesh-config"]
     kind = yaml.safe_load(overlay["data"]["envoy.yaml"])
     companion_routes = [route for route in routes(kind, "listener_mesh")
-                        if route.get("route", {}).get("cluster") in COMPANIONS]
+                         if route.get("route", {}).get("cluster") in COMPANIONS]
     require(len(companion_routes) == 5, "E2E_COMPANION_MESH_ROUTE_INVENTORY")
+    browser_only, = [route["typed_per_filter_config"] for route in routes(config, "ci_browser")
+                     if route["match"].get("headers") == [
+                         {"name": ":method", "string_match": {"exact": "DELETE"}}]]
+    for route in companion_routes:
+        if route["match"].get("prefix"):
+            route["typed_per_filter_config"] = deepcopy(browser_only)
     routes(config, "ci_browser").extend(companion_routes)
 
     clusters = config["static_resources"]["clusters"]
@@ -57,3 +72,128 @@ def create_services(campaign):
                 "ports": [{"name": "https", "port": 8443, "targetPort": "https"}],
             },
         })
+
+
+def secret_env(name, variable, key):
+    return {"name": variable, "valueFrom": {"secretKeyRef": {"name": name, "key": key}}}
+
+
+def secret_volume(name, secret, files):
+    return {"name": name, "secret": {"secretName": secret, "defaultMode": 0o440,
+            "items": [{"key": key, "path": key} for key in files]}}
+
+
+def container(name, image, command, environment, mounts):
+    return {"name": name, "image": image, "imagePullPolicy": "Never", "command": command,
+            "env": environment, "volumeMounts": mounts,
+            "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
+            "resources": {"requests": {"cpu": "50m", "memory": "64Mi"},
+                          "limits": {"cpu": "2", "memory": "512Mi"}}}
+
+
+def create_companions(campaign):
+    """Reuse the admitted bundle; migrate only the three required databases."""
+    values = campaign.state["values"]
+    database = values["database"]
+    image = campaign.state["images"]["roles"][RECOVERY_ROLE]["tag"]
+    name = campaign.state["name"] + "-companions"
+    iam = f"https://iam.{NS}.svc.cluster.local:8443"
+    config = f"""[server]
+host = "0.0.0.0"
+port = 8080
+[auth.jwt]
+platform_issuer = "https://127.0.0.1:18443/iam"
+allow_historical_platform_issuer = false
+audience = "aiforall"
+jwks_url = "{iam}/iam/.well-known/jwks.json"
+allowed_algorithms = ["RS256"]
+[database]
+host = "postgres.{NS}.svc.cluster.local"
+port = 5432
+db = "{database}"
+[database.creds]
+username = "postgres"
+password = "{values['database_password']}"
+[logging]
+level = "error"
+filter = "error"
+[queue]
+type = "disabled"
+enabled = false
+[openfga]
+scheme = "https"
+host = "openfga.{NS}.svc.cluster.local"
+port = 8080
+[iam_service]
+base_url = "{iam}"
+api_key = ""
+timeout_seconds = 10
+[external_provider_service]
+base_url = "{iam}"
+api_key = ""
+timeout_seconds = 10
+max_retries = 0
+"""
+    data = {"k6.toml": config, "snapshot-key": secrets.token_hex(32),
+            "iam-token": campaign.session_replica.internal_service_token}
+    for service in COMPANIONS:
+        service_db = database + "_" + service
+        campaign.sql(f'CREATE DATABASE "{service_db}";')
+        data[service + "-database-url"] = (
+            f"postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{service_db}"
+            "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
+    campaign.secret(name, data)
+    campaign.r.cli("kind", ["load", "docker-image", "--name", campaign.state["cluster"], image], timeout=240)
+    root = campaign.root / "private/pki"
+    for service in COMPANIONS:
+        role = "mesh-" + service
+        prefix = service.upper()
+        tls_name = campaign.state["name"] + "-" + role + "-tls"
+        files = ("ca.crt", "ca-bundle.crt", role + ".crt", role + ".key")
+        campaign.secret(tls_name, {file: (root / file).read_bytes() for file in files})
+        env = [*POSTGRES_ENV, {"name": "RUN_ENV", "value": "k6"},
+               {"name": prefix + "_DATABASE__DB", "value": database + "_" + service}]
+        for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
+            env.append({"name": f"{prefix}_OPENFGA__{field}", "valueFrom": {
+                "configMapKeyRef": {"name": "local-full-fga", "key": key}}})
+        for option, value in (
+            ("TLS_ENABLED", "true"), ("TLS_PORT", "8443"), ("TLS_REQUIRE_CLIENT_CERT", "true"),
+            ("TLS_CERT_PATH", f"/app/certs/{role}.crt"), ("TLS_KEY_PATH", f"/app/certs/{role}.key"),
+            ("TLS_CLIENT_CA_PATH", "/app/certs/ca.crt"),
+        ):
+            env.append({"name": f"{prefix}_SERVER__{option}", "value": value})
+        env.append({"name": f"{prefix}_AUTH__MESH__TRUSTED_GATEWAY_SAN", "value": "envoy-mesh"})
+        if service == "hive":
+            env.append(secret_env(name, "HIVE_IAM_SERVICE__API_KEY", "iam-token"))
+        elif service == "manifesto":
+            for field, value in (("ISSUER", "aiforall-platform"), ("AUDIENCE", "manifesto-bindings"),
+                                 ("SERVICE_PRINCIPAL_ISSUER", "aiforall-platform")):
+                env.append({"name": "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__" + field, "value": value})
+            env.append(secret_env(name, "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__HS256_SECRET", "snapshot-key"))
+        elif service == "telegraph":
+            env.extend([
+                {"name": "TELEGRAPH_COMMUNICATION__EMAIL__PROVIDER", "value": "dummy"},
+                {"name": "TELEGRAPH_COMMUNICATION__TEMPLATE__TEMPLATE_DIR", "value": "/tmp/k6-telegraph-templates"},
+            ])
+        main = container(service, image, [f"/app/bin/{service}-service"], env, [TLS_MOUNT, CONFIG_MOUNT])
+        main["readinessProbe"] = {"httpGet": {"path": f"/{service}/health", "port": 8080},
+                                  "periodSeconds": 2, "timeoutSeconds": 2}
+        main["ports"] = [{"name": "https", "containerPort": 8443}]
+        migration = container(service + "-migration", image, ["/app/bin/" + service + "migration", "up"],
+                              [*POSTGRES_ENV, secret_env(name, "DATABASE_URL", service + "-database-url")],
+                              [TLS_MOUNT])
+        labels = {"aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": role}
+        deployment = campaign.state["name"] + "-" + role
+        campaign.create({
+            "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": deployment},
+            "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": {
+                "metadata": {"labels": labels | {"aiforall.dev/kind-minimal": "true"}},
+                "spec": {"automountServiceAccountToken": False, "securityContext": {
+                    "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+                    "seccompProfile": {"type": "RuntimeDefault"}},
+                    "initContainers": [migration], "containers": [main],
+                    "volumes": [secret_volume("tls", tls_name, files),
+                                secret_volume("config", name, ["k6.toml"])]},
+            }},
+        })
+        campaign.rollout(deployment)

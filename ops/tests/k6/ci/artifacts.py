@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from binaries import PRODUCERS, RECOVERY_ROLE, ROLES, Refused, require, strict_json
+from binaries import PRODUCERS, ROLES, Refused, require, strict_json
 
 MAX_DOWNLOAD = 4 * 1024 ** 3
 
@@ -174,11 +174,10 @@ def premerge_job(env):
 
 
 def qualification_roles(env):
-    if env.get("K6_RECOVERY_WORKLOADS", "false") == "false":
-        return tuple(ROLES)
-    require(env["K6_RECOVERY_WORKLOADS"] == "true" and premerge_job(env)
-            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "RECOVERY_WORKLOADS_MANUAL_PR_ONLY")
-    return (*ROLES, RECOVERY_ROLE)
+    # Every full catalogue exercises real companion handlers. Admission of
+    # the caller remains separate; no event or former preview flag can omit
+    # the verified binary bundle.
+    return tuple(ROLES)
 
 
 def acquire(output, run_id, attempt, source_sha, environment=None):

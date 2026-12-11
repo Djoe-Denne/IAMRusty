@@ -65,12 +65,8 @@ fn create_jwt_service_from_config(config: &JwtConfig) -> Result<Arc<JwtTokenServ
         anyhow::bail!("isolated codec requires HMAC configuration");
     };
     Ok(Arc::new(
-        JwtTokenService::with_refresh_expiration(
-            iam_infra::token::JwtAlgorithm::HS256(secret),
-            config.expiration_seconds,
-            config.refresh_token_expiration_seconds,
-        )
-        .with_issuer_audience(config.platform_issuer(), config.audience.clone()),
+        JwtTokenService::with_hmac(secret, config.expiration_seconds)
+            .with_issuer_audience(config.platform_issuer(), config.audience.clone()),
     ))
 }
 

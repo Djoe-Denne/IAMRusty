@@ -16,7 +16,7 @@ use manifesto_infra::repository::entity::{
 use reqwest::StatusCode;
 use rustycog::events::{DomainEvent, EventHandler};
 use rustycog::outbox::entity::{Column as OutboxColumn, OutboxEvents};
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use sentinel_sync::fga_client::OpenFgaWriteClient;
 use sentinel_sync::handler::SyncEventHandler;
@@ -25,10 +25,6 @@ use sentinel_sync::translator::manifesto::ManifestoTranslator;
 use serde_json::{json, Value};
 use serial_test::serial;
 use uuid::Uuid;
-
-fn jwt(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 const fn project_resource(project_id: Uuid) -> ResourceRef {
     ResourceRef::new("project", project_id)
@@ -41,11 +37,11 @@ async fn join_draft_public_is_forbidden() {
         setup_test_server().await.expect("setup");
     let owner = Uuid::new_v4();
     let stranger = Uuid::new_v4();
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
 
     let created = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("DraftPublic-{}", Uuid::new_v4()),
@@ -65,7 +61,7 @@ async fn join_draft_public_is_forbidden() {
 
     let join = client
         .post(format!("{base_url}/api/projects/{project_id}/join"))
-        .header("Authorization", format!("Bearer {}", jwt(stranger)))
+        .browser_session(browser_subject(stranger))
         .send()
         .await
         .expect("join");
@@ -78,10 +74,10 @@ async fn put_omitting_description_keeps_existing_value() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let owner = Uuid::new_v4();
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let created = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("KeepDesc-{}", Uuid::new_v4()),
@@ -95,13 +91,13 @@ async fn put_omitting_description_keeps_existing_value() {
     let body: Value = created.json().await.expect("body");
     let project_id = Uuid::parse_str(body["id"].as_str().expect("id")).expect("uuid");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
 
     let updated = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "name": "renamed-only" }))
         .send()
@@ -137,14 +133,14 @@ async fn suspend_and_resume_project() {
         .await
         .expect("owner");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("tuples");
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
 
     let suspended = client
         .post(format!("{base_url}/api/projects/{project_id}/suspend"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("suspend");
@@ -154,7 +150,7 @@ async fn suspend_and_resume_project() {
 
     let resumed = client
         .post(format!("{base_url}/api/projects/{project_id}/resume"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("resume");
@@ -191,12 +187,12 @@ async fn transfer_ownership_demotes_previous_owner() {
         .await
         .expect("successor");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
     openfga
         .allow(
-            Subject::new(successor),
+            platform_subject(successor),
             Permission::Read,
             project_resource(project_id),
         )
@@ -207,7 +203,7 @@ async fn transfer_ownership_demotes_previous_owner() {
         .post(format!(
             "{base_url}/api/projects/{project_id}/transfer-ownership"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .header("Content-Type", "application/json")
         .json(&json!({ "user_id": successor }))
         .send()
@@ -296,7 +292,7 @@ async fn rejoin_during_grace_keeps_member_id() {
         .await
         .expect("owner");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
     openfga
@@ -306,7 +302,7 @@ async fn rejoin_during_grace_keeps_member_id() {
 
     let joined = client
         .post(format!("{base_url}/api/projects/{project_id}/join"))
-        .header("Authorization", format!("Bearer {}", jwt(joiner)))
+        .browser_session(browser_subject(joiner))
         .send()
         .await
         .expect("join");
@@ -318,7 +314,7 @@ async fn rejoin_during_grace_keeps_member_id() {
         .delete(format!(
             "{base_url}/api/projects/{project_id}/members/{joiner}"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .send()
         .await
         .expect("remove");
@@ -326,7 +322,7 @@ async fn rejoin_during_grace_keeps_member_id() {
 
     let rejoined = client
         .post(format!("{base_url}/api/projects/{project_id}/join"))
-        .header("Authorization", format!("Bearer {}", jwt(joiner)))
+        .browser_session(browser_subject(joiner))
         .send()
         .await
         .expect("rejoin");
@@ -368,7 +364,7 @@ async fn rejoin_after_grace_creates_new_member_id() {
         .await
         .expect("expired membership");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
     openfga
@@ -378,7 +374,7 @@ async fn rejoin_after_grace_creates_new_member_id() {
 
     let joined = client
         .post(format!("{base_url}/api/projects/{project_id}/join"))
-        .header("Authorization", format!("Bearer {}", jwt(joiner)))
+        .browser_session(browser_subject(joiner))
         .send()
         .await
         .expect("join");
@@ -430,22 +426,22 @@ async fn component_list_filters_to_instance_acl() {
         .await
         .expect("member");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
     openfga
         .allow(
-            Subject::new(member),
+            platform_subject(member),
             Permission::Read,
             project_resource(project_id),
         )
         .await
         .expect("member read");
 
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let created = client
         .post(format!("{base_url}/api/projects/{project_id}/components"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "component_type": "taskboard" }))
         .send()
@@ -460,7 +456,7 @@ async fn component_list_filters_to_instance_acl() {
     .expect("uuid");
     let created = client
         .post(format!("{base_url}/api/projects/{project_id}/components"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "component_type": "wiki" }))
         .send()
@@ -478,7 +474,7 @@ async fn component_list_filters_to_instance_acl() {
         .post(format!(
             "{base_url}/api/projects/{project_id}/members/{member}/permissions/component/{first}"
         ))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "permission": "read" }))
         .send()
@@ -488,7 +484,7 @@ async fn component_list_filters_to_instance_acl() {
 
     let listed = client
         .get(format!("{base_url}/api/projects/{project_id}/components"))
-        .header("Authorization", format!("Bearer {}", jwt(member)))
+        .browser_session(browser_subject(member))
         .send()
         .await
         .expect("list");
@@ -509,10 +505,10 @@ async fn delete_draft_project_returns_204() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let owner = Uuid::new_v4();
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let created = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("DeleteDraft-{}", Uuid::new_v4()),
@@ -529,13 +525,13 @@ async fn delete_draft_project_returns_204() {
     )
     .expect("uuid");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("tuples");
 
     let deleted = client
         .delete(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("delete");
@@ -570,12 +566,12 @@ async fn suspend_twice_returns_422() {
         .await
         .expect("writer");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
     openfga
         .allow(
-            Subject::new(writer),
+            platform_subject(writer),
             Permission::Write,
             project_resource(project_id),
         )
@@ -583,17 +579,17 @@ async fn suspend_twice_returns_422() {
         .expect("writer write");
     openfga
         .allow(
-            Subject::new(writer),
+            platform_subject(writer),
             Permission::Read,
             project_resource(project_id),
         )
         .await
         .expect("writer read");
 
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let suspended = client
         .post(format!("{base_url}/api/projects/{project_id}/suspend"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("suspend");
@@ -601,7 +597,7 @@ async fn suspend_twice_returns_422() {
 
     let again = client
         .post(format!("{base_url}/api/projects/{project_id}/suspend"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("suspend again");
@@ -609,7 +605,7 @@ async fn suspend_twice_returns_422() {
 
     let writer_get = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {}", jwt(writer)))
+        .browser_session(browser_subject(writer))
         .send()
         .await
         .expect("writer get");
@@ -644,12 +640,12 @@ async fn removed_member_is_denied_immediately() {
         .await
         .expect("writer");
     openfga
-        .allow_all(Subject::new(owner), project_resource(project_id))
+        .allow_all(platform_subject(owner), project_resource(project_id))
         .await
         .expect("owner tuples");
     openfga
         .allow(
-            Subject::new(writer),
+            platform_subject(writer),
             Permission::Write,
             project_resource(project_id),
         )
@@ -660,7 +656,7 @@ async fn removed_member_is_denied_immediately() {
         .delete(format!(
             "{base_url}/api/projects/{project_id}/members/{writer}"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .send()
         .await
         .expect("remove");
@@ -668,7 +664,7 @@ async fn removed_member_is_denied_immediately() {
 
     let put = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {}", jwt(writer)))
+        .browser_session(browser_subject(writer))
         .header("Content-Type", "application/json")
         .json(&json!({ "name": "should-fail" }))
         .send()
@@ -694,7 +690,7 @@ fn openspecs_declare_security_and_error_codes() {
 
 async fn grant_owner_tuples(openfga: &TestOpenFga, user_id: Uuid, project_id: Uuid) {
     openfga
-        .allow_all(Subject::new(user_id), project_resource(project_id))
+        .allow_all(platform_subject(user_id), project_resource(project_id))
         .await
         .expect("owner tuples");
 }
@@ -705,10 +701,10 @@ async fn delete_published_project_returns_204() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let owner = Uuid::new_v4();
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let created = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("DeletePublished-{}", Uuid::new_v4()),
@@ -728,7 +724,7 @@ async fn delete_published_project_returns_204() {
 
     let added = client
         .post(format!("{base_url}/api/projects/{project_id}/components"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "component_type": "taskboard" }))
         .send()
@@ -746,7 +742,7 @@ async fn delete_published_project_returns_204() {
             .patch(format!(
                 "{base_url}/api/projects/{project_id}/components/{component_id}"
             ))
-            .header("Authorization", format!("Bearer {owner_jwt}"))
+            .browser_session(&owner_jwt)
             .header("Content-Type", "application/json")
             .json(&json!({ "status": status }))
             .send()
@@ -756,7 +752,7 @@ async fn delete_published_project_returns_204() {
     }
     let published = client
         .post(format!("{base_url}/api/projects/{project_id}/publish"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("publish");
@@ -764,7 +760,7 @@ async fn delete_published_project_returns_204() {
 
     let deleted = client
         .delete(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("delete");
@@ -777,10 +773,10 @@ async fn concurrent_puts_one_conflicts() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let owner = Uuid::new_v4();
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let created = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("ConcurrentPut-{}", Uuid::new_v4()),
@@ -800,13 +796,13 @@ async fn concurrent_puts_one_conflicts() {
 
     let first = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "name": "concurrent-a" }))
         .send();
     let second = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "name": "concurrent-b" }))
         .send();
@@ -857,13 +853,13 @@ async fn concurrent_remove_and_grant_do_not_500() {
         .delete(format!(
             "{base_url}/api/projects/{project_id}/members/{member}"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .send();
     let grant = client
         .post(format!(
             "{base_url}/api/projects/{project_id}/members/{member}/permissions/component"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .header("Content-Type", "application/json")
         .json(&json!({ "permission": "read" }))
         .send();
@@ -912,7 +908,7 @@ async fn suspended_matrix_hides_project_from_writer() {
     grant_owner_tuples(&openfga, owner, project_id).await;
     openfga
         .allow(
-            Subject::new(writer),
+            platform_subject(writer),
             Permission::Read,
             project_resource(project_id),
         )
@@ -920,18 +916,18 @@ async fn suspended_matrix_hides_project_from_writer() {
         .expect("writer read");
     openfga
         .allow(
-            Subject::new(writer),
+            platform_subject(writer),
             Permission::Write,
             project_resource(project_id),
         )
         .await
         .expect("writer write");
 
-    let owner_jwt = jwt(owner);
-    let writer_jwt = jwt(writer);
+    let owner_jwt = browser_subject(owner);
+    let writer_jwt = browser_subject(writer);
     let suspended = client
         .post(format!("{base_url}/api/projects/{project_id}/suspend"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("suspend");
@@ -939,7 +935,7 @@ async fn suspended_matrix_hides_project_from_writer() {
 
     let listed = client
         .get(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {writer_jwt}"))
+        .browser_session(&writer_jwt)
         .send()
         .await
         .expect("list");
@@ -954,7 +950,7 @@ async fn suspended_matrix_hides_project_from_writer() {
 
     let details = client
         .get(format!("{base_url}/api/projects/{project_id}/details"))
-        .header("Authorization", format!("Bearer {writer_jwt}"))
+        .browser_session(&writer_jwt)
         .send()
         .await
         .expect("details");
@@ -962,7 +958,7 @@ async fn suspended_matrix_hides_project_from_writer() {
 
     let members = client
         .get(format!("{base_url}/api/projects/{project_id}/members"))
-        .header("Authorization", format!("Bearer {writer_jwt}"))
+        .browser_session(&writer_jwt)
         .send()
         .await
         .expect("members");
@@ -970,7 +966,7 @@ async fn suspended_matrix_hides_project_from_writer() {
 
     let owner_get = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .send()
         .await
         .expect("owner get");
@@ -1007,7 +1003,7 @@ async fn creator_removed_after_transfer_is_denied() {
     grant_owner_tuples(&openfga, owner, project_id).await;
     openfga
         .allow(
-            Subject::new(successor),
+            platform_subject(successor),
             Permission::Read,
             project_resource(project_id),
         )
@@ -1018,7 +1014,7 @@ async fn creator_removed_after_transfer_is_denied() {
         .post(format!(
             "{base_url}/api/projects/{project_id}/transfer-ownership"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .header("Content-Type", "application/json")
         .json(&json!({ "user_id": successor }))
         .send()
@@ -1031,7 +1027,7 @@ async fn creator_removed_after_transfer_is_denied() {
         .delete(format!(
             "{base_url}/api/projects/{project_id}/members/{owner}"
         ))
-        .header("Authorization", format!("Bearer {}", jwt(successor)))
+        .browser_session(browser_subject(successor))
         .send()
         .await
         .expect("remove creator");
@@ -1039,7 +1035,7 @@ async fn creator_removed_after_transfer_is_denied() {
 
     let get = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {}", jwt(owner)))
+        .browser_session(browser_subject(owner))
         .send()
         .await
         .expect("creator get");
@@ -1076,19 +1072,19 @@ async fn generic_component_grant_lists_all_instances() {
     grant_owner_tuples(&openfga, owner, project_id).await;
     openfga
         .allow(
-            Subject::new(member),
+            platform_subject(member),
             Permission::Read,
             project_resource(project_id),
         )
         .await
         .expect("member read");
 
-    let owner_jwt = jwt(owner);
+    let owner_jwt = browser_subject(owner);
     let mut ids = Vec::new();
     for component_type in ["taskboard", "wiki"] {
         let created = client
             .post(format!("{base_url}/api/projects/{project_id}/components"))
-            .header("Authorization", format!("Bearer {owner_jwt}"))
+            .browser_session(&owner_jwt)
             .header("Content-Type", "application/json")
             .json(&json!({ "component_type": component_type }))
             .send()
@@ -1105,7 +1101,7 @@ async fn generic_component_grant_lists_all_instances() {
 
     let listed = client
         .get(format!("{base_url}/api/projects/{project_id}/components"))
-        .header("Authorization", format!("Bearer {}", jwt(member)))
+        .browser_session(browser_subject(member))
         .send()
         .await
         .expect("list");

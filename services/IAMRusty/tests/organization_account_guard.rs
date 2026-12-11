@@ -14,7 +14,6 @@ use rustycog::{
     http::UserIdExtractor,
     testing::http::jwt::{test_rs256_private_pem, TEST_JWT_AUDIENCE},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use uuid::Uuid;
@@ -47,7 +46,7 @@ fn sign_with_pem(
 
 #[tokio::test]
 #[serial]
-async fn published_organization_signer_with_victim_sub_cannot_me_link_or_relink() {
+async fn published_organization_signer_cannot_admit_an_iam_account() {
     let mut platform = registry::registry_key(SigningKeyStatus::Active, None);
     platform.kid = iam_domain::entity::signing_key::opaque_kid();
     let mut organization = registry::registry_key(SigningKeyStatus::Active, Some(Uuid::new_v4()));
@@ -55,7 +54,7 @@ async fn published_organization_signer_with_victim_sub_cannot_me_link_or_relink(
     // Integration must seed REAL writer registry rows, configure RS256/JWKS trust,
     // bind platform issuer from this row and use the actual GET publisher route.
     let (fixture, base, client) = Box::pin(common::setup_test_server_with_signing_keys(&[
-        platform.clone(),
+        platform,
         organization.clone(),
     ]))
     .await
@@ -67,7 +66,6 @@ async fn published_organization_signer_with_victim_sub_cannot_me_link_or_relink(
             .await
             .expect("victim account");
         let org_token = sign(&organization, victim.id());
-        let platform_token = sign(&platform, victim.id());
         let jwks = client
             .get(format!("{base}/.well-known/jwks.json"))
             .send()
@@ -95,49 +93,17 @@ async fn published_organization_signer_with_victim_sub_cannot_me_link_or_relink(
             .expect("legitimate org principal must remain trusted");
         assert_eq!(principal.sub, victim.id());
         assert_eq!(principal.iss, organization.issuer);
-        // A valid local platform principal still reaches the same account route.
-        assert_eq!(
-            client
-                .get(format!("{base}/api/me"))
-                .bearer_auth(&platform_token)
-                .send()
-                .await
-                .expect("platform me")
-                .status(),
-            200
-        );
-        let idp = IdpConnectFixtures::service().await;
-        idp.mock_authorize_authentication("github").await;
-        let before = idp.received_requests().await.len();
-        for route in ["me", "auth/github/link", "auth/github/relink-start"] {
-            let response = client
-                .get(format!("{base}/api/{route}"))
-                .bearer_auth(&org_token)
-                .send()
-                .await
-                .expect("org account attempt");
-            assert_eq!(
-                response.status(),
-                403,
-                "trusted org token must fail the platform account guard on {route}"
-            );
-            assert_eq!(
-                idp.received_requests().await.len(),
-                before,
-                "account guard must precede IdP authorization"
-            );
-        }
-        let row = fixture
-            .db()
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT COUNT(*) AS count FROM oauth_transactions WHERE target_user_id = $1",
-                [victim.id().into()],
-            ))
+        let response = client
+            .get(format!("{base}/api/me"))
+            .bearer_auth(&org_token)
+            .send()
             .await
-            .expect("inspect transaction mutation")
-            .expect("count row");
-        assert_eq!(row.try_get::<i64>("", "count").expect("count"), 0);
+            .expect("organization bearer account attempt");
+        assert_eq!(
+            response.status(),
+            403,
+            "a legitimate organization principal is not an IAM account"
+        );
     })
     .await;
 }

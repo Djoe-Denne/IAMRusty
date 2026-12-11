@@ -8,15 +8,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// Minimum HMAC secret length (bytes after trim). Same fail-closed rule as `HttpIdpConnector`.
 const MIN_HMAC_SECRET_LEN: usize = 16;
 
-/// Login/link callback vs relink callback.
+/// Browser sign-in/LINK callback and signup callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdpRedirectFlow {
     /// `/callback` (login and link).
     Callback,
     /// `/signup-callback`.
     Signup,
-    /// `/relink-callback`.
-    Relink,
 }
 
 /// One connector entry from `[[idp.connectors]]`.
@@ -28,7 +26,7 @@ pub struct IdpConnectorConfig {
     pub base_url: String,
     /// HMAC secret. Never log this field.
     pub hmac_secret: String,
-    /// Registered redirect URIs (callback and relink-callback).
+    /// Registered browser redirect URIs.
     #[serde(default)]
     pub redirect_uris: Vec<String>,
     /// Enable only after the deployed receiver supports S256. Never infer capability from a URL.
@@ -55,7 +53,6 @@ impl IdpConnectorConfig {
     #[must_use]
     pub fn redirect_uri(&self, flow: IdpRedirectFlow) -> Option<&str> {
         let wanted = match flow {
-            IdpRedirectFlow::Relink => "relink-callback",
             IdpRedirectFlow::Callback => "callback",
             IdpRedirectFlow::Signup => "signup-callback",
         };
@@ -116,7 +113,7 @@ impl IdpConfig {
     ///
     /// Returns a message when the registry is empty, an `id` is illegal or duplicated,
     /// `base_url` is empty, HMAC is shorter than 16 bytes after trim, or `redirect_uris`
-    /// do not resolve both Callback and Relink.
+    /// for the GitHub browser connector do not resolve sign-in and signup.
     pub fn validate(&self) -> Result<(), String> {
         if self.connectors.is_empty() {
             return Err("idp.connectors must not be empty".to_string());
@@ -144,17 +141,18 @@ impl IdpConfig {
                     connector.id
                 ));
             }
-            if connector.redirect_uri(IdpRedirectFlow::Callback).is_none() {
-                return Err(format!(
-                    "redirect_uris for IdP connector {} must include a callback URI",
-                    connector.id
-                ));
-            }
-            if connector.redirect_uri(IdpRedirectFlow::Relink).is_none() {
-                return Err(format!(
-                    "redirect_uris for IdP connector {} must include a relink-callback URI",
-                    connector.id
-                ));
+            if connector.id.eq_ignore_ascii_case("github") {
+                for (flow, path) in [
+                    (IdpRedirectFlow::Callback, "callback"),
+                    (IdpRedirectFlow::Signup, "signup-callback"),
+                ] {
+                    if connector.redirect_uri(flow).is_none() {
+                        return Err(format!(
+                            "redirect_uris for IdP connector {} must include a {path} URI",
+                            connector.id
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -205,21 +203,21 @@ mod tests {
             pkce_supported: false,
             redirect_uris: vec![
                 "http://127.0.0.1:8081/iam/api/auth/github/callback".to_string(),
-                "http://127.0.0.1:8081/iam/api/auth/github/relink-callback".to_string(),
+                "http://127.0.0.1:8081/iam/api/auth/github/signup-callback".to_string(),
             ],
         }
     }
 
     #[test]
-    fn picks_callback_vs_relink() {
+    fn picks_sign_in_callback_vs_signup() {
         let connector = connector("github", "iam-idp-connect-test-hmac");
         assert_eq!(
             connector.redirect_uri(IdpRedirectFlow::Callback),
             Some("http://127.0.0.1:8081/iam/api/auth/github/callback")
         );
         assert_eq!(
-            connector.redirect_uri(IdpRedirectFlow::Relink),
-            Some("http://127.0.0.1:8081/iam/api/auth/github/relink-callback")
+            connector.redirect_uri(IdpRedirectFlow::Signup),
+            Some("http://127.0.0.1:8081/iam/api/auth/github/signup-callback")
         );
     }
 
@@ -232,7 +230,7 @@ mod tests {
             pkce_supported: false,
             redirect_uris: vec![
                 "http://127.0.0.1:8081/api/auth/github/callback".to_string(),
-                "http://127.0.0.1:8081/api/auth/github/relink-callback".to_string(),
+                "http://127.0.0.1:8081/api/auth/github/signup-callback".to_string(),
             ],
         };
         assert_eq!(
@@ -240,15 +238,15 @@ mod tests {
             Some("http://127.0.0.1:8081/api/auth/github/callback")
         );
         assert_eq!(
-            connector.redirect_uri(IdpRedirectFlow::Relink),
-            Some("http://127.0.0.1:8081/api/auth/github/relink-callback")
+            connector.redirect_uri(IdpRedirectFlow::Signup),
+            Some("http://127.0.0.1:8081/api/auth/github/signup-callback")
         );
     }
 
     #[test]
     fn ignores_callback_substring_decoys() {
         let real_callback = "http://127.0.0.1:8081/iam/api/auth/github/callback";
-        let real_relink = "http://127.0.0.1:8081/iam/api/auth/github/relink-callback";
+        let real_signup = "http://127.0.0.1:8081/iam/api/auth/github/signup-callback";
         let connector = IdpConnectorConfig {
             id: "github".to_string(),
             base_url: "http://127.0.0.1:3000/github-connect".to_string(),
@@ -257,7 +255,7 @@ mod tests {
             redirect_uris: vec![
                 "http://evil.example/?next=/callback".to_string(),
                 "http://evil.example/callback.attacker".to_string(),
-                real_relink.to_string(),
+                real_signup.to_string(),
                 real_callback.to_string(),
             ],
         };
@@ -266,12 +264,12 @@ mod tests {
             Some(real_callback)
         );
         assert_eq!(
-            connector.redirect_uri(IdpRedirectFlow::Relink),
-            Some(real_relink)
+            connector.redirect_uri(IdpRedirectFlow::Signup),
+            Some(real_signup)
         );
         assert_ne!(
             connector.redirect_uri(IdpRedirectFlow::Callback),
-            connector.redirect_uri(IdpRedirectFlow::Relink)
+            connector.redirect_uri(IdpRedirectFlow::Signup)
         );
     }
 
@@ -348,7 +346,18 @@ mod tests {
         }
         .validate()
         .expect_err("partial redirect_uris");
-        assert!(err.contains("relink-callback"));
+        assert!(err.contains("signup-callback"));
+    }
+
+    #[test]
+    fn validate_accepts_current_github_redirects_and_workload_only_connector() {
+        let mut gitlab = connector("gitlab", "sixteen-bytes-ok");
+        gitlab.redirect_uris.clear();
+        IdpConfig {
+            connectors: vec![connector("github", "sixteen-bytes-ok"), gitlab],
+        }
+        .validate()
+        .expect("only the browser provider requires browser callbacks");
     }
 
     #[test]

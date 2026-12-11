@@ -7,6 +7,7 @@ mod common {
     pub fn fallback_config(
         url: &str,
         token_env: &str,
+        checkpoint_env: &str,
     ) -> anyhow::Result<(AppConfig, Arc<tempfile::TempDir>)> {
         let mut config = writer_config(url, None)?;
         let keys = create_fixture_pem_files(&mut config)?;
@@ -14,7 +15,7 @@ mod common {
         config.auth.jwt.hs256_secret = None;
         config.auth.jwt.allowed_algorithms = vec!["RS256".into()];
         config.internal_service_token = super::ORDINARY_TOKEN.into();
-        config.session_checkpoint_token_env = None;
+        config.session_checkpoint_token_env = Some(checkpoint_env.into());
         config.session_fallback = Some(iam_configuration::SessionFallbackConfig {
             token_env: token_env.into(),
             max_connections: 1,
@@ -36,7 +37,7 @@ mod fixtures;
 mod logical_postgres;
 
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     http::{Request, StatusCode},
     Router,
 };
@@ -44,6 +45,7 @@ use futures::FutureExt as _;
 use iam_http_server::SERVICE_PREFIX;
 use iammigration::{Migrator, MigratorTrait};
 use logical_postgres::LogicalPostgres;
+use rustycog::http::PeerClientCertificate;
 use serial_test::serial;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{Connection as _, PgPool, Row as _};
@@ -61,6 +63,7 @@ const SQL_GUARD: Duration = Duration::from_secs(6);
 const WITNESS_LIMIT: Duration = Duration::from_millis(1500);
 const ORDINARY_TOKEN: &str = "e3-db-fixture-ordinary-workload-token";
 const RESERVED_TOKEN: &str = "e3-db-fixture-reserved-workload-token";
+const CHECKPOINT_TOKEN: &str = "e3-db-fixture-checkpoint-workload-token";
 const WRITER_IDENTITY: &str = "SELECT pg_backend_pid() AS pid, \
     current_setting('application_name') AS lane, \
     (SELECT system_identifier::text FROM pg_control_system()) AS system_id, \
@@ -316,20 +319,12 @@ async fn exercise_app(pg: &mut LogicalPostgres) {
     Migrator::up(writer.as_ref(), None)
         .await
         .expect("migrate fixture IAM writer");
-    let user = fixtures::DbFixtures::create_user_with_email_password(
-        writer,
-        "e3-pool@example.com",
-        "OldLogical1!",
-        Some("e3_pool"),
-    )
-    .await
-    .expect("seed app account");
-    let subject = user.model().id;
     let token_env = format!("IAM_E3_RESERVED_PROBE_{}", Uuid::new_v4().simple());
-    let (config, _keys) = common::fallback_config(&pg.writer_url(), &token_env)
+    let checkpoint_env = format!("IAM_E3_CHECKPOINT_PROBE_{}", Uuid::new_v4().simple());
+    let (config, _keys) = common::fallback_config(&pg.writer_url(), &token_env, &checkpoint_env)
         .expect("resolve isolated IAM test configuration");
-    let issuer = config.jwt.platform_issuer();
     std::env::set_var(&token_env, RESERVED_TOKEN);
+    std::env::set_var(&checkpoint_env, CHECKPOINT_TOKEN);
     let result = Box::pin(iam_setup::app::build_app_with_fallback_pool_probe(
         config,
         common::mock_publisher(Arc::new(rustycog::testing::MockEventPublisher::new())),
@@ -337,16 +332,12 @@ async fn exercise_app(pg: &mut LogicalPostgres) {
     ))
     .await;
     std::env::remove_var(&token_env);
+    std::env::remove_var(&checkpoint_env);
     let (app, pools) = result.expect("build real opted-in IAM app");
     let (ordinary, reserved) = pools.expect("composition supplied distinct writer handles");
     let routes = Router::new().nest(SERVICE_PREFIX, app.router());
-    let request = LivenessRequest {
-        routes,
-        issuer,
-        subject,
-    };
-    request.assert_live(false).await;
-    request.assert_live(true).await;
+    let request = ApplicationProbe { routes };
+    request.assert_lookup_completes().await;
 
     let observer = named_pool(pg, "e3-app-observer").await;
     let blocker = named_pool(pg, "e3-app-blocker").await;
@@ -375,13 +366,10 @@ async fn exercise_app(pg: &mut LogicalPostgres) {
     assert_eq!(reserved.options().get_max_connections(), 1);
 
     let held_reserved = reserved.acquire().await.expect("hold reserved checkout");
-    request.assert_live(false).await;
-    assert_eq!(
-        request.call(true).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    request.assert_checkpoint_commits().await;
+    assert_eq!(request.lookup().await, StatusCode::SERVICE_UNAVAILABLE);
     drop(held_reserved);
-    request.assert_live(true).await;
+    request.assert_lookup_completes().await;
 
     let mut held_ordinary = Vec::new();
     for _ in 0..ordinary.options().get_max_connections() {
@@ -393,60 +381,54 @@ async fn exercise_app(pg: &mut LogicalPostgres) {
         );
     }
     assert!(ordinary.try_acquire().is_none());
-    request.assert_live(true).await;
+    request.assert_lookup_completes().await;
     drop(held_ordinary);
 
     assert_app_statement_deadline(&request, &reserved, &observer, &blocker).await;
 }
 
-struct LivenessRequest {
+struct ApplicationProbe {
     routes: Router,
-    issuer: String,
-    subject: Uuid,
 }
 
-impl LivenessRequest {
-    async fn call(&self, reserved: bool) -> axum::response::Response {
-        let (path, header, token) = if reserved {
-            // Capacity and database probes must not hit the 1 ms pacing limit.
-            tokio::time::sleep(Duration::from_millis(2)).await;
-            (
-                "/iam/internal/auth/session-liveness/fallback",
-                "x-iam-session-fallback-token",
-                RESERVED_TOKEN,
-            )
-        } else {
-            (
-                "/iam/internal/auth/session-liveness",
-                "x-iam-internal-token",
-                ORDINARY_TOKEN,
-            )
-        };
-        let body =
-            serde_json::json!({"issuer": self.issuer, "subject": self.subject, "auth_epoch": "0"});
-        timeout(
-            SQL_GUARD,
-            self.routes.clone().oneshot(
-                Request::post(path)
-                    .header("content-type", "application/json")
-                    .header(header, token)
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            ),
-        )
-        .await
-        .expect("liveness response guard")
-        .unwrap()
+impl ApplicationProbe {
+    async fn lookup(&self) -> StatusCode {
+        // Capacity and database probes must not hit the 1 ms pacing limit.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let body = serde_json::json!({"digest": "ab".repeat(32)});
+        let mut request = Request::post("/iam/internal/auth/browser-session/fallback")
+            .header("content-type", "application/json")
+            .header("x-iam-session-fallback-token", RESERVED_TOKEN)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(PeerClientCertificate { der: Vec::new() });
+        self.send(request).await
     }
 
-    async fn assert_live(&self, reserved: bool) {
-        let response = self.call(reserved).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"decision": "live", "current_epoch": "0"}),
-        );
+    async fn send(&self, request: Request<Body>) -> StatusCode {
+        timeout(SQL_GUARD, self.routes.clone().oneshot(request))
+            .await
+            .expect("application response guard")
+            .unwrap()
+            .status()
+    }
+
+    async fn assert_lookup_completes(&self) {
+        // No session has this digest. A completed lookup returns 404; an
+        // unavailable reserved writer returns 503.
+        assert_eq!(self.lookup().await, StatusCode::NOT_FOUND);
+    }
+
+    async fn assert_checkpoint_commits(&self) {
+        let body = serde_json::json!({"challenge": Uuid::new_v4()});
+        let request = Request::post("/iam/internal/auth/session-liveness/checkpoint")
+            .header("content-type", "application/json")
+            .header("x-iam-checkpoint-token", CHECKPOINT_TOKEN)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_eq!(self.send(request).await, StatusCode::NO_CONTENT);
     }
 }
 
@@ -483,7 +465,7 @@ impl std::io::Write for DeadlineTrace {
 }
 
 async fn assert_app_statement_deadline(
-    request: &LivenessRequest,
+    request: &ApplicationProbe,
     reserved: &PgPool,
     observer: &PgPool,
     blocker: &PgPool,
@@ -504,7 +486,7 @@ async fn assert_app_statement_deadline(
         .execute(&mut *barrier)
         .await
         .unwrap();
-    sqlx::query("LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE public.iam_browser_session_admission IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *barrier)
         .await
         .unwrap();
@@ -517,17 +499,17 @@ async fn assert_app_statement_deadline(
         .await
         .unwrap();
     let (response, ()) = tokio::join!(
-        request.call(true),
+        request.lookup(),
         wait_until_blocked(observer, target_pid, blocking_pid)
     );
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response, StatusCode::SERVICE_UNAVAILABLE);
     assert!(
         trace.saw_statement_timeout(),
         "adapter must receive PostgreSQL's statement-timeout error"
     );
     let idle: bool = sqlx::query_scalar(
         "SELECT state = 'idle' AND EXISTS (SELECT 1 FROM pg_locks WHERE pid = $2 AND granted \
-         AND relation = 'public.users'::regclass AND mode = 'AccessExclusiveLock') \
+         AND relation = 'public.iam_browser_session_admission'::regclass AND mode = 'AccessExclusiveLock') \
          FROM pg_stat_activity WHERE pid = $1",
     )
     .bind(target_pid)
@@ -543,5 +525,5 @@ async fn assert_app_statement_deadline(
         .rollback()
         .await
         .expect("release fixture deadline barrier");
-    request.assert_live(true).await;
+    request.assert_lookup_completes().await;
 }

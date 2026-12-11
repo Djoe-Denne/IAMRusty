@@ -8,17 +8,13 @@ mod fixtures;
 
 use common::*;
 use fixtures::DbFixtures;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serial_test::serial;
 use uuid::Uuid;
 
 const M1_DESCRIPTOR: &str =
     "sha256:98ba747fc572de29d76dfd08f92537782bf0353b652adcace10200020ee560cf";
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 #[tokio::test]
 #[serial]
@@ -41,21 +37,21 @@ async fn g1_reference_kv_inserts_catalog_digest_and_declared() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "io.aiforall.reference-kv"}))
         .send()
@@ -103,21 +99,21 @@ async fn g1_reference_kv_without_digest_does_not_insert() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "io.aiforall.reference-kv"}))
         .send()
@@ -156,21 +152,21 @@ async fn g1_wiki_without_digest_still_inserts_binding() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()

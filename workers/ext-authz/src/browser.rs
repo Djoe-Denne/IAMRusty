@@ -299,9 +299,7 @@ mod tests {
     use browser_session_proof::{challenge::ChallengeKey, replay::ReplayLedger};
     use chrono::{TimeDelta, Utc};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-    use rustycog::testing::http::jwt::{
-        create_rs256_jwt_token_with_issuer, CanonicalJwk, TEST_JWT_AUDIENCE,
-    };
+    use rustycog::testing::http::jwt::TEST_JWT_AUDIENCE;
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
     use std::{
@@ -566,43 +564,6 @@ mod tests {
             platform_issuer: ISSUER.into(),
             ..ExtAuthzConfig::default()
         }
-    }
-
-    #[tokio::test]
-    async fn browser_edge_refuses_a_valid_platform_bearer_on_a_companion_route() {
-        let mock = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/.well-known/jwks.json"))
-            .respond_with(ResponseTemplate::new(200).set_body_raw(
-                CanonicalJwk::platform(ISSUER).to_jwks_json(),
-                "application/json",
-            ))
-            .mount(&mock)
-            .await;
-        let subject = Uuid::new_v4();
-        let token = create_rs256_jwt_token_with_issuer(subject, ISSUER);
-        let legacy = AuthzState::new(check_config(&mock)).unwrap();
-        let legacy = axum_test::TestServer::new(check_router(Arc::new(legacy))).unwrap();
-        let browser = account_check_fixture(
-            &mock,
-            subject,
-            &Value::Null,
-            "unused-reference",
-            Arc::new(Mutex::new(HashSet::new())),
-        );
-        let authorization = format!("Bearer {token}");
-        let path = "/hive/api/organizations";
-        legacy
-            .get(path)
-            .add_header(header::AUTHORIZATION, &authorization)
-            .await
-            .assert_status_ok();
-        let refused = browser
-            .get(path)
-            .add_header(header::AUTHORIZATION, authorization)
-            .await;
-        refused.assert_status(axum::http::StatusCode::FORBIDDEN);
-        assert!(refused.maybe_header("x-principal-sub").is_none());
     }
 
     #[tokio::test]

@@ -181,7 +181,6 @@ async fn unconfigured_connector_is_distinct_from_invalid_input_and_transport_fai
         AuthError::oauth_login_failed("login", &cause),
         AuthError::oauth_link_failed("link", &cause, "github"),
         AuthError::oauth_start_failed(&cause, "github"),
-        AuthError::link_provider_failed(&cause, "github"),
         AuthError::provider_token_failed(&cause, "github"),
     ] {
         assert_public(
@@ -318,22 +317,7 @@ async fn oauth_link_conflicts_are_actionable_without_echoing_provider_credential
             message,
         )
         .await;
-        assert_public(
-            AuthError::link_provider_failed(&cause, "github"),
-            status,
-            code,
-            message,
-        )
-        .await;
     }
-    let cause = CommandError::business("business_rule_violation", PRIVATE_CAUSE);
-    assert_public(
-        AuthError::link_provider_failed(&cause, "github"),
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "business_rule_violation",
-        "Cannot relink provider that is not currently linked",
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -343,7 +327,6 @@ async fn oauth_start_and_callback_validation_remain_client_errors() {
         AuthError::oauth_start_failed(&cause, "github"),
         AuthError::oauth_login_failed("login", &cause),
         AuthError::oauth_link_failed("link", &cause, "github"),
-        AuthError::link_provider_failed(&cause, "github"),
     ] {
         assert_public(
             error,
@@ -367,13 +350,6 @@ async fn oauth_start_and_callback_validation_remain_client_errors() {
         StatusCode::INTERNAL_SERVER_ERROR,
         "oauth_start_failed",
         "Failed to generate OAuth start URL",
-    )
-    .await;
-    assert_public(
-        AuthError::link_provider_failed(&cause, "github"),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "link_provider_failed",
-        "Failed to link provider",
     )
     .await;
 }

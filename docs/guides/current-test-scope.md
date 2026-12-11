@@ -15,19 +15,20 @@ additional evidence. This is the current test scope, not a permanent rule.
   sustainable throughput, or availability under saturation. Define the
   workload and pass criteria separately when that evidence is needed.
 
-## STORY-003 E3 — Shared IAM fallback under saturation
+## STORY-003 E3 — Historical access-JWT qualification and fallback capacity
 
-**Disposition:** Accepted evidence limitation for the current delivery.
-Capacity qualification is deferred, not a known security defect. The
-functional backend task `STORY-003.03` is already closed in its qualified
-scope; this limitation does not block moving on to E6.
+The historical `STORY-003.03` closure covers the access-JWT path.
+[ADR-0418](../adr/0418-retire-platform-user-bearer-authentication.md) retires
+that path. The current [browser qualification contract](../contracts/platform-user-auth-retirement.md)
+requires a separate functional witness under stalled replication. Shared
+fallback capacity under saturation remains separate from that functional proof.
 
 The [single-worker qualification](../missions/20261128-password-recovery-replica-qualification.md)
 observed the five-second cutoff on the tested paths. Its delayed-positive
 control returned `503` without forwarding to the protected service. The
 [subsequent hosted run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/46283878558)
 also verified fallback on loss of the worker's PostgreSQL reader connection
-and recovery to replica-only admission on the existing route.
+and recovery to replica-only admission on the historical route.
 
 The [reserved fallback path](../adr/0319-reserve-iam-session-fallback-capacity.md)
 is off by default. Its live operation and the aggregate load from two

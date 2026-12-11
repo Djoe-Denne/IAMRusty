@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::{fixtures::db::DbFixtures, Permission, ResourceRef, Subject};
+use common::BrowserRequest as _;
+use common::{fixtures::db::DbFixtures, Permission, ResourceRef};
 use hive_infra::repository::entity::{organization_invitations, organization_members};
 use reqwest::{Client, StatusCode};
-use rustycog::testing::http::jwt::create_jwt_token;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -16,7 +16,7 @@ use uuid::Uuid;
 async fn allow_write(openfga: &common::TestOpenFga, user: Uuid, org: Uuid) {
     openfga
         .allow(
-            Subject::new(user),
+            common::browser_subject(user),
             Permission::Write,
             ResourceRef::new("organization", org),
         )
@@ -24,11 +24,11 @@ async fn allow_write(openfga: &common::TestOpenFga, user: Uuid, org: Uuid) {
         .expect("grant organization write in real OpenFGA");
 }
 
-async fn invite(client: &Client, base: &str, token: &str, org: Uuid) -> Value {
+async fn invite(client: &Client, base: &str, token: &Uuid, org: Uuid) -> Value {
     let email = format!("cv90-{}@example.test", Uuid::new_v4());
     let response = client
         .post(format!("{base}/api/organizations/{org}/invitations"))
-        .bearer_auth(token)
+        .browser_as(token)
         .json(&json!({
             "email": email,
             "roles": [{"organization_id": org, "resource": "organization", "permissions": "Read"}],
@@ -56,7 +56,7 @@ async fn cancellation_of_an_http_created_invitation_prevents_membership_and_pres
         .await
         .unwrap();
     allow_write(&openfga, owner, org.id).await;
-    let owner_token = create_jwt_token(owner);
+    let owner_token = owner;
     let created = invite(&client, &base, &owner_token, org.id).await;
     let id = invitation_id(&created);
     let secret = created["token"]
@@ -65,7 +65,7 @@ async fn cancellation_of_an_http_created_invitation_prevents_membership_and_pres
     let cancel_url = format!("{base}/api/organizations/{}/invitations/{id}", org.id);
     let cancelled = client
         .delete(&cancel_url)
-        .bearer_auth(&owner_token)
+        .browser_as(owner_token)
         .send()
         .await
         .unwrap();
@@ -80,7 +80,7 @@ async fn cancellation_of_an_http_created_invitation_prevents_membership_and_pres
 
     let accept = client
         .post(format!("{base}/api/invitations/{secret}/accept"))
-        .bearer_auth(create_jwt_token(invitee))
+        .browser_as(invitee)
         .send()
         .await
         .unwrap();
@@ -118,13 +118,13 @@ async fn accepted_invitation_cannot_be_cancelled_and_keeps_the_original_membersh
         .await
         .unwrap();
     allow_write(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let created = invite(&client, &base, &token, org.id).await;
     let id = invitation_id(&created);
     let secret = created["token"].as_str().expect("invitation secret");
     let accepted = client
         .post(format!("{base}/api/invitations/{secret}/accept"))
-        .bearer_auth(create_jwt_token(invitee))
+        .browser_as(invitee)
         .send()
         .await
         .unwrap();
@@ -149,7 +149,7 @@ async fn accepted_invitation_cannot_be_cancelled_and_keeps_the_original_membersh
             "{base}/api/organizations/{}/invitations/{id}",
             org.id
         ))
-        .bearer_auth(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -187,7 +187,7 @@ async fn write_on_another_organization_cannot_cancel_a_foreign_invitation() {
         .unwrap();
     allow_write(&openfga, owner, victim_org.id).await;
     allow_write(&openfga, outsider, own_org.id).await;
-    let created = invite(&client, &base, &create_jwt_token(owner), victim_org.id).await;
+    let created = invite(&client, &base, &owner, victim_org.id).await;
     let id = invitation_id(&created);
     let before = organization_invitations::Entity::find_by_id(id)
         .one(fixture.db().as_ref())
@@ -200,7 +200,7 @@ async fn write_on_another_organization_cannot_cancel_a_foreign_invitation() {
             "{base}/api/organizations/{}/invitations/{id}",
             own_org.id
         ))
-        .bearer_auth(create_jwt_token(outsider))
+        .browser_as(outsider)
         .send()
         .await
         .unwrap();
@@ -226,7 +226,7 @@ async fn write_on_another_organization_cannot_cancel_a_foreign_invitation() {
             own_org.id,
             Uuid::new_v4()
         ))
-        .bearer_auth(create_jwt_token(outsider))
+        .browser_as(outsider)
         .send()
         .await
         .unwrap();

@@ -8,12 +8,14 @@ use aws_sdk_sqs::types::QueueAttributeName;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{TelegraphTestDescriptor, TelegraphTestFixture, TestOpenFga};
+use common::{
+    browser_gateway, BrowserRequest as _, TelegraphTestDescriptor, TelegraphTestFixture,
+    TestOpenFga,
+};
 use iam_events::{IamDomainEvent, UserEmailVerifiedEvent};
 use runtime_fixture::*;
 use rustycog::events::{event::BaseEvent, DomainEvent, EventHandler};
 use rustycog::outbox::entity::{STATUS_FAILED, STATUS_PUBLISHED};
-use rustycog::testing::http::jwt::create_jwt_token;
 use rustycog::testing::wiremock::MockServerFixture;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use sentinel_sync::fga_client::Tuple;
@@ -708,6 +710,7 @@ struct Recovery134 {
     _abort: telegraph_setup::runtime::OwnedTaskAbortGuard,
     http: rustycog::http::OwnedHttpServer,
     url: String,
+    client: reqwest::Client,
 }
 
 impl Recovery134 {
@@ -731,21 +734,14 @@ impl Recovery134 {
         let abort = telegraph_setup::runtime::OwnedTaskAbortGuard::new(&tasks);
         // SDK startup owns partial listeners through RAII; no await follows its
         // coordinator spawn. Parent handles stay HERE, outside this timeout.
-        let http = tokio::time::timeout_at(
+        let prefix = telegraph_http_server::SERVICE_PREFIX;
+        let gateway = tokio::time::timeout_at(
             deadline,
-            rustycog::http::start_router_owned(
-                axum::Router::new().nest(telegraph_http_server::SERVICE_PREFIX, app.router()),
-                rustycog::config::ServerConfig {
-                    host: "127.0.0.1".into(),
-                    port: 0,
-                    tls_enabled: false,
-                    ..Default::default()
-                },
-            ),
+            browser_gateway::start(axum::Router::new().nest(prefix, app.router()), prefix),
         )
         .await;
-        let http = match http {
-            Ok(Ok(http)) => http,
+        let (http, url, client) = match gateway {
+            Ok(Ok(value)) => value,
             result => {
                 let reason = if result.is_err() { "timeout" } else { "error" };
                 let cleanup = telegraph_setup::runtime::shutdown_owned_tasks(&mut tasks, async {
@@ -759,17 +755,13 @@ impl Recovery134 {
                 .map(|()| unreachable!());
             }
         };
-        let url = format!(
-            "http://{}{}",
-            http.local_addrs()[0],
-            telegraph_http_server::SERVICE_PREFIX
-        );
         let owner = Self {
             app,
             tasks,
             _abort: abort,
             http,
             url,
+            client,
         };
         if tokio::time::Instant::now() >= deadline || owner.tasks.len() != 2 {
             let cleanup = owner.stop().await;
@@ -822,6 +814,7 @@ async fn user_email_verified_routes_same_event_through_sentinel_and_real_authori
         .unwrap();
     let db = fixture.db();
     let mut real = config();
+    browser_gateway::configure(&mut real.auth).expect("canonical browser issuer");
     // Reuse the existing logger, once in this binary, with no external exporter.
     // INFO exposes consumer/SQL failures without dumping credentials/JWTs.
     real.logging.level = "info".into();
@@ -1174,10 +1167,12 @@ async fn user_email_verified_routes_same_event_through_sentinel_and_real_authori
         assert_eq!(tuples[0].user, format!("user:{user_id}"));
         assert_eq!(tuples[0].relation, "recipient");
         assert_eq!(tuples[0].object, object);
-        let client = reqwest::Client::new();
-        let base_url = recovered.as_ref().map_or_else(
-            || runtime.as_ref().unwrap().url.as_str(),
-            |owner| owner.url.as_str(),
+        let (client, base_url) = recovered.as_ref().map_or_else(
+            || {
+                let owner = runtime.as_ref().unwrap();
+                (&owner.client, &owner.url)
+            },
+            |owner| (&owner.client, &owner.url),
         );
         let url = format!("{base_url}/api/notifications/{}/read", created.id);
         let before = notifications::Entity::find_by_id(created.id)
@@ -1185,12 +1180,7 @@ async fn user_email_verified_routes_same_event_through_sentinel_and_real_authori
             .await
             .unwrap()
             .unwrap();
-        let forbidden = client
-            .put(&url)
-            .bearer_auth(create_jwt_token(other))
-            .send()
-            .await
-            .unwrap();
+        let forbidden = client.put(&url).admitted_as(other).send().await.unwrap();
         assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
         let after = notifications::Entity::find_by_id(created.id)
             .one(db.as_ref())
@@ -1202,12 +1192,7 @@ async fn user_email_verified_routes_same_event_through_sentinel_and_real_authori
             (before.is_read, before.read_at, before.updated_at),
             "denial cannot mutate the notification"
         );
-        let allowed = client
-            .put(&url)
-            .bearer_auth(create_jwt_token(user_id))
-            .send()
-            .await
-            .unwrap();
+        let allowed = client.put(&url).admitted_as(user_id).send().await.unwrap();
         assert_eq!(allowed.status(), reqwest::StatusCode::OK);
         let read = notifications::Entity::find_by_id(created.id)
             .one(db.as_ref())

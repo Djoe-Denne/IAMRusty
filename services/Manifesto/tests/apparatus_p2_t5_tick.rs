@@ -29,14 +29,10 @@ use manifesto_setup::start_apparatus_runtime;
 use readiness::ReadinessProbe;
 use rustycog::config::QueueConfig;
 use rustycog::core::error::{DomainError, ServiceError};
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serial_test::serial;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 fn sample_digest() -> String {
     apparatus_contracts::ReleaseDigest::from_bytes(&[0x42; 32])
@@ -56,20 +52,20 @@ async fn create_managed_with_digest(
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "taskboard"}))
         .send()

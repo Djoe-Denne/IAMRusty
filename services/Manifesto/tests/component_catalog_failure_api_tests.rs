@@ -8,14 +8,10 @@ use common::*;
 use fixtures::DbFixtures;
 use manifesto_infra::repository::entity::project_components;
 use reqwest::StatusCode;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serial_test::serial;
 use uuid::Uuid;
-
-fn jwt(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 #[tokio::test]
 #[serial]
@@ -28,7 +24,7 @@ async fn unavailable_component_catalog_returns_500_and_leaves_project_unchanged(
         .unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -45,7 +41,7 @@ async fn unavailable_component_catalog_returns_500_and_leaves_project_unchanged(
             "{base_url}/api/projects/{}/components",
             project.id()
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner_id)))
+        .browser_session(browser_subject(owner_id))
         .json(&serde_json::json!({"component_type": "taskboard"}))
         .send()
         .await
@@ -75,7 +71,7 @@ async fn missing_component_catalog_endpoint_has_the_same_atomic_http_behavior() 
         .unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -92,7 +88,7 @@ async fn missing_component_catalog_endpoint_has_the_same_atomic_http_behavior() 
             "{base_url}/api/projects/{}/components",
             project.id()
         ))
-        .header("Authorization", format!("Bearer {}", jwt(owner_id)))
+        .browser_session(browser_subject(owner_id))
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()
         .await

@@ -1,12 +1,33 @@
 import { scenarioContract } from '../../lib/case-contract.js';
 import {
-  browserFixture, browserSession, edgeRefused, header, iamSessionRefused, identity,
-  logoutConfirmed, noStore, record,
+  browserFixture, browserSession, edgeRefused, header, iamSessionRefused, identity, json,
+  logoutConfirmed, noStore, record, tokenless,
 } from '../../lib/browser-session.js';
 
 const CASE = 'auth-browser-logout';
 const contract = scenarioContract(CASE);
 const { origin, account } = browserFixture(CASE);
+
+function resources(name) {
+  return [
+    {
+      service: 'hive', method: 'POST', path: '/hive/api/organizations',
+      body: { name, slug: name }, status: 200,
+      belongsToAccount: (body) => body?.slug === name && body.owner_user_id === account.id,
+    },
+    {
+      service: 'telegraph', method: 'GET', path: '/telegraph/api/notifications',
+      status: 200, belongsToAccount: (body) => body?.user_id === account.id
+        && Array.isArray(body.notifications),
+    },
+    {
+      service: 'manifesto', method: 'POST', path: '/manifesto/api/projects',
+      body: { name, owner_type: 'personal', visibility: 'private' }, status: 201,
+      belongsToAccount: (body) => body?.name === name && body.owner_id === account.id
+        && body.created_by === account.id && body.visibility === 'private',
+    },
+  ];
+}
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
@@ -35,20 +56,44 @@ export default async function () {
   const otherRenew = await independent.renew('independent-renew-before');
   record(contract, 'independent-renew-before', otherRenew.status === 204 && noStore(otherRenew), true);
 
+  const fixtureName = `k6-browser-${__ENV.K6_RUN_ID}`;
+  for (const resource of resources(`${fixtureName}-live`)) {
+    const { service, method, path, body, status, belongsToAccount } = resource;
+    const response = await ended.resource(method, path, body, `${service}-before-logout`);
+    record(contract, `${service}-before-logout`,
+      response.status === status && belongsToAccount(json(response)) && tokenless(response)
+        && header(response, 'Set-Cookie') === undefined
+        && !Object.keys(response.headers).some((name) => name.toLowerCase().startsWith('x-principal-')),
+      true);
+  }
+
   // UNUSED proofs obtained while live: refusal after logout cannot be attributed
   // to a replay or inability to obtain a post-termination challenge.
   const oldAccount = await ended.prepare('account', 'GET', '/iam/api/browser/account', 'old-account');
   const oldRenew = await ended.prepare('renew', 'POST', '/iam/api/browser/renew', 'old-renew');
+  const oldResources = [];
+  for (const resource of resources(`${fixtureName}-ended`)) {
+    const proof = await ended.prepare('request', resource.method, resource.path, `${resource.service}-old`);
+    oldResources.push({ service: resource.service, body: resource.body, proof });
+  }
   const cookie = ended.sessionCookie();
   const logout = await ended.logout('ended-logout');
   record(contract, 'logout-confirmed', logout.status === 204 && noStore(logout), true);
   record(contract, 'logout-no-set-cookie', header(logout, 'Set-Cookie') === undefined
     && ended.sessionCookie() === cookie, true);
   record(contract, 'old-proofs-still-fresh',
-    Date.now() + 10000 < Math.min(oldAccount.validUntil, oldRenew.validUntil), true);
-  record(contract, 'ended-account-refused', edgeRefused(ended.submit(oldAccount, undefined, 'ended-account-after')));
+    Date.now() + 10000 < Math.min(oldAccount.validUntil, oldRenew.validUntil,
+      ...oldResources.map(({ proof }) => proof.validUntil)), true);
+  const accountAfterLogout = ended.submit(oldAccount, undefined, 'ended-account-after');
+  record(contract, 'ended-account-refused',
+    Date.now() < oldAccount.validUntil && edgeRefused(accountAfterLogout));
+  for (const { service, body, proof } of oldResources) {
+    const response = ended.submit(proof, body, `${service}-after-logout`);
+    record(contract, `${service}-after-logout`, Date.now() < proof.validUntil && edgeRefused(response));
+  }
+  const renewAfterLogout = ended.submit(oldRenew, {}, 'ended-renew-after');
   record(contract, 'ended-renew-refused',
-    iamSessionRefused(ended.submit(oldRenew, {}, 'ended-renew-after')));
+    Date.now() < oldRenew.validUntil && iamSessionRefused(renewAfterLogout));
   record(contract, 'independent-account-after',
     identity(await independent.account('independent-account-after'), account));
   const survivingRenew = await independent.renew('independent-renew-after');

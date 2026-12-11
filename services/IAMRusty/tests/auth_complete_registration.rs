@@ -1,727 +1,172 @@
-// Include common test utilities and fixtures
-
+//! Browser registration continuations are private, bounded and single-use.
+#[path = "support/browser_session_client.rs"]
+mod browser_session_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
 mod common;
-#[path = "fixtures/mod.rs"]
+#[path = "support/fixture_cleanup.rs"]
+mod fixture_cleanup;
 mod fixtures;
-mod utils;
 
-use common::setup_test_server;
-use fixtures::db::DbFixtures;
-use sea_orm::ConnectionTrait;
-use serde_json::{json, Value};
+use anyhow::{ensure, Context as _};
+use browser_session_client::{
+    check_status, error, no_authenticated_cookie, safe_json, BrowserSession,
+};
+use reqwest::{Client, Method, StatusCode};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use serde_json::json;
 use serial_test::serial;
 
-// =============================================================================
-// ✅ COMPLETE REGISTRATION ENDPOINT TESTS
-// =============================================================================
+const PASSWORD: &str = "DraftRegistration1a!";
 
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_success() {
-    let (_fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // First get a registration token via signup
-    let signup_data = json!({
-        "email": "completion@example.com",
-        "password": "securePassword123"
-    });
-
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&signup_data)
+async fn signup(client: Client, base: &str, email: &str) -> anyhow::Result<BrowserSession> {
+    let mut browser = BrowserSession::new(client, base)?;
+    let response = browser
+        .signed(Method::POST, "signup")
+        .await?
+        .json(&json!({"email": email, "password": PASSWORD}))
         .send()
-        .await
-        .expect("Failed to send signup request");
-
-    assert_eq!(signup_response.status(), 202);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    let registration_token = signup_body["registration_token"].as_str().unwrap();
-
-    // Complete registration
-    let completion_data = json!({
-        "registration_token": registration_token,
-        "username": "completeduser"
-    });
-
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send completion request");
-
-    // Verify successful response
-    let status = completion_response.status();
-    if status != 200 {
-        let error_body: Value = completion_response
-            .json()
-            .await
-            .expect("Should return JSON response");
-        panic!(
-            "Expected 200 but got {}. Error response: {}",
-            status,
-            serde_json::to_string_pretty(&error_body).unwrap()
-        );
-    }
-
-    let response_body: Value = completion_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-
-    // Verify response structure
-    assert_eq!(
-        response_body["user"]["username"].as_str().unwrap(),
-        "completeduser"
-    );
-    assert_eq!(
-        response_body["user"]["email"].as_str().unwrap(),
-        "completion@example.com"
-    );
-    assert!(
-        response_body["user"]["id"].is_string(),
-        "Should return user ID"
-    );
-    assert!(
-        response_body["access_token"].is_string(),
-        "Should return access token"
-    );
-    assert!(
-        response_body["expires_in"].is_number(),
-        "Should return expires_in"
-    );
-    assert!(
-        response_body["refresh_token"].is_string(),
-        "Should return refresh token"
-    );
+        .await?;
+    check_status(&response, StatusCode::ACCEPTED, "start registration")?;
+    no_authenticated_cookie(&response)?;
+    browser.remember_cookies(&response)?;
+    ensure!(safe_json(response).await? == json!({"state": "username_required"}));
+    Ok(browser)
 }
 
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_invalid_token_signature() {
-    let (_fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Use invalid token with bad signature
-    let invalid_token = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbWFpbCI6InRlc3RAZXhhbXBsZS5jb20iLCJ1c2VyX2lkIjoiMTIzIiwiZXhwIjo5OTk5OTk5OTk5LCJpYXQiOjE2MDAwMDAwMDAsInN1YiI6IjEyMyJ9.invalid_signature";
-
-    let completion_data = json!({
-        "registration_token": invalid_token,
-        "username": "testuser"
-    });
-
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send completion request");
-
-    // Should return 400 for invalid signature
-    assert_eq!(
-        completion_response.status(),
-        400,
-        "Should return 400 for invalid token signature"
-    );
-
-    let error_response: Value = completion_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    assert_eq!(
-        error_response["error"]["error_code"].as_str().unwrap(),
-        "invalid_token"
-    );
-    assert_eq!(
-        error_response["error"]["message"].as_str().unwrap(),
-        "Invalid registration token signature"
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_expired_token() {
-    let (fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Create an expired registration token using the utility function
-    let user_id = uuid::Uuid::new_v4();
-    let email = "test@example.com".to_string();
-    let (codec, issuer) =
-        common::fixture_jwt_codec(&fixture).expect("actual shared fixture codec and issuer");
-    let expired_token =
-        utils::jwt::create_expired_registration_token_with_codec(user_id, email, &issuer, codec)
-            .await
-            .expect("expired claims signed by the same writer-bound registration codec");
-
-    let completion_data = json!({
-        "registration_token": expired_token,
-        "username": "testuser"
-    });
-
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send completion request");
-
-    // Should return 400 for expired token
-    assert_eq!(
-        completion_response.status(),
-        400,
-        "Should return 400 for expired token"
-    );
-
-    let error_response: Value = completion_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    assert_eq!(
-        error_response["error"]["error_code"].as_str().unwrap(),
-        "token_expired"
-    );
-    assert_eq!(
-        error_response["error"]["message"].as_str().unwrap(),
-        "Registration token has expired"
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_username_already_taken() {
-    let (fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-    let db = fixture.db();
-
-    // Pre-create user with taken username
-    let _existing_user = DbFixtures::user()
-        .username("takenusername")
-        .commit(db.clone())
-        .await
-        .expect("Failed to create existing user");
-
-    // Get registration token
-    let signup_data = json!({
-        "email": "newuser@example.com",
-        "password": "securePassword123"
-    });
-
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&signup_data)
-        .send()
-        .await
-        .expect("Failed to send signup request");
-
-    assert_eq!(signup_response.status(), 202);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    let registration_token = signup_body["registration_token"].as_str().unwrap();
-
-    // Try to complete with taken username
-    let completion_data = json!({
-        "registration_token": registration_token,
-        "username": "takenusername"
-    });
-
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send completion request");
-
-    // Should return 409 for username conflict
-    assert_eq!(
-        completion_response.status(),
-        409,
-        "Should return 409 for taken username"
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_invalid_username_format() {
-    let (_fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Get registration token
-    let signup_data = json!({
-        "email": "formattest@example.com",
-        "password": "securePassword123"
-    });
-
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&signup_data)
-        .send()
-        .await
-        .expect("Failed to send signup request");
-
-    assert_eq!(signup_response.status(), 202);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    let registration_token = signup_body["registration_token"].as_str().unwrap();
-
-    // Test various invalid username formats
-    let long_username = "a".repeat(51);
-    let invalid_usernames = vec![
-        "ab",           // Too short (< 3 chars)
-        &long_username, // Too long (> 50 chars)
-        "user@name",    // Invalid character (@)
-        "user name",    // Space
-        "user.name",    // Dot
-        "",             // Empty string
-        "user<>pipes",  // Invalid characters
-        "user&entity",  // Invalid character
-    ];
-
-    for invalid_username in invalid_usernames {
-        let completion_data = json!({
-            "registration_token": registration_token,
-            "username": invalid_username
-        });
-
-        let completion_response = client
-            .post(format!("{base_url}/api/auth/complete-registration"))
-            .header("Content-Type", "application/json")
-            .json(&completion_data)
-            .send()
-            .await
-            .expect("Failed to send completion request");
-
-        // Should return 422 for invalid format
-        assert_eq!(
-            completion_response.status(),
-            422,
-            "Should return 422 for invalid username format: '{invalid_username}'"
-        );
-    }
-}
-
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_valid_username_formats() {
-    let (_fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Valid username formats that should be accepted
-    let max_length_username = "a".repeat(50);
-    let valid_usernames = vec![
-        "abc",                // Minimum length (3 chars)
-        "user123",            // Alphanumeric
-        "user_name",          // Underscore
-        "user-name",          // Dash/hyphen
-        "User123",            // Mixed case
-        "123user",            // Starting with number
-        &max_length_username, // Maximum length (50 chars)
-    ];
-
-    for valid_username in valid_usernames {
-        // Get fresh registration token for each test
-        let signup_data = json!({
-            "email": format!("{}@example.com", valid_username),
-            "password": "securePassword123"
-        });
-
-        let signup_response = client
-            .post(format!("{base_url}/api/auth/signup"))
-            .header("Content-Type", "application/json")
-            .json(&signup_data)
-            .send()
-            .await
-            .expect("Failed to send signup request");
-
-        assert_eq!(signup_response.status(), 202);
-
-        let signup_body: Value = signup_response
-            .json()
-            .await
-            .expect("Should return JSON response");
-        let registration_token = signup_body["registration_token"].as_str().unwrap();
-
-        // Complete registration with valid username
-        let completion_data = json!({
-            "registration_token": registration_token,
-            "username": valid_username
-        });
-
-        let completion_response = client
-            .post(format!("{base_url}/api/auth/complete-registration"))
-            .header("Content-Type", "application/json")
-            .json(&completion_data)
-            .send()
-            .await
-            .expect("Failed to send completion request");
-
-        // Should accept valid username format
-        assert_eq!(
-            completion_response.status(),
-            200,
-            "Should accept valid username format: '{valid_username}'"
-        );
-
-        let response_body: Value = completion_response
-            .json()
-            .await
-            .expect("Should return JSON response");
-        assert_eq!(
-            response_body["user"]["username"].as_str().unwrap(),
-            valid_username
-        );
-    }
-}
-
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_malformed_request() {
-    let (_fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Test missing registration_token
-    let missing_token_data = json!({
-        "username": "testuser"
-    });
-
-    let response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&missing_token_data)
-        .send()
-        .await
-        .expect("Failed to send request");
-
-    assert_eq!(
-        response.status(),
-        422,
-        "Should return 422 for missing registration_token"
-    );
-
-    // Test missing username
-    let missing_username_data = json!({
-        "registration_token": "some_token"
-    });
-
-    let response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&missing_username_data)
-        .send()
-        .await
-        .expect("Failed to send request");
-
-    assert_eq!(
-        response.status(),
-        422,
-        "Should return 422 for missing username"
-    );
-
-    // Test empty request body
-    let response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&json!({}))
-        .send()
-        .await
-        .expect("Failed to send request");
-
-    assert_eq!(
-        response.status(),
-        422,
-        "Should return 422 for empty request body"
-    );
-
-    // Test invalid JSON
-    let response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .body("invalid json")
-        .send()
-        .await
-        .expect("Failed to send request");
-
-    assert_eq!(response.status(), 400, "Should return 400 for invalid JSON");
-}
-
-#[tokio::test]
-#[serial]
-async fn test_registration_token_single_use() {
-    let (_fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Get registration token
-    let signup_data = json!({
-        "email": "singleuse@example.com",
-        "password": "securePassword123"
-    });
-
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&signup_data)
-        .send()
-        .await
-        .expect("Failed to send signup request");
-
-    assert_eq!(signup_response.status(), 202);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    let registration_token = signup_body["registration_token"].as_str().unwrap();
-
-    // Complete registration (first use - should succeed)
-    let completion_data = json!({
-        "registration_token": registration_token,
-        "username": "firstuse"
-    });
-
-    let first_completion = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send first completion request");
-
-    assert_eq!(first_completion.status(), 200, "First use should succeed");
-
-    // Try to use the same token again (should fail)
-    let second_completion_data = json!({
-        "registration_token": registration_token,
-        "username": "seconduse"
-    });
-
-    let second_completion = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&second_completion_data)
-        .send()
-        .await
-        .expect("Failed to send second completion request");
-
-    // Should fail because token is already used
-    assert_eq!(second_completion.status(), 400, "Second use should fail");
-
-    let error_response: Value = second_completion
-        .json()
-        .await
-        .expect("Should return JSON response");
-    assert_eq!(
-        error_response["error"]["error_code"].as_str().unwrap(),
-        "invalid_token"
-    );
-}
-
-#[tokio::test]
-#[serial]
-async fn test_complete_registration_updates_user_record() {
-    let (fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-
-    // Get registration token
-    let signup_data = json!({
-        "email": "updatetest@example.com",
-        "password": "securePassword123"
-    });
-
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&signup_data)
-        .send()
-        .await
-        .expect("Failed to send signup request");
-
-    assert_eq!(signup_response.status(), 202);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    let registration_token = signup_body["registration_token"].as_str().unwrap();
-    let user_id = signup_body["user"]["id"].as_str().unwrap();
-
-    // Complete registration
-    let completion_data = json!({
-        "registration_token": registration_token,
-        "username": "updateduser"
-    });
-
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send completion request");
-
-    assert_eq!(completion_response.status(), 200);
-
-    // Verify user record was updated in database
-    let db = fixture.db();
-    let user_record = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!("SELECT username FROM users WHERE id = '{user_id}'"),
+async fn registration_state(
+    db: &DatabaseConnection,
+    email: &str,
+) -> anyhow::Result<(Option<String>, i64)> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT u.username, (SELECT count(*) FROM rustycog_outbox_events
+         WHERE event_type='user_signed_up' AND aggregate_id=u.id) AS signups
+         FROM users u JOIN user_emails e ON e.user_id=u.id WHERE e.email=$1",
+            [email.into()],
         ))
-        .await
-        .expect("Failed to query user")
-        .expect("User should exist");
-
-    let username: String = user_record
-        .try_get("", "username")
-        .expect("Should have username");
-    assert_eq!(
-        username, "updateduser",
-        "Username should be updated in database"
-    );
+        .await?
+        .context("expected persisted registration draft")?;
+    Ok((row.try_get("", "username")?, row.try_get("", "signups")?))
 }
 
 #[tokio::test]
 #[serial]
-async fn test_complete_registration_user_can_login_afterward() {
-    let (fixture, base_url, client) = Box::pin(setup_test_server())
-        .await
-        .expect("Failed to setup test server");
-    let db = fixture.db();
+async fn proof_is_bound_to_one_draft_and_a_successful_completion_cannot_be_replayed(
+) -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let first = "first-registration@example.com";
+            let second = "second-registration@example.com";
+            let mut owner = signup(client.clone(), &base, first).await?;
+            let mut other = signup(client.clone(), &base, second).await?;
+            let mut misbound = other
+                .signed(Method::POST, "signup/complete")
+                .await?
+                .json(&json!({"username": "crosseddraft"}))
+                .build()?;
+            let completion = owner
+                .signed(Method::POST, "signup/complete")
+                .await?
+                .json(&json!({"username": "Browser-Draft_1"}));
+            let saved = completion
+                .try_clone()
+                .context("replayable test request")?
+                .build()?;
+            misbound
+                .headers_mut()
+                .insert("DPoP", saved.headers()["DPoP"].clone());
+            error(
+                client.execute(misbound).await?,
+                StatusCode::UNAUTHORIZED,
+                "session_unavailable",
+            )
+            .await?;
+            assert_eq!(registration_state(&db, first).await?, (None, 0));
+            assert_eq!(registration_state(&db, second).await?, (None, 0));
+            let completed = completion.send().await?;
+            check_status(
+                &completed,
+                StatusCode::ACCEPTED,
+                "complete owned registration",
+            )?;
+            no_authenticated_cookie(&completed)?;
+            ensure!(safe_json(completed).await? == json!({"state": "verification_required"}));
+            error(
+                client.execute(saved).await?,
+                StatusCode::CONFLICT,
+                "flow_unavailable",
+            )
+            .await?;
+            assert_eq!(
+                registration_state(&db, first).await?,
+                (Some("Browser-Draft_1".into()), 1)
+            );
+            assert_eq!(registration_state(&db, second).await?, (None, 0));
+            Ok(())
+        }),
+    )
+    .await
+}
 
-    // Complete full registration flow
-    let signup_data = json!({
-        "email": "loginafter@example.com",
-        "password": "securePassword123"
-    });
-
-    let signup_response = client
-        .post(format!("{base_url}/api/auth/signup"))
-        .header("Content-Type", "application/json")
-        .json(&signup_data)
-        .send()
-        .await
-        .expect("Failed to send signup request");
-
-    assert_eq!(signup_response.status(), 202);
-
-    let signup_body: Value = signup_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    let registration_token = signup_body["registration_token"].as_str().unwrap();
-
-    // Complete registration
-    let completion_data = json!({
-        "registration_token": registration_token,
-        "username": "loginuser"
-    });
-
-    let completion_response = client
-        .post(format!("{base_url}/api/auth/complete-registration"))
-        .header("Content-Type", "application/json")
-        .json(&completion_data)
-        .send()
-        .await
-        .expect("Failed to send completion request");
-
-    assert_eq!(completion_response.status(), 200);
-
-    // Get verification token from database
-    let verification_record = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT verification_token FROM user_email_verification WHERE email = 'loginafter@example.com'".to_string(),
-        ))
-        .await
-        .expect("Failed to query verification token")
-        .unwrap();
-
-    let verification_token: String = verification_record
-        .try_get("", "verification_token")
-        .expect("Failed to get verification token");
-
-    let verify_response = client
-        .get(format!("{base_url}/api/auth/verify"))
-        .query(&[
-            ("email", "loginafter@example.com"),
-            ("token", &verification_token),
-        ])
-        .send()
-        .await
-        .expect("Failed to send verify request");
-
-    assert_eq!(
-        verify_response.status(),
-        200,
-        "Email verification should succeed"
-    );
-
-    // Now try to login with the completed and verified user
-    let login_data = json!({
-        "email": "loginafter@example.com",
-        "password": "securePassword123"
-    });
-
-    let login_response = client
-        .post(format!("{base_url}/api/auth/login"))
-        .header("Content-Type", "application/json")
-        .json(&login_data)
-        .send()
-        .await
-        .expect("Failed to send login request");
-
-    // Should be able to login successfully after completion and verification
-    assert_eq!(
-        login_response.status(),
-        200,
-        "Should be able to login after completing registration and verifying email"
-    );
-
-    let login_body: Value = login_response
-        .json()
-        .await
-        .expect("Should return JSON response");
-    assert_eq!(
-        login_body["user"]["username"].as_str().unwrap(),
-        "loginuser"
-    );
-    assert_eq!(
-        login_body["user"]["email"].as_str().unwrap(),
-        "loginafter@example.com"
-    );
-    assert!(
-        login_body["access_token"].is_string(),
-        "Should return access token"
-    );
-    assert!(
-        login_body["refresh_token"].is_string(),
-        "Should return refresh token"
-    );
+#[tokio::test]
+#[serial]
+async fn invalid_input_and_expired_draft_do_not_complete_registration() -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(
+        &fixture,
+        Box::pin(async {
+            let db = fixture.db();
+            let email = "expired-browser-registration@example.com";
+            let mut browser = signup(client, &base, email).await?;
+            let invalid = [
+                json!({}),
+                json!({"username":"ab"}),
+                json!({"username":"a".repeat(51)}),
+                json!({"username":"123"}),
+                json!({"username":"user.name"}),
+                json!({"username":"user name"}),
+                json!({"username":"user@name"}),
+                json!({"username":"user&name"}),
+                json!({"username":"user<>name"}),
+                json!({"username":"validname", "registration_token":"no-public-token-field"}),
+            ];
+            for body in invalid {
+                let response = browser
+                    .signed(Method::POST, "signup/complete")
+                    .await?
+                    .json(&body)
+                    .send()
+                    .await?;
+                error(response, StatusCode::BAD_REQUEST, "invalid_request").await?;
+            }
+            let completion = browser
+                .signed(Method::POST, "signup/complete")
+                .await?
+                .json(&json!({"username": "expiredname"}));
+            let expired = db
+                .execute_unprepared(
+                    "UPDATE iam_browser_states SET
+               created_at=NOW()-INTERVAL '11 minutes',
+               expires_at=NOW()-INTERVAL '1 minute',
+               idle_expires_at=NOW()-INTERVAL '1 minute'
+             WHERE kind='signup_pending'",
+                )
+                .await?;
+            assert_eq!(expired.rows_affected(), 1);
+            error(
+                completion.send().await?,
+                StatusCode::CONFLICT,
+                "flow_unavailable",
+            )
+            .await?;
+            assert_eq!(registration_state(&db, email).await?, (None, 0));
+            Ok(())
+        }),
+    )
+    .await
 }

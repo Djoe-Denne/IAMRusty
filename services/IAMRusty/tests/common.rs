@@ -134,100 +134,6 @@ pub fn fixture_signing_registry(
     found.ok_or_else(|| anyhow::anyhow!("fixture has no live owned IAM app").into())
 }
 
-/// Public registration/completion creates the account and persisted session using
-/// the same root codec. Email verification is explicit fixture arrangement only.
-///
-/// # Errors
-///
-/// Returns an error if registration, session persist, or token issuance fails.
-pub async fn fixture_platform_access_token(
-    fixture: &TestFixture,
-) -> Result<String, Box<dyn std::error::Error>> {
-    fixture_platform_access_token_impl(fixture)
-        .await
-        .map_err(Into::into)
-}
-
-async fn fixture_platform_access_token_impl(fixture: &TestFixture) -> anyhow::Result<String> {
-    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-    let db = fixture_writer(fixture)?;
-    let config = {
-        let leases = listener_leases()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        leases
-            .iter()
-            .find(|lease| Arc::ptr_eq(&db, &lease.fixture_db) && !lease.task.is_finished())
-            .ok_or_else(|| anyhow::anyhow!("fixture has no live owned IAM app"))?
-            .config
-            .clone()
-    };
-    anyhow::ensure!(
-        config.jwt.uses_rsa(),
-        "platform admission control requires the actual RSA root"
-    );
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let base = format!("http://127.0.0.1:{}{SERVICE_PREFIX}", config.server.port);
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let email = format!("admission-{id}@example.com");
-    let signup = client
-        .post(format!("{base}/api/auth/signup"))
-        .json(&serde_json::json!({"email": email, "password": "AdmissionTest1a!"}))
-        .send()
-        .await?;
-    anyhow::ensure!(
-        signup.status() == reqwest::StatusCode::ACCEPTED,
-        "platform fixture signup failed"
-    );
-    let signup: serde_json::Value = signup.json().await?;
-    let verified = db
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "UPDATE user_emails SET is_verified=true WHERE email=$1",
-            [email.into()],
-        ))
-        .await?;
-    anyhow::ensure!(
-        verified.rows_affected() == 1,
-        "platform fixture email arrangement failed"
-    );
-    let complete = client.post(format!("{base}/api/auth/complete-registration"))
-        .json(&serde_json::json!({"registration_token": signup["registration_token"], "username": format!("a{}", &id[..15])}))
-        .send().await?;
-    anyhow::ensure!(
-        complete.status().is_success(),
-        "platform fixture completion failed"
-    );
-    let complete: serde_json::Value = complete.json().await?;
-    let access = complete["access_token"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("platform fixture has no access token"))?
-        .to_owned();
-    let refresh = complete["refresh_token"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("platform fixture has no session"))?;
-    let hash = iam_domain::entity::token::RefreshToken::hash_token(refresh);
-    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-        "SELECT COUNT(*) AS count FROM refresh_tokens WHERE token=$1 AND is_valid AND expires_at>NOW()", [hash.into()]))
-        .await?.ok_or_else(|| anyhow::anyhow!("platform session count missing"))?;
-    anyhow::ensure!(
-        row.try_get::<i64>("", "count")? == 1,
-        "platform session was not persisted"
-    );
-    let me = client
-        .get(format!("{base}/api/me"))
-        .bearer_auth(&access)
-        .send()
-        .await?;
-    anyhow::ensure!(
-        me.status().is_success(),
-        "actual platform account guard rejected fixture"
-    );
-    Ok(access)
-}
-
 /// Join finished listeners before a test starts a new primary fixture.
 ///
 /// # Errors
@@ -685,33 +591,6 @@ async fn setup_test_replica_with(
         pem_files,
     ))
     .await?)
-}
-
-/// Start a primary IAM test listener with GitHub PKCE enabled.
-///
-/// # Errors
-///
-/// Returns an error if the fixture, GitHub connector, or HTTP listener fails to start.
-pub async fn setup_test_server_with_pkce(
-) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
-    prepare_primary_fixture().await?;
-    let fixture = TestFixture::new(Arc::new(IAMRustyTestDescriptor)).await?;
-    let mut config = fixture_config(&fixture)?;
-    let github = config
-        .idp
-        .connectors
-        .iter_mut()
-        .find(|entry| entry.id == "github")
-        .ok_or_else(|| anyhow::anyhow!("PKCE fixture requires configured GitHub connector"))?;
-    github.pkce_supported = true;
-    let (base, client) = Box::pin(start_owned_listener(
-        &fixture,
-        config,
-        mock_publisher(Arc::new(MockEventPublisher::new())),
-        None,
-    ))
-    .await?;
-    Ok((fixture, base, client))
 }
 
 /// Build the actual root on existing writer storage; no migrations, listeners or tasks.

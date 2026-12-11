@@ -1,6 +1,5 @@
 //! Writer authority for initial authenticator enrollment and password sessions.
 
-use crate::entity::token::RefreshToken;
 use async_trait::async_trait;
 use thiserror::Error;
 use uuid::Uuid;
@@ -68,12 +67,4 @@ pub trait TotpStore: Send + Sync {
         expected_password_hash: &str,
         code: Option<&str>,
     ) -> Result<PasswordFactorProof, TotpError>;
-
-    /// Check the password snapshot, consume the step and persist the refresh row atomically.
-    async fn issue_password_session(
-        &self,
-        token: &RefreshToken,
-        expected_password_hash: &str,
-        proof: PasswordFactorProof,
-    ) -> Result<(), TotpError>;
 }

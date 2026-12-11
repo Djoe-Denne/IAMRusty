@@ -13,7 +13,7 @@ use fixtures::DbFixtures;
 use manifesto_infra::apparatus_outbox::{
     persist_binding_atomically, persist_cleanup_job_atomically,
 };
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serial_test::serial;
 use std::sync::Mutex;
@@ -61,10 +61,6 @@ impl FakeBroker {
     }
 }
 
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
-
 async fn count_i64(
     db: &sea_orm::DatabaseConnection,
     sql: &str,
@@ -105,21 +101,21 @@ async fn t3_create_managed_sets_desired_generation_one_same_txn_as_outbox() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()
@@ -230,21 +226,21 @@ async fn t3_delete_managed_inserts_cleanup_job_then_cascades() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let created_resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()
@@ -262,7 +258,7 @@ async fn t3_delete_managed_inserts_cleanup_job_then_cascades() {
             project.id(),
             component_id
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("DELETE component");
@@ -384,21 +380,21 @@ async fn t3_update_managed_bumps_desired_generation() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let created_resp = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()
@@ -416,7 +412,7 @@ async fn t3_update_managed_bumps_desired_generation() {
             project.id(),
             component_id
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"status": "configured"}))
         .send()
@@ -449,7 +445,7 @@ async fn t3_update_managed_bumps_desired_generation() {
             project.id(),
             component_id
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"status": "active"}))
         .send()
@@ -485,14 +481,14 @@ async fn t3_legacy_update_does_not_bump_desired_generation() {
     .expect("insert legacy binding");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let patched = client
         .patch(format!(
             "{}/api/projects/{}/components/{}",
@@ -500,7 +496,7 @@ async fn t3_legacy_update_does_not_bump_desired_generation() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"status": "configured"}))
         .send()

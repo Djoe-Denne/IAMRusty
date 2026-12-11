@@ -3,7 +3,6 @@ use crate::entity::{
     password_reset_token::PasswordResetToken,
     provider::{Provider, ProviderTokens},
     provider_link::ProviderLink,
-    token::RefreshToken,
     user::User,
     user_email::UserEmail,
 };
@@ -214,69 +213,6 @@ where
     type Error = <T as TokenReadRepository>::Error;
 }
 
-/// Read operations for refresh tokens
-#[async_trait::async_trait]
-pub trait RefreshTokenReadRepository {
-    /// Error type returned by this repository
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Find a refresh token by its token string
-    async fn find_by_token(&self, token: &str) -> Result<Option<RefreshToken>, Self::Error>;
-
-    /// Find refresh tokens for a user
-    async fn find_by_user_id(&self, user_id: Uuid) -> Result<Vec<RefreshToken>, Self::Error>;
-}
-
-/// Write operations for refresh tokens
-#[async_trait::async_trait]
-pub trait RefreshTokenWriteRepository {
-    /// Error type returned by this repository
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Create a new refresh token
-    async fn create(&self, token: RefreshToken) -> Result<RefreshToken, Self::Error>;
-
-    /// Update a refresh token's validity
-    async fn update_validity(&self, token_id: Uuid, is_valid: bool) -> Result<(), Self::Error>;
-
-    /// Delete a refresh token by its ID
-    async fn delete_by_id(&self, token_id: Uuid) -> Result<(), Self::Error>;
-
-    /// Atomically store a new refresh token and remove the old one.
-    ///
-    /// Returns `Ok(None)` when the old session can no longer be rotated.
-    /// Storage failures are returned as errors.
-    async fn rotate(
-        &self,
-        old_token_id: Uuid,
-        new_token: RefreshToken,
-    ) -> Result<Option<RefreshToken>, Self::Error>;
-
-    /// Delete all refresh tokens for a user
-    async fn delete_by_user_id(&self, user_id: Uuid) -> Result<u64, Self::Error>;
-}
-
-/// Combined read and write operations for refresh tokens
-#[async_trait::async_trait]
-pub trait RefreshTokenRepository: RefreshTokenReadRepository + RefreshTokenWriteRepository
-where
-    <Self as RefreshTokenReadRepository>::Error: std::error::Error + Send + Sync + 'static,
-    <Self as RefreshTokenWriteRepository>::Error: std::error::Error + Send + Sync + 'static,
-{
-    /// Error type for this repository
-    type Error: std::error::Error + Send + Sync + 'static;
-}
-
-// Blanket implementation for types that implement both read and write repositories
-impl<T> RefreshTokenRepository for T
-where
-    T: RefreshTokenReadRepository + RefreshTokenWriteRepository,
-    <T as RefreshTokenReadRepository>::Error: std::error::Error + Send + Sync + 'static,
-    <T as RefreshTokenWriteRepository>::Error: std::error::Error + Send + Sync + 'static,
-{
-    type Error = <T as RefreshTokenReadRepository>::Error;
-}
-
 /// Read operations for `EmailVerification` entity
 #[async_trait::async_trait]
 pub trait EmailVerificationReadRepository {
@@ -408,8 +344,8 @@ where
     type Error = <T as PasswordResetTokenReadRepository>::Error;
 }
 
-/// Writer-only session boundary. Implementations lock the actual user row and
-/// compare the credential snapshot before issuing a refresh session.
+/// Writer authority for password state and registration. Mutations check the
+/// credential snapshot under the account row lock.
 #[async_trait::async_trait]
 pub trait AuthenticationSessionWriter: Send + Sync {
     /// Read the current password binding and login profile from the writer.
@@ -433,24 +369,14 @@ pub trait AuthenticationSessionWriter: Send + Sync {
         expected_password_hash: &str,
     ) -> Result<bool, crate::error::DomainError>;
 
-    /// Issue only if the current account has no active local authenticator.
-    /// Password sessions that satisfy that factor use the TOTP writer instead.
-    async fn issue(
-        &self,
-        token: RefreshToken,
-        expected_password_hash: Option<String>,
-    ) -> Result<(), crate::error::DomainError>;
-
-    /// Complete registration and persist its optional verified-email session in
-    /// the same user-row transaction, without writing a stale password snapshot.
-    /// The expected epoch is present only for password continuations.
+    /// Complete the draft under the user-row lock after checking its password
+    /// snapshot and epoch.
     async fn complete_registration(
         &self,
         user_id: Uuid,
         expected_password_hash: Option<String>,
         username: String,
-        token: Option<RefreshToken>,
-        expected_password_epoch: Option<u64>,
+        expected_password_epoch: u64,
     ) -> Result<crate::entity::user::User, crate::error::DomainError>;
 
     /// Change a signed-in user's password without advancing the account epoch.

@@ -4,7 +4,7 @@ use super::{
     BrowserOperation, BrowserRejection, BrowserSessionError, EmptyBody,
 };
 use crate::{
-    handlers::auth::{public_oauth_start, OAuthCallbackQuery},
+    handlers::auth::{browser_oauth_start, OAuthCallbackQuery},
     oauth_browser::OAuthRouteContext,
 };
 use axum::{
@@ -35,7 +35,6 @@ struct ConfirmBody {
 }
 
 pub(super) async fn start(
-    State(state): State<AppState>,
     Extension(idp): Extension<Arc<IdpConfig>>,
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
     Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
@@ -48,14 +47,13 @@ pub(super) async fn start(
     let binding = service
         .start_github_signup(&reference, proof, body.return_to.as_deref())
         .await?;
-    let (cookies, authorization) = public_oauth_start(
-        state,
+    let (cookies, authorization) = browser_oauth_start(
         &idp,
         &oauth,
         "github",
         &headers,
         IdpRedirectFlow::Signup,
-        Some(binding),
+        binding,
     )
     .await
     .map_err(|_| unavailable())?;

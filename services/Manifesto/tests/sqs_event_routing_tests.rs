@@ -1,16 +1,18 @@
 #[path = "fixtures/mod.rs"]
 mod fixtures;
 
+mod common;
+use common::{browser_subject, platform_subject, BrowserSessionRequest, ManifestoServerFixture};
+
 use async_trait::async_trait;
 use manifesto_configuration::ManifestoConfig;
-use manifesto_http_server::SERVICE_PREFIX;
 use manifesto_infra::ManifestoErrorMapper;
 use manifesto_migration::{Migrator, MigratorTrait};
 use manifesto_setup::build_and_run;
 use reqwest::{Client, StatusCode};
 use rustycog::config::{QueueConfig, ServerConfig};
 use rustycog::events::create_multi_queue_event_publisher;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use rustycog::testing::{ServiceTestDescriptor, TestFixture};
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -67,15 +69,14 @@ impl ServiceTestDescriptor<TestFixture> for ManifestoSqsTestDescriptor {
         &self,
         connection: &sea_orm::DatabaseConnection,
     ) -> anyhow::Result<()> {
-        Migrator::up(connection, None).await?;
+        Migrator::fresh(connection).await?;
         Ok(())
     }
 
     async fn run_migrations_down(
         &self,
-        connection: &sea_orm::DatabaseConnection,
+        _connection: &sea_orm::DatabaseConnection,
     ) -> anyhow::Result<()> {
-        Migrator::down(connection, None).await?;
         Ok(())
     }
 
@@ -111,18 +112,26 @@ fn is_transient_sqs_setup(message: &str) -> bool {
 }
 
 async fn bring_up_sqs_test_server(
-) -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>> {
+) -> Result<(ManifestoServerFixture, String, Client), Box<dyn std::error::Error>> {
     let descriptor = Arc::new(ManifestoSqsTestDescriptor);
     let fixture = TestFixture::new(descriptor.clone()).await?;
-    let (server_url, client) =
-        rustycog::testing::setup_test_server::<ManifestoSqsTestDescriptor, TestFixture>(descriptor)
+    let mut config = rustycog::config::load_config_fresh::<ManifestoConfig>()?;
+    let event_publisher =
+        create_multi_queue_event_publisher(&config.queue, None, Arc::new(ManifestoErrorMapper))
             .await?;
-
-    Ok((fixture, format!("{server_url}{SERVICE_PREFIX}"), client))
+    // Keep the real publisher and outbox dispatcher, but leave the routed
+    // messages for the assertions rather than consuming them in the app.
+    config.queue = QueueConfig::Disabled;
+    Ok(Box::pin(common::start_browser_server(
+        fixture,
+        config,
+        Some(event_publisher),
+    ))
+    .await?)
 }
 
-async fn setup_sqs_test_server() -> Result<(TestFixture, String, Client), Box<dyn std::error::Error>>
-{
+async fn setup_sqs_test_server(
+) -> Result<(ManifestoServerFixture, String, Client), Box<dyn std::error::Error>> {
     const MAX_ATTEMPTS: u32 = 8;
     enable_sqs_for_this_test_binary();
     for attempt in 1..=MAX_ATTEMPTS {
@@ -180,10 +189,6 @@ fn is_transient_sqs_setup_classifies_localstack_dispatch_failure() {
             "expected permanent classification for {message:?}"
         );
     }
-}
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
 }
 
 async fn clear_routing_queues(fixture: &TestFixture) {
@@ -258,12 +263,12 @@ async fn seed_owner_project(fixture: &TestFixture, owner_id: Uuid) -> (Uuid, Str
     fixture
         .openfga()
         .allow_all(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             ResourceRef::new("project", project_id),
         )
         .await
         .expect("failed to grant owner tuples");
-    (project_id, create_test_jwt_token(owner_id))
+    (project_id, browser_subject(owner_id))
 }
 
 #[tokio::test]
@@ -275,11 +280,11 @@ async fn routes_project_created_to_sentinel_sync_queue() {
     clear_routing_queues(&fixture).await;
 
     let creator_id = Uuid::new_v4();
-    let jwt_token = create_test_jwt_token(creator_id);
+    let jwt_token = browser_subject(creator_id);
 
     let response = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": "SQS Routed Project",
@@ -330,21 +335,21 @@ async fn routes_member_added_to_sentinel_sync_queue() {
     fixture
         .openfga()
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
     let response = client
         .post(format!(
             "{}/api/projects/{}/members",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "user_id": new_member_id.to_string(),
@@ -382,7 +387,7 @@ async fn routes_join_project_member_added_to_sentinel_sync_queue() {
     let db = fixture.db();
     let owner_id = Uuid::new_v4();
     let joiner_id = Uuid::new_v4();
-    let joiner_jwt = create_test_jwt_token(joiner_id);
+    let joiner_jwt = browser_subject(joiner_id);
 
     // Join requires public + active. HTTP create leaves status=draft.
     let project = DbFixtures::project()
@@ -403,7 +408,7 @@ async fn routes_join_project_member_added_to_sentinel_sync_queue() {
 
     let join = client
         .post(format!("{base_url}/api/projects/{project_id}/join"))
-        .header("Authorization", format!("Bearer {joiner_jwt}"))
+        .browser_session(&joiner_jwt)
         .send()
         .await
         .expect("join");
@@ -431,11 +436,11 @@ async fn routes_create_public_project_created_with_public_visibility() {
     clear_routing_queues(&fixture).await;
 
     let creator_id = Uuid::new_v4();
-    let jwt_token = create_test_jwt_token(creator_id);
+    let jwt_token = browser_subject(creator_id);
 
     let response = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": "SQS Public Project",
@@ -467,7 +472,7 @@ async fn routes_visibility_flip_to_sentinel_sync_and_updated_to_default() {
 
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "visibility": "public" }))
         .send()
@@ -516,7 +521,7 @@ async fn routes_private_to_internal_visibility_changed_without_public_flip_paylo
 
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "visibility": "internal" }))
         .send()
@@ -549,7 +554,7 @@ async fn name_only_update_does_not_route_visibility_changed() {
 
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "name": "Renamed Over SQS" }))
         .send()
@@ -584,17 +589,17 @@ async fn publish_routes_project_published_only() {
     fixture
         .openfga()
         .allow_all(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("failed to grant owner tuples");
     clear_routing_queues(&fixture).await;
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
     let response = client
         .post(format!("{base_url}/api/projects/{}/publish", project.id()))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("failed to publish");
@@ -628,17 +633,17 @@ async fn archive_routes_project_archived_not_visibility_changed() {
     fixture
         .openfga()
         .allow_all(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("failed to grant owner tuples");
     clear_routing_queues(&fixture).await;
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
     let response = client
         .post(format!("{base_url}/api/projects/{}/archive", project.id()))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("failed to archive");
@@ -670,21 +675,21 @@ async fn delete_component_fans_out_component_removed_to_sentinel_and_lazaret_que
     fixture
         .openfga()
         .allow_all(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("failed to grant owner tuples");
     clear_routing_queues(&fixture).await;
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
     let response = client
         .delete(format!(
             "{base_url}/api/projects/{}/components/{}",
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("failed to delete component");
@@ -706,7 +711,7 @@ async fn delete_component_fans_out_component_removed_to_sentinel_and_lazaret_que
 
     let created = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": "Lazaret Fan-out Control",

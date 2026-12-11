@@ -6,10 +6,10 @@ mod common;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
 
+use common::{browser_subject, platform_subject, BrowserSessionRequest};
 use fixtures::DbFixtures;
 use reqwest::{Client, StatusCode};
-use rustycog::permission::{Permission, ResourceRef, Subject};
-use rustycog::testing::http::jwt::create_jwt_token;
+use rustycog::permission::{Permission, ResourceRef};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::collections::BTreeSet;
@@ -19,7 +19,7 @@ async fn authorize_owner(openfga: &common::TestOpenFga, owner: Uuid, project: Uu
     for permission in [Permission::Admin, Permission::Read] {
         openfga
             .allow(
-                Subject::new(owner),
+                platform_subject(owner),
                 permission,
                 ResourceRef::new("project", project),
             )
@@ -31,7 +31,7 @@ async fn authorize_owner(openfga: &common::TestOpenFga, owner: Uuid, project: Uu
 async fn add_member(client: &Client, url: &str, token: &str, user: Uuid) -> Value {
     let response = client
         .post(url)
-        .bearer_auth(token)
+        .browser_session(token)
         .json(&json!({"user_id": user, "permission": "read", "resource": "project"}))
         .send()
         .await
@@ -43,7 +43,7 @@ async fn add_member(client: &Client, url: &str, token: &str, user: Uuid) -> Valu
 async fn read_member(client: &Client, url: &str, token: &str) -> Value {
     let response = client
         .get(url)
-        .bearer_auth(token)
+        .browser_session(token)
         .send()
         .await
         .expect("GET member");
@@ -83,14 +83,14 @@ async fn replacement_removes_old_grants_and_survives_an_independent_get() {
         .await
         .unwrap();
     authorize_owner(&openfga, owner, project.id()).await;
-    let token = create_jwt_token(owner);
+    let token = browser_subject(owner);
     let members = format!("{base}/api/projects/{}/members", project.id());
     let added = add_member(&client, &members, &token, user).await;
     let member_url = format!("{members}/{user}");
 
     let updated = client
         .put(&member_url)
-        .bearer_auth(&token)
+        .browser_session(&token)
         .json(&json!({"permissions": [
             {"resource": "project", "permission": "write"},
             {"resource": "component", "permission": "read"}
@@ -125,14 +125,14 @@ async fn mixed_replacement_cannot_partially_apply_before_an_owner_grant_is_rejec
         .await
         .unwrap();
     authorize_owner(&openfga, owner, project.id()).await;
-    let token = create_jwt_token(owner);
+    let token = browser_subject(owner);
     let members = format!("{base}/api/projects/{}/members", project.id());
     let before = add_member(&client, &members, &token, user).await;
     let member_url = format!("{members}/{user}");
 
     let response = client
         .put(&member_url)
-        .bearer_auth(&token)
+        .browser_session(&token)
         .json(&json!({"permissions": [
             {"resource": "project", "permission": "write"},
             {"resource": "component", "permission": "owner"}
@@ -165,7 +165,7 @@ async fn granting_then_revoking_one_resource_preserves_the_other_persisted_grant
         .await
         .unwrap();
     authorize_owner(&openfga, owner, project.id()).await;
-    let token = create_jwt_token(owner);
+    let token = browser_subject(owner);
     let members = format!("{base}/api/projects/{}/members", project.id());
     let before = add_member(&client, &members, &token, user).await;
     let member_url = format!("{members}/{user}");
@@ -173,7 +173,7 @@ async fn granting_then_revoking_one_resource_preserves_the_other_persisted_grant
 
     let grant = client
         .post(&grant_url)
-        .bearer_auth(&token)
+        .browser_session(&token)
         .json(&json!({"permission": "write"}))
         .send()
         .await
@@ -190,7 +190,7 @@ async fn granting_then_revoking_one_resource_preserves_the_other_persisted_grant
 
     let revoke = client
         .delete(&grant_url)
-        .bearer_auth(&token)
+        .browser_session(&token)
         .send()
         .await
         .unwrap();
@@ -214,13 +214,13 @@ async fn owner_cannot_be_demoted_or_removed_through_member_mutations() {
         .await
         .unwrap();
     authorize_owner(&openfga, owner, project.id()).await;
-    let token = create_jwt_token(owner);
+    let token = browser_subject(owner);
     let url = format!("{base}/api/projects/{}/members/{owner}", project.id());
     let before = read_member(&client, &url, &token).await;
 
     let demote = client
         .put(&url)
-        .bearer_auth(&token)
+        .browser_session(&token)
         .json(&json!({"permissions": [{"resource": "project", "permission": "read"}]}))
         .send()
         .await
@@ -228,7 +228,7 @@ async fn owner_cannot_be_demoted_or_removed_through_member_mutations() {
     assert_eq!(demote.status(), StatusCode::FORBIDDEN);
     let remove = client
         .delete(&url)
-        .bearer_auth(&token)
+        .browser_session(&token)
         .send()
         .await
         .unwrap();
@@ -254,14 +254,14 @@ async fn route_admin_does_not_allow_a_read_member_to_escalate_another_member() {
         .await
         .unwrap();
     authorize_owner(&openfga, owner, project.id()).await;
-    let token = create_jwt_token(owner);
+    let token = browser_subject(owner);
     let members = format!("{base}/api/projects/{}/members", project.id());
     add_member(&client, &members, &token, actor).await;
     let before = add_member(&client, &members, &token, target).await;
     // Deliberately pass the route guard; the domain authorization must still apply.
     openfga
         .allow(
-            Subject::new(actor),
+            platform_subject(actor),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -270,7 +270,7 @@ async fn route_admin_does_not_allow_a_read_member_to_escalate_another_member() {
     let target_url = format!("{members}/{target}");
     let response = client
         .put(&target_url)
-        .bearer_auth(create_jwt_token(actor))
+        .browser_session(browser_subject(actor))
         .json(&json!({"permissions": [{"resource": "project", "permission": "admin"}]}))
         .send()
         .await
@@ -297,7 +297,7 @@ async fn member_cursors_cover_exactly_one_project_without_overlap_or_phantom_pag
         .await
         .unwrap();
     authorize_owner(&openfga, owner, project.id()).await;
-    let token = create_jwt_token(owner);
+    let token = browser_subject(owner);
     let members = format!("{base}/api/projects/{}/members", project.id());
     let mut expected = BTreeSet::from([owner.to_string()]);
     for _ in 0..4 {
@@ -316,7 +316,7 @@ async fn member_cursors_cover_exactly_one_project_without_overlap_or_phantom_pag
     for (index, expected_len) in [2, 2, 1].into_iter().enumerate() {
         let response = client
             .get(&members)
-            .bearer_auth(&token)
+            .browser_session(&token)
             .query(&[("limit", "2"), ("cursor", cursor.as_str())])
             .send()
             .await

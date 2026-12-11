@@ -63,7 +63,6 @@ project_ownership_transferred = ["sentinel-sync-events"]
 
 [jwt]
 expiration_seconds = 900
-refresh_token_expiration_seconds = 2592000
 issuer = "http://127.0.0.1:8080/iam"
 audience = "aiforall"
 public_base_url = "http://127.0.0.1:8080"
@@ -83,7 +82,6 @@ base_url = "http://127.0.0.1:8085/oauth-connect/github"
 hmac_secret = "change-me-github-connect-hmac"
 redirect_uris = [
   "http://127.0.0.1:8080/iam/api/auth/github/callback",
-  "http://127.0.0.1:8080/iam/api/auth/github/relink-callback",
   "http://127.0.0.1:8080/iam/api/auth/github/signup-callback",
 ]
 
@@ -91,11 +89,6 @@ redirect_uris = [
 id = "gitlab"
 base_url = "http://127.0.0.1:8085/oauth-connect/gitlab"
 hmac_secret = "change-me-gitlab-connect-hmac"
-redirect_uris = [
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/callback",
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/relink-callback",
-  "http://127.0.0.1:8080/iam/api/auth/gitlab/signup-callback",
-]
 
 [iam_service]
 base_url = "http://127.0.0.1:8080"

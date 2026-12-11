@@ -1,5 +1,11 @@
 //! STORY-008 backend contract. The outbox is evidence of enqueue, not of mail delivery.
 
+#[path = "support/browser_gateway.rs"]
+mod browser_gateway;
+#[path = "support/browser_session_client.rs"]
+mod browser_session_client;
+#[path = "support/browser_tls.rs"]
+mod browser_tls;
 mod common;
 #[path = "support/fixture_cleanup.rs"]
 mod fixture_cleanup;
@@ -7,9 +13,12 @@ mod fixtures;
 #[path = "support/profile_outbox_trace.rs"]
 mod profile_outbox_trace;
 
+use axum::{body::to_bytes, response::Response};
+use browser_gateway::{AdmittedAccount, BrowserGateway, GATEWAY_SAN};
+use browser_session_client::{error, safe_json, BrowserSession};
 use fixtures::DbFixtures;
 use iam_infra::{auth::PasswordService, repository::entity::user_emails};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use rustycog::outbox::entity::{Column as OutboxColumn, OutboxEvents};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, QueryFilter,
@@ -30,56 +39,87 @@ const PASSWORD: &str = "ProfileFixture12!";
 struct Api {
     base: String,
     client: Client,
+    gateway: BrowserGateway,
 }
 
 impl Api {
-    async fn post(&self, path: &str, access: Option<&str>, body: Value) -> Response {
-        let mut request = self.client.post(format!("{}{path}", self.base)).json(&body);
-        if let Some(access) = access {
-            request = request.bearer_auth(access);
+    fn new(base: String, client: Client) -> Self {
+        let gateway = BrowserGateway::for_listener(&base);
+        Self {
+            base,
+            client,
+            gateway,
         }
-        request.send().await.expect("send IAM fixture POST")
     }
 
-    async fn get(&self, path: &str, access: &str) -> Response {
-        self.client
-            .get(format!("{}{path}", self.base))
-            .bearer_auth(access)
+    async fn get(&self, path: &str, account: &AdmittedAccount) -> Response {
+        self.gateway
+            .request(Method::GET, path, Some(account), None)
+            .await
+    }
+
+    async fn login(&self, email: &str) -> (BrowserSession, reqwest::Response) {
+        let mut browser =
+            BrowserSession::new(self.client.clone(), &self.base).expect("create isolated browser");
+        let response = browser
+            .signed(Method::POST, "password")
+            .await
+            .expect("obtain password proof")
+            .json(&json!({"email": email, "password": PASSWORD}))
             .send()
             .await
-            .expect("send IAM fixture GET")
+            .expect("browser password response");
+        (browser, response)
     }
 
-    async fn login(&self, email: &str) -> Response {
-        self.post(
-            "/api/auth/login",
-            None,
-            json!({"email": email, "password": PASSWORD}),
-        )
-        .await
+    async fn request(&self, account: Option<&AdmittedAccount>, id: Uuid) -> Response {
+        self.gateway
+            .request(
+                Method::POST,
+                REQUEST,
+                account,
+                Some(json!({"address_id": id})),
+            )
+            .await
     }
 
-    async fn request(&self, access: Option<&str>, id: Uuid) -> Response {
-        self.post(REQUEST, access, json!({"address_id": id})).await
+    async fn confirm(&self, account: Option<&AdmittedAccount>, token: &str) -> Response {
+        self.gateway
+            .request(
+                Method::POST,
+                CONFIRM,
+                account,
+                Some(json!({"token": token})),
+            )
+            .await
     }
 
-    async fn confirm(&self, access: Option<&str>, token: &str) -> Response {
-        self.post(CONFIRM, access, json!({"token": token})).await
-    }
-
-    async fn addresses(&self, access: &str) -> Vec<Value> {
-        let response = self.get(ADDRESSES, access).await;
+    async fn addresses(&self, account: &AdmittedAccount) -> Vec<Value> {
+        let response = self.get(ADDRESSES, account).await;
         assert_eq!(response.status(), StatusCode::OK, "owned address list");
-        response.json().await.expect("address list JSON")
+        let bytes = to_bytes(response.into_body(), 32 * 1024)
+            .await
+            .expect("address list body");
+        serde_json::from_slice(&bytes).expect("address list JSON")
     }
 
     async fn get_without_session(&self, path: &str) -> Response {
-        self.client
-            .get(format!("{}{path}", self.base))
-            .send()
-            .await
-            .expect("send signed-out IAM fixture GET")
+        self.gateway.request(Method::GET, path, None, None).await
     }
+}
+
+async fn setup(landing: Option<&str>) -> (common::TestFixture, Api) {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls_options(
+        Arc::new(common::MockEventPublisher::new()),
+        |config| {
+            config.profile_email_verification.landing_url = landing.map(str::to_owned);
+            config.auth.mesh.trusted_gateway_san = GATEWAY_SAN.into();
+        },
+        std::convert::identity,
+    ))
+    .await
+    .expect("start the browser and downstream IAM fixture");
+    (fixture, Api::new(base, client))
 }
 
 async fn assert_empty(response: Response, status: StatusCode) {
@@ -87,7 +127,10 @@ async fn assert_empty(response: Response, status: StatusCode) {
     assert!(!response.headers().contains_key(reqwest::header::SET_COOKIE));
     assert!(!response.headers().contains_key(reqwest::header::LOCATION));
     assert!(
-        response.bytes().await.expect("response body").is_empty(),
+        to_bytes(response.into_body(), 1024)
+            .await
+            .expect("response body")
+            .is_empty(),
         "response must not disclose identity, session or verification data"
     );
 }
@@ -146,23 +189,42 @@ async fn seed_address(
         .clone()
 }
 
-async fn platform_session(api: &Api, row: &user_emails::Model) -> String {
-    let response = api.login(&row.email).await;
+async fn platform_session(api: &Api, row: &user_emails::Model) -> AdmittedAccount {
+    let (mut browser, response) = api.login(&row.email).await;
     assert_eq!(
         response.status(),
         StatusCode::OK,
         "baseline login with a saved legacy-verified address"
     );
-    let body: Value = response.json().await.expect("baseline login JSON");
-    let access = body["access_token"]
-        .as_str()
-        .expect("baseline login issued an access token");
+    browser
+        .remember_cookies(&response)
+        .expect("remember browser cookies");
+    assert!(browser.has_session());
+    let response = browser
+        .signed(Method::GET, "account")
+        .await
+        .expect("obtain account proof")
+        .send()
+        .await
+        .expect("browser account response");
     assert_eq!(
-        api.get("/api/me", access).await.status(),
+        response.status(),
+        StatusCode::OK,
+        "proof-bound account read"
+    );
+    let body = safe_json(response).await.expect("browser account JSON");
+    let account = AdmittedAccount::from_browser_read(&api.base, &body);
+    assert_eq!(
+        account.subject(),
+        row.user_id,
+        "admitted account owns the login address"
+    );
+    assert_eq!(
+        api.get("/api/me", &account).await.status(),
         StatusCode::OK,
         "baseline authenticated profile path must work"
     );
-    access.to_owned()
+    account
 }
 
 fn password_hash() -> String {
@@ -224,7 +286,8 @@ async fn auth_state(db: &DatabaseConnection, user_id: Uuid) -> Value {
     db.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT jsonb_build_object(
-            'sessions', (SELECT jsonb_agg(r ORDER BY r.id) FROM refresh_tokens r WHERE r.user_id=$1),
+            'sessions', (SELECT jsonb_agg(r ORDER BY r.reference_hash)
+                         FROM iam_browser_session_admission r WHERE r.user_id=$1),
             'providers', (SELECT jsonb_agg(p ORDER BY p.id) FROM provider_tokens p WHERE p.user_id=$1),
             'account', (SELECT to_jsonb(u) FROM users u WHERE u.id=$1)
         ) AS state",
@@ -240,11 +303,8 @@ async fn auth_state(db: &DatabaseConnection, user_id: Uuid) -> Value {
 #[tokio::test]
 #[serial]
 async fn same_account_confirms_exact_saved_address_without_enabling_login() {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_with_profile_landing(LANDING))
-        .await
-        .expect("start IAM fixture");
+    let (fixture, api) = Box::pin(setup(Some(LANDING))).await;
     Box::pin(fixture_cleanup::run(&fixture, async {
-        let api = Api { base, client };
         let db = fixture.db();
         let hash = password_hash();
         let owner = seed_user(&db, "proofowner", hash.clone()).await;
@@ -255,14 +315,10 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
         let foreign = seed_address(&db, other, "Other", true, true).await;
         let owner_access = platform_session(&api, &login_address).await;
         let other_access = platform_session(&api, &foreign).await;
-        let before = api.login(&primary.email).await;
-        assert_eq!(
-            before.status(),
-            StatusCode::UNAUTHORIZED,
-            "baseline login eligibility"
-        );
-        let before: Value = before.json().await.expect("baseline denial JSON");
-        assert_eq!(before["error"]["error_code"], "email_not_verified");
+        let (_, before) = api.login(&primary.email).await;
+        let before = error(before, StatusCode::CONFLICT, "email_not_verified")
+            .await
+            .expect("baseline login eligibility");
         let state = auth_state(db.as_ref(), owner).await;
 
         assert_empty(
@@ -317,7 +373,7 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
         let (base, client) = Box::pin(common::setup_test_replica(&fixture))
             .await
             .expect("start second IAM listener on same writer");
-        let second = Api { base, client };
+        let second = Api::new(base, client);
         let (first, retry) = tokio::join!(
             api.confirm(Some(&owner_access), &token),
             second.confirm(Some(&owner_access), &token)
@@ -358,13 +414,10 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
             state == auth_state(db.as_ref(), owner).await,
             "no session, provider or account modification"
         );
-        let after = api.login(&primary.email).await;
-        assert_eq!(
-            after.status(),
-            StatusCode::UNAUTHORIZED,
-            "proof does not enable sign-in"
-        );
-        let after: Value = after.json().await.expect("post-proof denial JSON");
+        let (_, after) = api.login(&primary.email).await;
+        let after = error(after, StatusCode::CONFLICT, "email_not_verified")
+            .await
+            .expect("proof does not enable sign-in");
         assert!(after == before, "the legacy login denial remains unchanged");
         assert_eq!(
             intents(db.as_ref(), owner).await.len(),
@@ -407,11 +460,8 @@ async fn issued_at(db: &DatabaseConnection, address_id: Uuid) -> chrono::DateTim
 #[tokio::test]
 #[serial]
 async fn resend_is_explicit_throttled_and_scoped_and_stale_links_cannot_verify() {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_with_profile_landing(LANDING))
-        .await
-        .expect("start IAM fixture");
+    let (fixture, api) = Box::pin(setup(Some(LANDING))).await;
     Box::pin(fixture_cleanup::run(&fixture, async {
-        let api = Api { base, client };
         let db = fixture.db();
         let hash = password_hash();
         let owner = seed_user(&db, "resendowner", hash.clone()).await;
@@ -535,11 +585,8 @@ async fn resend_is_explicit_throttled_and_scoped_and_stale_links_cannot_verify()
 #[tokio::test]
 #[serial]
 async fn absent_landing_fails_closed_without_proof_or_outbox_event() {
-    let (fixture, base, client) = Box::pin(common::setup_test_server_without_profile_landing())
-        .await
-        .expect("start IAM fixture without the profile landing");
+    let (fixture, api) = Box::pin(setup(None)).await;
     Box::pin(fixture_cleanup::run(&fixture, async {
-        let api = Api { base, client };
         let db = fixture.db();
         let owner = seed_user(&db, "nolandingowner", password_hash()).await;
         let login_address = seed_address(&db, owner, "Login", true, true).await;

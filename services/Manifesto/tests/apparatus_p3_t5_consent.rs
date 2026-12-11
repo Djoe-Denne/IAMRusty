@@ -7,7 +7,7 @@ mod fixtures;
 use common::*;
 use fixtures::DbFixtures;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde::Serialize;
 use serial_test::serial;
@@ -16,10 +16,6 @@ use uuid::Uuid;
 const GRANT_SNAPSHOT_TEST_HS256_SECRET: &str = "manifesto-grant-snapshot-test-hs256";
 const GRANT_SNAPSHOT_ISSUER: &str = "aiforall-platform";
 const GRANT_SNAPSHOT_AUDIENCE: &str = "manifesto-bindings";
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 #[derive(Serialize)]
 struct PlatformGrantSnapshotClaims {
@@ -98,7 +94,7 @@ fn consents_url(base: &str, project_id: Uuid, component_id: Uuid) -> String {
 async fn grant_project_admin(openfga: &TestOpenFga, user_id: Uuid, project_id: Uuid) {
     openfga
         .allow(
-            Subject::new(user_id),
+            platform_subject(user_id),
             Permission::Admin,
             ResourceRef::new("project", project_id),
         )
@@ -120,11 +116,11 @@ async fn t5_put_consent_then_revoke_bumps_revision_and_closes() {
     seed_binding(&db, component.id(), "release-1", 1, 0).await;
     grant_project_admin(&openfga, owner_id, project.id()).await;
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let snapshot_jwt = create_platform_grant_snapshot_jwt();
     let put_consented = client
         .put(consents_url(&base_url, project.id(), component.id()))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
             "capability": "project.read",
@@ -151,7 +147,7 @@ async fn t5_put_consent_then_revoke_bumps_revision_and_closes() {
 
     let put_revoked = client
         .put(consents_url(&base_url, project.id(), component.id()))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
             "capability": "project.read",
@@ -194,11 +190,11 @@ async fn t5_two_consents_share_the_bumped_grant_revision() {
     seed_binding(&db, component.id(), "release-1", 1, 0).await;
     grant_project_admin(&openfga, owner_id, project.id()).await;
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let snapshot_jwt = create_platform_grant_snapshot_jwt();
     let put_read = client
         .put(consents_url(&base_url, project.id(), component.id()))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
             "capability": "project.read",
@@ -211,7 +207,7 @@ async fn t5_two_consents_share_the_bumped_grant_revision() {
 
     let put_kv = client
         .put(consents_url(&base_url, project.id(), component.id()))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
             "capability": "storage.kv.read",
@@ -278,14 +274,14 @@ async fn t5_consent_write_requires_jwt_and_project_admin() {
     assert_eq!(unauth.status(), 401);
 
     let stranger = Uuid::new_v4();
-    let world_read = create_test_jwt_token(stranger);
+    let world_read = browser_subject(stranger);
     openfga
         .allow_wildcard(Permission::Read, ResourceRef::new("project", project.id()))
         .await
         .expect("world-read wildcard");
     let public_write = client
         .put(&url)
-        .header("Authorization", format!("Bearer {world_read}"))
+        .browser_session(&world_read)
         .header("Content-Type", "application/json")
         .json(&body)
         .send()
@@ -319,18 +315,18 @@ async fn t5_member_removal_closes_principal_in_db_even_if_fga_still_allows() {
     grant_project_admin(&openfga, owner_id, project.id()).await;
     openfga
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("stale FGA allow for member — left in place after DELETE");
 
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let snapshot_jwt = create_platform_grant_snapshot_jwt();
     let put = client
         .put(consents_url(&base_url, project.id(), component.id()))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
             "capability": "project.read",
@@ -363,7 +359,7 @@ async fn t5_member_removal_closes_principal_in_db_even_if_fga_still_allows() {
             "{base_url}/api/projects/{}/members/{member_id}",
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("DELETE member");

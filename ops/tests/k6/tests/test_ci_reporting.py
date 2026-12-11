@@ -63,7 +63,7 @@ def failed_oauth_fixture(root, *, invalid=False):
     partial = json.loads(accepted.read_text(encoding="utf-8"))
     accepted.unlink()
     partial.update(completed=None, checks={"browser-version": dict(passes=1, fails=0),
-                                           "registration-callback": dict(passes=0, fails=1)})
+                                           "registration-start": dict(passes=0, fails=1)})
     if invalid:
         partial.update(private="SECRET_SENTINEL")
     processes = json.loads((root / "processes.json").read_text(encoding="utf-8"))
@@ -285,25 +285,25 @@ class ReportingTests(unittest.TestCase):
             self.assertIn("functional", metric["failure_categories"])
             self.assertIn("incomplete", metric["failure_categories"])
             report = results(root)
-            failed = report["auth-oauth-browser.registration-callback"]
+            failed = report["auth-oauth-browser.registration-start"]
             self.assertEqual(failed["status"], "failed")
             self.assertIn("0 passed, 1 failed", failed["statusDetails"]["message"])
             partial_pass = report["auth-oauth-browser.browser-version"]
             self.assertEqual(partial_pass["status"], "broken")
             self.assertIn("1 passed, 0 failed", partial_pass["statusDetails"]["message"])
-            not_observed = report["auth-oauth-browser.login-nonce"]
+            not_observed = report["auth-oauth-browser.login-account"]
             self.assertEqual(not_observed["status"], "broken")
             self.assertIn("no observation", not_observed["statusDetails"]["message"])
             parent = report["E2E.parent-contract"]
             message = parent["statusDetails"]["message"]
             summary = job_summary.read_text(encoding="utf-8")
-            for marker in ("k6 exit 99", "completed=unavailable", "registration-callback", f"observed checks: 2/{OAUTH_CHECKS}",
+            for marker in ("k6 exit 99", "completed=unavailable", "registration-start", f"observed checks: 2/{OAUTH_CHECKS}",
                            "renderer_observed=yes"):
                 self.assertIn(marker, message)
                 self.assertIn(marker, summary)
                 self.assertIn(marker, log.getvalue())
             self.assertIn("`browser-version`: 1 passed, 0 failed", summary)
-            self.assertIn("auth-oauth-browser.registration-callback: 0 passed, 1 failed", log.getvalue())
+            self.assertIn("auth-oauth-browser.registration-start: 0 passed, 1 failed", log.getvalue())
             self.assertEqual(parent["links"][0]["url"], metric["run_url"])
 
     def test_invalid_failure_diagnostic_emits_exit_but_never_private_content(self):
@@ -434,7 +434,7 @@ class WorkflowTests(unittest.TestCase):
     def test_e2e_runs_after_build_alongside_not_after_coverage_and_pages_is_separate(self):
         value = yaml.load((b.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         job = value["jobs"]["k6-e2e"]
-        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz"])
+        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz", "build-monolith"])
         self.assertEqual(job["uses"], "./.github/workflows/k6-e2e.yml")
         self.assertIn("'push'", job["if"])
         self.assertIn("refs/heads/master", job["if"])

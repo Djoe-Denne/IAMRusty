@@ -1,5 +1,5 @@
+use common::BrowserRequest as _;
 use reqwest::StatusCode;
-use rustycog::testing::http::jwt::create_jwt_token;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serial_test::serial;
 use uuid::Uuid;
@@ -9,7 +9,7 @@ use hive_application::dto::role::{MemberRole, MemberRolePermission};
 use hive_infra::repository::entity::organization_members;
 
 mod common;
-use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
 
 fn write_roles(organization_id: Uuid) -> UpdateMemberRolesRequest {
     UpdateMemberRolesRequest {
@@ -28,13 +28,13 @@ async fn member_role_update_happy_path_keeps_the_membership() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let member_user_id = Uuid::new_v4();
-    let owner_token = create_jwt_token(owner_id);
+    let owner_token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", organization.id),
         )
@@ -46,7 +46,7 @@ async fn member_role_update_happy_path_keeps_the_membership() {
             "{server_url}/api/organizations/{}/members",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(owner_token)
         .json(&AddMemberRequest {
             issuer: None,
             user_id: member_user_id,
@@ -67,7 +67,7 @@ async fn member_role_update_happy_path_keeps_the_membership() {
             "{server_url}/api/organizations/{}/members/{member_user_id}",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(owner_token)
         .json(&write_roles(organization.id))
         .send()
         .await
@@ -96,13 +96,13 @@ async fn invalid_member_role_does_not_mutate_the_existing_member() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let member_id = Uuid::new_v4();
-    let owner_token = create_jwt_token(owner_id);
+    let owner_token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", organization.id),
         )
@@ -113,7 +113,7 @@ async fn invalid_member_role_does_not_mutate_the_existing_member() {
             "{server_url}/api/organizations/{}/members",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(owner_token)
         .json(&AddMemberRequest {
             issuer: None,
             user_id: member_id,
@@ -140,7 +140,7 @@ async fn invalid_member_role_does_not_mutate_the_existing_member() {
             "{server_url}/api/organizations/{}/members/{member_id}",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(owner_token)
         .json(&bad_request)
         .send()
         .await
@@ -176,17 +176,17 @@ async fn last_principal_event(
 #[tokio::test]
 #[serial]
 async fn hive_membership_and_projection_preserve_target_issuer() {
+    use common::PLATFORM_ISSUER as TEST_JWT_ISSUER;
     use futures::FutureExt;
-    use rustycog::testing::http::jwt::TEST_JWT_ISSUER;
     use std::panic::AssertUnwindSafe;
     let (fixture, base, client, openfga) = Box::pin(setup_test_server()).await.unwrap();
     let result = AssertUnwindSafe(async {
         let same_user = Uuid::new_v4();
-        let token = create_jwt_token(same_user);
+        let token = same_user;
         let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), same_user).await.unwrap();
         let resource = ResourceRef::new("organization", organization.id);
         for permission in [Permission::Write, Permission::Read] {
-            openfga.allow(Subject::new(same_user), permission, resource).await.unwrap();
+        openfga.allow(common::browser_subject(same_user), permission, resource).await.unwrap();
         }
         let alpha = "https://alpha.example/iam";
         let beta = "https://beta.example/iam";
@@ -197,7 +197,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
                 roles: vec![MemberRole { organization_id: organization.id, resource: "organization".into(), permissions: MemberRolePermission::Read }],
             };
             let response = client.post(format!("{base}/api/organizations/{}/members", organization.id))
-                .bearer_auth(&token).json(&request).send().await.unwrap();
+        .browser_as(token).json(&request).send().await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let member: MemberResponse = response.json().await.unwrap();
             assert_eq!(member.issuer, issuer);
@@ -217,7 +217,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
         let mut request = write_roles(organization.id);
         request.issuer = Some(alpha.into());
         let response = client.patch(format!("{base}/api/organizations/{}/members/{same_user}", organization.id))
-            .bearer_auth(&token).json(&request).send().await.unwrap();
+        .browser_as(token).json(&request).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let updated: MemberResponse = response.json().await.unwrap();
         assert_eq!(updated.id, created[0]);
@@ -229,7 +229,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
             _ => panic!("expected membership-role outbox event"),
         }
         let response = client.delete(format!("{base}/api/organizations/{}/members/{same_user}", organization.id))
-            .query(&[("issuer", alpha)]).bearer_auth(&token).send().await.unwrap();
+        .query(&[("issuer", alpha)]).browser_as(token).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(organization_members::Entity::find_by_id(created[0]).one(fixture.db().as_ref()).await.unwrap().is_none());
         let remaining = organization_members::Entity::find()

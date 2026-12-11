@@ -1,17 +1,17 @@
+use common::BrowserRequest as _;
 use reqwest::StatusCode;
-use rustycog::testing::http::jwt::create_jwt_token;
 use serial_test::serial;
 use uuid::Uuid;
 
 mod common;
-use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
 
 #[tokio::test]
 #[serial]
 async fn create_external_link_happy_path() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
 
     // Arrange: seed org owned by owner_id
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
@@ -22,7 +22,7 @@ async fn create_external_link_happy_path() {
     // on `POST /api/organizations/{org_id}/external-links`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
@@ -51,7 +51,7 @@ async fn create_external_link_happy_path() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -108,7 +108,7 @@ async fn create_external_link_forbidden_for_read_only_member() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let read_user_id = Uuid::new_v4();
-    let token = create_jwt_token(read_user_id);
+    let token = read_user_id;
 
     // Owner + read member
     let org = DbFixtures::create_org(
@@ -138,7 +138,7 @@ async fn create_external_link_forbidden_for_read_only_member() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -151,13 +151,13 @@ async fn create_external_link_forbidden_for_read_only_member() {
 async fn create_external_link_rejects_invalid_payload_and_unknown_provider() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
@@ -169,7 +169,7 @@ async fn create_external_link_rejects_invalid_payload_and_unknown_provider() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&serde_json::json!({"provider_config": {"org": "example"}}))
         .send()
         .await
@@ -182,7 +182,7 @@ async fn create_external_link_rejects_invalid_payload_and_unknown_provider() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&serde_json::json!({
             "provider_id": Uuid::new_v4(),
             "provider_config": {"org": "example"},

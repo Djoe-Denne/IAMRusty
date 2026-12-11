@@ -1,4 +1,5 @@
-# J1 host oodhive-monolith HTTP proof (curl.exe). Replayable. No Rust tests.
+# Historical J1 host oodhive-monolith HTTP proof (curl.exe).
+# Requires a revision before ADR 0418; its JSON signup and bearer routes are retired.
 # Flow: signup -> complete-registration -> verify (MailHog or IAM table, as IT) -> login
 #       -> POST /manifesto/api/projects -> POST components (io.aiforall.reference-kv)
 #       -> POST /lazaret/invoke

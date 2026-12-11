@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use common::BrowserRequest as _;
 use hive_configuration::AppConfig;
 use hive_http::SERVICE_PREFIX;
 use hive_migration::{Migrator, MigratorTrait};
@@ -6,7 +7,6 @@ use hive_setup::app::AppBuilder;
 use reqwest::Client;
 use reqwest::StatusCode;
 use rustycog::config::ServerConfig;
-use rustycog::testing::http::jwt::create_jwt_token;
 use rustycog::testing::{ServiceTestDescriptor, TestFixture};
 use serial_test::serial;
 use std::sync::Arc;
@@ -17,12 +17,28 @@ use hive_application::dto::organization::{CreateOrganizationRequest, Organizatio
 use hive_application::dto::role::{MemberRole, MemberRolePermission};
 
 mod common;
-use common::{fixtures::db::DbFixtures, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, Permission, ResourceRef};
 
 const SENTINEL_SYNC_QUEUE: &str = "test-sentinel-sync-events";
 const DEFAULT_QUEUE: &str = "test-hive-default-events";
 
 struct HiveSqsTestDescriptor;
+
+static BROWSER_SERVER: std::sync::Mutex<Option<(rustycog::http::OwnedHttpServer, String, Client)>> =
+    std::sync::Mutex::new(None);
+
+struct SqsTestFixture {
+    _browser_server: rustycog::http::OwnedHttpServer,
+    fixture: TestFixture,
+}
+
+impl std::ops::Deref for SqsTestFixture {
+    type Target = TestFixture;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fixture
+    }
+}
 
 fn enable_sqs_for_this_test_binary() {
     unsafe {
@@ -42,8 +58,23 @@ impl ServiceTestDescriptor<TestFixture> for HiveSqsTestDescriptor {
         Ok(())
     }
 
-    async fn run_app(&self, config: AppConfig, server_config: ServerConfig) -> anyhow::Result<()> {
+    async fn run_app(
+        &self,
+        mut config: AppConfig,
+        server_config: ServerConfig,
+    ) -> anyhow::Result<()> {
+        common::browser_gateway::configure(&mut config.auth)?;
         let app = AppBuilder::new(config).build().await?;
+        let browser = common::browser_gateway::start(
+            axum::Router::new().nest(SERVICE_PREFIX, app.router()),
+            SERVICE_PREFIX,
+        )
+        .await?;
+        *BROWSER_SERVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(browser);
+        // Keep the real application runner: it owns the outbox dispatcher and
+        // queue publisher. The extra browser listener serves the same app state.
         app.run(server_config).await?;
         Ok(())
     }
@@ -84,19 +115,27 @@ impl ServiceTestDescriptor<TestFixture> for HiveSqsTestDescriptor {
 }
 
 async fn setup_sqs_test_server(
-) -> Result<(TestFixture, String, Client, common::TestOpenFga), Box<dyn std::error::Error>> {
+) -> Result<(SqsTestFixture, String, Client, common::TestOpenFga), Box<dyn std::error::Error>> {
     enable_sqs_for_this_test_binary();
 
     let descriptor = Arc::new(HiveSqsTestDescriptor);
     let fixture = TestFixture::new(descriptor.clone()).await?;
     let openfga = fixture.openfga().clone();
-    let (server_url, client) =
+    let _direct =
         rustycog::testing::setup_test_server::<HiveSqsTestDescriptor, TestFixture>(descriptor)
             .await?;
+    let (server, base, client) = BROWSER_SERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("SQS browser listener was not built"))?;
 
     Ok((
-        fixture,
-        format!("{server_url}{SERVICE_PREFIX}"),
+        SqsTestFixture {
+            fixture,
+            _browser_server: server,
+        },
+        base,
         client,
         openfga,
     ))
@@ -162,7 +201,7 @@ async fn routes_organization_created_to_sentinel_sync_queue() {
     clear_routing_queues(&fixture).await;
 
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let create_body = CreateOrganizationRequest {
         name: "SQS Routed Org".to_string(),
         slug: {
@@ -175,7 +214,7 @@ async fn routes_organization_created_to_sentinel_sync_queue() {
 
     let res = client
         .post(format!("{server_url}/api/organizations"))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&create_body)
         .send()
         .await
@@ -196,14 +235,14 @@ async fn routes_organization_updated_to_sentinel_sync_queue() {
     clear_routing_queues(&fixture).await;
 
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
@@ -212,7 +251,7 @@ async fn routes_organization_updated_to_sentinel_sync_queue() {
 
     let res = client
         .put(format!("{server_url}/api/organizations/{}", org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&serde_json::json!({
             "name": "SQS Routed Org Updated",
             "description": "Updated through SQS routing test"
@@ -236,14 +275,14 @@ async fn routes_member_joined_to_sentinel_sync_queue() {
 
     let owner_id = Uuid::new_v4();
     let new_user_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -262,7 +301,7 @@ async fn routes_member_joined_to_sentinel_sync_queue() {
 
     let res = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -284,7 +323,7 @@ async fn routes_member_removed_to_sentinel_sync_queue() {
 
     let owner_id = Uuid::new_v4();
     let removed_user_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org(
         fixture.db().as_ref(),
         owner_id,
@@ -298,7 +337,7 @@ async fn routes_member_removed_to_sentinel_sync_queue() {
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -310,7 +349,7 @@ async fn routes_member_removed_to_sentinel_sync_queue() {
             "{server_url}/api/organizations/{}/members/{removed_user_id}",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -329,14 +368,14 @@ async fn routes_organization_deleted_to_sentinel_sync_queue() {
     clear_routing_queues(&fixture).await;
 
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
@@ -345,7 +384,7 @@ async fn routes_organization_deleted_to_sentinel_sync_queue() {
 
     let res = client
         .delete(format!("{server_url}/api/organizations/{}", org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -364,14 +403,14 @@ async fn routes_member_roles_updated_to_sentinel_sync_queue() {
 
     let owner_id = Uuid::new_v4();
     let member_user_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -380,7 +419,7 @@ async fn routes_member_roles_updated_to_sentinel_sync_queue() {
 
     let added = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&AddMemberRequest {
             issuer: None,
             user_id: member_user_id,
@@ -401,7 +440,7 @@ async fn routes_member_roles_updated_to_sentinel_sync_queue() {
             "{server_url}/api/organizations/{}/members/{member_user_id}",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&hive_application::dto::member::UpdateMemberRolesRequest {
             issuer: None,
             roles: vec![MemberRole {

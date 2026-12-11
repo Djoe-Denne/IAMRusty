@@ -50,7 +50,6 @@ tests/fixtures/
 │   ├── users.rs             # User entity fixtures
 │   ├── user_emails.rs       # UserEmail entity fixtures
 │   ├── provider_tokens.rs   # ProviderToken entity fixtures
-│   ├── refresh_tokens.rs    # RefreshToken entity fixtures
 │   ├── email_verification.rs # EmailVerification entity fixtures
 │   └── password_reset_tokens.rs # PasswordResetToken entity fixtures
 └── common/
@@ -91,7 +90,8 @@ The `GitHubService` provides mocking for GitHub OAuth endpoints with automatic c
 
 Similar structure to GitHub with GitLab-specific endpoints and data structures.
 
-**Example Usage in Tests**: See `tests/auth_oauth_start.rs` and `tests/auth_oauth_callback.rs` for complete examples.
+See `tests/support/browser_github_session.rs` and
+`tests/support/browser_github_signup.rs` for browser OAuth with a mocked connector.
 
 ## Database Fixtures
 
@@ -124,7 +124,6 @@ The `DbFixtures` struct provides high-level helpers for common scenarios (see `t
 | User | `users.rs` | `username()`, `password_hash()`, `avatar_url()` |
 | UserEmail | `user_emails.rs` | `email()`, `is_primary()`, `is_verified()` |
 | ProviderToken | `provider_tokens.rs` | `provider()`, `access_token()`, `refresh_token()` |
-| RefreshToken | `refresh_tokens.rs` | `token()`, `is_valid()`, `expires_at()` |
 | EmailVerification | `email_verification.rs` | `token()`, `expires_at()`, `verified()` |
 | PasswordResetToken | `password_reset_tokens.rs` | `token()`, `expires_at()`, `used()` |
 
@@ -134,7 +133,7 @@ Each entity also provides factory methods for common test scenarios.
 
 ### Basic Test Structure
 
-**Pattern**: All integration tests follow this structure (see `tests/auth_oauth_start.rs`):
+See `tests/browser_session.rs` for integration fixture setup and cleanup:
 
 1. Setup test server and database with `setup_test_server()`
 2. Create external service fixtures if needed
@@ -144,13 +143,15 @@ Each entity also provides factory methods for common test scenarios.
 
 ### HTTP Service Mocking
 
-**Example**: See `tests/auth_oauth_start.rs` for OAuth flow testing:
+For browser OAuth, mock the connector and use the real IAM TLS listener:
 
 ```rust
-let _github = GitHubFixtures::service().await;
+let connector = IdpConnectFixtures::service().await;
+connector.reset().await;
+connector.mock_authorize_browser_github().await;
 ```
 
-The service automatically mocks GitHub endpoints for the duration of the test.
+Add the connector completion response appropriate to the case.
 
 ### Database Entity Creation
 
@@ -200,7 +201,6 @@ Access all through `DbFixtures`:
 | `user()` | `UserFixtureBuilder` | Create users with optional username, password, avatar |
 | `user_email()` | `UserEmailFixtureBuilder` | Create user emails with primary/verified flags |
 | `provider_token()` | `ProviderTokenFixtureBuilder` | Create OAuth provider tokens |
-| `refresh_token()` | `RefreshTokenFixtureBuilder` | Create refresh tokens |
 | `email_verification()` | `EmailVerificationFixtureBuilder` | Create email verification tokens |
 | `password_reset_token()` | `PasswordResetTokenFixtureBuilder` | Create password reset tokens |
 
@@ -245,10 +245,10 @@ See individual entity files in `tests/fixtures/db/` for complete lists.
 
 For complete, working examples:
 
-- **OAuth Flow Testing**: `tests/auth_oauth_start.rs`, `tests/auth_oauth_callback.rs`
+- **Browser OAuth:** `tests/browser_session.rs`
 - **Database Entity Testing**: `tests/user.rs`, `tests/token.rs`
 - **Integration Testing**: `tests/signup_kafka.rs`, `tests/signup_sqs.rs`
 - **Authentication Flows**: `tests/auth_username_flow.rs`, `tests/auth_email_password.rs`
 - **Registration**: `tests/auth_complete_registration.rs`
 
-The fixture system provides a robust foundation for testing external integrations and database operations while maintaining test isolation and developer productivity. 
+The fixture system provides a robust foundation for testing external integrations and database operations while maintaining test isolation and developer productivity.

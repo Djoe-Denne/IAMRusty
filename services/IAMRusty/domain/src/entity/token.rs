@@ -1,6 +1,5 @@
-use chrono::{DateTime, Duration, Utc};
+use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Default JWT issuer for the `AIForAll` platform
@@ -262,46 +261,6 @@ impl JwkSet {
             }
         }
         Self { keys: jwks_keys }
-    }
-}
-
-/// JWT token data
-#[derive(Clone)]
-pub struct JwtToken {
-    /// User ID that the token belongs to
-    pub user_id: Uuid,
-    /// Token string
-    pub token: String,
-    /// Token expiration time
-    pub expires_at: DateTime<Utc>,
-}
-
-/// Refresh token entity
-#[derive(Clone)]
-pub struct RefreshToken {
-    /// Account epoch presented to the final persistence fence.
-    pub auth_epoch: u64,
-    /// Unique identifier for the refresh token
-    pub id: Uuid,
-    /// User ID that the token belongs to
-    pub user_id: Uuid,
-    /// Token string (hashed in storage)
-    pub token: String,
-    /// Is the token still valid or has it been revoked
-    pub is_valid: bool,
-    /// When the token was created
-    pub created_at: DateTime<Utc>,
-    /// When the token expires
-    pub expires_at: DateTime<Utc>,
-}
-
-impl RefreshToken {
-    /// Hash a raw refresh token for at-rest storage (SHA-256 hex).
-    #[must_use]
-    pub fn hash_token(raw_token: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(raw_token.as_bytes());
-        format!("{:x}", hasher.finalize())
     }
 }
 

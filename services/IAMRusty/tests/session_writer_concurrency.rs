@@ -1,8 +1,7 @@
-//! S8: actual PostgreSQL locks/rollback, not a mock SQL call sequence.
+//! Credential mutation at the actual PostgreSQL account lock.
 mod common;
 #[path = "support/fixture_cleanup.rs"]
 mod fixture_cleanup;
-#[path = "fixtures/mod.rs"]
 mod fixtures;
 #[path = "support/owned_task.rs"]
 mod owned_task;
@@ -12,45 +11,17 @@ mod writer_barrier;
 
 use fixtures::DbFixtures;
 use iam_domain::{
-    entity::{password_reset_token::PasswordResetToken, token::RefreshToken},
-    error::DomainError,
-    port::{
-        repository::AuthenticationSessionWriter,
-        totp::{PasswordFactorProof, TotpError, TotpStore},
-    },
+    entity::password_reset_token::PasswordResetToken, error::DomainError,
+    port::repository::AuthenticationSessionWriter,
 };
 use iam_infra::repository::{
-    authentication_session::SeaOrmAuthenticationSessionWriter, entity::users, totp::SeaOrmTotpStore,
+    authentication_session::SeaOrmAuthenticationSessionWriter,
+    entity::{password_reset_tokens, users},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, Statement};
+use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use serial_test::serial;
 use std::sync::Arc;
 use uuid::Uuid;
-
-fn refresh(user: Uuid) -> RefreshToken {
-    RefreshToken {
-        auth_epoch: 0,
-        id: Uuid::new_v4(),
-        user_id: user,
-        token: Uuid::new_v4().to_string(),
-        is_valid: true,
-        created_at: chrono::Utc::now(),
-        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
-    }
-}
-
-async fn count(db: &sea_orm::DatabaseConnection, user: Uuid) -> i64 {
-    db.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "SELECT COUNT(*) AS count FROM refresh_tokens WHERE user_id = $1 AND is_valid",
-        [user.into()],
-    ))
-    .await
-    .expect("session read")
-    .expect("count row")
-    .try_get("", "count")
-    .expect("count")
-}
 
 #[tokio::test]
 #[serial]
@@ -94,18 +65,7 @@ async fn concurrent_password_mismatches_disable_only_the_current_password_bindin
         let state = current().await.unwrap().unwrap();
         assert_eq!(state.password_failure_count, 10);
         assert!(state.password_sign_in_disabled);
-
-        let totp = SeaOrmTotpStore::new(db.clone(), None).expect("password session writer");
-        assert!(matches!(
-            totp.issue_password_session(&refresh(id), OLD_HASH, PasswordFactorProof::NotEnrolled)
-                .await,
-            Err(TotpError::InvalidProof)
-        ));
-        assert_eq!(count(db.as_ref(), id).await, 0);
-        writer
-            .issue(refresh(id), Some(OLD_HASH.into()))
-            .await
-            .expect("the independent OAuth session writer does not use the password latch");
+        assert!(writer.find_password_user(id).await.unwrap().is_none());
 
         writer
             .change_password(id, Some(OLD_HASH.into()), CHANGED_HASH.into())
@@ -134,14 +94,14 @@ async fn concurrent_password_mismatches_disable_only_the_current_password_bindin
         let state = current().await.unwrap().unwrap();
         assert_eq!(state.password_failure_count, 0);
         assert!(!state.password_sign_in_disabled);
-        assert_eq!(count(db.as_ref(), id).await, 0);
+        assert!(writer.find_password_user(id).await.unwrap().is_some());
     })
     .await;
 }
 
 #[tokio::test]
 #[serial]
-async fn disabled_password_cannot_issue_a_session_from_an_existing_registration_continuation() {
+async fn latched_registration_can_finish_without_enabling_password_sign_in() {
     let (fixture, _, _) = Box::pin(common::setup_test_server())
         .await
         .expect("Postgres harness");
@@ -166,208 +126,102 @@ async fn disabled_password_cannot_issue_a_session_from_an_existing_registration_
             .can_continue_password_registration(id, hash)
             .await
             .unwrap());
-        assert!(matches!(
-            writer
-                .complete_registration(
-                    id,
-                    Some(hash.into()),
-                    "disabledpassword".into(),
-                    Some(refresh(id)),
-                    Some(0),
-                )
-                .await,
-            Err(DomainError::InvalidToken)
-        ));
-        assert_eq!(count(db.as_ref(), id).await, 0);
-
         writer
-            .complete_registration(id, Some(hash.into()), "sessionless".into(), None, Some(0))
+            .complete_registration(id, Some(hash.into()), "sessionless".into(), 0)
             .await
-            .expect("completion without password session remains available");
-        assert_eq!(count(db.as_ref(), id).await, 0);
+            .expect("bound draft completion remains available");
+        let saved = users::Entity::find_by_id(id)
+            .one(&*db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.username.as_deref(), Some("sessionless"));
+        assert!(saved.password_sign_in_disabled);
+        assert_eq!(saved.password_failure_count, 10);
         assert!(writer.find_password_user(id).await.unwrap().is_none());
     })
     .await;
 }
 
-#[tokio::test]
-#[serial]
-async fn concurrent_resets_and_old_credential_issue_have_one_reset_and_no_surviving_old_session() {
-    let (fixture, _, _) = Box::pin(common::setup_test_server())
-        .await
-        .expect("Postgres harness");
-    fixture_cleanup::run(&fixture, async {
-    let db = fixture.db();
-    let user = DbFixtures::user()
-        .username("concurrentresetissuance")
-        .password_hash("pre-reset-credential-hash")
-        .commit(db.clone())
-        .await
-        .expect("user");
-    let old = user.model().password_hash.clone();
-    assert!(old.is_some(), "credential proof fixture required");
-    let writer = Arc::new(SeaOrmAuthenticationSessionWriter::new(db.clone()));
-    writer
-        .issue(refresh(user.id()), old.clone())
-        .await
-        .expect("old session through real writer");
-    let mut attempts = Vec::new();
-    for replacement in ["reset-winner-one", "reset-winner-two"] {
-        let proof = DbFixtures::password_reset_token()
-            .valid(user.id())
-            .commit(db.clone())
-            .await
-            .expect("distinct valid recovery proof");
-        attempts.push((replacement, PasswordResetToken::hash_token(proof.token())));
-    }
-    let separate_pool = writer_barrier::independent_writer(db.as_ref()).await;
-    let (held, holder) = writer_barrier::hold(&separate_pool, "users", user.id()).await;
-    let barrier = Arc::new(tokio::sync::Barrier::new(3));
-    let mut resets = Vec::new();
-    for (replacement, proof_hash) in attempts {
-        let writer = writer.clone();
-        let barrier = barrier.clone();
-        let old = old.clone();
-        let id = user.id();
-        resets.push(owned_task::spawn(async move {
-            barrier.wait().await;
-            (
-                replacement,
-                writer
-                    .recover_password(id, old, replacement.into(), proof_hash)
-                    .await,
+fn launch_reset(
+    db: Arc<sea_orm::DatabaseConnection>,
+    subject: Uuid,
+    hash: String,
+    replacement: &'static str,
+) -> owned_task::OwnedTask<Result<(), DomainError>> {
+    owned_task::spawn(async move {
+        SeaOrmAuthenticationSessionWriter::new(db)
+            .recover_password(
+                subject,
+                Some("pre-reset-credential-hash".into()),
+                replacement.into(),
+                hash,
             )
-        }));
-    }
-    let issuer = {
-        let writer = writer.clone();
-        let barrier = barrier.clone();
-        let old = old.clone();
-        let id = user.id();
-        owned_task::spawn(async move {
-            barrier.wait().await;
-            writer.issue(refresh(id), old).await
-        })
-    };
-    writer_barrier::wait_for_blocked(db.as_ref(), holder, 3).await;
-    held.commit()
-        .await
-        .expect("release lock before reset/issue linearization");
-    let one = resets.remove(0).await.expect("first reset task");
-    let two = resets.remove(0).await.expect("second reset task");
-    let _old_issue_result = issuer.await.expect("old issuance task");
-    // Either issuance linearizes before reset and is purged, or its stale proof
-    // loses after reset. No interleaving may leave a stale refresh alive.
-    assert_eq!(usize::from(one.1.is_ok()) + usize::from(two.1.is_ok()), 1);
-    let loser = if one.1.is_ok() { &two.1 } else { &one.1 };
-    assert!(matches!(
-        loser,
-        Err(iam_domain::error::DomainError::InvalidToken)
-    ));
-    assert_eq!(count(db.as_ref(), user.id()).await, 0);
-    let winner = if one.1.is_ok() { one.0 } else { two.0 };
-    let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-        "SELECT password_hash, auth_epoch, (SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = $1) AS resets FROM users WHERE id = $1", [user.id().into()]))
-        .await.expect("committed reset state").expect("user row");
-    assert!(
-        row.try_get::<String>("", "password_hash")
-            .expect("password hash")
-            == winner,
-        "committed password must be exactly the reset winner"
-    );
-    assert_eq!(
-        row.try_get::<i64>("", "resets").expect("reset token count"),
-        0
-    );
-    assert_eq!(row.try_get::<String>("", "auth_epoch").expect("epoch"), "1");
-    assert!(
-        writer.issue(refresh(user.id()), old).await.is_err(),
-        "stale verified password cannot issue after reset"
-    );
-    assert!(writer.issue(refresh(user.id()), Some(winner.into())).await.is_err(),
-        "even a current credential snapshot cannot issue a stale epoch");
-    let next = RefreshToken { auth_epoch: 1, ..refresh(user.id()) };
-    writer
-        .issue(next, Some(winner.into()))
-        .await
-        .expect("genuine post-reset issuance");
-    assert_eq!(count(db.as_ref(), user.id()).await, 1);
-    }).await;
+            .await
+    })
 }
 
 #[tokio::test]
 #[serial]
-async fn reset_purge_failure_rolls_back_password_and_all_existing_sessions() {
+async fn concurrent_valid_recovery_proofs_have_one_winner_and_one_epoch_advance() {
     let (fixture, _, _) = Box::pin(common::setup_test_server())
         .await
         .expect("Postgres harness");
     fixture_cleanup::run(&fixture, async {
-    let db = fixture.db();
-    let user = DbFixtures::user()
-        .username("resetpurgerollback")
-        .password_hash("pre-reset-credential-hash")
-        .commit(db.clone())
-        .await
-        .expect("user");
-    let old = user.model().password_hash.clone();
-    let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
-    writer
-        .issue(refresh(user.id()), old.clone())
-        .await
-        .expect("first session");
-    writer
-        .issue(refresh(user.id()), old.clone())
-        .await
-        .expect("second session");
-    let proof = DbFixtures::password_reset_token()
-        .valid(user.id())
-        .commit(db.clone())
-        .await
-        .expect("valid recovery proof");
-    let proof_hash = PasswordResetToken::hash_token(proof.token());
-    let name = format!("test_purge_{}", Uuid::new_v4().simple());
-    db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, format!(
-        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.user_id = '{}' THEN RAISE EXCEPTION 'test session purge failure'; END IF; RETURN OLD; END $$", user.id())))
-        .await.expect("fixture-owned SQL failure seam");
-    let trigger = db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, format!(
-        "CREATE TRIGGER {name} BEFORE DELETE ON refresh_tokens FOR EACH ROW EXECUTE FUNCTION {name}()"))).await;
-    if trigger.is_err() {
-        db.execute_raw(Statement::from_string(
-            DatabaseBackend::Postgres,
-            format!("DROP FUNCTION {name}()"),
-        ))
-        .await
-        .expect("cleanup unused seam");
-        panic!("unable to install fixture-owned purge failure seam");
-    }
-    let reset = writer
-        .recover_password(user.id(), old.clone(), "must-not-persist".into(), proof_hash.clone())
-        .await;
-    // Remove test-owned objects before assertions, including the unexpected-success case.
-    db.execute_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
-        format!("DROP TRIGGER {name} ON refresh_tokens"),
-    ))
-    .await
-    .expect("cleanup trigger");
-    db.execute_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
-        format!("DROP FUNCTION {name}()"),
-    ))
-    .await
-    .expect("cleanup function");
-    assert!(reset.is_err());
-    assert_eq!(count(db.as_ref(), user.id()).await, 2);
-    // Successful issue with old proof confirms the credential update also rolled back.
-    writer
-        .issue(refresh(user.id()), old.clone())
-        .await
-        .expect("old credential and epoch remain current after rollback");
-    assert_eq!(count(db.as_ref(), user.id()).await, 3);
-    writer
-        .recover_password(user.id(), old, "retry-wins".into(), proof_hash)
-        .await
-        .expect("the same recovery proof remains usable after rollback");
-    assert_eq!(count(db.as_ref(), user.id()).await, 0);
-    }).await;
+        let db = fixture.db();
+        let user = DbFixtures::user()
+            .username("concurrentrecovery")
+            .password_hash("pre-reset-credential-hash")
+            .commit(db.clone())
+            .await
+            .expect("user");
+        let subject = user.id();
+        let first = DbFixtures::password_reset_token()
+            .valid(subject)
+            .commit(db.clone())
+            .await
+            .unwrap();
+        let second = DbFixtures::password_reset_token()
+            .valid(subject)
+            .commit(db.clone())
+            .await
+            .unwrap();
+        assert_ne!(first.id(), second.id());
+        let first_hash = PasswordResetToken::hash_token(first.token());
+        let second_hash = PasswordResetToken::hash_token(second.token());
+        assert!(first_hash != second_hash, "fixture proofs must be distinct");
+
+        let separate = Arc::new(writer_barrier::independent_writer(db.as_ref()).await);
+        let (held, holder) = writer_barrier::hold(&separate, "users", subject).await;
+        let first = launch_reset(db.clone(), subject, first_hash, "reset-winner-one");
+        let second = launch_reset(separate.clone(), subject, second_hash, "reset-winner-two");
+        writer_barrier::wait_for_blocked(db.as_ref(), holder, 2).await;
+        held.commit().await.expect("release recovery barrier");
+        let winner = match (first.await.unwrap(), second.await.unwrap()) {
+            (Ok(()), Err(DomainError::InvalidToken)) => "reset-winner-one",
+            (Err(DomainError::InvalidToken), Ok(())) => "reset-winner-two",
+            _ => panic!("exactly one verified recovery must win"),
+        };
+        let row = users::Entity::find_by_id(subject)
+            .one(&*db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            row.password_hash
+                .as_deref()
+                .is_some_and(|hash| hash == winner),
+            "the stored password hash must come from the winning transaction"
+        );
+        assert_eq!(row.auth_epoch, "1");
+        assert_eq!(
+            password_reset_tokens::Entity::find()
+                .filter(password_reset_tokens::Column::UserId.eq(subject))
+                .count(&*db)
+                .await
+                .unwrap(),
+            0
+        );
+    })
+    .await;
 }

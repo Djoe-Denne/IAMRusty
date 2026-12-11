@@ -3,7 +3,6 @@
 pub mod email_verification;
 pub mod password_reset_tokens;
 pub mod provider_tokens;
-pub mod refresh_tokens;
 pub mod user_emails;
 pub mod users;
 
@@ -29,11 +28,6 @@ impl DbFixtures {
     /// Create a new provider token fixture builder
     pub const fn provider_token() -> provider_tokens::ProviderTokenFixtureBuilder {
         provider_tokens::ProviderTokenFixtureBuilder::new()
-    }
-
-    /// Create a new refresh token fixture builder
-    pub const fn refresh_token() -> refresh_tokens::RefreshTokenFixtureBuilder {
-        refresh_tokens::RefreshTokenFixtureBuilder::new()
     }
 
     /// Create a new email verification fixture builder

@@ -8,15 +8,10 @@ mod fixtures;
 
 use common::*;
 use fixtures::DbFixtures;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use serde_json::{json, Value};
 use serial_test::serial;
 use uuid::Uuid;
-
-// Helper function to create a JWT token for testing
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 // =============================================================================
 // Component Creation Tests
@@ -39,14 +34,14 @@ async fn test_add_component_returns_201_with_valid_data() {
     // Trailing UUID in `/api/projects/{project_id}/components` = project.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .post(format!(
@@ -54,7 +49,7 @@ async fn test_add_component_returns_201_with_valid_data() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "component_type": "taskboard"
@@ -102,14 +97,14 @@ async fn test_add_component_returns_409_for_duplicate() {
     // Route guard: `with_permission_on(Permission::Admin, "project")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // Try to add the same component type again
     let response = client
@@ -118,7 +113,7 @@ async fn test_add_component_returns_409_for_duplicate() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "component_type": "taskboard"
@@ -156,14 +151,14 @@ async fn test_get_component_returns_200_for_existing() {
     // Trailing UUID = component.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant component read");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .get(format!(
@@ -172,7 +167,7 @@ async fn test_get_component_returns_200_for_existing() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -224,14 +219,14 @@ async fn test_list_components_returns_all_project_components() {
     // Trailing UUID = project.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project read");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .get(format!(
@@ -239,7 +234,7 @@ async fn test_list_components_returns_all_project_components() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -279,14 +274,14 @@ async fn test_update_component_status_returns_200() {
     // Trailing UUID = component.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant component admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .patch(format!(
@@ -295,7 +290,7 @@ async fn test_update_component_status_returns_200() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -339,14 +334,14 @@ async fn test_remove_component_returns_204() {
     // Route guard: `with_permission_on(Permission::Admin, "project")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant component admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .delete(format!(
@@ -355,7 +350,7 @@ async fn test_remove_component_returns_204() {
             project.id(),
             component.id(),
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -411,7 +406,7 @@ async fn test_user_with_generic_component_read_can_access_any_component() {
     // GET hits a distinct trailing UUID (component1.id() vs component2.id()).
     openfga
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
@@ -419,14 +414,14 @@ async fn test_user_with_generic_component_read_can_access_any_component() {
         .expect("Failed to grant component1 read");
     openfga
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant component2 read");
 
-    let jwt_token = create_test_jwt_token(member_id);
+    let jwt_token = browser_subject(member_id);
 
     // Should be able to read component1
     let response1 = client
@@ -436,7 +431,7 @@ async fn test_user_with_generic_component_read_can_access_any_component() {
             project.id(),
             component1.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -455,7 +450,7 @@ async fn test_user_with_generic_component_read_can_access_any_component() {
             project.id(),
             component2.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -507,14 +502,14 @@ async fn test_user_with_generic_component_permission_can_list_all_components() {
     // List route's trailing UUID = project.id().
     openfga
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project read");
 
-    let jwt_token = create_test_jwt_token(member_id);
+    let jwt_token = browser_subject(member_id);
 
     // Should be able to list all components
     let response = client
@@ -523,7 +518,7 @@ async fn test_user_with_generic_component_permission_can_list_all_components() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -568,14 +563,14 @@ async fn test_owner_can_modify_any_component() {
     // PATCH route's trailing UUID = component.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant component admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // Owner should be able to update component status
     let response = client
@@ -585,7 +580,7 @@ async fn test_owner_can_modify_any_component() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -628,7 +623,7 @@ async fn test_member_without_component_permission_cannot_modify_component() {
     // `Check(member, administer, project:<component_id>)` and find no
     // matching tuple, so no `openfga.allow(...)` is needed here.
 
-    let jwt_token = create_test_jwt_token(member_id);
+    let jwt_token = browser_subject(member_id);
 
     // Member with read permission should not be able to update component status
     let response = client
@@ -638,7 +633,7 @@ async fn test_member_without_component_permission_cannot_modify_component() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -681,7 +676,7 @@ async fn test_member_without_component_permission_cannot_delete_component() {
     // `Check(member, administer, project:<component_id>)` and find no
     // matching tuple, so the request 403s without any explicit arrange.
 
-    let jwt_token = create_test_jwt_token(member_id);
+    let jwt_token = browser_subject(member_id);
 
     // Member with read permission should not be able to delete component
     let response = client
@@ -691,7 +686,7 @@ async fn test_member_without_component_permission_cannot_delete_component() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -745,8 +740,8 @@ async fn test_granted_specific_component_permission_allows_access() {
         .await
         .expect("Failed to create member");
 
-    let owner_token = create_test_jwt_token(owner_id);
-    let member_token = create_test_jwt_token(member_id);
+    let owner_token = browser_subject(owner_id);
+    let member_token = browser_subject(member_id);
 
     // Permission topology this test asserts on:
     //   POST /permissions/component/{component1.id()}  -> guard reads
@@ -757,7 +752,7 @@ async fn test_granted_specific_component_permission_allows_access() {
     //   `Check(member, read, project:component2.id())`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -765,7 +760,7 @@ async fn test_granted_specific_component_permission_allows_access() {
         .expect("Failed to grant owner admin on component1");
     openfga
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
@@ -773,7 +768,7 @@ async fn test_granted_specific_component_permission_allows_access() {
         .expect("Failed to grant member read on component1");
     openfga
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
@@ -789,7 +784,7 @@ async fn test_granted_specific_component_permission_allows_access() {
             member_id,
             component1.id()
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_session(&owner_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "write"
@@ -812,7 +807,7 @@ async fn test_granted_specific_component_permission_allows_access() {
             project.id(),
             component1.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -831,7 +826,7 @@ async fn test_granted_specific_component_permission_allows_access() {
             project.id(),
             component2.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -877,22 +872,22 @@ async fn test_specific_component_admin_does_not_apply_to_other_components() {
         .await
         .expect("Failed to create member");
 
-    let owner_token = create_test_jwt_token(owner_id);
-    let member_token = create_test_jwt_token(member_id);
+    let owner_token = browser_subject(owner_id);
+    let member_token = browser_subject(member_id);
 
     // PATCH is guarded by `with_permission_on_param(Admin, project, project_id)`.
     // A member with project Admin can update every component; isolation is
     // not keyed on the trailing component UUID.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant owner project admin")
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -908,7 +903,7 @@ async fn test_specific_component_admin_does_not_apply_to_other_components() {
             member_id,
             component1.id()
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_session(&owner_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "admin"
@@ -926,7 +921,7 @@ async fn test_specific_component_admin_does_not_apply_to_other_components() {
             project.id(),
             component1.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -948,7 +943,7 @@ async fn test_specific_component_admin_does_not_apply_to_other_components() {
             project.id(),
             component2.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -986,22 +981,22 @@ async fn test_revoked_specific_component_permission_denies_elevated_access() {
         .await
         .expect("Failed to create member");
 
-    let owner_token = create_test_jwt_token(owner_id);
-    let member_token = create_test_jwt_token(member_id);
+    let owner_token = browser_subject(owner_id);
+    let member_token = browser_subject(member_id);
 
     // Phase 1: arrange real OpenFGA tuples so the owner can drive the
     // grant/revoke endpoints (deepest path UUID = component.id()) and the
     // member can issue the PATCH (same UUID).
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant owner admin on component")
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -1017,7 +1012,7 @@ async fn test_revoked_specific_component_permission_denies_elevated_access() {
             member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_session(&owner_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "admin"
@@ -1034,7 +1029,7 @@ async fn test_revoked_specific_component_permission_denies_elevated_access() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -1058,7 +1053,7 @@ async fn test_revoked_specific_component_permission_denies_elevated_access() {
             member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_session(&owner_token)
         .send()
         .await
         .expect("Failed to revoke permission");
@@ -1082,7 +1077,7 @@ async fn test_revoked_specific_component_permission_denies_elevated_access() {
     // refreshed store.
     openfga
         .deny(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -1097,7 +1092,7 @@ async fn test_revoked_specific_component_permission_denies_elevated_access() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "active"
@@ -1149,8 +1144,8 @@ async fn test_generic_permission_grants_access_to_all_components() {
         .await
         .expect("Failed to create member");
 
-    let owner_token = create_test_jwt_token(owner_id);
-    let member_token = create_test_jwt_token(member_id);
+    let owner_token = browser_subject(owner_id);
+    let member_token = browser_subject(member_id);
 
     // Permission topology:
     //   POST /permissions/component  -> deepest UUID = member_id, guard:
@@ -1162,21 +1157,21 @@ async fn test_generic_permission_grants_access_to_all_components() {
     //   `Check(member, administer, project:component2.id())`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant owner admin on grant route")
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant member admin on component1")
         .allow(
-            Subject::new(member_id),
+            platform_subject(member_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
@@ -1191,7 +1186,7 @@ async fn test_generic_permission_grants_access_to_all_components() {
             project.id(),
             member_id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_session(&owner_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "admin"
@@ -1214,7 +1209,7 @@ async fn test_generic_permission_grants_access_to_all_components() {
             project.id(),
             component1.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"
@@ -1237,7 +1232,7 @@ async fn test_generic_permission_grants_access_to_all_components() {
             project.id(),
             component2.id()
         ))
-        .header("Authorization", format!("Bearer {member_token}"))
+        .browser_session(&member_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "status": "configured"

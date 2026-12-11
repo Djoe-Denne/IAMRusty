@@ -1,4 +1,4 @@
-use super::signup::AuthErrorMapper; // Reuse existing mapper implementation
+use super::verify_email::AuthErrorMapper;
 use crate::usecase::login::{
     LoginUseCase, ResendVerificationEmailRequest, ResendVerificationEmailResponse,
 };

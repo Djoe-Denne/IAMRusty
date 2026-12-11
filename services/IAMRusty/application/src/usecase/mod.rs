@@ -1,6 +1,5 @@
 pub mod browser_session;
 pub mod factory;
-pub mod link_provider;
 pub mod login;
 pub mod oauth;
 pub mod organization_signer;

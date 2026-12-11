@@ -5,9 +5,8 @@ use iam_domain::entity::{
     events::PasswordResetRequestedEvent, password_reset_token::PasswordResetToken,
 };
 use iam_domain::error::DomainError;
-use iam_domain::port::{
-    repository::{PasswordResetTokenRepository, UserEmailRepository, UserRepository},
-    service::AuthTokenService,
+use iam_domain::port::repository::{
+    PasswordResetTokenRepository, UserEmailRepository, UserRepository,
 };
 use iam_domain::service::IamOutboxUnitOfWork;
 use rustycog::events::event::EventPublisher;
@@ -122,19 +121,17 @@ pub trait PasswordResetUseCase: Send + Sync {
 }
 
 /// Password reset use case implementation
-pub struct PasswordResetUseCaseImpl<UR, UER, PRTR, TS, EP, PS>
+pub struct PasswordResetUseCaseImpl<UR, UER, PRTR, EP, PS>
 where
     UR: UserRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     PRTR: PasswordResetTokenRepository + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
     PS: PasswordService + Send + Sync,
 {
     user_repository: Arc<UR>,
     user_email_repository: Arc<UER>,
     password_reset_token_repository: Arc<PRTR>,
-    _token_service: Arc<TS>,
     _event_publisher: Arc<EP>,
     password_service: Arc<PS>,
     outbox_unit_of_work: Option<Arc<dyn IamOutboxUnitOfWork>>,
@@ -149,12 +146,11 @@ pub trait PasswordService: Send + Sync {
         -> Result<bool, PasswordResetError>;
 }
 
-impl<UR, UER, PRTR, TS, EP, PS> PasswordResetUseCaseImpl<UR, UER, PRTR, TS, EP, PS>
+impl<UR, UER, PRTR, EP, PS> PasswordResetUseCaseImpl<UR, UER, PRTR, EP, PS>
 where
     UR: UserRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     PRTR: PasswordResetTokenRepository + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
     PS: PasswordService + Send + Sync,
 {
@@ -163,7 +159,6 @@ where
         user_repository: Arc<UR>,
         user_email_repository: Arc<UER>,
         password_reset_token_repository: Arc<PRTR>,
-        token_service: Arc<TS>,
         event_publisher: Arc<EP>,
         password_service: Arc<PS>,
     ) -> Self {
@@ -171,7 +166,6 @@ where
             user_repository,
             user_email_repository,
             password_reset_token_repository,
-            _token_service: token_service,
             _event_publisher: event_publisher,
             password_service,
             outbox_unit_of_work: None,
@@ -183,7 +177,6 @@ where
         user_repository: Arc<UR>,
         user_email_repository: Arc<UER>,
         password_reset_token_repository: Arc<PRTR>,
-        token_service: Arc<TS>,
         event_publisher: Arc<EP>,
         password_service: Arc<PS>,
         outbox_unit_of_work: Arc<dyn IamOutboxUnitOfWork>,
@@ -192,7 +185,6 @@ where
             user_repository,
             user_email_repository,
             password_reset_token_repository,
-            _token_service: token_service,
             _event_publisher: event_publisher,
             password_service,
             outbox_unit_of_work: Some(outbox_unit_of_work),
@@ -212,13 +204,11 @@ where
 }
 
 #[async_trait]
-impl<UR, UER, PRTR, TS, EP, PS> PasswordResetUseCase
-    for PasswordResetUseCaseImpl<UR, UER, PRTR, TS, EP, PS>
+impl<UR, UER, PRTR, EP, PS> PasswordResetUseCase for PasswordResetUseCaseImpl<UR, UER, PRTR, EP, PS>
 where
     UR: UserRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     PRTR: PasswordResetTokenRepository + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
     PS: PasswordService + Send + Sync,
 {

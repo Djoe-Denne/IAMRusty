@@ -5,12 +5,12 @@ use super::{
     BrowserOperation, BrowserRejection, BrowserSessionError, BrowserSessionUseCase, EmptyBody,
 };
 use crate::{
-    handlers::auth::{public_oauth_start, OAuthCallbackQuery},
+    handlers::auth::{browser_oauth_start, OAuthCallbackQuery},
     oauth_browser::OAuthRouteContext,
 };
 use axum::{
     body::Bytes,
-    extract::{Request, State},
+    extract::Request,
     http::{request::Parts, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
     Extension, Json,
@@ -29,7 +29,6 @@ struct StartBody {
 }
 
 pub(super) async fn start(
-    State(state): State<AppState>,
     Extension(idp): Extension<Arc<IdpConfig>>,
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
     Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
@@ -48,14 +47,13 @@ pub(super) async fn start(
     let flow_hash = service
         .start_github(&reference, proof, body.return_to.as_deref())
         .await?;
-    let (cookie_headers, authorization_url) = public_oauth_start(
-        state,
+    let (cookie_headers, authorization_url) = browser_oauth_start(
         &idp,
         &oauth,
         "github",
         &headers,
         IdpRedirectFlow::Callback,
-        Some(flow_hash),
+        flow_hash,
     )
     .await
     .map_err(|_| unavailable())?;

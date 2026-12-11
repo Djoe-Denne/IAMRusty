@@ -70,14 +70,13 @@ fn fixture_registry() -> SeaOrmSigningKeyRegistry {
 }
 
 fn rs256_token_service(provider: Arc<dyn SigningProvider>, jwks: JwkSet) -> JwtTokenService {
-    JwtTokenService::with_refresh_expiration(
+    JwtTokenService::new(
         JwtAlgorithm::RS256(iam_domain::entity::token::JwtKeyPair {
             private_key: include_str!("../../config/keys/test-platform.pem").to_string(),
             public_key: include_str!("../../config/keys/test-platform.pub").to_string(),
             kid: KID.to_string(),
         }),
         900,
-        2_592_000,
     )
     .with_local_pem_allowed(true) // explicit nonprod PEM provider fixture
     .with_issuer_audience(PLATFORM_ISSUER, DEFAULT_JWT_AUDIENCE)
@@ -240,10 +239,17 @@ async fn oauth_domain_mint_and_configured_access_mint_with_url_issuer() {
         "MISMATCHED_AUDIENCE_ACCEPTED"
     );
     let configured = make_codec();
-    let access =
-        iam_domain::port::service::AuthTokenService::generate_access_token(&configured, user_id, 0)
-            .await;
-    assert!(access.is_ok(), "CONFIGURED_ACCESS_MINT_NOT_ACCEPTED");
+    let claims = TokenClaims::new_with_issuer_audience(
+        &user_id.to_string(),
+        "",
+        chrono::Duration::seconds(60),
+        PLATFORM_ISSUER,
+        DEFAULT_JWT_AUDIENCE,
+    );
+    assert!(
+        configured.encode(&claims).await.is_ok(),
+        "CONFIGURED_CODEC_MINT_NOT_ACCEPTED"
+    );
 }
 
 #[test]

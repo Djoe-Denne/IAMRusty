@@ -16,14 +16,10 @@ use manifesto_infra::apparatus_mapping::{
     check_pairs_injective, legacy_to_apparatus, APPARATUS_MAPPING_COLLISION_CODE,
     APPARATUS_MAPPING_CONTRACT_VERSION,
 };
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use serial_test::serial;
 use std::collections::HashSet;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 // ---------------------------------------------------------------------------
 // Unitaires (sans Docker)
@@ -94,25 +90,25 @@ async fn t3_concurrent_double_add_rejected_exactly_once() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let url = format!("{}/api/projects/{}/components", base_url, project.id());
     let body = serde_json::json!({"component_type": "taskboard"});
     let (r1, r2) = tokio::join!(
         client
             .post(&url)
-            .header("Authorization", format!("Bearer {jwt}"))
+            .browser_session(&jwt)
             .header("Content-Type", "application/json")
             .json(&body)
             .send(),
         client
             .post(&url)
-            .header("Authorization", format!("Bearer {jwt}"))
+            .browser_session(&jwt)
             .header("Content-Type", "application/json")
             .json(&body)
             .send()
@@ -143,13 +139,13 @@ async fn t3_no_second_public_uuid_on_component_resource() {
             .expect("composant");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant read");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .get(format!(
             "{}/api/projects/{}/components/{}",
@@ -157,7 +153,7 @@ async fn t3_no_second_public_uuid_on_component_resource() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("GET component");

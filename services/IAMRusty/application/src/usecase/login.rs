@@ -3,10 +3,8 @@
 use async_trait::async_trait;
 use iam_domain::error::DomainError;
 use iam_domain::port::{
-    repository::{
-        EmailVerificationRepository, IdentityRepository, UserEmailRepository, UserRepository,
-    },
-    service::{AuthTokenService, RegistrationTokenService},
+    repository::{EmailVerificationRepository, UserEmailRepository, UserRepository},
+    service::RegistrationTokenService,
     totp::{TotpEnrollment, TotpError, TotpStatus},
 };
 use iam_domain::service::auth_service::{AuthError, AuthService};
@@ -18,9 +16,8 @@ use uuid::Uuid;
 
 // Re-export types for command handlers
 pub use iam_domain::service::auth_service::{
-    LoginRequest, LoginResponse, PasswordService, ResendVerificationEmailRequest,
-    ResendVerificationEmailResponse, SignupRequest, SignupResponse, VerifyEmailRequest,
-    VerifyEmailResponse,
+    PasswordService, ResendVerificationEmailRequest, ResendVerificationEmailResponse,
+    SignupRequest, VerifyEmailRequest, VerifyEmailResponse,
 };
 
 /// Login use case errors for email/password authentication
@@ -35,12 +32,9 @@ pub enum LoginError {
     #[error("Invalid credentials")]
     InvalidCredentials,
 
-    /// Browser-only pending stage; legacy login still returns its own continuation.
+    /// Pending browser registration stage.
     #[error("Registration incomplete")]
     RegistrationIncomplete,
-
-    #[error(transparent)]
-    Totp(TotpError),
 
     #[error("Weak password")]
     WeakPassword,
@@ -74,7 +68,6 @@ impl From<AuthError> for LoginError {
             AuthError::UserNotFound => Self::UserNotFound,
             AuthError::InvalidCredentials => Self::InvalidCredentials,
             AuthError::RegistrationIncomplete => Self::RegistrationIncomplete,
-            AuthError::Totp(error) => Self::Totp(error),
             AuthError::WeakPassword => Self::WeakPassword,
             AuthError::InvalidEmail => Self::InvalidEmail,
             AuthError::EmailNotVerified => Self::EmailNotVerified,
@@ -90,8 +83,8 @@ impl From<AuthError> for LoginError {
 /// Login use case trait for email/password authentication
 #[async_trait]
 pub trait LoginUseCase: Send + Sync {
-    async fn signup(&self, request: SignupRequest) -> Result<SignupResponse, LoginError>;
-    async fn login(&self, request: LoginRequest) -> Result<LoginResponse, LoginError>;
+    /// Start or resume a registration and return its internal continuation.
+    async fn signup(&self, request: SignupRequest) -> Result<String, LoginError>;
     /// Token-free browser preparation; alternate implementations fail closed.
     async fn prepare_browser_password(
         &self,
@@ -133,69 +126,45 @@ pub trait LoginUseCase: Send + Sync {
 }
 
 /// Implementation of the login use case for email/password authentication
-pub struct LoginUseCaseImpl<UR, UER, EVR, PS, TS, RTS, EP>
+pub struct LoginUseCaseImpl<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     PS: PasswordService,
-    TS: AuthTokenService,
     RTS: RegistrationTokenService,
     EP: EventPublisher<DomainError>,
 {
-    auth_service: Arc<AuthService<UR, UER, EVR, PS, TS, RTS, EP>>,
-    identity_repo: Arc<dyn IdentityRepository<Error = DomainError>>,
-    platform_issuer: String,
+    auth_service: Arc<AuthService<UR, UER, EVR, PS, RTS, EP>>,
 }
 
-impl<UR, UER, EVR, PS, TS, RTS, EP> LoginUseCaseImpl<UR, UER, EVR, PS, TS, RTS, EP>
+impl<UR, UER, EVR, PS, RTS, EP> LoginUseCaseImpl<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository,
     UER: UserEmailRepository,
     EVR: EmailVerificationRepository,
     PS: PasswordService,
-    TS: AuthTokenService,
     RTS: RegistrationTokenService,
     EP: EventPublisher<DomainError>,
 {
     #[must_use]
-    pub fn new(
-        auth_service: Arc<AuthService<UR, UER, EVR, PS, TS, RTS, EP>>,
-        identity_repo: Arc<dyn IdentityRepository<Error = DomainError>>,
-        platform_issuer: impl Into<String>,
-    ) -> Self {
-        Self {
-            auth_service,
-            identity_repo,
-            platform_issuer: platform_issuer.into(),
-        }
+    pub const fn new(auth_service: Arc<AuthService<UR, UER, EVR, PS, RTS, EP>>) -> Self {
+        Self { auth_service }
     }
 }
 
 #[async_trait]
-impl<UR, UER, EVR, PS, TS, RTS, EP> LoginUseCase for LoginUseCaseImpl<UR, UER, EVR, PS, TS, RTS, EP>
+impl<UR, UER, EVR, PS, RTS, EP> LoginUseCase for LoginUseCaseImpl<UR, UER, EVR, PS, RTS, EP>
 where
     UR: UserRepository + Send + Sync,
     UER: UserEmailRepository + Send + Sync,
     EVR: EmailVerificationRepository + Send + Sync,
     PS: PasswordService + Send + Sync,
-    TS: AuthTokenService + Send + Sync,
     RTS: RegistrationTokenService + Send + Sync,
     EP: EventPublisher<DomainError> + Send + Sync,
 {
-    async fn signup(&self, request: SignupRequest) -> Result<SignupResponse, LoginError> {
+    async fn signup(&self, request: SignupRequest) -> Result<String, LoginError> {
         self.auth_service.signup(request).await.map_err(Into::into)
-    }
-
-    async fn login(&self, request: LoginRequest) -> Result<LoginResponse, LoginError> {
-        let response = self.auth_service.login(request).await?;
-        if let LoginResponse::Success { user, .. } = &response {
-            self.identity_repo
-                .ensure_platform_identity(user.id, &self.platform_issuer)
-                .await
-                .map_err(|e| LoginError::AuthServiceError(e.to_string()))?;
-        }
-        Ok(response)
     }
 
     async fn totp_status(&self, user_id: Uuid) -> Result<TotpStatus, TotpError> {

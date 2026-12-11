@@ -1,5 +1,5 @@
+use common::{BrowserRequest as _, PLATFORM_ISSUER as TEST_JWT_ISSUER};
 use reqwest::StatusCode;
-use rustycog::testing::http::jwt::{create_jwt_token, TEST_JWT_ISSUER};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serial_test::serial;
 use uuid::Uuid;
@@ -9,7 +9,7 @@ use hive_application::dto::role::{MemberRole, MemberRolePermission};
 use hive_infra::repository::entity::organization_members;
 
 mod common;
-use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
 
 #[tokio::test]
 #[serial]
@@ -46,7 +46,7 @@ async fn add_member_forbidden_for_read_only_member() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let read_user_id = Uuid::new_v4();
-    let token = create_jwt_token(read_user_id);
+    let token = read_user_id;
 
     let org = DbFixtures::create_org(
         fixture.db().as_ref(),
@@ -79,7 +79,7 @@ async fn add_member_forbidden_for_read_only_member() {
 
     let res = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -92,7 +92,7 @@ async fn add_member_forbidden_for_read_only_member() {
 async fn add_member_happy_path_by_owner() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -101,7 +101,7 @@ async fn add_member_happy_path_by_owner() {
     // POST /organizations/{org_id}/members trailing UUID = org.id.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -121,7 +121,7 @@ async fn add_member_happy_path_by_owner() {
 
     let res = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -170,13 +170,13 @@ async fn list_members_requires_auth_and_forbids_non_member() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     // Random user (non member) — Check returns deny per the stub above.
-    let token = create_jwt_token(random_user);
+    let token = random_user;
     let res = client
         .get(format!(
             "{server_url}/api/organizations/{}/members?page=0&page_size=10",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -188,7 +188,7 @@ async fn list_members_requires_auth_and_forbids_non_member() {
 async fn list_members_happy_path_for_owner() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -197,7 +197,7 @@ async fn list_members_happy_path_for_owner() {
     // GET /organizations/{org_id}/members trailing UUID = org.id.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", org.id),
         )
@@ -209,7 +209,7 @@ async fn list_members_happy_path_for_owner() {
             "{server_url}/api/organizations/{}/members?page=0&page_size=10",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -244,13 +244,13 @@ async fn get_member_requires_auth_and_forbids_non_member() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    let token = create_jwt_token(random_user);
+    let token = random_user;
     let res = client
         .get(format!(
             "{server_url}/api/organizations/{}/members/{owner_id}",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -262,7 +262,7 @@ async fn get_member_requires_auth_and_forbids_non_member() {
 async fn get_member_happy_path_for_owner() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -280,7 +280,7 @@ async fn get_member_happy_path_for_owner() {
     // Route guard: `with_permission_on_param(..., "organization_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", org.id),
         )
@@ -292,7 +292,7 @@ async fn get_member_happy_path_for_owner() {
             "{server_url}/api/organizations/{}/members/{owner_id}",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -334,13 +334,13 @@ async fn remove_member_requires_auth_and_forbids_read_only() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     // Read-only cannot remove — Check returns deny per the stub above.
-    let token = create_jwt_token(read_user_id);
+    let token = read_user_id;
     let res = client
         .delete(format!(
             "{server_url}/api/organizations/{}/members/{read_user_id}",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -353,7 +353,7 @@ async fn remove_member_happy_path_by_owner() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let read_user_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org(
         fixture.db().as_ref(),
         owner_id,
@@ -368,7 +368,7 @@ async fn remove_member_happy_path_by_owner() {
     // Route guard: `with_permission_on_param(..., "organization_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -380,7 +380,7 @@ async fn remove_member_happy_path_by_owner() {
             "{server_url}/api/organizations/{}/members/{read_user_id}",
             org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -392,13 +392,13 @@ async fn remove_member_happy_path_by_owner() {
 async fn get_unknown_member_is_rejected_after_authorization() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", org.id),
         )
@@ -411,7 +411,7 @@ async fn get_unknown_member_is_rejected_after_authorization() {
             org.id,
             Uuid::new_v4()
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .send()
         .await
         .unwrap();

@@ -13,14 +13,10 @@ The IAM service is built using a hexagonal/ports and adapters architecture with 
 
 ## Features
 
-- OAuth2 authentication with multiple providers (multi-provider, provider-agnostic user model):
-  - GitHub
-  - GitLab
-- **Provider Linking**: Authenticated users can link additional OAuth2 providers to their existing account
-- JWT token generation and validation
-- User management with support for multiple linked OAuth providers
+- Browser authentication using email and password or GitHub, with optional local TOTP
+- **GitHub linking**: An authenticated browser can attach GitHub to its existing account
+- Opaque browser sessions with per-request key proofs, and public keys for the IAM signing registry
 - **Email addresses are managed in a separate table**; users can have multiple emails, but only one is primary
-- **Automatic email discovery**: When linking providers, new emails are automatically added as secondary emails
 - User profile endpoints always return the primary email (if available)
 - Modular and extensible architecture
 - Read/write repository pattern for database scalability
@@ -296,25 +292,16 @@ APP_DATABASE_READ_REPLICAS=['postgres://postgres:postgres@replica1:5432/iam', 'p
 - Email addresses are managed in a separate entity (`user_emails`).
 - The `email` field in user responses always returns the user's primary email (if available).
 - Users can have multiple emails, but only one is primary.
-- The system supports multi-provider login and account linking.
+- Browser sign-in and account linking support GitHub.
 
 ### OAuth Flow Behavior
 
-The OAuth endpoints support two different operations based on the request context:
-
-1. **Login Operation** (unauthenticated users):
-   - Access `/auth/{provider}/start` without Authorization header
-   - Creates new user or authenticates existing user
-   - Returns JWT tokens and user profile
-
-2. **Provider Linking Operation** (authenticated users):
-   - Access `/auth/{provider}/start` with Authorization header (`Bearer <jwt-token>`)
-   - Links the OAuth provider to the existing authenticated user
-   - Prevents linking providers already linked to other users
-   - Automatically adds new emails as secondary (unverified) emails
-   - Returns updated user profile with all emails
-
-The operation type is encoded in the OAuth state parameter, ensuring secure and stateless operation context preservation during provider redirects.
+The browser starts GitHub sign-in at `/api/browser/github/start` or registration
+at `/api/browser/github/signup/start`. The callback consumes the matching signed
+state and browser-bound transaction. The originating browser then completes
+the operation with its key proof. An existing account can start linking at
+`/api/browser/github/link/start` and confirm the provider details before the link
+is persisted.
 
 ## Getting Started
 
@@ -427,8 +414,8 @@ just test-unit                  # Unit tests only
 just test-integration          # Database integration tests
 just test-fixtures             # Fixture tests
 
-# Run single test with cleanup
-just test-single test_database_setup_and_cleanup
+# Run browser authentication integration tests with owned cleanup
+just test-auth
 
 # Check container status
 just check-containers
@@ -445,16 +432,19 @@ For detailed testing documentation, see:
 
 The service includes comprehensive OAuth integration tests that validate:
 
-- **OAuth Start Endpoints**: GitHub/GitLab redirects, provider validation, state management
-- **OAuth Callbacks**: Login flow, provider linking, error handling  
+- **Browser OAuth starts**: GitHub authorization URL, provider validation, transaction binding
+- **OAuth callbacks and browser completion**: signup, sign-in, linking, and refusal paths
 - **Security Features**: State parameter integrity, tamper resistance, nonce validation
 - **Performance**: Concurrent flows, database cleanup efficiency
 
-These tests use both the test database system and fixture system for complete end-to-end validation.
+These native tests use real IAM and PostgreSQL with an outbound connector
+fixture. The hosted Chromium campaign also verifies the deployed gateway.
 
 ## API Documentation
 
-The API follows OpenAPI specification. See `openspecs.yaml` (v1.3.0) for complete API documentation.
+See [the OpenAPI contract](openspecs.yaml) for browser and internal routes.
+See [ADR-0418](../../docs/adr/0418-retire-platform-user-bearer-authentication.md)
+for the retired platform-user protocol and the credential paths retained by IAM.
 
 ## Development
 
