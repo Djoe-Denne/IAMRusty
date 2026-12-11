@@ -3,7 +3,7 @@ import { campaignTarget } from '../../lib/campaign-target.js';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { authorization } from '../../lib/browser-oauth.js';
 import {
-  browserSession, header, iamSessionRefused, identity, json, logoutConfirmed, noStore, tokenless,
+  browserSession, edgeRefused, header, iamSessionRefused, identity, json, logoutConfirmed, noStore, tokenless,
 } from '../../lib/browser-session.js';
 
 const CASE = 'auth-provider-link-email';
@@ -179,7 +179,8 @@ export default async function () {
         // failure. The parent still owns disposal of all persisted account rows.
         if (client.sessionCookie()) {
           expect(`${kind}-logout-confirmed`, logoutConfirmed(await client.logout(`${kind}-cleanup`)));
-          expect(`${kind}-logout-session-refused`, iamSessionRefused(client.accountChallenge(`${kind}-after-logout`)));
+          const refused = client.accountChallenge(`${kind}-after-logout`);
+          expect(`${kind}-logout-session-refused`, edgeRefused(refused) && noStore(refused));
         }
       }
     }
