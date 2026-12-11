@@ -304,7 +304,7 @@ def target_assignment(data, group, lane, shard, root=ROOT):
     )
 
 
-def evidence_identity(environment=os.environ):
+def evidence_identity(environment=os.environ, *, producer_attempt=None):
     values = {name: environment.get(name, "") for name in
               ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
     if not SHA.fullmatch(values["GITHUB_SHA"]) or any(
@@ -312,6 +312,11 @@ def evidence_identity(environment=os.environ):
         for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
     ):
         raise ValueError("Coverage requires exact source/run/attempt identity")
+    if producer_attempt is not None:
+        if (not re.fullmatch(r"[1-9][0-9]*", producer_attempt)
+                or int(producer_attempt) > int(values["GITHUB_RUN_ATTEMPT"])):
+            raise ValueError("Invalid producer attempt for this CI run")
+        values["GITHUB_RUN_ATTEMPT"] = producer_attempt
     return values
 
 
@@ -363,8 +368,46 @@ def matrix_for(data, group, root=ROOT):
     return {"include": rows}
 
 
+def coverage_inputs(directory, expected, identity, job_pages):
+    """Select each partition's latest actual job execution for this run."""
+    partitions = {(group, lane, str(shard)): (group, lane, shard) for group, lane, shard in expected}
+    latest = {}
+    current_attempt = int(identity["GITHUB_RUN_ATTEMPT"])
+    for page in job_pages:
+        for job in page["jobs"]:
+            name, *partition = job["name"].rsplit(" / ", 3)
+            if not name.startswith("Coverage (") or tuple(partition) not in partitions:
+                continue
+            key = partitions[tuple(partition)]
+            attempt = job["run_attempt"]
+            if (job["run_id"] != int(identity["GITHUB_RUN_ID"])
+                    or type(attempt) is not int or not 1 <= attempt <= current_attempt):
+                raise ValueError(f"Foreign coverage job for {key}")
+            previous = latest.get(key)
+            if previous is not None and previous["run_attempt"] == attempt:
+                raise ValueError(f"Ambiguous coverage jobs for {key} in attempt {attempt}")
+            if previous is None or previous["run_attempt"] < attempt:
+                latest[key] = job
+    inputs = []
+    for key in expected:
+        job = latest.get(key)
+        if job is None or job["status"] != "completed" or job["conclusion"] not in ("success", "failure"):
+            raise ValueError(f"No completed coverage job for {key}")
+        attempt = job["run_attempt"]
+        if attempt != current_attempt and job["conclusion"] != "success":
+            raise ValueError(f"Cannot inherit unsuccessful coverage job for {key} in attempt {attempt}")
+        name = "lcov-" + "-".join(map(str, key))
+        artifact = directory / f"{name}-a{attempt}"
+        if (not artifact.is_dir() or artifact.is_symlink()
+                or {path.name for path in artifact.iterdir()} != {f"{name}.json", f"{name}.info"}):
+            raise ValueError(f"Missing or incomplete coverage artifact {artifact.name!r}")
+        producer = {**identity, "GITHUB_RUN_ATTEMPT": str(attempt)}
+        inputs.append((artifact / f"{name}.json", key, producer, job["conclusion"]))
+    return inputs
+
+
 def _validated_reports(data, directory, *, identity, root=ROOT, allow_failed_tests=False,
-                       pr_groups=None):
+                       pr_groups=None, job_pages=None):
     directory = Path(directory)
     expected = {
         (group, row["lane"], row["shard"]): target_assignment(
@@ -375,20 +418,24 @@ def _validated_reports(data, directory, *, identity, root=ROOT, allow_failed_tes
     found, reports, targets, receipts = set(), [], set(), []
     inventory_sha = hashlib.sha256(INVENTORY_PATH.read_bytes()).hexdigest()
     toolchain_sha = hashlib.sha256((Path(root) / "rust-toolchain.toml").read_bytes()).hexdigest()
-    for path in sorted(directory.glob("*.json")):
+    inputs = ([(path, None, identity, None) for path in sorted(directory.glob("*.json"))]
+              if job_pages is None else coverage_inputs(directory, expected, identity, job_pages))
+    for path, expected_key, producer, conclusion in inputs:
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"Invalid coverage receipt path {path.name!r}")
         receipt = json.loads(path.read_text(encoding="utf-8"))
         key = (receipt.get("service"), receipt.get("lane"), receipt.get("shard"))
         assigned = receipt.get("targets", [])
-        if key not in expected or key in found:
+        if key not in expected or key in found or (expected_key is not None and key != expected_key):
             raise ValueError(f"Unexpected or duplicate coverage partition in {path.name!r}")
         required = {
             "schema": "aiforall.ci-coverage/v1",
-            "scope": "full" if pr_groups is None else "partial", "identity": identity,
+            "scope": "full" if pr_groups is None else "partial", "identity": producer,
             "inventory_sha256": inventory_sha, "toolchain_sha256": toolchain_sha,
             "features": FEATURES.get(key[0], []), "targets": expected[key],
             "report_status": 0,
         }
-        if not allow_failed_tests:
+        if not allow_failed_tests or conclusion == "success":
             required["test_status"] = 0
         mismatches = [field for field, value in required.items() if receipt.get(field) != value]
         for field in ("test_status", "report_status"):
@@ -410,8 +457,9 @@ def _validated_reports(data, directory, *, identity, root=ROOT, allow_failed_tes
         name = receipt.get("report")
         if not isinstance(name, str) or Path(name).name != name or not name.endswith(".info"):
             raise ValueError("Invalid coverage report path")
-        report = directory / name
+        report = path.parent / name
         if (not report.is_file() or report.is_symlink()
+                or (expected_key is not None and name != path.with_suffix(".info").name)
                 or report.stat().st_size == 0
                 or hashlib.sha256(report.read_bytes()).hexdigest() != receipt.get("report_sha256")):
             raise ValueError("Missing or corrupted coverage report")
@@ -420,8 +468,9 @@ def _validated_reports(data, directory, *, identity, root=ROOT, allow_failed_tes
         targets.update(assigned)
         found.add(key)
         reports.append(report)
-        receipts.append(receipt)
-    if found != set(expected) or set(directory.glob("*.info")) != set(reports):
+        receipts.append({**receipt, "producer_attempt": int(producer["GITHUB_RUN_ATTEMPT"]),
+                         "job_conclusion": conclusion or ("failure" if receipt["test_status"] else "success")})
+    if found != set(expected) or (job_pages is None and set(directory.glob("*.info")) != set(reports)):
         raise ValueError("Incomplete or unexpected coverage report set")
     return reports, receipts
 
@@ -441,11 +490,11 @@ def coverage_scope(pr_groups):
 
 
 def aggregate_coverage(data, directory, output_directory, *, identity, root=ROOT,
-                       run=subprocess.run, pr_groups=None):
+                       run=subprocess.run, pr_groups=None, job_pages=None):
     """Merge valid data independently of tests, without qualifying failed execution."""
     reports, receipts = _validated_reports(
         data, directory, identity=identity, root=root, allow_failed_tests=True,
-        pr_groups=pr_groups)
+        pr_groups=pr_groups, job_pages=job_pages)
     output_directory = Path(output_directory)
     output_directory.mkdir(parents=True, exist_ok=False)
     diagnostic = output_directory / "diagnostic"
@@ -460,13 +509,15 @@ def aggregate_coverage(data, directory, output_directory, *, identity, root=ROOT
         raise ValueError("LCOV did not produce a valid nonempty merged report")
     partitions = sorted(
         [{field: receipt[field] for field in
-          ("service", "lane", "shard", "features", "targets", "test_status", "report_status")}
+          ("service", "lane", "shard", "features", "targets", "test_status", "report_status",
+           "producer_attempt", "job_conclusion")}
          for receipt in receipts],
         key=lambda row: (row["service"], row["lane"], row["shard"]),
     )
     expected = [{field: row[field] for field in ("service", "lane", "shard")} for row in partitions]
     failed = [{**key, "test_status": row["test_status"], "report_status": row["report_status"]}
-              for key, row in zip(expected, partitions) if row["test_status"] != 0]
+              for key, row in zip(expected, partitions)
+              if row["test_status"] != 0 or row["job_conclusion"] == "failure"]
     passed = not failed
     authoritative = passed and pr_groups is None
     pr_ready = passed and pr_groups is not None
@@ -480,7 +531,8 @@ def aggregate_coverage(data, directory, output_directory, *, identity, root=ROOT
         "all_test_commands_succeeded": passed,
         "execution_completeness": "complete" if passed else "unproven",
         "authoritative": authoritative,
-        "reasons": ([] if passed else ["failed_test_commands"]),
+        "reasons": ([] if passed else ["failed_test_commands" if any(row["test_status"] for row in failed)
+                                       else "unsuccessful_coverage_job"]),
         "failed_partitions": failed, "report": output.name,
         "report_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
     }
@@ -535,6 +587,9 @@ def verify_merged_coverage(directory, *, identity, root=ROOT, pr_groups=None):
                 or row.get("lane") not in ("unit", "tests") or type(row.get("shard")) is not int
                 or not 0 <= row["shard"] < (1 if row["lane"] == "unit" else GROUPS[row["service"]][1])
                 or row.get("features") != FEATURES.get(row["service"], [])
+                or type(row.get("producer_attempt")) is not int
+                or not 1 <= row["producer_attempt"] <= int(identity["GITHUB_RUN_ATTEMPT"])
+                or row.get("job_conclusion") != "success"
                 or type(row.get("test_status")) is not int or row["test_status"] != 0
                 or type(row.get("report_status")) is not int or row["report_status"] != 0
                 or not isinstance(row.get("targets"), list) or not row["targets"]
@@ -572,8 +627,10 @@ def main(argv=None):
     aggregate = commands.add_parser("aggregate")
     aggregate.add_argument("--directory", type=Path, required=True)
     aggregate.add_argument("--output-directory", type=Path, required=True)
+    aggregate.add_argument("--jobs", type=Path)
     verify = commands.add_parser("verify-merged")
     verify.add_argument("--directory", type=Path, required=True)
+    verify.add_argument("--producer-attempt")
     args = parser.parse_args(argv)
     pr_groups = None
     if args.command in ("aggregate", "verify-merged") and "CI_EXECUTION_SCOPE" in os.environ:
@@ -583,7 +640,8 @@ def main(argv=None):
         elif plan["mode"] != "full":
             raise ValueError("Scoped coverage must belong to a service PR")
     if args.command == "verify-merged":
-        verify_merged_coverage(args.directory, identity=evidence_identity(), pr_groups=pr_groups)
+        verify_merged_coverage(args.directory, identity=evidence_identity(producer_attempt=args.producer_attempt),
+                               pr_groups=pr_groups)
         return 0
     data = metadata()
     validate_inventory(data)
@@ -610,7 +668,8 @@ def main(argv=None):
                 stream.write("matrix=" + text + "\n")
     elif args.command == "aggregate":
         return aggregate_coverage(data, args.directory, args.output_directory,
-                                  identity=evidence_identity(), pr_groups=pr_groups)
+                                  identity=evidence_identity(), pr_groups=pr_groups,
+                                  job_pages=json.loads(args.jobs.read_text(encoding="utf-8")) if args.jobs else None)
     else:
         return run_coverage(data, args.service, args.lane, args.shard, args.output)
     return 0

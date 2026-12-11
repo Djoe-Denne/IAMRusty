@@ -42,11 +42,11 @@ def complete_clippy_report(directory):
     return combined
 
 
-def clippy_evidence(directory, environment=os.environ):
+def clippy_evidence(directory, environment=os.environ, *, producer_attempt=None):
     combined = complete_clippy_report(directory)
     receipt = {
         "schema": "aiforall.ci-clippy/v1",
-        "identity": evidence_identity(environment),
+        "identity": evidence_identity(environment, producer_attempt=producer_attempt),
         "report_sha256": hashlib.sha256(combined).hexdigest(),
         "policy_sha256": hashlib.sha256((ROOT / ".cargo/config.toml").read_bytes()).hexdigest(),
         "toolchain_sha256": hashlib.sha256((ROOT / "rust-toolchain.toml").read_bytes()).hexdigest(),
@@ -143,6 +143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("clippy-packages", "clippy-create", "clippy-verify", "status"))
     parser.add_argument("--directory", type=Path)
+    parser.add_argument("--producer-attempt")
     args = parser.parse_args()
     if args.command == "clippy-packages":
         print("\n".join(clippy_packages(parse_execution_scope(os.environ["CI_EXECUTION_SCOPE"]))))
@@ -155,7 +156,9 @@ def main():
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
                 stream.write(message + "\n")
         return 0
-    value = clippy_evidence(args.directory)
+    if args.producer_attempt is not None and args.command != "clippy-verify":
+        parser.error("--producer-attempt is only for verifying retained Clippy evidence")
+    value = clippy_evidence(args.directory, producer_attempt=args.producer_attempt)
     receipt = args.directory / "clippy-receipt.json"
     if args.command == "clippy-create":
         if receipt.exists():

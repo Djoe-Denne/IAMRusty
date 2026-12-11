@@ -115,14 +115,15 @@ jobs:
             source "$key_dir/probe/probe-keys.env"
             [[ -n "${IAMRUSTY_TEST_RSA8192_PEM_B64//[[:space:]]/}" ]]
           fi
+          partition="lcov-$CI_SERVICE-$CI_LANE-$CI_SHARD"
           python3 -B ops/ci/pipeline.py coverage \
             --service "$CI_SERVICE" --lane "$CI_LANE" --shard "$CI_SHARD" \
-            --output "coverage/lcov-$CI_SERVICE-$CI_LANE-$CI_SHARD.info"
+            --output "coverage/$partition-a$GITHUB_RUN_ATTEMPT/$partition.info"
       - name: Retain coverage and its source-bound outcome receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lcov-${{ inputs.service }}-${{ matrix.lane }}-${{ matrix.shard }}
+          name: lcov-${{ inputs.service }}-${{ matrix.lane }}-${{ matrix.shard }}-a${{ github.run_attempt }}
           path: coverage/
           if-no-files-found: warn
           retention-days: 7

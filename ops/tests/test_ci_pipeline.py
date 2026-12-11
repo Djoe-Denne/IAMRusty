@@ -245,6 +245,53 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"lcov-iam-unit-0\.json.*: identity$"):
             p.validate_reports(self.data, directory, identity=IDENTITY, root=self.root)
 
+    def test_partial_rerun_uses_reports_from_each_shards_latest_job(self):
+        groups = ["iam"]
+        directory = self.complete_receipts(groups)
+        jobs = []
+        current = {**IDENTITY, "GITHUB_RUN_ATTEMPT": "2"}
+        for path in sorted(directory.glob("*.json")):
+            receipt = json.loads(path.read_text())
+            attempt = 2 if receipt["lane"] == "unit" else 1
+            name = f"Coverage (IAMRusty) / iam / {receipt['lane']} / {receipt['shard']}"
+            jobs.append(dict(name=name, run_attempt=attempt, run_id=int(IDENTITY["GITHUB_RUN_ID"]),
+                             status="completed", conclusion="success"))
+            artifact = directory / f"{path.stem}-a{attempt}"
+            artifact.mkdir()
+            receipt["identity"] = {**IDENTITY, "GITHUB_RUN_ATTEMPT": str(attempt)}
+            (artifact / path.name).write_text(json.dumps(receipt))
+            report = path.with_suffix(".info")
+            report.rename(artifact / report.name)
+            path.unlink()
+        output = self.root / "rerun"
+        self.assertEqual(p.aggregate_coverage(self.data, directory, output, identity=current, root=self.root,
+                                               run=self.merge_tracefiles, pr_groups=groups,
+                                               job_pages=[{"jobs": jobs}]), 0)
+        summary = p.verify_merged_coverage(output / "pr", identity=current, root=self.root, pr_groups=groups)
+        self.assertEqual({row["lane"]: row["producer_attempt"] for row in summary["partitions"]},
+                         {"tests": 1, "unit": 2})
+
+        inherited = next(directory.glob("*-a1/*.json"))
+        original = inherited.read_text()
+        foreign = json.loads(original)
+        foreign["identity"]["GITHUB_SHA"] = "f" * 40
+        inherited.write_text(json.dumps(foreign))
+        with self.assertRaisesRegex(ValueError, "identity"):
+            p.aggregate_coverage(self.data, directory, self.root / "foreign", identity=current, root=self.root,
+                                 run=self.merge_tracefiles, pr_groups=groups, job_pages=[{"jobs": jobs}])
+        inherited.write_text(original)
+
+        older = next(job for job in jobs if job["run_attempt"] == 1)
+        older["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "Cannot inherit unsuccessful coverage job"):
+            p.aggregate_coverage(self.data, directory, self.root / "failed", identity=current, root=self.root,
+                                 run=self.merge_tracefiles, pr_groups=groups, job_pages=[{"jobs": jobs}])
+        older["conclusion"] = "success"
+        jobs.append({**older, "run_attempt": 2, "conclusion": "failure"})
+        with self.assertRaisesRegex(ValueError, "Missing or incomplete coverage artifact.*-a2"):
+            p.aggregate_coverage(self.data, directory, self.root / "missing", identity=current, root=self.root,
+                                 run=self.merge_tracefiles, pr_groups=groups, job_pages=[{"jobs": jobs}])
+
     def merge_tracefiles(self, command, **kwargs):
         self.assertEqual(command[0], "lcov")
         self.assertTrue(all(Path(command[index + 1]).is_file()
@@ -479,11 +526,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("authoritative", merge["outputs"])
         uploads = {step["with"]["name"]: step for step in merge["steps"]
                    if "upload-artifact@" in step.get("uses", "")}
-        self.assertIn("coverage-diagnostic", uploads)
-        self.assertNotIn("if", uploads["coverage-diagnostic"])
-        self.assertIn("authoritative == 'true'", uploads["lcov"]["if"])
+        suffix = "-a${{ github.run_attempt }}"
+        self.assertIn("coverage-diagnostic" + suffix, uploads)
+        self.assertNotIn("if", uploads["coverage-diagnostic" + suffix])
+        self.assertIn("authoritative == 'true'", uploads["lcov" + suffix]["if"])
         self.assertIn("authoritative == 'true'", self.jobs["sonar"]["if"])
-        self.assertIn("pr_ready == 'true'", uploads["pr-selected-coverage"]["if"])
+        self.assertIn("pr_ready == 'true'", uploads["pr-selected-coverage" + suffix]["if"])
         self.assertIn("github.event_name == 'pull_request' &&", self.jobs["sonar"]["if"])
         self.assertTrue(any("verify-merged" in step.get("run", "")
                             for step in self.jobs["sonar"]["steps"]))
@@ -846,6 +894,11 @@ class ReportTests(unittest.TestCase):
                 (root / f"clippy-{lane}.jsonl").write_bytes(terminal)
             (root / "clippy.json").write_bytes(terminal + terminal)
             self.assertEqual(reports.clippy_evidence(root, IDENTITY)["identity"], IDENTITY)
+            current = {**IDENTITY, "GITHUB_RUN_ATTEMPT": "2"}
+            self.assertEqual(reports.clippy_evidence(root, current, producer_attempt="1")["identity"],
+                             IDENTITY)
+            with self.assertRaisesRegex(ValueError, "Invalid producer attempt"):
+                reports.clippy_evidence(root, current, producer_attempt="3")
             for bad in (b"", b"not json", b'{"reason":"build-finished","success":false}\n'):
                 (root / "clippy-tests.jsonl").write_bytes(bad)
                 with self.assertRaises((ValueError, json.JSONDecodeError)):

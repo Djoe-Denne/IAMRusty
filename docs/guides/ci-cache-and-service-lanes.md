@@ -44,9 +44,9 @@ The explicit baseline inventory is `.github/ci/inventory.json`. "Full" means its
 
 Each shard publishes LCOV and a receipt binding source/run/attempt, policy/toolchain, scope, assigned targets, result and report digest. Aggregation rejects missing, duplicate, partial, foreign or corrupted evidence and failed report generation. A failed test command alone no longer prevents valid report data from merging.
 
-Every successful merge publishes `coverage-diagnostic`: `diagnostic-lcov.info` plus `coverage-summary.json`, with explicit partition outcomes and qualification reasons. When any test command fails, this artifact remains diagnostic and execution completeness is unproven. Test jobs stay red.
+Every successful merge publishes `coverage-diagnostic-a<attempt>`: `diagnostic-lcov.info` plus `coverage-summary.json`, with partition outcomes, producer attempts, and qualification reasons. When a coverage job fails, this artifact remains diagnostic and execution completeness is unproven. Individual shard reports remain available even if the overall run is red. If a shard fails before generating coverage, its report cannot be recovered; that shard must run again.
 
-Only full-scope, complete valid evidence with all test/report outcomes successful emits canonical `lcov`. For a selected PR scope, Sonar instead requires the qualified PR coverage artifact described below. Sonar verifies the admitted artifact and never uses diagnostic or empty coverage as a fallback. Clippy runs its independent policies, and Sonar imports without Cargo.
+Only full-scope, complete evidence with successful coverage jobs and test/report outcomes emits canonical `lcov-a<attempt>`. For a selected PR scope, Sonar instead requires the qualified PR coverage artifact described below. Sonar verifies the admitted artifact and never uses diagnostic or empty coverage as a fallback. Clippy runs its independent policies, and Sonar imports without Cargo.
 
 For example, `test_status=101` with `report_status=0` now allows diagnostic merging instead of triggering the old generic rejection. This does not assert that exit101 was an assertion-only failure, nor does it qualify authoritative coverage. Identity, partition, report-generation and digest failures remain blocking and receive explicit diagnostics.
 
@@ -64,7 +64,11 @@ checks both sides of the verified Git merge diff; a renamed non-Markdown
 source, symlink or submodule cannot qualify. `CI scope and result` still
 runs, without scheduling builds, tests, Clippy, coverage or Sonar for that PR.
 
-PRs produce fresh LCOV and Clippy reports for the tested merge. Selected scopes lint the selected service packages with the existing two-pass policy. The PR quality summary records changed Rust lines found in LCOV and reports unmapped lines separately; they are not counted as covered or assumed to be executable. A partial merge requires every selected partition from the same run and attempt; its report may qualify PR new-code analysis, never canonical monorepo coverage. The `pr-quality` artifact is evidence for this run, not a cache. Sonar PR analysis imports only Clippy warnings whose primary location overlaps the diff. The scanner runs on the PR head only if its tree matches the tested merge, the PR can access scanner credentials, and a scoped LCOV report has file records for the changed non-test Rust sources.
+PRs produce LCOV and Clippy reports for the tested merge. Selected scopes lint the selected service packages with the existing two-pass policy. The PR quality summary records changed Rust lines found in LCOV and reports unmapped lines separately; they are not counted as covered or assumed to be executable. Use **Re-run failed jobs** to retry unsuccessful coverage jobs. Aggregation requires the latest execution of every selected partition for the same run and tested SHA. A previously successful partition can be reused if its job was not rerun and its report is still available. Selected coverage may qualify PR new-code analysis, never canonical monorepo coverage. The `pr-quality-a<attempt>` artifact records the evidence for that analysis. Sonar PR analysis imports only Clippy warnings whose primary location overlaps the diff. The scanner runs on the PR head only if its tree matches the tested merge, the PR can access scanner credentials, and a scoped LCOV report has file records for the changed non-test Rust sources.
+
+The automatic hosted k6 campaign still requires its binary producers to run in
+the same attempt. If that campaign needs to be rerun and the producers would
+otherwise be skipped, rerun all CI jobs.
 
 The Clippy job also checks for regressions before Sonar. On PRs it lints the
 exact base using the same installed Rust toolchain, flags and package scope as
