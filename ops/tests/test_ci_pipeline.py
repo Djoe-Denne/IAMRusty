@@ -255,7 +255,10 @@ class PlannerTests(unittest.TestCase):
             attempt = 2 if receipt["lane"] == "unit" else 1
             name = f"Coverage (IAMRusty) / iam / {receipt['lane']} / {receipt['shard']}"
             jobs.append(dict(name=name, run_attempt=attempt, run_id=int(IDENTITY["GITHUB_RUN_ID"]),
-                             status="completed", conclusion="success"))
+                             status="completed", conclusion="success", runner_id=attempt,
+                             created_at=f"2026-12-11T09:00:0{attempt}Z",
+                             started_at=f"2026-12-11T09:00:0{attempt}Z",
+                             completed_at=f"2026-12-11T09:00:1{attempt}Z"))
             artifact = directory / f"{path.stem}-a{attempt}"
             artifact.mkdir()
             receipt["identity"] = {**IDENTITY, "GITHUB_RUN_ATTEMPT": str(attempt)}
@@ -287,6 +290,14 @@ class PlannerTests(unittest.TestCase):
             p.aggregate_coverage(self.data, directory, self.root / "failed", identity=current, root=self.root,
                                  run=self.merge_tracefiles, pr_groups=groups, job_pages=[{"jobs": jobs}])
         older["conclusion"] = "success"
+        copied = {**older, "run_attempt": 2, "created_at": "2026-12-11T09:05:00Z"}
+        self.assertEqual(p.aggregate_coverage(self.data, directory, self.root / "copied", identity=current,
+                                               root=self.root, run=self.merge_tracefiles, pr_groups=groups,
+                                               job_pages=[{"jobs": [copied]}, {"jobs": jobs}]), 0)
+        copied["runner_id"] = 99
+        with self.assertRaisesRegex(ValueError, "Cannot identify original execution"):
+            p.aggregate_coverage(self.data, directory, self.root / "mismatched", identity=current, root=self.root,
+                                 run=self.merge_tracefiles, pr_groups=groups, job_pages=[{"jobs": [copied, *jobs]}])
         jobs.append({**older, "run_attempt": 2, "conclusion": "failure"})
         with self.assertRaisesRegex(ValueError, "Missing or incomplete coverage artifact.*-a2"):
             p.aggregate_coverage(self.data, directory, self.root / "missing", identity=current, root=self.root,

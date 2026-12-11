@@ -371,7 +371,7 @@ def matrix_for(data, group, root=ROOT):
 def coverage_inputs(directory, expected, identity, job_pages):
     """Select each partition's latest actual job execution for this run."""
     partitions = {(group, lane, str(shard)): (group, lane, shard) for group, lane, shard in expected}
-    latest = {}
+    history = {}
     current_attempt = int(identity["GITHUB_RUN_ATTEMPT"])
     for page in job_pages:
         for job in page["jobs"]:
@@ -383,16 +383,28 @@ def coverage_inputs(directory, expected, identity, job_pages):
             if (job["run_id"] != int(identity["GITHUB_RUN_ID"])
                     or type(attempt) is not int or not 1 <= attempt <= current_attempt):
                 raise ValueError(f"Foreign coverage job for {key}")
-            previous = latest.get(key)
-            if previous is not None and previous["run_attempt"] == attempt:
+            executions = history.setdefault(key, {})
+            if attempt in executions:
                 raise ValueError(f"Ambiguous coverage jobs for {key} in attempt {attempt}")
-            if previous is None or previous["run_attempt"] < attempt:
-                latest[key] = job
+            executions[attempt] = job
     inputs = []
     for key in expected:
-        job = latest.get(key)
-        if job is None or job["status"] != "completed" or job["conclusion"] not in ("success", "failure"):
+        executions = history.get(key, {})
+        if not executions:
             raise ValueError(f"No completed coverage job for {key}")
+        job = executions[max(executions)]
+        if job["status"] != "completed" or job["conclusion"] not in ("success", "failure"):
+            raise ValueError(f"No completed coverage job for {key}")
+        # GitHub gives retained jobs a new ID and attempt. Their copied
+        # execution finished before the new job record was created.
+        if job["completed_at"] < job["created_at"]:
+            execution_fields = ("started_at", "completed_at", "runner_id", "status", "conclusion")
+            originals = [record for record in executions.values()
+                         if record["created_at"] <= record["started_at"]
+                         and all(record[field] == job[field] for field in execution_fields)]
+            if len(originals) != 1:
+                raise ValueError(f"Cannot identify original execution for retained coverage job {key}")
+            job = originals[0]
         attempt = job["run_attempt"]
         if attempt != current_attempt and job["conclusion"] != "success":
             raise ValueError(f"Cannot inherit unsuccessful coverage job for {key} in attempt {attempt}")
