@@ -311,5 +311,5 @@ Read these only when the situation calls for it — not up-front.
 
 ## Related skills
 
-- The `rustycog` project skill (`.cursor/skills/rustycog/SKILL.md`) for surrounding RustyCog wiring decisions.
+- The [RustyCog skill](../rustycog/SKILL.md) for framework wiring decisions.
 - `rustycog/references/using-rustycog-testing.md` for the broader test-server bootstrap path that test cases plug into alongside this fixture.

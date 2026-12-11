@@ -1,13 +1,63 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // oodhive uses native OpenCode agents. The plugin policy is scoped to
-  // this repository and does not change tool permissions or global settings.
+  // oodhive uses native OpenCode agents and project-scoped permissions.
   "default_agent": "build",
-  "skills": [
-    ".agents/skills",
-    ".cursor/skills"
+  "permissions": [
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "skill", "resource": "review", "effect": "deny" },
+    { "action": "skill", "resource": "review-*", "effect": "deny" }
   ],
+  "agents": {
+    "build": {
+      "description": "Refine and prioritize approved work, handle routine tasks directly, and select specialists for architecture, verification, or independent review.",
+      "permissions": [
+        { "action": "browse_*", "resource": "*", "effect": "deny" },
+        { "action": "kubernetes-mcp-server_*", "resource": "*", "effect": "deny" },
+        { "action": "ig-mcp-server_*", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "build-web": {
+      "mode": "primary",
+      "description": "Work on Web tasks that need rendered pages or browser verification.",
+      "permissions": [
+        { "action": "kubernetes-mcp-server_*", "resource": "*", "effect": "deny" },
+        { "action": "ig-mcp-server_*", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "build-infra": {
+      "mode": "primary",
+      "description": "Investigate authorized local infrastructure with Kubernetes and Inspektor Gadget.",
+      "permissions": [
+        { "action": "browse_*", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "correctness-reviewer": {
+      "permissions": [{ "action": "skill", "resource": "review*", "effect": "allow" }]
+    },
+    "frontend-perf-reviewer": {
+      "permissions": [{ "action": "skill", "resource": "review*", "effect": "allow" }]
+    },
+    "rust-perf-reviewer": {
+      "permissions": [{ "action": "skill", "resource": "review*", "effect": "allow" }]
+    },
+    "security-reviewer": {
+      "permissions": [{ "action": "skill", "resource": "review*", "effect": "allow" }]
+    },
+    "senior-product-designer": {
+      "permissions": [{ "action": "skill", "resource": "review*", "effect": "allow" }]
+    },
+    "test-reviewer": {
+      "permissions": [{ "action": "skill", "resource": "review*", "effect": "allow" }]
+    }
+  },
   "policies": [
+    { "action": "mcp.use", "resource": "grepai", "effect": "deny" },
+    { "action": "skill.use", "resource": "grepai*", "effect": "deny" },
+    { "action": "skill.use", "resource": "blockbench-mcp-modeling", "effect": "deny" },
+    { "action": "skill.use", "resource": "img2blockbench", "effect": "deny" },
+    { "action": "skill.use", "resource": "ensemble-model-catalogue", "effect": "deny" },
+    { "action": "skill.use", "resource": "ensemble-project-setup", "effect": "deny" },
+    { "action": "skill.use", "resource": "opencode-ensemble", "effect": "deny" },
     { "action": "plugin.use", "resource": "*/local-plugins/ensemble/*", "effect": "deny" },
     { "action": "plugin.use", "resource": "*\\local-plugins\\ensemble\\*", "effect": "deny" },
     { "action": "plugin.use", "resource": "@hueyexe/opencode-ensemble-local", "effect": "deny" },

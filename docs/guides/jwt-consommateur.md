@@ -1,6 +1,10 @@
 # Recette : consommer un JWT IAM
 
-Pour Hive, Manifesto, Telegraph, ou un nouveau service HTTP. L’émetteur reste IAM ([../platform/authn-jwt.md](../platform/authn-jwt.md)).
+Use this recipe only for a profile that explicitly verifies IAM JWTs or for
+an isolated bearer fixture. Public platform users enter through a bound
+browser session under [ADR 0417](../adr/0417-browser-only-platform-user-access.md).
+A JWT-capable service listener is not a public platform-user entry point.
+See the [platform JWT contract](../platform/authn-jwt.md) for issuer details.
 
 ## 1. TOML
 

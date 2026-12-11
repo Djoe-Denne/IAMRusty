@@ -5,6 +5,7 @@ description: >
 license: MIT
 compatibility: "Optional: prometheus, otelcol, grafana, promtool, amtool, jq"
 metadata:
+  opencode/autoinvoke: false
   source: iuliandita/skills
   date_added: "2026-06-14"
   effort: high

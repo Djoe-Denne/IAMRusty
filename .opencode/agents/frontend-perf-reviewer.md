@@ -2,9 +2,6 @@
 description: Independently reviews browser performance, memory retention, lifecycle, caches, React renders and interaction smoothness for high-risk Web changes.
 mode: subagent
 permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
   - action: subagent
     resource: "*"
     effect: deny

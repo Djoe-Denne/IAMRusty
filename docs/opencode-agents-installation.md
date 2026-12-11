@@ -9,12 +9,12 @@ vers les formats OpenCode V2 le 2026-10-02, puis politique OpenCode dédiée.
 
 | Emplacement | Rôle |
 |---|---|
-| `opencode.jsonc` | Config projet : `default_agent`, MCP `rust-code-mcp` / `serena` / `qmd` / infrastructure locale, `grepai` désactivé, timeout `startup: 150000`, `skills: [.agents/skills, .cursor/skills]` |
-| `.opencode/agents/*.md` | 20 définitions spécialisées, format V2 : `description`, `mode`, `model`, `permissions`, corps = prompt système |
+| `opencode.jsonc` | Project defaults, MCP connections and policies, and agent permissions. GrepAI MCP and skills are denied for this project. |
+| `.opencode/agents/*.md` | Specialized V2 agent definitions: `description`, `mode`, `model`, `permissions`, and a Markdown system prompt. |
 | `~/.config/opencode/opencode.json` | Config globale (toutes machines/projets) : MCP `qmd`, note plugins rtk-hook |
 
-Les skills sont découverts automatiquement depuis `.agents/skills/` et
-`.cursor/skills/` via la clé `skills` de `opencode.jsonc`.
+OpenCode discovers project skills in `.agents/skills/`. It does not import
+the legacy Cursor skill directory.
 
 ## Ensemble : continuité sans coordinateur intermédiaire
 

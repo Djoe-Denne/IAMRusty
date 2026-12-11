@@ -35,7 +35,7 @@ services:
       - "8080:8080"
       - "8443:8443"
     environment:
-      - RUST_ENVIRONMENT=development
+      - RUN_ENV=development
     volumes:
       - ./config:/app/config
       - ../certs/platform-mesh:/app/certs
@@ -43,4 +43,4 @@ services:
       localstack:
         condition: service_healthy
       platform-mesh-certs:
-        condition: service_completed_successfully 
+        condition: service_completed_successfully

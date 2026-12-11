@@ -1,6 +1,8 @@
 ---
 name: aiforall-story-handoff
 description: Reconcile an explicitly approved oodhive product story with an identified Git revision, record evidence per acceptance example, and prepare a read-only Product Manager handoff for requested delivery. Not for unapproved product discovery or autonomous implementation.
+metadata:
+  opencode/autoinvoke: false
 ---
 
 # oodhive story reconciliation and handoff

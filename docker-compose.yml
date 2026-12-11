@@ -8,8 +8,6 @@ services:
     image: local/build-artifacts:latest
     volumes:
       - ./docker-build-stage:/usr/src/target
-    environment:
-      - RUST_ENVIRONMENT=development
     networks:
       - aiforall-network
     
@@ -180,7 +178,7 @@ services:
       - path: services/IAMRusty/.env
         required: false
     environment:
-      - RUST_ENVIRONMENT=development
+      - RUN_ENV=development
       # DATABASE_URL is consumed by the sea-orm-migration CLI inside the
       # docker-entrypoint.sh script. The service binary itself reads its
       # database settings from config/development.toml.
@@ -222,7 +220,7 @@ services:
       - path: services/Telegraph/.env
         required: false
     environment:
-      - RUST_ENVIRONMENT=development
+      - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/telegraph_dev
       - TELEGRAPH_AUTH__JWT__JWKS_URL=http://iam-service:8080/iam/.well-known/jwks.json
       - TELEGRAPH_RESET_DELIVERY__BASE_URL=https://iam-service:8443/iam
@@ -255,7 +253,7 @@ services:
       - "8082:8080"   # HTTP port
       - "8445:8443"   # HTTPS
     environment:
-      - RUST_ENVIRONMENT=development
+      - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/hive_dev
       - HIVE_IAM_SERVICE__API_KEY=iam-internal-dev-token
       - HIVE_AUTH__JWT__JWKS_URL=http://iam-service:8080/iam/.well-known/jwks.json
@@ -287,7 +285,7 @@ services:
       - "8083:8080"   # HTTP port
       - "8448:8443"   # HTTPS
     environment:
-      - RUST_ENVIRONMENT=development
+      - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/manifesto_dev
       - MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__HS256_SECRET=manifesto-grant-snapshot-dev-hs256
       - MANIFESTO_AUTH__JWT__JWKS_URL=http://iam-service:8080/iam/.well-known/jwks.json
@@ -318,7 +316,7 @@ services:
     ports:
       - "8084:8080"   # HTTPS (tls_port 8080)
     environment:
-      - RUST_ENVIRONMENT=development
+      - RUN_ENV=development
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/lazaret_dev
       - LAZARET_MANIFESTO_SERVICE__HS256_SECRET=manifesto-grant-snapshot-dev-hs256
     volumes:
