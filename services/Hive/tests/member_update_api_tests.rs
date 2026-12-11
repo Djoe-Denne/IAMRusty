@@ -46,7 +46,7 @@ async fn member_role_update_happy_path_keeps_the_membership() {
             "{server_url}/api/organizations/{}/members",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&AddMemberRequest {
             issuer: None,
             user_id: member_user_id,
@@ -67,7 +67,7 @@ async fn member_role_update_happy_path_keeps_the_membership() {
             "{server_url}/api/organizations/{}/members/{member_user_id}",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&write_roles(organization.id))
         .send()
         .await
@@ -113,7 +113,7 @@ async fn invalid_member_role_does_not_mutate_the_existing_member() {
             "{server_url}/api/organizations/{}/members",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&AddMemberRequest {
             issuer: None,
             user_id: member_id,
@@ -140,7 +140,7 @@ async fn invalid_member_role_does_not_mutate_the_existing_member() {
             "{server_url}/api/organizations/{}/members/{member_id}",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&bad_request)
         .send()
         .await
@@ -197,7 +197,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
                 roles: vec![MemberRole { organization_id: organization.id, resource: "organization".into(), permissions: MemberRolePermission::Read }],
             };
             let response = client.post(format!("{base}/api/organizations/{}/members", organization.id))
-        .browser_as(&token).json(&request).send().await.unwrap();
+        .browser_as(token).json(&request).send().await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let member: MemberResponse = response.json().await.unwrap();
             assert_eq!(member.issuer, issuer);
@@ -217,7 +217,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
         let mut request = write_roles(organization.id);
         request.issuer = Some(alpha.into());
         let response = client.patch(format!("{base}/api/organizations/{}/members/{same_user}", organization.id))
-        .browser_as(&token).json(&request).send().await.unwrap();
+        .browser_as(token).json(&request).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let updated: MemberResponse = response.json().await.unwrap();
         assert_eq!(updated.id, created[0]);
@@ -229,7 +229,7 @@ async fn hive_membership_and_projection_preserve_target_issuer() {
             _ => panic!("expected membership-role outbox event"),
         }
         let response = client.delete(format!("{base}/api/organizations/{}/members/{same_user}", organization.id))
-        .query(&[("issuer", alpha)]).browser_as(&token).send().await.unwrap();
+        .query(&[("issuer", alpha)]).browser_as(token).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(organization_members::Entity::find_by_id(created[0]).one(fixture.db().as_ref()).await.unwrap().is_none());
         let remaining = organization_members::Entity::find()

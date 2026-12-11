@@ -1,7 +1,7 @@
 //! Platform users authenticate to resource services through browser admission.
 
 use rustycog::{
-    config::AuthConfig,
+    config::{AuthConfig, SessionLivenessConfig},
     http::{
         SessionLivenessChecker, SessionLivenessError, SessionLivenessOutcome, SessionLivenessQuery,
         UserIdExtractor,
@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub fn resource_auth_config(mut config: AuthConfig) -> AuthConfig {
     config.jwt.issuer.clone_from(&config.jwt.platform_issuer);
     config.jwt.allow_historical_platform_issuer = Some(false);
-    config.session_liveness = Default::default();
+    config.session_liveness = SessionLivenessConfig::default();
     config
 }
 

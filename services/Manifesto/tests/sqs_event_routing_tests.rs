@@ -122,7 +122,12 @@ async fn bring_up_sqs_test_server(
     // Keep the real publisher and outbox dispatcher, but leave the routed
     // messages for the assertions rather than consuming them in the app.
     config.queue = QueueConfig::Disabled;
-    Ok(common::start_browser_server(fixture, config, Some(event_publisher)).await?)
+    Ok(Box::pin(common::start_browser_server(
+        fixture,
+        config,
+        Some(event_publisher),
+    ))
+    .await?)
 }
 
 async fn setup_sqs_test_server(

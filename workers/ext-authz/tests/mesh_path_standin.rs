@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-const ORGANIZATION: Uuid = Uuid::from_u128(0xd710db5b4b244989bc0c54da9bcd8441);
+const ORGANIZATION: Uuid = Uuid::from_u128(0xd710_db5b_4b24_4989_bc0c_54da_9bcd_8441);
 const ORGANIZATION_ISSUER: &str = "https://issuer.example/org/d710db5b-4b24-4989-bc0c-54da9bcd8441";
 
 fn organization_token(user: Uuid) -> String {

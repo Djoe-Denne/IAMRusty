@@ -22,6 +22,7 @@ pub use browser_gateway::PLATFORM_ISSUER;
 
 /// Keep reqwest's request/response semantics while selecting an admitted browser user.
 pub trait BrowserRequest {
+    #[must_use]
     fn browser_as(self, subject: impl std::borrow::Borrow<uuid::Uuid>) -> Self;
 }
 
@@ -31,6 +32,12 @@ impl BrowserRequest for reqwest::RequestBuilder {
     }
 }
 
+/// Build the same platform subject that the gateway presents to `OpenFGA`.
+///
+/// # Panics
+///
+/// Panics if the fixture issuer or subject fails principal validation.
+#[must_use]
 pub fn browser_subject(subject: uuid::Uuid) -> Subject {
     use rustycog::permission::{PrincipalPolicy, PrincipalRef};
     Subject::from_principal(
@@ -139,7 +146,7 @@ impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
 
 /// Hive-specific test fixture
 pub struct HiveTestFixture {
-    _browser_server: Option<rustycog::http::OwnedHttpServer>,
+    browser_server: Option<rustycog::http::OwnedHttpServer>,
     pub fixture: rustycog::testing::common::TestFixture,
 }
 
@@ -155,7 +162,7 @@ impl HiveTestFixture {
         let fixture = rustycog::testing::common::TestFixture::new(descriptor).await?;
         Ok(Self {
             fixture,
-            _browser_server: None,
+            browser_server: None,
         })
     }
 
@@ -205,11 +212,15 @@ pub async fn setup_test_server(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take()
         .ok_or_else(|| anyhow!("browser listener was not built"))?;
-    fixture._browser_server = Some(server);
+    fixture.browser_server = Some(server);
     Ok((fixture, base, client, openfga))
 }
 
 /// Keep public readiness checks off the browser-only transport.
+///
+/// # Errors
+///
+/// Returns an error if the fixture or its direct listener cannot start.
 pub async fn setup_direct_test_server(
 ) -> Result<(HiveTestFixture, String, Client, TestOpenFga), Box<dyn std::error::Error>> {
     let (fixture, base, client, openfga, _) = Box::pin(setup_owned_test_server(None, None)).await?;
@@ -218,7 +229,7 @@ pub async fn setup_direct_test_server(
 
 struct HiveListenerLease {
     db: Arc<sea_orm::DatabaseConnection>,
-    _app: Arc<hive_setup::app::Application>,
+    app: Arc<hive_setup::app::Application>,
     shutdown: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
@@ -380,14 +391,18 @@ pub async fn setup_test_server_with_iam_service(
 > {
     let (mut fixture, _direct_base, _direct_client, openfga, mut auth) =
         Box::pin(setup_test_server_with_auth_and_iam(iam, None)).await?;
-    let (server, base, client) = browser_listener_for(&fixture).await?;
+    let (server, base, client) = Box::pin(browser_listener_for(&fixture)).await?;
     browser_gateway::configure(&mut auth)?;
-    fixture._browser_server = Some(server);
+    fixture.browser_server = Some(server);
     Ok((fixture, base, client, openfga, auth))
 }
 
 /// Add a browser listener without changing the direct workload verifier.
-/// Both application instances use the fixture's real writer and OpenFGA.
+/// Both application instances use the fixture's real writer and `OpenFGA`.
+///
+/// # Errors
+///
+/// Returns an error if the fixture lacks an owned app or the browser listener cannot start.
 pub async fn browser_listener_for(
     fixture: &HiveTestFixture,
 ) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
@@ -398,7 +413,7 @@ pub async fn browser_listener_for(
         .iter()
         .find(|lease| Arc::ptr_eq(&db, &lease.db))
         .ok_or_else(|| anyhow!("owned Hive app not found"))?
-        ._app
+        .app
         .config
         .clone();
     browser_gateway::configure(&mut config.auth)?;
@@ -497,7 +512,7 @@ async fn setup_owned_test_server(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(HiveListenerLease {
             db,
-            _app: app,
+            app,
             shutdown,
             task,
         });

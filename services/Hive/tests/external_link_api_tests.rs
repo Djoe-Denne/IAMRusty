@@ -51,7 +51,7 @@ async fn create_external_link_happy_path() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -138,7 +138,7 @@ async fn create_external_link_forbidden_for_read_only_member() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -169,7 +169,7 @@ async fn create_external_link_rejects_invalid_payload_and_unknown_provider() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&serde_json::json!({"provider_config": {"org": "example"}}))
         .send()
         .await
@@ -182,7 +182,7 @@ async fn create_external_link_rejects_invalid_payload_and_unknown_provider() {
             "{server_url}/api/organizations/{}/external-links",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&serde_json::json!({
             "provider_id": Uuid::new_v4(),
             "provider_config": {"org": "example"},

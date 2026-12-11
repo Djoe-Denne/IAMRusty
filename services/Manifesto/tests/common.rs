@@ -43,6 +43,7 @@ pub use browser_gateway::PLATFORM_ISSUER;
 /// Explicit identity metadata on the authenticated gateway connection.
 /// This deliberately does not mint or accept a platform-user bearer.
 pub trait BrowserSessionRequest {
+    #[must_use]
     fn browser_session(self, subject: impl AsRef<str>) -> Self;
 }
 
@@ -55,10 +56,17 @@ impl BrowserSessionRequest for reqwest::RequestBuilder {
     }
 }
 
+#[must_use]
 pub fn browser_subject(user_id: uuid::Uuid) -> String {
     user_id.to_string()
 }
 
+/// Build the platform subject used for matching the gateway's `OpenFGA` grants.
+///
+/// # Panics
+///
+/// Panics if the fixture issuer or subject fails principal validation.
+#[must_use]
 pub fn platform_subject(user_id: uuid::Uuid) -> rustycog::permission::Subject {
     use rustycog::permission::{PrincipalPolicy, PrincipalRef, Subject};
     Subject::from_principal(
@@ -87,6 +95,10 @@ impl std::ops::Deref for ManifestoServerFixture {
 impl ManifestoServerFixture {
     /// A separate direct listener has no TLS peer provenance. Only refusal
     /// controls should use it; business requests use the gateway transport.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the direct listener fails to bind.
     pub async fn direct_server(&self) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String)> {
         let server = rustycog::http::start_router_owned(
             axum::Router::new().nest(SERVICE_PREFIX, self.app.router()),
@@ -116,6 +128,11 @@ impl Drop for ManifestoServerFixture {
     }
 }
 
+/// Start the Manifesto browser listener with its application and background tasks.
+///
+/// # Errors
+///
+/// Returns an error if the auth configuration, application, or listener cannot start.
 pub async fn start_browser_server(
     fixture: TestFixture,
     mut config: ManifestoConfig,
@@ -271,6 +288,7 @@ pub async fn setup_test_server() -> Result<
     );
 
     let config = rustycog::config::load_config_fresh::<ManifestoConfig>()?;
-    let (fixture, server_url, client) = start_browser_server(fixture, config, None).await?;
+    let (fixture, server_url, client) =
+        Box::pin(start_browser_server(fixture, config, None)).await?;
     Ok((fixture, server_url, client, openfga, components))
 }

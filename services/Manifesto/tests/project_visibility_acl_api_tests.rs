@@ -38,7 +38,7 @@ async fn create_personal_project(
 ) -> Value {
     let response = client
         .post(format!("{base_url}/api/projects"))
-        .browser_session(&jwt_token)
+        .browser_session(jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("VisAcl-{visibility}-{}", Uuid::new_v4()),
@@ -117,7 +117,7 @@ async fn list_components(
 ) -> StatusCode {
     let mut request = client.get(format!("{base_url}/api/projects/{project_id}/components"));
     if let Some(token) = jwt {
-        request = request.browser_session(&token);
+        request = request.browser_session(token);
     }
     request.send().await.expect("list components").status()
 }
@@ -133,7 +133,7 @@ async fn get_component(
         "{base_url}/api/projects/{project_id}/components/{component_id}"
     ));
     if let Some(token) = jwt {
-        request = request.browser_session(&token);
+        request = request.browser_session(token);
     }
     request.send().await.expect("get component").status()
 }
@@ -141,7 +141,7 @@ async fn get_component(
 async fn add_taskboard(client: &Client, base_url: &str, jwt_token: &str, project_id: Uuid) -> Uuid {
     let add = client
         .post(format!("{base_url}/api/projects/{project_id}/components"))
-        .browser_session(&jwt_token)
+        .browser_session(jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "component_type": "taskboard" }))
         .send()
@@ -165,7 +165,7 @@ async fn put_visibility(
 ) -> Value {
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .browser_session(&jwt_token)
+        .browser_session(jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "visibility": visibility }))
         .send()
@@ -194,7 +194,7 @@ async fn make_publishable(
             .patch(format!(
                 "{base_url}/api/projects/{project_id}/components/{component_id}"
             ))
-            .browser_session(&jwt_token)
+            .browser_session(jwt_token)
             .header("Content-Type", "application/json")
             .json(&json!({ "status": status }))
             .send()
@@ -218,7 +218,7 @@ async fn publish_public_live(
     let component_id = make_publishable(client, base_url, jwt_token, project_id).await;
     let publish = client
         .post(format!("{base_url}/api/projects/{project_id}/publish"))
-        .browser_session(&jwt_token)
+        .browser_session(jwt_token)
         .send()
         .await
         .expect("publish");
@@ -743,7 +743,7 @@ async fn authenticated_get(
 ) -> StatusCode {
     client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .browser_session(&jwt)
+        .browser_session(jwt)
         .send()
         .await
         .expect("authenticated GET")
@@ -759,7 +759,7 @@ async fn authenticated_list_contains(
 ) -> bool {
     let listed = client
         .get(format!("{base_url}/api/projects"))
-        .browser_session(&jwt)
+        .browser_session(jwt)
         .query(&[("search", name)])
         .send()
         .await

@@ -12,7 +12,9 @@ use uuid::Uuid;
 #[serial]
 async fn project_creation_requires_a_principal_from_the_gateway() {
     let (fixture, gateway_url, gateway_client, _openfga, _components) =
-        common::setup_test_server().await.expect("Manifesto setup");
+        Box::pin(common::setup_test_server())
+            .await
+            .expect("Manifesto setup");
     let user = Uuid::new_v4();
     let payload = serde_json::json!({
         "name": "Browser admission witness",

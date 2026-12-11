@@ -207,7 +207,12 @@ async fn concurrent_valid_recovery_proofs_have_one_winner_and_one_epoch_advance(
             .await
             .unwrap()
             .unwrap();
-        assert!(row.password_hash.as_deref() == Some(winner));
+        assert!(
+            row.password_hash
+                .as_deref()
+                .is_some_and(|hash| hash == winner),
+            "the stored password hash must come from the winning transaction"
+        );
         assert_eq!(row.auth_epoch, "1");
         assert_eq!(
             password_reset_tokens::Entity::find()

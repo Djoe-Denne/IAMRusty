@@ -128,7 +128,9 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
     .await
     .unwrap();
     let (_browser_server, browser_base, browser_client) =
-        common::browser_listener_for(&fixture).await.unwrap();
+        Box::pin(common::browser_listener_for(&fixture))
+            .await
+            .unwrap();
     with_cleanup(&fixture, async {
         let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), same_sub).await.unwrap();
         let other = DbFixtures::create_org_with_owner(fixture.db().as_ref(), same_sub).await.unwrap();

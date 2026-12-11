@@ -52,7 +52,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
             "{server_url}/api/organizations/{}/roles?page=1&page_size=2",
             organization.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -65,7 +65,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
             "{server_url}/api/organizations/{}/roles/{}",
             organization.id, custom_role.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -79,7 +79,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
             "{server_url}/api/organizations/{}/roles",
             other_organization.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -130,7 +130,7 @@ async fn a_role_from_another_organization_is_not_exposed_even_after_route_author
             "{server_url}/api/organizations/{}/roles/{}",
             second.id, role.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -172,7 +172,7 @@ async fn listing_roles_requires_auth_and_unknown_role_is_not_exposed() {
             organization.id,
             Uuid::new_v4()
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();

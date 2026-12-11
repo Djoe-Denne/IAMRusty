@@ -148,7 +148,7 @@ where
     EP: EventPublisher<DomainError>,
 {
     #[must_use]
-    pub fn new(auth_service: Arc<AuthService<UR, UER, EVR, PS, RTS, EP>>) -> Self {
+    pub const fn new(auth_service: Arc<AuthService<UR, UER, EVR, PS, RTS, EP>>) -> Self {
         Self { auth_service }
     }
 }

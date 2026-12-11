@@ -53,14 +53,14 @@ async fn enroll_local_factor(
             .iter()
             .find(|lease| Arc::ptr_eq(&lease.fixture_db, &writer))
             .context("missing browser listener lease for enrollment")?;
-        (
-            lease
-                .config
-                .totp_key_file
-                .clone()
-                .context("missing browser listener TOTP key")?,
-            lease.pem_files.clone(),
-        )
+        let key_file = lease
+            .config
+            .totp_key_file
+            .clone()
+            .context("missing browser listener TOTP key")?;
+        let files = lease.pem_files.clone();
+        drop(leases);
+        (key_file, files)
     };
     let store = SeaOrmTotpStore::new(writer, Some(&key_file))?;
     let enrollment = store.begin(owner.id).await?;

@@ -36,6 +36,7 @@ pub mod fixtures;
 pub mod browser_gateway;
 
 pub trait BrowserRequest {
+    #[must_use]
     fn admitted_as(self, subject: uuid::Uuid) -> Self;
 }
 
@@ -124,7 +125,7 @@ impl TelegraphTestDescriptor {
 
 /// Telegraph-specific test fixture with SMTP capabilities
 pub struct TelegraphTestFixture {
-    _gateway: Option<BrowserTestRuntime>,
+    gateway: Option<BrowserTestRuntime>,
     pub fixture: TestFixture,
     pub smtp: Option<std::sync::Arc<TestSmtp>>,
 }
@@ -153,7 +154,7 @@ impl TelegraphTestFixture {
         };
 
         Ok(Self {
-            _gateway: None,
+            gateway: None,
             fixture,
             smtp,
         })
@@ -221,6 +222,11 @@ pub async fn setup_test_server(
     Ok((fixture, prefixed_url(&server_url), client, openfga))
 }
 
+/// Start the Telegraph browser fixture, including its background tasks.
+///
+/// # Errors
+///
+/// Returns an error if the fixture, application, or gateway listener cannot start.
 pub async fn setup_browser_test_server(
 ) -> Result<(TelegraphTestFixture, String, Client, TestOpenFga), Box<dyn std::error::Error>> {
     let mut fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor)).await?;
@@ -235,7 +241,7 @@ pub async fn setup_browser_test_server(
     .await?;
     let tasks = app.start_background_tasks();
     let background = OwnedTaskAbortGuard::new(&tasks);
-    fixture._gateway = Some(BrowserTestRuntime {
+    fixture.gateway = Some(BrowserTestRuntime {
         _http: http,
         _background: background,
     });

@@ -214,7 +214,7 @@ async fn routes_organization_created_to_sentinel_sync_queue() {
 
     let res = client
         .post(format!("{server_url}/api/organizations"))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&create_body)
         .send()
         .await
@@ -251,7 +251,7 @@ async fn routes_organization_updated_to_sentinel_sync_queue() {
 
     let res = client
         .put(format!("{server_url}/api/organizations/{}", org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&serde_json::json!({
             "name": "SQS Routed Org Updated",
             "description": "Updated through SQS routing test"
@@ -301,7 +301,7 @@ async fn routes_member_joined_to_sentinel_sync_queue() {
 
     let res = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -349,7 +349,7 @@ async fn routes_member_removed_to_sentinel_sync_queue() {
             "{server_url}/api/organizations/{}/members/{removed_user_id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -384,7 +384,7 @@ async fn routes_organization_deleted_to_sentinel_sync_queue() {
 
     let res = client
         .delete(format!("{server_url}/api/organizations/{}", org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -419,7 +419,7 @@ async fn routes_member_roles_updated_to_sentinel_sync_queue() {
 
     let added = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&AddMemberRequest {
             issuer: None,
             user_id: member_user_id,
@@ -440,7 +440,7 @@ async fn routes_member_roles_updated_to_sentinel_sync_queue() {
             "{server_url}/api/organizations/{}/members/{member_user_id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&hive_application::dto::member::UpdateMemberRolesRequest {
             issuer: None,
             roles: vec![MemberRole {

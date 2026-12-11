@@ -65,7 +65,7 @@ async fn cancellation_of_an_http_created_invitation_prevents_membership_and_pres
     let cancel_url = format!("{base}/api/organizations/{}/invitations/{id}", org.id);
     let cancelled = client
         .delete(&cancel_url)
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .send()
         .await
         .unwrap();
@@ -149,7 +149,7 @@ async fn accepted_invitation_cannot_be_cancelled_and_keeps_the_original_membersh
             "{base}/api/organizations/{}/invitations/{id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();

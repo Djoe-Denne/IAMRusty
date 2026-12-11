@@ -79,7 +79,7 @@ async fn add_member_forbidden_for_read_only_member() {
 
     let res = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -121,7 +121,7 @@ async fn add_member_happy_path_by_owner() {
 
     let res = client
         .post(format!("{server_url}/api/organizations/{}/members", org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -176,7 +176,7 @@ async fn list_members_requires_auth_and_forbids_non_member() {
             "{server_url}/api/organizations/{}/members?page=0&page_size=10",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -209,7 +209,7 @@ async fn list_members_happy_path_for_owner() {
             "{server_url}/api/organizations/{}/members?page=0&page_size=10",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -250,7 +250,7 @@ async fn get_member_requires_auth_and_forbids_non_member() {
             "{server_url}/api/organizations/{}/members/{owner_id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -292,7 +292,7 @@ async fn get_member_happy_path_for_owner() {
             "{server_url}/api/organizations/{}/members/{owner_id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -340,7 +340,7 @@ async fn remove_member_requires_auth_and_forbids_read_only() {
             "{server_url}/api/organizations/{}/members/{read_user_id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -380,7 +380,7 @@ async fn remove_member_happy_path_by_owner() {
             "{server_url}/api/organizations/{}/members/{read_user_id}",
             org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -411,7 +411,7 @@ async fn get_unknown_member_is_rejected_after_authorization() {
             org.id,
             Uuid::new_v4()
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();

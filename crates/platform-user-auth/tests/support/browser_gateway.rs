@@ -18,6 +18,11 @@ use uuid::Uuid;
 pub const PLATFORM_ISSUER: &str = "http://127.0.0.1:8081/iam";
 const GATEWAY_SAN: &str = "native-fixture-gateway";
 
+/// Configure the application to trust the local test gateway.
+///
+/// # Errors
+///
+/// Returns an error if the application has a different platform issuer.
 pub fn configure(auth: &mut AuthConfig) -> anyhow::Result<()> {
     ensure!(
         auth.jwt.platform_issuer.as_deref() == Some(PLATFORM_ISSUER),
@@ -33,6 +38,11 @@ pub fn admitted(request: RequestBuilder, subject: Uuid) -> RequestBuilder {
         .header("x-principal-sub", subject.to_string())
 }
 
+/// Start an owned loopback listener and its matching gateway client.
+///
+/// # Errors
+///
+/// Returns an error if certificate creation, client setup, or listener startup fails.
 pub async fn start(
     router: Router,
     service_prefix: &str,
@@ -79,7 +89,6 @@ pub async fn start(
         tls_cert_path: write("server.crt", &server_cert.pem())?,
         tls_key_path: write("server.key", &server_key.serialize_pem())?,
         tls_client_ca_path: write("ca.crt", &ca_pem)?,
-        ..ServerConfig::default()
     };
     let server = start_router_owned(router, config).await?;
     let addr = server

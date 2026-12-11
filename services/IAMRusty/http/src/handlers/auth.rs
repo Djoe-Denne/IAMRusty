@@ -308,16 +308,17 @@ pub async fn resend_verification_email(
         )
         .with_metadata("email".to_string(), request.email.clone());
     let command = ResendVerificationEmailCommand::new(request.email);
-    match state.command_service.execute(command, context).await {
-        Ok(response) => Json(SuccessResponse {
+    if let Ok(response) = state.command_service.execute(command, context).await {
+        Json(SuccessResponse {
             message: response.message,
-        }),
-        Err(_) => {
-            debug!("Resend verification failed");
-            Json(SuccessResponse {
-                message: "If your email is registered and unverified, a verification email has been sent.".to_string(),
-            })
-        }
+        })
+    } else {
+        debug!("Resend verification failed");
+        Json(SuccessResponse {
+            message:
+                "If your email is registered and unverified, a verification email has been sent."
+                    .to_string(),
+        })
     }
 }
 

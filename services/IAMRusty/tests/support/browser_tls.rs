@@ -157,7 +157,7 @@ pub async fn setup_browser_tls_replica(
         fixture,
         Some(Arc::new(MockEventPublisher::new())),
         |config| {
-            config.jwt.public_base_url = public_origin.to_owned();
+            public_origin.clone_into(&mut config.jwt.public_base_url);
             configure(config);
         },
         std::convert::identity,

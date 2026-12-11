@@ -539,7 +539,7 @@ async fn create_organization_happy_path() {
 
     let res = client
         .post(format!("{server_url}/api/organizations"))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&create_body)
         .send()
         .await
@@ -1069,7 +1069,7 @@ async fn get_organization_happy_path() {
     // Act - get
     let res = client
         .get(format!("{}/api/organizations/{}", server_url, org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -1095,7 +1095,7 @@ async fn list_requires_auth_and_returns_empty_initially() {
     let token = user_id;
     let res = client
         .get(format!("{server_url}/api/organizations"))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -1145,7 +1145,7 @@ async fn update_and_delete_organization_with_permissions() {
     });
     let res = client
         .put(format!("{}/api/organizations/{}", server_url, org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&update_body)
         .send()
         .await
@@ -1157,7 +1157,7 @@ async fn update_and_delete_organization_with_permissions() {
     // Delete
     let res = client
         .delete(format!("{}/api/organizations/{}", server_url, org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -1311,7 +1311,7 @@ async fn update_delete_forbidden_for_read_only_member() {
 
     let res = client
         .put(format!("{}/api/organizations/{}", server_url, org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&serde_json::json!({"name":"New"}))
         .send()
         .await
@@ -1320,7 +1320,7 @@ async fn update_delete_forbidden_for_read_only_member() {
 
     let res = client
         .delete(format!("{}/api/organizations/{}", server_url, org.id))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -1361,7 +1361,7 @@ async fn sync_jobs_forbidden_for_read_only_member() {
             "{}/api/organizations/{}/sync-jobs",
             server_url, org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -1390,7 +1390,7 @@ async fn get_nonexistent_organization_returns_404() {
 
     let res = client
         .get(format!("{server_url}/api/organizations/{missing_id}"))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();
@@ -1428,7 +1428,7 @@ async fn sync_jobs_nonexistent_external_link_returns_404() {
             "{}/api/organizations/{}/sync-jobs",
             server_url, org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -1452,7 +1452,7 @@ async fn create_validation_errors() {
     });
     let res = client
         .post(format!("{server_url}/api/organizations"))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&bad_create)
         .send()
         .await
@@ -1522,7 +1522,7 @@ async fn start_sync_job_happy_path() {
             "{}/api/organizations/{}/sync-jobs",
             server_url, org.id
         ))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&body)
         .send()
         .await

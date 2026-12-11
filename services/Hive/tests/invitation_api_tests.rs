@@ -54,7 +54,7 @@ async fn create_invitation_happy_path_persists_a_pending_row() {
             "{server_url}/api/organizations/{}/invitations",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&invitation_body(organization.id, &email))
         .send()
         .await
@@ -97,7 +97,7 @@ async fn cancel_pending_invitation_persists_cancelled_state_through_live_route()
             "{server_url}/api/organizations/{}/invitations/{}",
             organization.id, invitation.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .send()
         .await
         .unwrap();
@@ -134,7 +134,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
             "{server_url}/api/invitations/{}/accept",
             invitation.token
         ))
-        .browser_as(&invitee_token)
+        .browser_as(invitee_token)
         .send()
         .await
         .unwrap();
@@ -164,7 +164,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
             "{server_url}/api/invitations/{}/accept",
             invitation.token
         ))
-        .browser_as(&invitee_token)
+        .browser_as(invitee_token)
         .send()
         .await
         .unwrap();
@@ -187,7 +187,7 @@ async fn invitation_validation_and_invalid_role_do_not_persist_rows() {
             "{server_url}/api/organizations/{}/invitations",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&invitation_body(organization.id, "not-an-email"))
         .send()
         .await
@@ -207,7 +207,7 @@ async fn invitation_validation_and_invalid_role_do_not_persist_rows() {
             "{server_url}/api/organizations/{}/invitations",
             organization.id
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&invalid_role)
         .send()
         .await
@@ -247,7 +247,7 @@ async fn cancel_requires_write_permission_on_the_parent_organization() {
             "{server_url}/api/organizations/{}/invitations/{}",
             organization.id, invitation.id
         ))
-        .browser_as(&outsider_token)
+        .browser_as(outsider_token)
         .send()
         .await
         .unwrap();
@@ -287,7 +287,7 @@ async fn expired_cancelled_and_unknown_invitations_never_create_a_membership() {
     ] {
         let response = client
             .post(format!("{server_url}/api/invitations/{token}/accept"))
-            .browser_as(&invitee_token)
+            .browser_as(invitee_token)
             .send()
             .await
             .unwrap();
@@ -340,7 +340,7 @@ async fn create_invitation_requires_auth_and_rejects_unknown_organization() {
             "{server_url}/api/organizations/{}/invitations",
             Uuid::new_v4()
         ))
-        .browser_as(&owner_token)
+        .browser_as(owner_token)
         .json(&invitation_body(organization.id, &email))
         .send()
         .await

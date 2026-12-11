@@ -454,6 +454,7 @@ fn merge_check_body_headers(headers: &mut HeaderMap, body: &Bytes) {
 mod tests {
     use super::*;
     use crate::jwks_fixtures::JwksFixtures;
+    use base64::Engine;
     use rustycog::testing::http::jwt::{
         test_rs256_jwks_json as legacy_test_jwks, Rs256TokenOptions, TEST_JWT_AUDIENCE,
         TEST_PLATFORM_ISSUER, TEST_RS256_KID,
@@ -467,18 +468,17 @@ mod tests {
         "https://issuer.example/org/d710db5b-4b24-4989-bc0c-54da9bcd8441";
 
     fn create_rs256_jwt_token(user: Uuid) -> String {
-        create_rs256_jwt_token_with_options(user, Rs256TokenOptions::default())
+        create_rs256_jwt_token_with_issuer(user, ORGANIZATION_ISSUER)
     }
 
-    fn create_rs256_jwt_token_with_options(user: Uuid, options: Rs256TokenOptions<'_>) -> String {
+    fn create_rs256_jwt_token_with_issuer(user: Uuid, issuer: &str) -> String {
         let token = rustycog::testing::http::jwt::create_rs256_jwt_token_with_options(
             user,
             Rs256TokenOptions {
-                iss: Some(options.iss.unwrap_or(ORGANIZATION_ISSUER)),
-                ..options
+                iss: Some(issuer),
+                ..Rs256TokenOptions::default()
             },
         );
-        use base64::Engine;
         let payload = token.split('.').nth(1).expect("fixture payload");
         let mut claims: Value = serde_json::from_slice(
             &base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -655,13 +655,7 @@ mod tests {
     async fn rejects_bad_iss_or_revoked_kid() {
         let user = Uuid::new_v4();
         let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
-        let bad_iss = create_rs256_jwt_token_with_options(
-            user,
-            Rs256TokenOptions {
-                iss: Some("https://evil.example/iam"),
-                ..Rs256TokenOptions::default()
-            },
-        );
+        let bad_iss = create_rs256_jwt_token_with_issuer(user, "https://evil.example/iam");
         let denied = server
             .post("/")
             .add_header("authorization", format!("Bearer {bad_iss}"))

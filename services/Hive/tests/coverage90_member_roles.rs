@@ -301,7 +301,7 @@ async fn roles_event_is_pending_and_carries_the_exact_target_issuer_and_new_set(
     let issuer = "https://coverage90-target.example/iam";
     let created = client
         .post(&url)
-        .browser_as(&token)
+        .browser_as(token)
         .json(&json!({"user_id": user, "issuer": issuer, "roles": roles(org.id, "Read")}))
         .send()
         .await
@@ -610,7 +610,7 @@ async fn replacing_roles_persists_only_the_new_scoped_grant() {
 
     let response = client
         .patch(format!("{url}/{user}"))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&json!({"roles": roles(org.id, "Write")}))
         .send()
         .await
@@ -628,7 +628,7 @@ async fn replacing_roles_persists_only_the_new_scoped_grant() {
     // must preserve that exact set, not append duplicate persisted links.
     let repeated = client
         .patch(format!("{url}/{user}"))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&json!({"roles": roles(org.id, "Write")}))
         .send()
         .await
@@ -664,7 +664,7 @@ async fn a_later_invalid_role_keeps_all_original_grants_unchanged() {
 
     let response = client
         .patch(format!("{url}/{user}"))
-        .browser_as(&token)
+        .browser_as(token)
         .json(&json!({"roles": [
             {"organization_id": org.id, "resource": "organization", "permissions": "Write"},
             {"organization_id": org.id, "resource": "organization", "permissions": "Delete"}
@@ -677,7 +677,7 @@ async fn a_later_invalid_role_keeps_all_original_grants_unchanged() {
         "conversion failure after a valid role must not revoke or partially replace persisted grants");
     let read = client
         .get(format!("{url}/{user}"))
-        .browser_as(&token)
+        .browser_as(token)
         .send()
         .await
         .unwrap();

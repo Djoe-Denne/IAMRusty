@@ -4,6 +4,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::{header, Client, Method, RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
+use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSION: &str = "__Host-oodhive_session";
@@ -295,7 +296,11 @@ impl BrowserSession {
             .context("missing authenticated browser reference")?;
         let digest = browser_session_proof::reference::session_digest(reference)
             .map_err(|_| anyhow::anyhow!("invalid authenticated browser reference"))?;
-        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+        let mut encoded = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            write!(&mut encoded, "{byte:02x}")?;
+        }
+        Ok(encoded)
     }
 
     pub fn copy_session_from(&mut self, other: &Self) {
