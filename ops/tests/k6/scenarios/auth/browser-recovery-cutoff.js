@@ -95,8 +95,12 @@ export default async function () {
   record(contract, 'new-password-signs-in',
     identity(await fresh.password({ ...account, password: recovery.new_password }, 'fresh-session'),
       account, true), true);
+  const freshAccount = await fresh.prepare('account', 'GET', ACCOUNT, 'fresh-account');
+  // Apply is still paused: challenge and read use the reserved writer lane.
+  // Keep the second call outside that lane's 25 ms minimum admission spacing.
+  sleep(0.05);
   record(contract, 'new-session-admits',
-    identity(await fresh.account('fresh-account'), account), true);
+    identity(fresh.submit(freshAccount, undefined, 'fresh-account'), account), true);
   contract.finish();
 }
 
