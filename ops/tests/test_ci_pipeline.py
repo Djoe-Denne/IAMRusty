@@ -466,7 +466,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(f"needs.build-{service}.result == 'success'", job["if"])
             self.assertIn(".integration", job["if"])
             self.assertIn("!fromJSON(needs.plan.outputs.selection).build", job["if"])
-        self.assertEqual(self.jobs["k6-e2e"]["needs"], ["build-iam", "build-oauth", "build-ext-authz"])
+        self.assertEqual(
+            self.jobs["k6-e2e"]["needs"],
+            ["build-iam", "build-oauth", "build-ext-authz", "build-monolith"],
+        )
         self.assertEqual(self.jobs["clippy"]["needs"], ["fmt", "plan"])
         self.assertEqual(self.jobs["sonar"]["needs"], ["merge-coverage", "clippy", "plan"])
         self.assertNotIn("build", self.jobs)

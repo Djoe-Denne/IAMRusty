@@ -867,10 +867,10 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
         let inserted = DbFixtures::organization().id(organization.id).slug(organization.slug.clone())
             .owner_user_id(owner).commit(db.as_ref()).await.expect("same primary/unique keys must be reusable");
         let member = insert_qualified_oracle_member(db.as_ref(), inserted.id, owner,
-            rustycog::testing::http::jwt::TEST_JWT_ISSUER, "Active").await;
+            common::PLATFORM_ISSUER, "Active").await;
         let stored = organizations::Entity::find_by_id(inserted.id).one(db.as_ref()).await.unwrap().unwrap();
         assert!(stored == inserted, "new legitimate organization must round-trip after reset");
-        assert_eq!(stored.owner_issuer.as_deref(), Some(rustycog::testing::http::jwt::TEST_JWT_ISSUER));
+        assert_eq!(stored.owner_issuer.as_deref(), Some(common::PLATFORM_ISSUER));
         let members = organization_members::Entity::find().all(db.as_ref()).await.unwrap();
         assert_eq!(members, vec![member], "only the new qualified membership may remain");
     }).await;

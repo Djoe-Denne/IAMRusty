@@ -89,7 +89,7 @@ impl ManifestoServerFixture {
     /// controls should use it; business requests use the gateway transport.
     pub async fn direct_server(&self) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String)> {
         let server = rustycog::http::start_router_owned(
-            self.app.router(),
+            axum::Router::new().nest(SERVICE_PREFIX, self.app.router()),
             ServerConfig {
                 host: "127.0.0.1".into(),
                 port: 0,
@@ -126,7 +126,8 @@ pub async fn start_browser_server(
     browser_gateway::configure(&mut config.auth)?;
     let app =
         manifesto_setup::Application::new_with_maybe_event_publisher(config, publisher).await?;
-    let (server, url, client) = match browser_gateway::start(app.router(), SERVICE_PREFIX).await {
+    let router = axum::Router::new().nest(SERVICE_PREFIX, app.router());
+    let (server, url, client) = match browser_gateway::start(router, SERVICE_PREFIX).await {
         Ok(started) => started,
         Err(error) => {
             app.apparatus_runtime.abort();
