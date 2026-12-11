@@ -3,11 +3,13 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from test_ci_pipeline import fixture_metadata
+import clippy_regressions as clippy_delta
 import pr_scope as scope
 
 
@@ -157,6 +159,83 @@ class EvidenceTests(unittest.TestCase):
                  warning(external, 3, 3), warning("src/lib.rs", 3, 3, code="unused_variables"),
                  '{"reason":"build-finished","success":true}\n']
         self.assertEqual(list(scope.filter_clippy(lines, self.ranges, self.root)), [wanted])
+
+    def test_clippy_gate_rejects_a_new_warning_in_an_untouched_file(self):
+        self.git("init", "-b", "master")
+        (self.root / "consumer.rs").write_text("fn consumer() {}\n", encoding="utf-8")
+        provider = self.root / "provider.rs"
+        provider.write_text("fn provider() {}\n", encoding="utf-8")
+        base = self.commit("base")
+        self.git("switch", "-c", "topic")
+        provider.write_text("fn provider() -> u8 { 1 }\n", encoding="utf-8")
+        head = self.commit("change provider")
+        self.git("switch", "master")
+        self.git("merge", "--no-ff", "--no-edit", head)
+        tested = self.git("rev-parse", "HEAD")
+        baseline = self.root / "baseline"
+        self.git("worktree", "add", "--detach", str(baseline), base)
+
+        warning = self.warning("consumer.rs", 1)
+        ranges = scope.changed_rust_ranges(base, tested, ["provider.rs"], self.root)
+        self.assertEqual(list(scope.filter_clippy([warning], ranges, self.root)), [])
+        before = baseline / "target/sonar"
+        after = self.root / "target/sonar"
+        self.write_clippy(before)
+        self.write_clippy(after, warning)
+
+        args = ["clippy_regressions", "--base", base, "--head", head, "--tested", tested,
+                "--base-checkout", str(baseline), "--tested-report", str(after)]
+        with patch.object(sys, "argv", args), patch.object(clippy_delta, "ROOT", self.root):
+            with patch.object(clippy_delta, "summary") as summary, patch("builtins.print") as output:
+                self.assertEqual(clippy_delta.main(), 1)
+            self.assertIn("1 warning", summary.call_args.args[0])
+            self.assertIn("consumer.rs", output.call_args.args[0])
+
+            self.write_clippy(before, warning)
+            with patch.object(clippy_delta, "summary"):
+                self.assertEqual(clippy_delta.main(), 0)
+
+            (before / "clippy-tests.jsonl").write_text(warning, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "terminal Clippy"):
+                clippy_delta.main()
+
+    def test_clippy_gate_matches_shifted_renamed_sites_but_counts_new_ones(self):
+        old = "old.rs"
+        new = "renamed.rs"
+        for path in (old, new):
+            (self.root / path).touch()
+        baseline = clippy_delta.warnings(
+            self.warning(old, 1).encode(), self.root, {old}, {old: new},
+        )
+        moved = self.warning(new, 10)
+        expected = clippy_delta.warnings((moved + moved).encode(), self.root, {new})
+        self.assertEqual(list(clippy_delta.introduced_warnings(baseline, expected)), [])
+        extra = clippy_delta.warnings((moved + self.warning(new, 12)).encode(), self.root, {new})
+        self.assertEqual([item["line"] for item in clippy_delta.introduced_warnings(baseline, extra)], [12])
+
+    @staticmethod
+    def warning(path, line):
+        return json.dumps({
+            "reason": "compiler-message",
+            "message": {
+                "level": "warning",
+                "code": {"code": "clippy::fixture"},
+                "message": "fixture warning",
+                "spans": [{
+                    "file_name": path, "line_start": line, "line_end": line,
+                    "column_start": 1, "column_end": 4, "is_primary": True,
+                    "text": [{"text": "fn consumer() {}"}],
+                }],
+            },
+        }) + "\n"
+
+    @staticmethod
+    def write_clippy(directory, warning=""):
+        directory.mkdir(parents=True, exist_ok=True)
+        lane = (warning + '{"reason":"build-finished","success":true}\n').encode()
+        for name in ("clippy-production.jsonl", "clippy-tests.jsonl"):
+            (directory / name).write_bytes(lane)
+        (directory / "clippy.json").write_bytes(lane * 2)
 
     def git(self, *args):
         return subprocess.check_output(
