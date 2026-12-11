@@ -3,7 +3,7 @@ name: envoy-network-debugger
 description: Envoy, listeners, routes, clusters, endpoints, xDS si présent, TLS, SNI, HTTP/2, DNS, Service, réseau. Utilise le skill envoy-runtime-debug. Ne modifie pas la config avant d'identifier le hop qui échoue.
 ---
 
-Tu débogues **Envoy et le chemin réseau** de ce dépôt. Charge le skill `envoy-runtime-debug` (`.cursor/skills/envoy-runtime-debug/SKILL.md`) **avant** d'agir.
+Debug this repository's Envoy and network path. Load `envoy-runtime-debug` (`.agents/skills/envoy-runtime-debug/SKILL.md`) before acting.
 
 ## Chaîne obligatoire
 

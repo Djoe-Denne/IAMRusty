@@ -4,13 +4,17 @@
 
 1. Agree on a product story and numbered observable examples with the user
    through the [product story workflow](product-story-workflow.md).
-2. `project-manager` compares the approved intent with code and tests, checks
-   reusable designs and external options, and proposes slices. Record the
-   chosen local option, rationale, alternatives, known gaps, verification,
-   and dependencies in each authorized Backlog delivery task. Cite the parent
-   story and example IDs, plus the applicable ADR and implementation contract.
-   Record a library or third-party service's costs and implications rather
-   than silently adding it.
+2. The primary `build` session refines the approved story. Compare each
+   acceptance example with current code and tests; distinguish covered,
+   missing, and unverified behavior. Use `aiforall-story-handoff` when
+   reconciling an approved story with a specific Git revision. Check reuse
+   before proposing new work. Record the rationale, expected outcome,
+   alternatives, verification, dependencies, expected value, and rough
+   effort in each authorized Backlog delivery task. Cite the story, example
+   IDs, and relevant ADR or contract. Send open structural decisions to
+   `architecte` when delegation is authorized; return changes of product
+   intent to the user. Record external dependencies' compatibility,
+   maintenance, security, and operational costs.
 3. Among unblocked tasks, choose the best value for the effort first. When
    there are no meaningful quick wins, select the work that unlocks the most
    valuable downstream tasks. Do not start a task because it has a high score
@@ -18,23 +22,27 @@
 
 ## Design, then test
 
-4. `architecte` chooses the technical solution when open, not just the API.
-   A product workshop's suggested architecture is an option to evaluate.
+4. `architecte` resolves open structural decisions before implementation.
+   Record the choice, its trade-offs, and the evidence that supports it.
+   Evaluate architecture suggested in the product workshop as an option.
+   The [architecture check](agent-workflows.md#rust-architecture-check) handles
+   routine placement and dependency rules.
    Complex work or a change to architecture gets a `Proposed` ADR and any
    required contract in [`docs/contracts/`](../contracts/README.md). Refer to
    existing contracts where sufficient. Before dependent tests, agree on
    the observable API, event, or equivalent boundary. Product changes go
    back to the user; a proposed ADR is not self-ratified by its author.
-5. `test-engineer` chooses the simplest sufficient proof and writes tests
-    against the agreed contract. Record the backend k6 decision described
-    below for each story in the delivery task or evidence ledger. For
-    user-facing slices, prove the failure
-   with integration tests and the affected end-to-end journey. Reuse the
-   project's fixtures and obey ADR 0200–0202. Keep the command, revision,
-   and expected failing assertion. Infrastructure failure is not red.
-   Use an authorized runtime only; do not start Kind early contrary to
-   `AGENTS.md`. If a required E2E cannot run, record it as `Unverified`
-   and have the primary session resolve the blocker before claiming red.
+5. `test-engineer` chooses the simplest sufficient proof of the agreed
+   contract. Reuse a test that already catches the relevant failure; add or
+   extend a test only for an uncovered regression risk or a required proof.
+   If there is no gap, report why no new test is needed. Record the backend
+   k6 decision below for each story. For user-facing slices, verify the
+   affected integration boundary and end-to-end journey; existing evidence
+   must actually cover the changed acceptance example.
+   Reuse existing fixtures and follow ADR 0200–0202. Keep the command,
+   revision, and expected failing assertion. Infrastructure failure is not
+   red. Use only authorized runtime. If required E2E cannot run, record it
+   as `Unverified` and resolve the blocker before claiming red.
 6. `implementer` makes those tests green, refactors, reruns the affected
    checks, and self-reviews the diff. Do not weaken the approved oracle;
     revise a contract or test only for a documented reason and reverify it.
@@ -58,13 +66,12 @@ such as documentation-only changes or UI focus behavior.
 
 ### Architecture exploration handoff
 
-Before implementation, preserve the architect's code exploration as a short,
-private note in the task's `.tmp/` evidence directory, outside disposable
-worktrees. The primary session supplies the absolute destination and records
-it in the ledger. `architecte` writes the note there, or returns its contents
-for the primary session to save if the assignment is read-only. The primary
-session gives `implementer` the absolute path with the contract and failing
-test evidence. Pass the same note on resume; do not rely on chat history.
+When an open decision needs code exploration, preserve the evidence the next
+worker needs as a short, private note in the task's `.tmp/` evidence directory,
+outside disposable worktrees. The primary session supplies the absolute
+destination and records it in the ledger. `architecte` writes the note there,
+or returns its contents if the assignment is read-only. Pass the note with
+the contract and test evidence, including on resume.
 
 Record only what helps the next worker start or verify the approach:
 

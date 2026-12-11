@@ -207,7 +207,7 @@ spec:
             failureThreshold: 3
           imagePullPolicy: Never
           env:
-            - name: RUST_ENVIRONMENT
+            - name: RUN_ENV
               value: development
             - name: DATABASE_URL
               value: postgres://postgres:postgres@postgres:5432/iam_dev
@@ -321,7 +321,7 @@ spec:
             failureThreshold: 3
           imagePullPolicy: Never
           env:
-            - name: RUST_ENVIRONMENT
+            - name: RUN_ENV
               value: development
             - name: DATABASE_URL
               value: postgres://postgres:postgres@postgres:5432/hive_dev
@@ -437,7 +437,7 @@ spec:
             failureThreshold: 3
           imagePullPolicy: Never
           env:
-            - name: RUST_ENVIRONMENT
+            - name: RUN_ENV
               value: development
             - name: DATABASE_URL
               value: postgres://postgres:postgres@postgres:5432/telegraph_dev
@@ -545,7 +545,7 @@ spec:
             failureThreshold: 3
           imagePullPolicy: Never
           env:
-            - name: RUST_ENVIRONMENT
+            - name: RUN_ENV
               value: development
             - name: DATABASE_URL
               value: postgres://postgres:postgres@postgres:5432/manifesto_dev
