@@ -11,15 +11,11 @@ use std::ffi::OsStr;
 
 use common::*;
 use fixtures::DbFixtures;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serial_test::serial;
 use std::sync::Arc;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 fn migration_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migration/src")
@@ -228,13 +224,13 @@ async fn t1_existing_uniqueness_intact_after_migration() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let mut statuses = Vec::new();
     for _ in 0..2 {
         let resp = client
@@ -243,7 +239,7 @@ async fn t1_existing_uniqueness_intact_after_migration() {
                 base_url,
                 project.id()
             ))
-            .header("Authorization", format!("Bearer {jwt}"))
+            .browser_session(&jwt)
             .header("Content-Type", "application/json")
             .json(&serde_json::json!({"component_type": "taskboard"}))
             .send()
@@ -256,10 +252,10 @@ async fn t1_existing_uniqueness_intact_after_migration() {
         vec![201, 409],
         "unicité (project_id, component_type) intacte après migration"
     );
-    let jwt2 = create_test_jwt_token(owner_id);
+    let jwt2 = browser_subject(owner_id);
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
@@ -271,7 +267,7 @@ async fn t1_existing_uniqueness_intact_after_migration() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt2}"))
+        .browser_session(&jwt2)
         .send()
         .await
         .expect("GET list");

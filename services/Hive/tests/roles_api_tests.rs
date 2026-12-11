@@ -1,17 +1,17 @@
+use common::BrowserRequest as _;
 use reqwest::StatusCode;
-use rustycog::testing::http::jwt::create_jwt_token;
 use serial_test::serial;
 use uuid::Uuid;
 
 mod common;
-use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
 
 #[tokio::test]
 #[serial]
 async fn roles_are_listed_and_resolved_only_within_the_authorized_organization() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -40,7 +40,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", organization.id),
         )
@@ -52,7 +52,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
             "{server_url}/api/organizations/{}/roles?page=1&page_size=2",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -65,7 +65,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
             "{server_url}/api/organizations/{}/roles/{}",
             organization.id, custom_role.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -79,7 +79,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
             "{server_url}/api/organizations/{}/roles",
             other_organization.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -91,7 +91,7 @@ async fn roles_are_listed_and_resolved_only_within_the_authorized_organization()
 async fn a_role_from_another_organization_is_not_exposed_even_after_route_authorization() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let first = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -118,7 +118,7 @@ async fn a_role_from_another_organization_is_not_exposed_even_after_route_author
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", second.id),
         )
@@ -130,7 +130,7 @@ async fn a_role_from_another_organization_is_not_exposed_even_after_route_author
             "{server_url}/api/organizations/{}/roles/{}",
             second.id, role.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -142,7 +142,7 @@ async fn a_role_from_another_organization_is_not_exposed_even_after_route_author
 async fn listing_roles_requires_auth_and_unknown_role_is_not_exposed() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -159,7 +159,7 @@ async fn listing_roles_requires_auth_and_unknown_role_is_not_exposed() {
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", organization.id),
         )
@@ -172,7 +172,7 @@ async fn listing_roles_requires_auth_and_unknown_role_is_not_exposed() {
             organization.id,
             Uuid::new_v4()
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();

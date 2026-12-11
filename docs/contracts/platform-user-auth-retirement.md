@@ -31,6 +31,14 @@ Use the current profile throughout the hosted campaign. Assert issuance and
 admission refusals with independent positive controls for browser login and
 preserved credential types. Use the existing TLS/SAN good/bad/restored witness
 on the live IAM health route, with the independent Envoy verification counters.
+Use one signed-in browser session through the same HTTPS gateway to read the
+IAM account, create an organization in Hive, list the account's notifications
+in Telegraph, and create a private project in Manifesto. After logout, the
+gateway refuses all four routes even with unused, still-fresh proofs issued
+before logout. A separate session for the same account survives. The hosted
+campaign owns the temporary organization and project and tears down their
+disposable environment.
+
 Qualify E3 with two independent browser sessions, a witnessed stale subscriber,
 unused proofs of adequate freshness, and no upstream call when admission refuses.
 Verification brackets the reset commit between sending confirmation and

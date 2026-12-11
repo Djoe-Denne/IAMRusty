@@ -14,15 +14,11 @@ use chrono::{Duration, Utc};
 use common::*;
 use fixtures::DbFixtures;
 use manifesto_infra::apparatus_runtime::{run_once, InProcessApparatusRuntime};
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serial_test::serial;
 use std::sync::Arc;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 async fn create_and_delete_managed(
     db: &Arc<DatabaseConnection>,
@@ -36,20 +32,20 @@ async fn create_and_delete_managed(
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let created = client
         .post(format!(
             "{}/api/projects/{}/components",
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "taskboard"}))
         .send()
@@ -65,7 +61,7 @@ async fn create_and_delete_managed(
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("DELETE");

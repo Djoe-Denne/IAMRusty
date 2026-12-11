@@ -1,5 +1,5 @@
+use common::BrowserRequest as _;
 use reqwest::StatusCode;
-use rustycog::testing::http::jwt::create_jwt_token;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serial_test::serial;
 use uuid::Uuid;
@@ -7,7 +7,7 @@ use uuid::Uuid;
 use hive_infra::repository::entity::{organization_invitations, organization_members};
 
 mod common;
-use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
 
 fn invitation_body(organization_id: Uuid, email: &str) -> serde_json::Value {
     serde_json::json!({
@@ -28,7 +28,7 @@ async fn allow_organization_write(
 ) {
     openfga
         .allow(
-            Subject::new(user_id),
+            common::browser_subject(user_id),
             Permission::Write,
             ResourceRef::new("organization", organization_id),
         )
@@ -41,7 +41,7 @@ async fn allow_organization_write(
 async fn create_invitation_happy_path_persists_a_pending_row() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let owner_token = create_jwt_token(owner_id);
+    let owner_token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -54,7 +54,7 @@ async fn create_invitation_happy_path_persists_a_pending_row() {
             "{server_url}/api/organizations/{}/invitations",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(&owner_token)
         .json(&invitation_body(organization.id, &email))
         .send()
         .await
@@ -78,7 +78,7 @@ async fn create_invitation_happy_path_persists_a_pending_row() {
 async fn cancel_pending_invitation_persists_cancelled_state_through_live_route() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let owner_token = create_jwt_token(owner_id);
+    let owner_token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -97,7 +97,7 @@ async fn cancel_pending_invitation_persists_cancelled_state_through_live_route()
             "{server_url}/api/organizations/{}/invitations/{}",
             organization.id, invitation.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(&owner_token)
         .send()
         .await
         .unwrap();
@@ -117,7 +117,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let invitee_id = Uuid::new_v4();
-    let invitee_token = create_jwt_token(invitee_id);
+    let invitee_token = invitee_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -134,7 +134,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
             "{server_url}/api/invitations/{}/accept",
             invitation.token
         ))
-        .header("Authorization", format!("Bearer {invitee_token}"))
+        .browser_as(&invitee_token)
         .send()
         .await
         .unwrap();
@@ -164,7 +164,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
             "{server_url}/api/invitations/{}/accept",
             invitation.token
         ))
-        .header("Authorization", format!("Bearer {invitee_token}"))
+        .browser_as(&invitee_token)
         .send()
         .await
         .unwrap();
@@ -176,7 +176,7 @@ async fn accepting_a_pending_invitation_creates_a_member_and_rejects_replay() {
 async fn invitation_validation_and_invalid_role_do_not_persist_rows() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let owner_token = create_jwt_token(owner_id);
+    let owner_token = owner_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -187,7 +187,7 @@ async fn invitation_validation_and_invalid_role_do_not_persist_rows() {
             "{server_url}/api/organizations/{}/invitations",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(&owner_token)
         .json(&invitation_body(organization.id, "not-an-email"))
         .send()
         .await
@@ -207,7 +207,7 @@ async fn invitation_validation_and_invalid_role_do_not_persist_rows() {
             "{server_url}/api/organizations/{}/invitations",
             organization.id
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(&owner_token)
         .json(&invalid_role)
         .send()
         .await
@@ -231,7 +231,7 @@ async fn cancel_requires_write_permission_on_the_parent_organization() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let outsider_id = Uuid::new_v4();
-    let outsider_token = create_jwt_token(outsider_id);
+    let outsider_token = outsider_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -247,7 +247,7 @@ async fn cancel_requires_write_permission_on_the_parent_organization() {
             "{server_url}/api/organizations/{}/invitations/{}",
             organization.id, invitation.id
         ))
-        .header("Authorization", format!("Bearer {outsider_token}"))
+        .browser_as(&outsider_token)
         .send()
         .await
         .unwrap();
@@ -260,7 +260,7 @@ async fn expired_cancelled_and_unknown_invitations_never_create_a_membership() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let invitee_id = Uuid::new_v4();
-    let invitee_token = create_jwt_token(invitee_id);
+    let invitee_token = invitee_id;
     let organization = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -287,7 +287,7 @@ async fn expired_cancelled_and_unknown_invitations_never_create_a_membership() {
     ] {
         let response = client
             .post(format!("{server_url}/api/invitations/{token}/accept"))
-            .header("Authorization", format!("Bearer {invitee_token}"))
+            .browser_as(&invitee_token)
             .send()
             .await
             .unwrap();
@@ -322,7 +322,7 @@ async fn create_invitation_requires_auth_and_rejects_unknown_organization() {
         .unwrap();
     let short_id = &Uuid::new_v4().to_string()[..8];
     let email = format!("invite-{short_id}@example.test");
-    let owner_token = create_jwt_token(owner_id);
+    let owner_token = owner_id;
 
     let unauthenticated = client
         .post(format!(
@@ -340,7 +340,7 @@ async fn create_invitation_requires_auth_and_rejects_unknown_organization() {
             "{server_url}/api/organizations/{}/invitations",
             Uuid::new_v4()
         ))
-        .header("Authorization", format!("Bearer {owner_token}"))
+        .browser_as(&owner_token)
         .json(&invitation_body(organization.id, &email))
         .send()
         .await

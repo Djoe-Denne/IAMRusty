@@ -5,7 +5,8 @@
 
 mod common;
 
-use common::{fixtures::db::DbFixtures, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, Permission, ResourceRef};
+use common::{BrowserRequest as _, PLATFORM_ISSUER as TEST_JWT_ISSUER};
 use hive_application::dto::role::{MemberRole, MemberRolePermission};
 use hive_application::HiveOutboxUnitOfWork;
 use hive_domain::port::repository::OrganizationMemberReadRepository;
@@ -22,7 +23,6 @@ use rustycog::outbox::{
     entity::{Column as OutboxColumn, Model as OutboxModel, OutboxEvents, STATUS_PENDING},
     OutboxRecorder,
 };
-use rustycog::testing::http::jwt::{create_jwt_token, TEST_JWT_ISSUER};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
     EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set, Statement, TransactionTrait,
@@ -43,7 +43,7 @@ async fn authorize(openfga: &common::TestOpenFga, user: Uuid, org: Uuid) {
     for permission in [Permission::Read, Permission::Write] {
         openfga
             .allow(
-                Subject::new(user),
+                common::browser_subject(user),
                 permission,
                 ResourceRef::new("organization", org),
             )
@@ -56,10 +56,10 @@ fn roles(org: Uuid, level: &str) -> Value {
     json!([{"organization_id": org, "resource": "organization", "permissions": level}])
 }
 
-async fn add_read_member(client: &Client, url: &str, token: &str, org: Uuid, user: Uuid) -> Uuid {
+async fn add_read_member(client: &Client, url: &str, token: &Uuid, org: Uuid, user: Uuid) -> Uuid {
     let response = client
         .post(url)
-        .bearer_auth(token)
+        .browser_as(token)
         .json(&json!({"user_id": user, "roles": roles(org, "Read")}))
         .send()
         .await
@@ -94,10 +94,10 @@ async fn stored_grants(db: &DatabaseConnection, member: Uuid) -> BTreeSet<(Uuid,
     grants
 }
 
-async fn patch_roles(client: &Client, url: &str, token: &str, request: &Value) -> Value {
+async fn patch_roles(client: &Client, url: &str, token: &Uuid, request: &Value) -> Value {
     let response = client
         .patch(url)
-        .bearer_auth(token)
+        .browser_as(token)
         .json(request)
         .send()
         .await
@@ -225,7 +225,7 @@ async fn reducing_duplicate_and_empty_replacements_preserve_identity_without_res
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let id = add_read_member(&client, &url, &token, org.id, user).await;
     let original = organization_members::Entity::find_by_id(id)
@@ -295,13 +295,13 @@ async fn roles_event_is_pending_and_carries_the_exact_target_issuer_and_new_set(
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let local_id = add_read_member(&client, &url, &token, org.id, user).await;
     let issuer = "https://coverage90-target.example/iam";
     let created = client
         .post(&url)
-        .bearer_auth(&token)
+        .browser_as(&token)
         .json(&json!({"user_id": user, "issuer": issuer, "roles": roles(org.id, "Read")}))
         .send()
         .await
@@ -355,7 +355,7 @@ async fn real_role_uow_rolls_back_links_metadata_and_outbox_when_record_serializ
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let id = add_read_member(&client, &url, &token, org.id, user).await;
     let before = member_snapshot(fixture.db().as_ref(), org.id, id).await;
@@ -454,7 +454,7 @@ async fn concurrent_role_writers_block_on_the_same_parent_and_commit_one_complet
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let id = add_read_member(&client, &url, &token, org.id, user).await;
     patch_roles(
@@ -600,7 +600,7 @@ async fn replacing_roles_persists_only_the_new_scoped_grant() {
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let id = add_read_member(&client, &url, &token, org.id, user).await;
     assert_eq!(
@@ -610,7 +610,7 @@ async fn replacing_roles_persists_only_the_new_scoped_grant() {
 
     let response = client
         .patch(format!("{url}/{user}"))
-        .bearer_auth(&token)
+        .browser_as(&token)
         .json(&json!({"roles": roles(org.id, "Write")}))
         .send()
         .await
@@ -628,7 +628,7 @@ async fn replacing_roles_persists_only_the_new_scoped_grant() {
     // must preserve that exact set, not append duplicate persisted links.
     let repeated = client
         .patch(format!("{url}/{user}"))
-        .bearer_auth(&token)
+        .browser_as(&token)
         .json(&json!({"roles": roles(org.id, "Write")}))
         .send()
         .await
@@ -653,7 +653,7 @@ async fn a_later_invalid_role_keeps_all_original_grants_unchanged() {
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let id = add_read_member(&client, &url, &token, org.id, user).await;
     let before = stored_grants(fixture.db().as_ref(), id).await;
@@ -664,7 +664,7 @@ async fn a_later_invalid_role_keeps_all_original_grants_unchanged() {
 
     let response = client
         .patch(format!("{url}/{user}"))
-        .bearer_auth(&token)
+        .browser_as(&token)
         .json(&json!({"roles": [
             {"organization_id": org.id, "resource": "organization", "permissions": "Write"},
             {"organization_id": org.id, "resource": "organization", "permissions": "Delete"}
@@ -677,7 +677,7 @@ async fn a_later_invalid_role_keeps_all_original_grants_unchanged() {
         "conversion failure after a valid role must not revoke or partially replace persisted grants");
     let read = client
         .get(format!("{url}/{user}"))
-        .bearer_auth(&token)
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -702,7 +702,7 @@ async fn member_page_totals_and_cursors_describe_the_whole_organization_not_the_
         .await
         .unwrap();
     authorize(&openfga, owner, org.id).await;
-    let token = create_jwt_token(owner);
+    let token = owner;
     let url = format!("{base}/api/organizations/{}/members", org.id);
     let mut expected = BTreeSet::from([owner.to_string()]);
     for _ in 0..4 {
@@ -741,10 +741,10 @@ async fn tie_population_with_mixed_statuses(db: &DatabaseConnection, org: Uuid, 
     }
 }
 
-async fn member_page(client: &Client, url: &str, token: &str, page: &str) -> Value {
+async fn member_page(client: &Client, url: &str, token: &Uuid, page: &str) -> Value {
     let response = client
         .get(url)
-        .bearer_auth(token)
+        .browser_as(token)
         .query(&[("page_size", "2"), ("page", page)])
         .send()
         .await
@@ -756,7 +756,7 @@ async fn member_page(client: &Client, url: &str, token: &str, page: &str) -> Val
 async fn assert_scoped_member_pages(
     client: &Client,
     url: &str,
-    token: &str,
+    token: &Uuid,
     org: Uuid,
     expected: &BTreeSet<String>,
 ) {

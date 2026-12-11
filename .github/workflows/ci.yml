@@ -367,6 +367,10 @@ jobs:
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_reporting.py' -v
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_inputs.py' -v
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_pki.py' -v
+          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_companions.py' -v
+          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_browser_signup_fixture.py' -v
+      - name: Browser k6 scenario unit checks in Node (not E2E)
+        run: node --test ops/tests/k6/tests/*.test.cjs ops/tests/k6/tests/*.test.mjs
 
   apparatus-p0:
     name: Apparatus P0 (contracts + reference-kv)
@@ -392,7 +396,7 @@ jobs:
 
   k6-e2e:
     name: E2E health / OAuth browser / TLS SAN
-    needs: [build-iam, build-oauth, build-ext-authz]
+    needs: [build-iam, build-oauth, build-ext-authz, build-monolith]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     permissions:
       contents: read

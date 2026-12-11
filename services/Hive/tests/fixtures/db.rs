@@ -1,7 +1,7 @@
 use std::{borrow::Borrow, collections::HashMap, sync::Arc};
 
+use super::super::PLATFORM_ISSUER;
 use chrono::Utc;
-use rustycog::testing::http::jwt::TEST_JWT_ISSUER;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use uuid::Uuid;
 
@@ -422,7 +422,7 @@ impl OrganizationFixtureBuilder {
             avatar_url: None,
             owner_user_id: Uuid::new_v4(),
             // Explicit provenance for NEW platform API fixtures, not a backfill.
-            owner_issuer: Some(TEST_JWT_ISSUER.to_owned()),
+            owner_issuer: Some(PLATFORM_ISSUER.to_owned()),
             settings: serde_json::json!({}),
         }
     }
@@ -597,7 +597,7 @@ impl OrganizationMemberFixtureBuilder {
             organization_id: Set(self.organization_id.expect("organization_id is required")),
             user_id: Set(self.user_id.expect("user_id is required")),
             // API fixtures authenticate with the HS256 `create_jwt_token` helper.
-            issuer: Set(TEST_JWT_ISSUER.to_string()),
+            issuer: Set(PLATFORM_ISSUER.to_owned()),
             status: Set(self.status),
             invited_by_user_id: Set(self.invited_by_user_id),
             invited_at: Set(self.invited_at),

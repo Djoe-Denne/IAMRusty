@@ -14,10 +14,10 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[4]
 SCHEMA = "aiforall.k6-binaries/v2"
-ROLES = {"iam": "Build (IAMRusty)", "oauth": "Build (OAuthConnect)",
-         "ext-authz": "Build (Ext Authz)"}
 RECOVERY_ROLE = "recovery"
-PRODUCERS = ROLES | {RECOVERY_ROLE: "Build (Monolith)"}
+ROLES = {"iam": "Build (IAMRusty)", "oauth": "Build (OAuthConnect)",
+         "ext-authz": "Build (Ext Authz)", RECOVERY_ROLE: "Build (Monolith)"}
+PRODUCERS = ROLES
 BUILD_JOBS = {"iam": "build-iam", "oauth": "build-oauth", "ext-authz": "build-ext-authz",
               RECOVERY_ROLE: "build-monolith"}
 FLAG_NAMES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER",

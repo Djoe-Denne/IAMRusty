@@ -434,7 +434,7 @@ class WorkflowTests(unittest.TestCase):
     def test_e2e_runs_after_build_alongside_not_after_coverage_and_pages_is_separate(self):
         value = yaml.load((b.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         job = value["jobs"]["k6-e2e"]
-        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz"])
+        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz", "build-monolith"])
         self.assertEqual(job["uses"], "./.github/workflows/k6-e2e.yml")
         self.assertIn("'push'", job["if"])
         self.assertIn("refs/heads/master", job["if"])

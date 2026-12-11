@@ -12,14 +12,10 @@ mod fixtures;
 
 use common::*;
 use reqwest::{Client, StatusCode};
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use serde_json::{json, Value};
 use serial_test::serial;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 const fn project_resource(project_id: Uuid) -> ResourceRef {
     ResourceRef::new("project", project_id)
@@ -42,7 +38,7 @@ async fn create_personal_project(
 ) -> Value {
     let response = client
         .post(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "name": format!("VisAcl-{visibility}-{}", Uuid::new_v4()),
@@ -58,7 +54,7 @@ async fn create_personal_project(
 
 async fn grant_creator(openfga: &TestOpenFga, user_id: Uuid, project_id: Uuid) {
     openfga
-        .allow_all(Subject::new(user_id), project_resource(project_id))
+        .allow_all(platform_subject(user_id), project_resource(project_id))
         .await
         .expect("bootstrap creator tuples");
 }
@@ -66,7 +62,7 @@ async fn grant_creator(openfga: &TestOpenFga, user_id: Uuid, project_id: Uuid) {
 async fn grant_write(openfga: &TestOpenFga, user_id: Uuid, project_id: Uuid) {
     openfga
         .allow(
-            Subject::new(user_id),
+            platform_subject(user_id),
             Permission::Write,
             project_resource(project_id),
         )
@@ -121,7 +117,7 @@ async fn list_components(
 ) -> StatusCode {
     let mut request = client.get(format!("{base_url}/api/projects/{project_id}/components"));
     if let Some(token) = jwt {
-        request = request.header("Authorization", format!("Bearer {token}"));
+        request = request.browser_session(&token);
     }
     request.send().await.expect("list components").status()
 }
@@ -137,7 +133,7 @@ async fn get_component(
         "{base_url}/api/projects/{project_id}/components/{component_id}"
     ));
     if let Some(token) = jwt {
-        request = request.header("Authorization", format!("Bearer {token}"));
+        request = request.browser_session(&token);
     }
     request.send().await.expect("get component").status()
 }
@@ -145,7 +141,7 @@ async fn get_component(
 async fn add_taskboard(client: &Client, base_url: &str, jwt_token: &str, project_id: Uuid) -> Uuid {
     let add = client
         .post(format!("{base_url}/api/projects/{project_id}/components"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "component_type": "taskboard" }))
         .send()
@@ -169,7 +165,7 @@ async fn put_visibility(
 ) -> Value {
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({ "visibility": visibility }))
         .send()
@@ -198,7 +194,7 @@ async fn make_publishable(
             .patch(format!(
                 "{base_url}/api/projects/{project_id}/components/{component_id}"
             ))
-            .header("Authorization", format!("Bearer {jwt_token}"))
+            .browser_session(&jwt_token)
             .header("Content-Type", "application/json")
             .json(&json!({ "status": status }))
             .send()
@@ -222,7 +218,7 @@ async fn publish_public_live(
     let component_id = make_publishable(client, base_url, jwt_token, project_id).await;
     let publish = client
         .post(format!("{base_url}/api/projects/{project_id}/publish"))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("publish");
@@ -236,7 +232,7 @@ async fn create_private_has_no_wildcard_and_anonymous_get_is_403() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "private").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
 
@@ -260,7 +256,7 @@ async fn create_public_does_not_write_wildcard_until_sync_then_anonymous_get_200
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "public").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let name = created["name"].as_str().unwrap();
@@ -309,8 +305,8 @@ async fn stranger_can_read_public_with_wildcard_but_cannot_write() {
         setup_test_server().await.expect("setup");
     let owner_id = Uuid::new_v4();
     let stranger_id = Uuid::new_v4();
-    let owner_jwt = create_test_jwt_token(owner_id);
-    let stranger_jwt = create_test_jwt_token(stranger_id);
+    let owner_jwt = browser_subject(owner_id);
+    let stranger_jwt = browser_subject(stranger_id);
     let created = create_personal_project(&client, &base_url, &owner_jwt, "public").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, owner_id, project_id).await;
@@ -322,7 +318,7 @@ async fn stranger_can_read_public_with_wildcard_but_cannot_write() {
 
     let read = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .send()
         .await
         .expect("stranger GET");
@@ -330,7 +326,7 @@ async fn stranger_can_read_public_with_wildcard_but_cannot_write() {
 
     let write = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "name": "Hijacked" }))
         .send()
@@ -346,14 +342,14 @@ async fn write_member_can_flip_private_internal_but_not_public() {
         setup_test_server().await.expect("setup");
     let owner_id = Uuid::new_v4();
     let writer_id = Uuid::new_v4();
-    let owner_jwt = create_test_jwt_token(owner_id);
-    let writer_jwt = create_test_jwt_token(writer_id);
+    let owner_jwt = browser_subject(owner_id);
+    let writer_jwt = browser_subject(writer_id);
     let created = create_personal_project(&client, &base_url, &owner_jwt, "private").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, owner_id, project_id).await;
     let added = client
         .post(format!("{base_url}/api/projects/{project_id}/members"))
-        .header("Authorization", format!("Bearer {owner_jwt}"))
+        .browser_session(&owner_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({
             "user_id": writer_id,
@@ -370,7 +366,7 @@ async fn write_member_can_flip_private_internal_but_not_public() {
 
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {writer_jwt}"))
+        .browser_session(&writer_jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "visibility": "public" }))
         .send()
@@ -386,12 +382,12 @@ async fn put_visibility_without_write_is_403() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let owner_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let created = create_personal_project(&client, &base_url, &jwt, "private").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             project_resource(project_id),
         )
@@ -400,7 +396,7 @@ async fn put_visibility_without_write_is_403() {
 
     let response = client
         .put(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&json!({ "visibility": "public" }))
         .send()
@@ -416,7 +412,7 @@ async fn publish_private_does_not_write_wildcard() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "private").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, user_id, project_id).await;
@@ -424,7 +420,7 @@ async fn publish_private_does_not_write_wildcard() {
 
     let publish = client
         .post(format!("{base_url}/api/projects/{project_id}/publish"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("publish");
@@ -449,7 +445,7 @@ async fn put_to_public_does_not_write_wildcard_until_sync() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "private").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, user_id, project_id).await;
@@ -486,7 +482,7 @@ async fn put_private_to_internal_never_writes_wildcard() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "private").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, user_id, project_id).await;
@@ -505,7 +501,7 @@ async fn put_same_public_visibility_keeps_existing_wildcard() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "public").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, user_id, project_id).await;
@@ -530,8 +526,8 @@ async fn leftover_wildcard_does_not_keep_non_public_readable() {
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
     let stranger_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
-    let stranger_jwt = create_test_jwt_token(stranger_id);
+    let jwt = browser_subject(user_id);
+    let stranger_jwt = browser_subject(stranger_id);
     let created = create_personal_project(&client, &base_url, &jwt, "public").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     grant_creator(&openfga, user_id, project_id).await;
@@ -596,7 +592,7 @@ async fn leftover_wildcard_does_not_keep_non_public_readable() {
 
     let stranger_read = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .send()
         .await
         .expect("stranger GET");
@@ -604,7 +600,7 @@ async fn leftover_wildcard_does_not_keep_non_public_readable() {
 
     let owner_read = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("owner GET");
@@ -642,7 +638,7 @@ async fn archive_public_does_not_delete_wildcard_until_sync() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "public").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let name = created["name"].as_str().unwrap();
@@ -651,7 +647,7 @@ async fn archive_public_does_not_delete_wildcard_until_sync() {
 
     let publish = client
         .post(format!("{base_url}/api/projects/{project_id}/publish"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("publish");
@@ -664,7 +660,7 @@ async fn archive_public_does_not_delete_wildcard_until_sync() {
 
     let archive = client
         .post(format!("{base_url}/api/projects/{project_id}/archive"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("archive");
@@ -704,7 +700,7 @@ async fn anonymous_list_shows_public_sql_row_while_get_needs_wildcard() {
     let (_fixture, base_url, client, openfga, _components) =
         setup_test_server().await.expect("setup");
     let user_id = Uuid::new_v4();
-    let jwt = create_test_jwt_token(user_id);
+    let jwt = browser_subject(user_id);
     let created = create_personal_project(&client, &base_url, &jwt, "public").await;
     let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let name = created["name"].as_str().unwrap();
@@ -747,7 +743,7 @@ async fn authenticated_get(
 ) -> StatusCode {
     client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("authenticated GET")
@@ -763,7 +759,7 @@ async fn authenticated_list_contains(
 ) -> bool {
     let listed = client
         .get(format!("{base_url}/api/projects"))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .query(&[("search", name)])
         .send()
         .await
@@ -808,7 +804,7 @@ async fn grant_org_member(openfga: &TestOpenFga, user_id: Uuid, org_id: Uuid) {
 async fn grant_org_admin(openfga: &TestOpenFga, user_id: Uuid, org_id: Uuid) {
     openfga
         .allow(
-            Subject::new(user_id),
+            platform_subject(user_id),
             Permission::Admin,
             ResourceRef::new("organization", org_id),
         )
@@ -858,7 +854,7 @@ async fn org_member_gets_internal_but_not_private_and_anonymous_internal_is_403(
     link_project_to_org(&openfga, private_id, org_id).await;
     grant_internal_org_viewer(&openfga, internal_id, org_id).await;
 
-    let jwt = create_test_jwt_token(org_member);
+    let jwt = browser_subject(org_member);
     assert_eq!(
         authenticated_get(&client, &base_url, &jwt, internal_id).await,
         StatusCode::OK
@@ -896,7 +892,7 @@ async fn org_admin_gets_private_org_owned_project() {
     grant_org_admin(&openfga, org_admin, org_id).await;
     link_project_to_org(&openfga, project_id, org_id).await;
 
-    let jwt = create_test_jwt_token(org_admin);
+    let jwt = browser_subject(org_admin);
     assert_eq!(
         authenticated_get(&client, &base_url, &jwt, project_id).await,
         StatusCode::OK

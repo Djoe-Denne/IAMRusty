@@ -1,8 +1,6 @@
 """Offline custody and writer observations for browser-created password accounts."""
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -88,17 +86,6 @@ class BrowserSignupFixtureTests(unittest.TestCase):
                 parent.prepare_browser_accounts(list(c.BROWSER_SIGNUP_ACCOUNTS))
             parent.sql.assert_not_called()
             parent.http.assert_not_called()
-
-
-@unittest.skipUnless(shutil.which("node"), "Node required for offline protocol assertions")
-class BrowserSignupScriptTests(unittest.TestCase):
-    def test_signatures_bound_jars_closed_input_and_pending_state_oracles(self):
-        root = Path(__file__).resolve().parents[1]
-        result = subprocess.run(
-            [shutil.which("node"), str(root / "tests/browser-signup-probe.cjs"), str(root)],
-            capture_output=True, text=True, encoding="utf-8", timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "browser signup offline protocol: PASS")
 
 
 if __name__ == "__main__":

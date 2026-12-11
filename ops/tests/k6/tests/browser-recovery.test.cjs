@@ -2,9 +2,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const test = require('node:test');
 const vm = require('node:vm');
 
-const root = process.argv[2];
+const root = path.dirname(__dirname);
 const source = fs.readFileSync(path.join(root, 'scenarios/auth/browser-recovery-cutoff.js'), 'utf8')
   .replace(/^import[\s\S]*?;\r?$/gm, '')
   .replace('export default async function ()', 'async function runCase()')
@@ -69,7 +70,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
   return { records, submissions, resetStarted, resetReceived };
 }
 
-(async () => {
+test('cutoff uses unused proofs and measures both bounds on the reset commit', { timeout: 15_000 }, async () => {
   const { records, submissions, resetStarted, resetReceived } = await exercise();
   assert.equal(records.size, 12);
   assert.equal(submissions[0].start, resetReceived);
@@ -79,4 +80,4 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
   await assert.rejects(exercise({ cutoffStatus: 200 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ cutoffDelay: 1_001 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ outageStatus: 403 }), /unavailable-authority-refuses-without-identity/);
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+});

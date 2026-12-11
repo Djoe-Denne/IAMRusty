@@ -397,7 +397,7 @@ class PackagingTests(unittest.TestCase):
             "telegraph-migration": "telegraphmigration",
             "lazaret-migration": "migration",
         })
-        self.assertNotIn(b.RECOVERY_ROLE, b.ROLES)
+        self.assertEqual(b.ROLES[b.RECOVERY_ROLE], "Build (Monolith)")
         self.assertEqual(b.BUILD_JOBS[b.RECOVERY_ROLE], "build-monolith")
 
     def test_distinct_harness_and_target_keep_target_entrypoint_and_real_dev_profile(self):
@@ -445,7 +445,9 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual((root / "context/services/IAMRusty/docker-entrypoint.sh").read_text(),
                              "#!/bin/sh\n# target revision\n")
             self.assertEqual((root / "context/release/source-revision").read_text().strip(), SHA)
-            self.assertEqual(len(list((root / "context/release").iterdir())), 7)
+            self.assertEqual(len(list((root / "context/release").iterdir())), 8)
+            self.assertEqual({path.name for path in (root / "context/release/recovery").iterdir()},
+                             set(b.inventory(source, b.RECOVERY_ROLE).values()))
 
     def test_runtime_and_packaging_are_compile_free(self):
         lock = p.runtime_lock()

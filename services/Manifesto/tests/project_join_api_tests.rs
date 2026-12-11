@@ -7,14 +7,10 @@ mod fixtures;
 use common::*;
 use fixtures::DbFixtures;
 use reqwest::StatusCode;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use serde_json::Value;
 use serial_test::serial;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 const fn project_resource(project_id: Uuid) -> ResourceRef {
     ResourceRef::new("project", project_id)
@@ -27,7 +23,7 @@ async fn org_less_user_joins_public_project_and_can_read_write() {
         setup_test_server().await.expect("setup");
     let creator = Uuid::new_v4();
     let joiner = Uuid::new_v4();
-    let joiner_jwt = create_test_jwt_token(joiner);
+    let joiner_jwt = browser_subject(joiner);
 
     let db = fixture.db();
     let project = DbFixtures::project()
@@ -46,7 +42,7 @@ async fn org_less_user_joins_public_project_and_can_read_write() {
         .expect("owner member");
 
     openfga
-        .allow_all(Subject::new(creator), project_resource(project_id))
+        .allow_all(platform_subject(creator), project_resource(project_id))
         .await
         .expect("creator tuples");
     openfga
@@ -56,7 +52,7 @@ async fn org_less_user_joins_public_project_and_can_read_write() {
 
     let join = client
         .post(format!("{base_url}/api/projects/{project_id}/join"))
-        .header("Authorization", format!("Bearer {joiner_jwt}"))
+        .browser_session(&joiner_jwt)
         .send()
         .await
         .expect("join");
@@ -71,7 +67,7 @@ async fn org_less_user_joins_public_project_and_can_read_write() {
 
     openfga
         .allow(
-            Subject::new(joiner),
+            platform_subject(joiner),
             Permission::Read,
             project_resource(project_id),
         )
@@ -80,7 +76,7 @@ async fn org_less_user_joins_public_project_and_can_read_write() {
 
     let get = client
         .get(format!("{base_url}/api/projects/{project_id}"))
-        .header("Authorization", format!("Bearer {joiner_jwt}"))
+        .browser_session(&joiner_jwt)
         .send()
         .await
         .expect("get after join");
@@ -95,7 +91,7 @@ async fn join_private_or_internal_is_403_and_already_member_is_409() {
     let db = fixture.db();
     let owner_id = Uuid::new_v4();
     let stranger = Uuid::new_v4();
-    let stranger_jwt = create_test_jwt_token(stranger);
+    let stranger_jwt = browser_subject(stranger);
 
     let (private_project, _member) = DbFixtures::create_project_with_owner(&db, owner_id)
         .await
@@ -123,7 +119,7 @@ async fn join_private_or_internal_is_403_and_already_member_is_409() {
         .await
         .expect("owner");
     openfga
-        .allow_all(Subject::new(owner_id), project_resource(public_id))
+        .allow_all(platform_subject(owner_id), project_resource(public_id))
         .await
         .expect("owner tuples");
     openfga
@@ -137,7 +133,7 @@ async fn join_private_or_internal_is_403_and_already_member_is_409() {
             base_url,
             private_project.id()
         ))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .send()
         .await
         .expect("join private");
@@ -149,7 +145,7 @@ async fn join_private_or_internal_is_403_and_already_member_is_409() {
             base_url,
             internal_project.id()
         ))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .send()
         .await
         .expect("join internal");
@@ -157,7 +153,7 @@ async fn join_private_or_internal_is_403_and_already_member_is_409() {
 
     let first_join = client
         .post(format!("{base_url}/api/projects/{public_id}/join"))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .send()
         .await
         .expect("first join");
@@ -165,7 +161,7 @@ async fn join_private_or_internal_is_403_and_already_member_is_409() {
 
     let second_join = client
         .post(format!("{base_url}/api/projects/{public_id}/join"))
-        .header("Authorization", format!("Bearer {stranger_jwt}"))
+        .browser_session(&stranger_jwt)
         .send()
         .await
         .expect("second join");

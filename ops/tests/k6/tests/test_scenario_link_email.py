@@ -51,6 +51,24 @@ class LinkEmailFixtureTests(unittest.TestCase):
                       client_secret=self.values["client_secret"])
         return provider.exchange({**values, **changes})["access_token"]
 
+    def test_browser_signup_and_login_share_one_provider_identity(self):
+        provider = self.provider()
+        subjects = []
+        for redirect in (GITHUB_SIGNUP, GITHUB):
+            with self.subTest(redirect=redirect):
+                code = self.authorize(provider, redirect)
+                profile = provider.profile("Bearer " + self.exchange(provider, redirect, code))
+                self.assertEqual(profile["email"], f"{RUN}@example.invalid")
+                self.assertIs(profile["email_verified"], True)
+                subjects.append(profile["id"])
+                with self.assertRaises(self.simulator.Rejected):
+                    self.exchange(provider, redirect, code)
+                new_code = self.authorize(provider, redirect)
+                with self.assertRaises(self.simulator.Rejected):
+                    self.exchange(provider, redirect, new_code, code_verifier="z" * 43)
+        self.assertEqual(len(set(subjects)), 1)
+        self.assertEqual(provider.observations()["pkce_validated"], 2)
+
     def test_mounted_profile_preserves_browser_and_binds_each_exact_email_and_proof(self):
         provider = self.provider()
         fixtures = [(GITLAB, {}, f"{RUN}@example.invalid", True)]

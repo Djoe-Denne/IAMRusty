@@ -1,0 +1,124 @@
+"""Offline contracts for real browser companion provisioning and admission."""
+import copy
+from pathlib import Path
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import Mock
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "ops/tests/k6/ci"))
+import artifacts
+import campaign as c
+import recovery_mesh
+from binaries import Refused
+from pki import COMPANIONS, mesh_hostname
+
+
+class CompanionTests(unittest.TestCase):
+    def test_logout_correlates_k6_success_with_one_upstream_request_per_companion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent = c.Campaign(Mock(directory=root, state={"run_id": "a" * 32}))
+            before = {f"cluster.{service}.upstream_rq_total": 10 for service in COMPANIONS}
+            after = {key: value + 1 for key, value in before.items()}
+            parent.snapshot = Mock(side_effect=[before, after])
+            parent.scenario = Mock()
+            self.assertEqual(parent.run_browser_logout({"email": "fixture"}),
+                             {service: 1 for service in COMPANIONS})
+            parent.scenario.assert_called_once_with("auth-browser-logout", browser_account={"email": "fixture"})
+            after["cluster.hive.upstream_rq_total"] += 1
+            parent.snapshot.side_effect = [before, after]
+            with self.assertRaisesRegex(Refused, "E2E_BROWSER_LOGOUT_UPSTREAM"):
+                parent.run_browser_logout({"email": "fixture"})
+
+    def test_every_catalogue_entry_path_requires_the_companion_bundle(self):
+        for event in ("push", "issue_comment", "workflow_dispatch"):
+            for old_option in (None, "false", "true"):
+                env = {"GITHUB_EVENT_NAME": event}
+                if old_option is not None:
+                    env["K6_RECOVERY_WORKLOADS"] = old_option
+                self.assertEqual(set(artifacts.qualification_roles(env)),
+                                 {"iam", "oauth", "ext-authz", "recovery"})
+        with self.assertRaisesRegex(Refused, "BUILD_JOB_NOT_SUCCESSFUL"):
+            artifacts.validate_jobs([{"name": name, "status": "completed", "conclusion": "success"}
+                                     for name in artifacts.ROLES.values() if name != "Build (Monolith)"])
+
+    def test_companion_routes_enable_browser_check_without_changing_anonymous_reads(self):
+        config = yaml.safe_load((ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text())
+        original = copy.deepcopy(config)
+        recovery_mesh.add_companions(config, "a" * 32)
+        routes = recovery_mesh.routes(config, "ci_browser")
+        for cluster in COMPANIONS:
+            protected, = [r for r in routes if r.get("route", {}).get("cluster") == cluster
+                          and r["match"].get("prefix")]
+            self.assertTrue(protected["typed_per_filter_config"]["envoy.filters.http.ext_authz"]["disabled"])
+            self.assertEqual(protected["typed_per_filter_config"]["oodhive.browser_authz"]["check_settings"], {})
+        anonymous = [r for r in routes if r.get("name", "").startswith("anonymous_optional_")]
+        self.assertEqual(len(anonymous), 2)
+        self.assertTrue(all("oodhive.browser_authz" not in r["typed_per_filter_config"] for r in anonymous))
+        self.assertEqual(routes[:len(recovery_mesh.routes(original, "ci_browser"))],
+                         recovery_mesh.routes(original, "ci_browser"))
+        for cluster in config["static_resources"]["clusters"][-3:]:
+            expected = mesh_hostname("a" * 32, cluster["name"])
+            self.assertEqual(cluster["transport_socket"]["typed_config"]["sni"], expected)
+
+    def test_standalone_deployments_migrate_separate_databases_and_use_only_verifier_material(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            campaign = Mock()
+            campaign.root = Path(tmp)
+            campaign.state = {"name": "k6-" + "a" * 32, "run_id": "a" * 32, "cluster": "fixture",
+                              "images": {"roles": {"recovery": {"tag": "verified-recovery"}}},
+                              "values": {"database": "k6_" + "a" * 32, "database_password": "b" * 64}}
+            campaign.session_replica.internal_service_token = "c" * 64
+            pki = campaign.root / "private/pki"
+            pki.mkdir(parents=True)
+            for role in COMPANIONS:
+                for suffix in ("crt", "key"):
+                    (pki / f"mesh-{role}.{suffix}").write_text("fixture")
+            for name in ("ca.crt", "ca-bundle.crt"):
+                (pki / name).write_text("fixture")
+            recovery_mesh.create_companions(campaign)
+            self.assertEqual(campaign.sql.call_count, 3)
+            self.assertEqual(campaign.rollout.call_count, 3)
+            self.assertEqual({call.args[0] for call in campaign.sql.call_args_list},
+                             {f'CREATE DATABASE "{campaign.state["values"]["database"]}_{service}";'
+                              for service in COMPANIONS})
+            campaign.r.cli.assert_called_once_with(
+                "kind", ["load", "docker-image", "--name", "fixture", "verified-recovery"], timeout=240)
+            deployments = [call.args[0] for call in campaign.create.call_args_list
+                           if call.args[0]["kind"] == "Deployment"]
+            self.assertEqual(len(deployments), 3)
+            common = campaign.secret.call_args_list[0].args[1]
+            config = tomllib.loads(common["k6.toml"])
+            self.assertEqual(config["queue"]["type"], "disabled")
+            self.assertNotIn("platform-signing.pem", common)
+            self.assertEqual(config["iam_service"]["base_url"],
+                             "https://iam.aiforall-local-full.svc.cluster.local:8443")
+            for deployment in deployments:
+                spec = deployment["spec"]["template"]["spec"]
+                main, = spec["containers"]
+                service = main["name"]
+                self.assertEqual(main["image"], "verified-recovery")
+                self.assertEqual(main["command"], [f"/app/bin/{service}-service"])
+                self.assertFalse(spec["automountServiceAccountToken"])
+                self.assertEqual(main["readinessProbe"]["httpGet"]["port"], 8080)
+                self.assertEqual(main["ports"], [{"name": "https", "containerPort": 8443}])
+                env = {item["name"]: item for item in main["env"]}
+                prefix = service.upper()
+                self.assertEqual(env[prefix + "_SERVER__TLS_REQUIRE_CLIENT_CERT"]["value"], "true")
+                self.assertEqual(env[prefix + "_AUTH__MESH__TRUSTED_GATEWAY_SAN"]["value"], "envoy-mesh")
+                self.assertEqual(env[prefix + "_DATABASE__DB"]["value"], campaign.state["values"]["database"] + "_" + service)
+                migration, = spec["initContainers"]
+                self.assertEqual(migration["command"], ["/app/bin/" + service + "migration", "up"])
+                self.assertEqual(migration["volumeMounts"], [recovery_mesh.TLS_MOUNT])
+                self.assertEqual(migration["env"][-1]["valueFrom"]["secretKeyRef"]["key"],
+                                 service + "-database-url")
+                self.assertFalse(any("signing" in str(volume) for volume in spec["volumes"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

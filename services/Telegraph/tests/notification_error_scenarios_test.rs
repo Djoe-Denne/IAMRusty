@@ -12,7 +12,6 @@ mod common;
 use axum::http::{header, StatusCode};
 use common::fixtures::db::NotificationFixtureBuilder;
 use common::*;
-use rustycog::testing::http::jwt::create_jwt_token;
 use serde_json::Value;
 use serial_test::serial;
 use uuid::Uuid;
@@ -21,16 +20,15 @@ use uuid::Uuid;
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_negative_page() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let response = client
         .get(format!("{base_url}/api/notifications?page=-1"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -42,16 +40,15 @@ async fn test_get_notifications_negative_page() {
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_per_page_exceeds_limit() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let response = client
         .get(format!("{base_url}/api/notifications?per_page=101"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -63,16 +60,15 @@ async fn test_get_notifications_per_page_exceeds_limit() {
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_per_page_zero() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let response = client
         .get(format!("{base_url}/api/notifications?per_page=0"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -84,12 +80,11 @@ async fn test_get_notifications_per_page_zero() {
 #[tokio::test]
 #[serial]
 async fn test_get_notifications_malformed_params() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let malformed_requests = vec![
         format!("{}/api/notifications?page=abc", base_url),
@@ -102,7 +97,7 @@ async fn test_get_notifications_malformed_params() {
     for uri in malformed_requests {
         let response = client
             .get(uri.clone())
-            .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+            .admitted_as(user_id)
             .send()
             .await
             .expect("Failed to send request");
@@ -121,12 +116,11 @@ async fn test_get_notifications_malformed_params() {
 #[tokio::test]
 #[serial]
 async fn test_mark_notification_read_invalid_rights() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     let invalid_right_uuid = Uuid::new_v4();
 
@@ -141,7 +135,7 @@ async fn test_mark_notification_read_invalid_rights() {
         .put(format!(
             "{base_url}/api/notifications/{invalid_right_uuid}/read"
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -193,17 +187,16 @@ async fn test_jwt_validation_edge_cases() {
 #[tokio::test]
 #[serial]
 async fn test_page_number_error_handling() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Request an extremely large page that might cause memory issues
     let response = client
         .get(format!("{base_url}/api/notifications?page=101"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -216,17 +209,16 @@ async fn test_page_number_error_handling() {
 #[tokio::test]
 #[serial]
 async fn test_empty_database_scenarios() {
-    let (_, base_url, client, _openfga) = setup_test_server()
+    let (_fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Test get notifications with no data
     let response = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -242,7 +234,7 @@ async fn test_empty_database_scenarios() {
     // Test unread count with no data
     let count_response = client
         .get(format!("{base_url}/api/notifications/unread-count"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -261,13 +253,12 @@ async fn test_empty_database_scenarios() {
 #[tokio::test]
 #[serial]
 async fn test_pagination_boundary_conditions() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create exactly one notification
     let _notification = NotificationFixtureBuilder::new()
@@ -304,7 +295,7 @@ async fn test_pagination_boundary_conditions() {
     for (uri, expected_count, expected_has_more) in test_cases {
         let response = client
             .get(uri.clone())
-            .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+            .admitted_as(user_id)
             .send()
             .await
             .expect("Failed to send request");

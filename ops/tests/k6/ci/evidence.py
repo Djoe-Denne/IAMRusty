@@ -201,6 +201,7 @@ OAUTH_CORRELATION = dict(iam_delta=16, browser_check_delta=9, provider_delta=2,
                          pkce_delta=2, users_delta=1, outbox_delta=0)
 BROWSER_RECOVERY_CORRELATION = dict(stalled_apply=True, writer_unavailable_refused=True,
                                     caught_up=True, iam_requests=11)
+BROWSER_LOGOUT_CORRELATION = dict(hive=1, manifesto=1, telegraph=1)
 
 
 def accept_oauth(before, after, provider_before, provider_after, db_before, db_after, run_id):

@@ -1,5 +1,3 @@
-import shutil
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -24,10 +22,3 @@ class BrowserRecoveryTests(unittest.TestCase):
         for expected in ("pg_stat_subscription", "iam_projection", "iam_session_liveness_epochs",
                          "RowExclusiveLock", "NOT l.granted"):
             self.assertIn(expected, query)
-
-    @unittest.skipUnless(shutil.which("node"), "Node is needed for the offline browser protocol probe")
-    def test_cutoff_uses_unused_proofs_and_conservative_commit_bounds(self):
-        runner = K6 / "tests/browser-recovery-probe.cjs"
-        result = subprocess.run(["node", str(runner), str(K6)],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)

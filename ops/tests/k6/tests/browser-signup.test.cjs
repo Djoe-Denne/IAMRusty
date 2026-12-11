@@ -2,9 +2,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const test = require('node:test');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
-const root = process.argv[2];
+const root = path.dirname(__dirname);
 const cases = ['auth-browser-totp', 'auth-browser-password-binding', 'auth-browser-logout',
   'auth-browser-recovery-cutoff', 'owner-attested', 'owner-false', 'owner-omitted'];
 const run = 'a'.repeat(32);
@@ -93,7 +94,7 @@ async function probe(input = fixture, mode = 'good') {
   assert.equal(new Set(keys).size, cases.length);
 }
 
-(async () => {
+test('signup uses separate signed sessions and refuses invalid fixtures', { timeout: 20_000 }, async () => {
   await probe();
   for (const mode of ['token', 'status', 'authenticated']) {
     await assert.rejects(probe(fixture, mode), /BROWSER_CASE_PREREQUISITE_FAILED/);
@@ -109,5 +110,4 @@ async function probe(input = fixture, mode = 'good') {
     alter(value);
     await assert.rejects(probe(value), /BROWSER_SIGNUP_FIXTURE_INVALID/);
   }
-  console.log('browser signup offline protocol: PASS');
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+});

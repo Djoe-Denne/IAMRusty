@@ -16,13 +16,9 @@ use std::ffi::OsStr;
 
 use common::*;
 use fixtures::DbFixtures;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use serial_test::serial;
 use uuid::Uuid;
-
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 /// Clés triées d'un objet JSON (contrat gelé).
 fn sorted_keys(value: &serde_json::Value) -> Vec<&str> {
@@ -90,20 +86,20 @@ async fn t6_post_get_components_contract_bytes_frozen() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin")
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant read");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
 
     let post = client
         .post(format!(
@@ -111,7 +107,7 @@ async fn t6_post_get_components_contract_bytes_frozen() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "taskboard"}))
         .send()
@@ -140,7 +136,7 @@ async fn t6_post_get_components_contract_bytes_frozen() {
             project.id(),
             created["id"].as_str().expect("id")
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("GET component");
@@ -159,7 +155,7 @@ async fn t6_post_get_components_contract_bytes_frozen() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("GET list");
@@ -186,13 +182,13 @@ async fn t6_alias_resolves_same_component_id_no_second_resource() {
             .expect("composant");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant read");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let resp = client
         .get(format!(
             "{}/api/projects/{}/components/{}",
@@ -200,7 +196,7 @@ async fn t6_alias_resolves_same_component_id_no_second_resource() {
             project.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("GET component");
@@ -221,7 +217,7 @@ async fn t6_alias_resolves_same_component_id_no_second_resource() {
             component.id(),
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("GET alias");
@@ -247,7 +243,7 @@ async fn t6_alias_resolves_same_component_id_no_second_resource() {
             component.id(),
             Uuid::new_v4()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .send()
         .await
         .expect("GET alias distinct");
@@ -267,13 +263,13 @@ async fn t6_catalog_still_served_over_external_http() {
         .expect("projet");
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("grant admin");
-    let jwt = create_test_jwt_token(owner_id);
+    let jwt = browser_subject(owner_id);
     let before = components.catalog_call_count().await;
     let resp = client
         .post(format!(
@@ -281,7 +277,7 @@ async fn t6_catalog_still_served_over_external_http() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt}"))
+        .browser_session(&jwt)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({"component_type": "wiki"}))
         .send()

@@ -1,5 +1,5 @@
+use common::BrowserRequest as _;
 use reqwest::StatusCode;
-use rustycog::testing::http::jwt::create_jwt_token;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, IntoActiveModel,
     QueryFilter, QueryOrder, Set, Statement, TransactionTrait,
@@ -20,7 +20,7 @@ use hive_infra::repository::entity::{
 use hive_migration::{Migrator, MigratorTrait, SchemaManager};
 
 mod common;
-use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef, Subject};
+use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
 
 async fn with_organization_oracle_cleanup<T>(
     fixture: &common::HiveTestFixture,
@@ -56,7 +56,7 @@ async fn insert_qualified_oracle_member(
     status: &str,
 ) -> organization_members::Model {
     let now = chrono::Utc::now();
-    // The existing member builder always inserts the historical issuer. Insert
+    // The default member builder inserts the platform issuer. Insert
     // the actual qualified key atomically, including when that UUID already exists.
     organization_members::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -362,7 +362,7 @@ fn assert_organization_deleted_oracle_snapshot(
             .metadata
             .get("deleted_by_issuer")
             .map(String::as_str),
-        Some(rustycog::testing::http::jwt::TEST_JWT_ISSUER),
+        Some(common::PLATFORM_ISSUER),
         "actor provenance must remain separate from owner and member authorities"
     );
     let expected: HashSet<_> = members
@@ -464,7 +464,7 @@ async fn organization_delete_outbox_preserves_all_qualified_writer_principals() 
         );
         openfga
             .allow(
-                Subject::new(actor),
+                common::browser_subject(actor),
                 Permission::Admin,
                 ResourceRef::new("organization", organization.id),
             )
@@ -472,7 +472,7 @@ async fn organization_delete_outbox_preserves_all_qualified_writer_principals() 
             .unwrap();
         let response = client
             .delete(format!("{base}/api/organizations/{}", organization.id))
-            .bearer_auth(create_jwt_token(actor))
+            .browser_as(actor)
             .send()
             .await
             .unwrap();
@@ -497,15 +497,15 @@ async fn unresolved_legacy_owner_cannot_be_deleted_or_projected() {
     let (fixture, base, client, openfga) = Box::pin(setup_test_server()).await.unwrap();
     let result = AssertUnwindSafe(async {
         let user = Uuid::new_v4();
-        let token = create_jwt_token(user);
+        let token = user;
         // Deliberately unresolved history, not the fixture's explicit default.
         let organization = DbFixtures::organization().owner_user_id(user).owner_issuer(None)
             .commit(fixture.db().as_ref()).await.unwrap();
-        openfga.allow(Subject::new(user), Permission::Admin, ResourceRef::new("organization", organization.id)).await.unwrap();
+        openfga.allow(common::browser_subject(user), Permission::Admin, ResourceRef::new("organization", organization.id)).await.unwrap();
         let count_statement = || Statement::from_string(DbBackend::Postgres, "SELECT COUNT(*) AS count FROM rustycog_outbox_events".to_owned());
         let before: i64 = fixture.db().query_one_raw(count_statement()).await.unwrap().unwrap().try_get("", "count").unwrap();
         let response = client.delete(format!("{base}/api/organizations/{}", organization.id))
-            .bearer_auth(token).send().await.unwrap();
+            .browser_as(token).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "authorized request must reach unresolved writer provenance, not an authentication denial");
         assert!(response.text().await.unwrap().contains("EVENT_PRINCIPAL_UNRESOLVED"));
         let remaining = organizations::Entity::find_by_id(organization.id).one(fixture.db().as_ref()).await.unwrap().unwrap();
@@ -528,7 +528,7 @@ async fn unresolved_legacy_owner_cannot_be_deleted_or_projected() {
 async fn create_organization_happy_path() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
 
     let create_body = CreateOrganizationRequest {
         name: "Org A".to_string(),
@@ -539,7 +539,7 @@ async fn create_organization_happy_path() {
 
     let res = client
         .post(format!("{server_url}/api/organizations"))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&create_body)
         .send()
         .await
@@ -562,7 +562,7 @@ async fn create_two_organizations_preserves_scoped_default_role_permissions() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let db = fixture.db();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let permissions = permissions::Entity::find().all(db.as_ref()).await.unwrap();
     let resources = resources::Entity::find().all(db.as_ref()).await.unwrap();
     let expected: HashSet<_> = permissions
@@ -635,7 +635,7 @@ async fn create_two_organizations_preserves_scoped_default_role_permissions() {
 async fn create_scoped_role_test_organization(
     client: &reqwest::Client,
     server_url: &str,
-    token: &str,
+    token: &Uuid,
     label: &str,
 ) -> OrganizationResponse {
     let body = CreateOrganizationRequest {
@@ -646,7 +646,7 @@ async fn create_scoped_role_test_organization(
     };
     let response = client
         .post(format!("{server_url}/api/organizations"))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(token)
         .json(&body)
         .send()
         .await
@@ -705,7 +705,7 @@ async fn role_permission_scope_indexes(db: &impl ConnectionTrait) -> Vec<String>
 async fn initial_schema_round_trip_recreates_scoped_index_and_rollback_preserves_rows() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let db = fixture.db();
-    let token = create_jwt_token(Uuid::new_v4());
+    let token = Uuid::new_v4();
     let org = create_scoped_role_test_organization(&client, &server_url, &token, "upgrade").await;
     let txn = db.begin().await.unwrap();
     let before = role_permission_scope_state(&txn).await;
@@ -744,7 +744,7 @@ async fn initial_schema_round_trip_recreates_scoped_index_and_rollback_preserves
 async fn initial_schema_down_drops_cross_org_roles_and_rollback_preserves_rows() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let db = fixture.db();
-    let token = create_jwt_token(Uuid::new_v4());
+    let token = Uuid::new_v4();
     let first = create_scoped_role_test_organization(&client, &server_url, &token, "first").await;
     let second = create_scoped_role_test_organization(&client, &server_url, &token, "second").await;
     let txn = db.begin().await.unwrap();
@@ -1007,7 +1007,7 @@ async fn owner_issuer_down_refuses_without_modifying_data() {
     let (fixture, base, client, _openfga) = Box::pin(setup_test_server()).await.unwrap();
     with_organization_oracle_cleanup(&fixture, async {
         let owner = Uuid::new_v4();
-        let token = create_jwt_token(owner);
+        let token = owner;
         let organization = create_scoped_role_test_organization(&client, &base, &token, "provenance-down").await;
         insert_qualified_oracle_member(fixture.db().as_ref(), organization.id, owner,
             "https://independent-owner.example/iam", "Active").await;
@@ -1050,7 +1050,7 @@ async fn get_organization_happy_path() {
     // Arrange
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::organization()
         .owner_user_id(owner_id)
         .commit(fixture.db())
@@ -1059,7 +1059,7 @@ async fn get_organization_happy_path() {
 
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Read,
             ResourceRef::new("organization", org.id),
         )
@@ -1069,7 +1069,7 @@ async fn get_organization_happy_path() {
     // Act - get
     let res = client
         .get(format!("{}/api/organizations/{}", server_url, org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -1092,10 +1092,10 @@ async fn list_requires_auth_and_returns_empty_initially() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
     let user_id = Uuid::new_v4();
-    let token = create_jwt_token(user_id);
+    let token = user_id;
     let res = client
         .get(format!("{server_url}/api/organizations"))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -1120,7 +1120,7 @@ async fn list_requires_auth_and_returns_empty_initially() {
 async fn update_and_delete_organization_with_permissions() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
 
     // Seed an org owned by owner_id with membership and owner role
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
@@ -1131,7 +1131,7 @@ async fn update_and_delete_organization_with_permissions() {
     // `Permission::Admin, "organization"`. Trailing UUID = org.id.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("organization", org.id),
         )
@@ -1145,7 +1145,7 @@ async fn update_and_delete_organization_with_permissions() {
     });
     let res = client
         .put(format!("{}/api/organizations/{}", server_url, org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&update_body)
         .send()
         .await
@@ -1157,7 +1157,7 @@ async fn update_and_delete_organization_with_permissions() {
     // Delete
     let res = client
         .delete(format!("{}/api/organizations/{}", server_url, org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -1290,7 +1290,7 @@ async fn update_delete_forbidden_for_read_only_member() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let read_user_id = Uuid::new_v4();
-    let token = create_jwt_token(read_user_id);
+    let token = read_user_id;
 
     let org = DbFixtures::create_org(
         fixture.db().as_ref(),
@@ -1311,7 +1311,7 @@ async fn update_delete_forbidden_for_read_only_member() {
 
     let res = client
         .put(format!("{}/api/organizations/{}", server_url, org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&serde_json::json!({"name":"New"}))
         .send()
         .await
@@ -1320,7 +1320,7 @@ async fn update_delete_forbidden_for_read_only_member() {
 
     let res = client
         .delete(format!("{}/api/organizations/{}", server_url, org.id))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -1333,7 +1333,7 @@ async fn sync_jobs_forbidden_for_read_only_member() {
     let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let read_user_id = Uuid::new_v4();
-    let token = create_jwt_token(read_user_id);
+    let token = read_user_id;
 
     let org = DbFixtures::create_org(
         fixture.db().as_ref(),
@@ -1361,7 +1361,7 @@ async fn sync_jobs_forbidden_for_read_only_member() {
             "{}/api/organizations/{}/sync-jobs",
             server_url, org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&body)
         .send()
         .await
@@ -1374,14 +1374,14 @@ async fn sync_jobs_forbidden_for_read_only_member() {
 async fn get_nonexistent_organization_returns_404() {
     let (_fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let user_id = Uuid::new_v4();
-    let token = create_jwt_token(user_id);
+    let token = user_id;
     let missing_id = Uuid::new_v4();
 
     // GET is authenticated + `with_permission_on(Read, organization)`.
     // Grant on the missing id so the request reaches the handler 404.
     openfga
         .allow(
-            Subject::new(user_id),
+            common::browser_subject(user_id),
             Permission::Read,
             ResourceRef::new("organization", missing_id),
         )
@@ -1390,7 +1390,7 @@ async fn get_nonexistent_organization_returns_404() {
 
     let res = client
         .get(format!("{server_url}/api/organizations/{missing_id}"))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .send()
         .await
         .unwrap();
@@ -1402,7 +1402,7 @@ async fn get_nonexistent_organization_returns_404() {
 async fn sync_jobs_nonexistent_external_link_returns_404() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -1411,7 +1411,7 @@ async fn sync_jobs_nonexistent_external_link_returns_404() {
     // nonexistent-external-link branch.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -1428,7 +1428,7 @@ async fn sync_jobs_nonexistent_external_link_returns_404() {
             "{}/api/organizations/{}/sync-jobs",
             server_url, org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&body)
         .send()
         .await
@@ -1441,7 +1441,7 @@ async fn sync_jobs_nonexistent_external_link_returns_404() {
 async fn create_validation_errors() {
     let (_fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
     let user_id = Uuid::new_v4();
-    let token = create_jwt_token(user_id);
+    let token = user_id;
 
     // Create with invalid payload (empty name)
     let bad_create = serde_json::json!({
@@ -1452,7 +1452,7 @@ async fn create_validation_errors() {
     });
     let res = client
         .post(format!("{server_url}/api/organizations"))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&bad_create)
         .send()
         .await
@@ -1465,7 +1465,7 @@ async fn create_validation_errors() {
 async fn start_sync_job_happy_path() {
     let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
-    let token = create_jwt_token(owner_id);
+    let token = owner_id;
     let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner_id)
         .await
         .unwrap();
@@ -1474,7 +1474,7 @@ async fn start_sync_job_happy_path() {
     // on `POST /api/organizations/{org_id}/sync-jobs`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            common::browser_subject(owner_id),
             Permission::Write,
             ResourceRef::new("organization", org.id),
         )
@@ -1522,7 +1522,7 @@ async fn start_sync_job_happy_path() {
             "{}/api/organizations/{}/sync-jobs",
             server_url, org.id
         ))
-        .header("Authorization", format!("Bearer {token}"))
+        .browser_as(&token)
         .json(&body)
         .send()
         .await

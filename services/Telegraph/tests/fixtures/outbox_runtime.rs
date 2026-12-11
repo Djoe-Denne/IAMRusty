@@ -25,6 +25,7 @@ use uuid::Uuid;
 pub struct RunningApp {
     pub app: TelegraphApp,
     pub url: String,
+    pub client: reqwest::Client,
     pub tasks: Vec<BackgroundTask>,
     _abort: OwnedTaskAbortGuard,
     http: rustycog::http::OwnedHttpServer,
@@ -32,30 +33,37 @@ pub struct RunningApp {
 
 impl RunningApp {
     pub async fn start(config: TelegraphConfig) -> Self {
+        let browser = !config.auth.mesh.trusted_gateway_san.is_empty();
         let app = Box::pin(TelegraphApp::new(config))
             .await
             .expect("real setup");
         let tasks = app.start_background_tasks();
         let abort = OwnedTaskAbortGuard::new(&tasks);
-        let http = rustycog::http::start_router_owned(
-            axum::Router::new().nest(telegraph_http_server::SERVICE_PREFIX, app.router()),
-            rustycog::config::ServerConfig {
-                host: "127.0.0.1".into(),
-                port: 0,
-                tls_enabled: false,
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("owned HTTP startup");
-        let url = format!(
-            "http://{}{}/",
-            http.local_addrs()[0],
-            telegraph_http_server::SERVICE_PREFIX
-        );
+        let prefix = telegraph_http_server::SERVICE_PREFIX;
+        let router = axum::Router::new().nest(prefix, app.router());
+        let (http, url, client) = if browser {
+            crate::common::browser_gateway::start(router, prefix)
+                .await
+                .expect("owned mTLS startup")
+        } else {
+            let http = rustycog::http::start_router_owned(
+                router,
+                rustycog::config::ServerConfig {
+                    host: "127.0.0.1".into(),
+                    port: 0,
+                    tls_enabled: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("owned HTTP startup");
+            let url = format!("http://{}{prefix}", http.local_addrs()[0]);
+            (http, url, reqwest::Client::new())
+        };
         Self {
             app,
-            url: url.trim_end_matches('/').to_string(),
+            url,
+            client,
             tasks,
             _abort: abort,
             http,
@@ -65,12 +73,15 @@ impl RunningApp {
     /// QA compatibility item 3: HTTP is owned separately from business parents.
     pub async fn assert_http_healthy(&self) {
         let address = self.http.local_addrs()[0];
+        let url = reqwest::Url::parse(&self.url).expect("fixture URL");
         assert_eq!(
-            self.url,
-            format!("http://{address}{}", telegraph_http_server::SERVICE_PREFIX),
+            url.socket_addrs(|| None).expect("fixture address"),
+            [address],
             "fixture URL must address its retained HTTP owner"
         );
-        let response = reqwest::Client::new()
+        assert_eq!(url.path(), telegraph_http_server::SERVICE_PREFIX);
+        let response = self
+            .client
             .get(format!("{}/health", self.url))
             .timeout(Duration::from_secs(2))
             .send()

@@ -524,6 +524,19 @@ class Campaign:
         return {"stalled_apply": True, "writer_unavailable_refused": True, "caught_up": True,
                 "iam_requests": downstream}
 
+    def run_browser_logout(self, account):
+        # k6 checks the application responses. Envoy independently attributes
+        # each successful request to its service and each refusal to the edge.
+        before = self.snapshot()
+        self.scenario("auth-browser-logout", browser_account=account)
+        after = self.snapshot()
+        observed = {
+            service: evidence.delta(before, after, f"cluster.{service}.upstream_rq_total")
+            for service in pki.COMPANIONS
+        }
+        require(observed == evidence.BROWSER_LOGOUT_CORRELATION, "E2E_BROWSER_LOGOUT_UPSTREAM")
+        return observed
+
     def scenario(self, case, *, browser_account=None, browser_recovery=None):
         require(case in evidence.CATALOG and sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256,
                 "E2E_CATALOG_CHANGED")
@@ -625,6 +638,7 @@ class Campaign:
         root = self.root / "private/pki"
         root.mkdir(mode=0o700)
         companion_mesh = RECOVERY_ROLE in self.state["images"]["roles"]
+        require(companion_mesh, "E2E_COMPANION_BUNDLE_REQUIRED")
         pki.generate(root, self.state["run_id"], lambda args: self.r.cli("openssl", args),
                      companion_mesh=companion_mesh)
         (root / "ca-bundle.crt").write_bytes(Path("/etc/ssl/certs/ca-certificates.crt").read_bytes() + b"\n" + (root / "ca.crt").read_bytes())
@@ -715,6 +729,7 @@ class Campaign:
             self.create(item)
         for role in ("idp", "oauth", "iam"):
             self.rollout(self.state["name"] + "-" + role)
+        recovery_mesh.create_companions(self)
         replica.subscribe(self.sql)
         for role in ("ext-authz", "browser-check", "late-check", "envoy"):
             self.rollout(self.state["name"] + "-" + role)
@@ -779,7 +794,10 @@ class Campaign:
                 correlation["browser_recovery"] = self.run_browser_recovery(browser_accounts[case])
             elif case in BROWSER_PASSWORD_CASES:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                self.scenario(case, browser_account=browser_accounts[case])
+                if case == "auth-browser-logout":
+                    correlation["browser_logout"] = self.run_browser_logout(browser_accounts[case])
+                else:
+                    self.scenario(case, browser_account=browser_accounts[case])
             elif case == evidence.LINK_EMAIL_CASE:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 owners = {profile: browser_accounts[f"owner-{profile}"] for profile in LINK_PROFILES}

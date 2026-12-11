@@ -8,15 +8,10 @@ mod fixtures;
 
 use common::*;
 use fixtures::DbFixtures;
-use rustycog::permission::{Permission, ResourceRef, Subject};
+use rustycog::permission::{Permission, ResourceRef};
 use serde_json::{json, Value};
 use serial_test::serial;
 use uuid::Uuid;
-
-// Helper function to create a JWT token for testing
-fn create_test_jwt_token(user_id: Uuid) -> String {
-    rustycog::testing::http::jwt::create_jwt_token(user_id)
-}
 
 // =============================================================================
 // Member Addition Tests
@@ -39,14 +34,14 @@ async fn test_add_member_returns_201_with_valid_permissions() {
     // POST /members trailing UUID = project.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
     let new_member_id = Uuid::new_v4();
 
     let response = client
@@ -55,7 +50,7 @@ async fn test_add_member_returns_201_with_valid_permissions() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "user_id": new_member_id.to_string(),
@@ -111,7 +106,7 @@ async fn test_add_member_returns_403_without_admin_permission() {
     // returns false because no tuple has been written for that subject,
     // so the request 403s without any explicit arrange.
 
-    let jwt_token = create_test_jwt_token(regular_member_id);
+    let jwt_token = browser_subject(regular_member_id);
     let new_member_id = Uuid::new_v4();
 
     let response = client
@@ -120,7 +115,7 @@ async fn test_add_member_returns_403_without_admin_permission() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "user_id": new_member_id.to_string(),
@@ -157,14 +152,14 @@ async fn test_get_member_returns_200_with_permissions() {
     // Route guard: `with_permission_on_param(..., "project_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project read");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .get(format!(
@@ -173,7 +168,7 @@ async fn test_get_member_returns_200_with_permissions() {
             project.id(),
             owner_id
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -224,14 +219,14 @@ async fn test_list_members_returns_paginated_results() {
     // GET /members trailing UUID = project.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Read,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project read");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .get(format!(
@@ -239,7 +234,7 @@ async fn test_list_members_returns_paginated_results() {
             base_url,
             project.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -292,14 +287,14 @@ async fn test_update_member_permissions_returns_200() {
     // Route guard: `with_permission_on_param(..., "project_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .put(format!(
@@ -308,7 +303,7 @@ async fn test_update_member_permissions_returns_200() {
             project.id(),
             regular_member_id
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permissions": [
@@ -355,14 +350,14 @@ async fn test_remove_member_returns_204() {
     // Route guard: `with_permission_on_param(..., "project_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     let response = client
         .delete(format!(
@@ -371,7 +366,7 @@ async fn test_remove_member_returns_204() {
             project.id(),
             member_to_remove_id
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -411,14 +406,14 @@ async fn test_grant_permission_returns_200() {
     // Route guard: `with_permission_on_param(..., "project_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // Grant permission using path-based resource: /permissions/{resource}
     let response = client
@@ -428,7 +423,7 @@ async fn test_grant_permission_returns_200() {
             project.id(),
             regular_member_id
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "write"
@@ -468,14 +463,14 @@ async fn test_revoke_permission_returns_204() {
     // Route guard: `with_permission_on_param(..., "project_id")`.
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // First grant a permission using path-based resource
     client
@@ -485,7 +480,7 @@ async fn test_revoke_permission_returns_204() {
             project.id(),
             regular_member_id
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "write"
@@ -502,7 +497,7 @@ async fn test_revoke_permission_returns_204() {
             project.id(),
             regular_member_id
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");
@@ -544,14 +539,14 @@ async fn test_grant_permission_on_specific_component_returns_200() {
     // POST /permissions/component/{component_id} trailing UUID = component.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // Grant write permission on specific component using path: /permissions/component/{component_id}
     let response = client
@@ -562,7 +557,7 @@ async fn test_grant_permission_on_specific_component_returns_200() {
             regular_member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "write"
@@ -615,7 +610,7 @@ async fn test_non_admin_cannot_grant_permission_on_specific_component() {
     // `Check(acting_member, administer, project:<component_id>)` because
     // no tuple has been written, so the request 403s.
 
-    let acting_token = create_test_jwt_token(acting_member_id);
+    let acting_token = browser_subject(acting_member_id);
 
     let response = client
         .post(format!(
@@ -625,7 +620,7 @@ async fn test_non_admin_cannot_grant_permission_on_specific_component() {
             target_member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {acting_token}"))
+        .browser_session(&acting_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "write"
@@ -667,14 +662,14 @@ async fn test_grant_admin_permission_on_specific_component_returns_200() {
     // POST /permissions/component/{component_id} trailing UUID = component.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // Grant admin permission on specific component using path: /permissions/component/{component_id}
     let response = client
@@ -685,7 +680,7 @@ async fn test_grant_admin_permission_on_specific_component_returns_200() {
             regular_member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "admin"
@@ -727,14 +722,14 @@ async fn test_revoke_permission_on_specific_component_returns_204() {
     // Both POST + DELETE share the trailing UUID = component.id().
     openfga
         .allow(
-            Subject::new(owner_id),
+            platform_subject(owner_id),
             Permission::Admin,
             ResourceRef::new("project", project.id()),
         )
         .await
         .expect("Failed to grant project admin");
 
-    let jwt_token = create_test_jwt_token(owner_id);
+    let jwt_token = browser_subject(owner_id);
 
     // First grant a permission on specific component using path
     client
@@ -745,7 +740,7 @@ async fn test_revoke_permission_on_specific_component_returns_204() {
             regular_member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .header("Content-Type", "application/json")
         .json(&json!({
             "permission": "write"
@@ -763,7 +758,7 @@ async fn test_revoke_permission_on_specific_component_returns_204() {
             regular_member_id,
             component.id()
         ))
-        .header("Authorization", format!("Bearer {jwt_token}"))
+        .browser_session(&jwt_token)
         .send()
         .await
         .expect("Failed to send request");

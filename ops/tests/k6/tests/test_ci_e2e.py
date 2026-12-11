@@ -87,6 +87,10 @@ class ImageAdmissionTests(unittest.TestCase):
         for invalid in (True, 1, None):
             with self.assertRaises(b.Refused):
                 i.provenance(value, {**cleanup, "owned_running": invalid}, SHA, H)
+        without_companions = copy.deepcopy(value)
+        del without_companions["roles"]["recovery"]
+        with self.assertRaisesRegex(b.Refused, "IMAGE_ROLES"):
+            i.provenance(without_companions, cleanup, SHA, H)
 
     def test_exact_abi_paths_and_binary_provenance_required(self):
         cleanup = dict(schema="aiforall.k6-packaging-cleanup/v1", status="PASS", owned_running=0)
@@ -233,6 +237,12 @@ class RestorationTests(unittest.TestCase):
 
         parent.run_browser_recovery = Mock(side_effect=recovery)
 
+        def logout(account):
+            scenario("auth-browser-logout", browser_account=account)
+            return c.evidence.BROWSER_LOGOUT_CORRELATION
+
+        parent.run_browser_logout = Mock(side_effect=logout)
+
         def san():
             order.extend(("auth-envoy-san-good", "auth-envoy-san-bad", "auth-envoy-san-restored"))
             return {}, {}, {}
@@ -263,6 +273,7 @@ class RestorationTests(unittest.TestCase):
         parent.run_link_email.assert_called_once()
         parent.publish.assert_called_once()
         self.assertEqual(parent.publish.call_args.args[1]["link_email"], c.evidence.LINK_EMAIL_CORRELATION)
+        self.assertEqual(parent.publish.call_args.args[1]["browser_logout"], c.evidence.BROWSER_LOGOUT_CORRELATION)
         self.assertEqual(parent.publish.call_args.args[1]["browser_recovery"], c.evidence.BROWSER_RECOVERY_CORRELATION)
         browser_cases = [case for case in catalog if case in c.BROWSER_PASSWORD_CASES]
         self.assertEqual(transitions, ["prepare", *browser_cases])

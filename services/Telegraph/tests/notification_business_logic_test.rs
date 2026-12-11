@@ -9,7 +9,7 @@
 
 mod common;
 
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use common::fixtures::db::NotificationFixtureBuilder;
 use common::*;
 use sea_orm::EntityTrait;
@@ -17,20 +17,18 @@ use serde_json::Value;
 use serial_test::serial;
 use uuid::Uuid;
 
-use rustycog::testing::http::jwt::create_jwt_token;
 use telegraph_infra::repository::entity::notifications;
 
 /// Test concurrent mark-as-read operations on the same notification
 #[tokio::test]
 #[serial]
 async fn test_mark_as_read_operation() {
-    let (fixture, base_url, client, openfga) = setup_test_server()
+    let (fixture, base_url, client, openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create an unread notification
     let notification = NotificationFixtureBuilder::new()
@@ -59,7 +57,7 @@ async fn test_mark_as_read_operation() {
         .put(format!(
             "{base_url}/api/notifications/{notification_id}/read"
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -86,13 +84,12 @@ async fn test_mark_as_read_operation() {
 #[tokio::test]
 #[serial]
 async fn test_large_dataset_pagination() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create 50 notifications
     for i in 1..=50 {
@@ -117,7 +114,7 @@ async fn test_large_dataset_pagination() {
                 .get(format!(
                     "{base_url}/api/notifications?page={page}&per_page={per_page}"
                 ))
-                .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+                .admitted_as(user_id)
                 .send()
                 .await
                 .expect("Failed to send request");
@@ -175,13 +172,12 @@ async fn test_large_dataset_pagination() {
 #[tokio::test]
 #[serial]
 async fn test_expired_notifications_handling() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create mix of expired and active notifications
     let _active = NotificationFixtureBuilder::new()
@@ -202,7 +198,7 @@ async fn test_expired_notifications_handling() {
     // Get notifications
     let response = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -242,7 +238,7 @@ async fn test_expired_notifications_handling() {
 #[tokio::test]
 #[serial]
 async fn test_multi_user_isolation_comprehensive() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
@@ -251,10 +247,6 @@ async fn test_multi_user_isolation_comprehensive() {
     let user_a = Uuid::new_v4();
     let user_b = Uuid::new_v4();
     let user_c = Uuid::new_v4();
-
-    let jwt_a = create_jwt_token(user_a);
-    let jwt_b = create_jwt_token(user_b);
-    let _jwt_c = create_jwt_token(user_c);
 
     // Create notifications for each user
     let _notification_a = NotificationFixtureBuilder::new()
@@ -281,7 +273,7 @@ async fn test_multi_user_isolation_comprehensive() {
     // User A should only see their notification
     let response_a = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_a}"))
+        .admitted_as(user_a)
         .send()
         .await
         .expect("Failed to send request");
@@ -308,7 +300,7 @@ async fn test_multi_user_isolation_comprehensive() {
     // User B should only see their notification
     let response_b = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_b}"))
+        .admitted_as(user_b)
         .send()
         .await
         .expect("Failed to send request");
@@ -339,7 +331,7 @@ async fn test_multi_user_isolation_comprehensive() {
             base_url,
             notification_b.id()
         ))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_a}"))
+        .admitted_as(user_a)
         .send()
         .await
         .expect("Failed to send request");
@@ -367,13 +359,12 @@ async fn test_multi_user_isolation_comprehensive() {
 #[tokio::test]
 #[serial]
 async fn test_complex_notification_filtering() {
-    let (fixture, base_url, client, _openfga) = setup_test_server()
+    let (fixture, base_url, client, _openfga) = setup_browser_test_server()
         .await
         .expect("Failed to setup Telegraph test server");
     let db = fixture.db();
 
     let user_id = Uuid::new_v4();
-    let jwt_token = create_jwt_token(user_id);
 
     // Create various types of notifications
     let _unread_high = NotificationFixtureBuilder::new()
@@ -422,7 +413,7 @@ async fn test_complex_notification_filtering() {
     // Test 1: Get all notifications
     let all_response = client
         .get(format!("{base_url}/api/notifications"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -440,7 +431,7 @@ async fn test_complex_notification_filtering() {
     // Test 2: Get only unread notifications
     let unread_response = client
         .get(format!("{base_url}/api/notifications?unread_only=true"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");
@@ -473,7 +464,7 @@ async fn test_complex_notification_filtering() {
     // Test 3: Verify unread count matches filtered results
     let count_response = client
         .get(format!("{base_url}/api/notifications/unread-count"))
-        .header(header::AUTHORIZATION, format!("Bearer {jwt_token}"))
+        .admitted_as(user_id)
         .send()
         .await
         .expect("Failed to send request");

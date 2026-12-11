@@ -188,21 +188,26 @@ class ProducerTests(unittest.TestCase):
                 save.assert_called_once_with(output, api, REPO, 123, 987, 792, 2, MERGE,
                                              artifact_sha=HEAD, roles=tuple(artifacts.ROLES))
 
-    def test_recovery_bundle_requires_an_explicit_manual_internal_pr_preview(self):
+    def test_recovery_bundle_is_required_for_comment_and_manual_qualification(self):
         github = environment()
         selection = {"K6_RECOVERY_WORKLOADS": "true"}
         self.assertEqual(artifacts.qualification_roles(github), tuple(artifacts.ROLES))
-        with self.assertRaisesRegex(Refused, "RECOVERY_WORKLOADS_MANUAL_PR_ONLY"):
-            artifacts.qualification_roles(github | selection)
+        self.assertIn("recovery", artifacts.qualification_roles(github | selection))
         branch = "refs/heads/feature"
         manual = github | selection | {
             "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": branch,
             "GITHUB_WORKFLOW_REF": f"{REPO}/.github/workflows/k6-e2e.yml@{branch}",
         }
-        self.assertEqual(artifacts.qualification_roles(manual), (*artifacts.ROLES, "recovery"))
+        self.assertEqual(artifacts.qualification_roles(manual), tuple(artifacts.ROLES))
+        self.assertEqual(pr.pick_producer(mock_api(), self.target, REPO, 123,
+                                         roles=artifacts.qualification_roles(manual)), (987, 792, 2))
+        api = mock_api()
+        pages = api.pages.side_effect
+        api.pages.side_effect = lambda path, key, **kwargs: [
+            item for item in pages(path, key, **kwargs) if item.get("name") != "Build (Monolith)"
+        ]
         with self.assertRaisesRegex(Refused, "BUILD_JOB_NOT_SUCCESSFUL"):
-            pr.pick_producer(mock_api(), self.target, REPO, 123,
-                             roles=artifacts.qualification_roles(manual))
+            pr.pick_producer(api, self.target, REPO, 123)
 
     def test_master_image_admission_is_not_used_for_pr(self):
         with self.assertRaisesRegex(Refused, "MANUAL_MASTER_E2E_REQUIRED"):

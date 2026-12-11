@@ -7,13 +7,14 @@
 
 use async_trait::async_trait;
 use reqwest::Client;
-use rustycog::config::ServerConfig;
+use rustycog::config::{load_config_fresh, ServerConfig};
 use rustycog::testing::sqs_testcontainer::TestSqs;
 use rustycog::testing::*;
 use std::sync::{Arc, Mutex};
 use telegraph_configuration::TelegraphConfig;
 use telegraph_http_server::SERVICE_PREFIX;
 use telegraph_setup::app::{AppBuilder, TelegraphApp};
+use telegraph_setup::runtime::OwnedTaskAbortGuard;
 use telegraphmigration::{Migrator, MigratorTrait};
 
 // Re-export the real OpenFGA testcontainer fixture so tests can arrange
@@ -30,6 +31,19 @@ pub use rustycog::permission::{Permission, ResourceRef, Subject};
 
 #[path = "fixtures/mod.rs"]
 pub mod fixtures;
+
+#[path = "../../../crates/platform-user-auth/tests/support/browser_gateway.rs"]
+pub mod browser_gateway;
+
+pub trait BrowserRequest {
+    fn admitted_as(self, subject: uuid::Uuid) -> Self;
+}
+
+impl BrowserRequest for reqwest::RequestBuilder {
+    fn admitted_as(self, subject: uuid::Uuid) -> Self {
+        browser_gateway::admitted(self, subject)
+    }
+}
 
 use fixtures::smtp::testcontainer::TestSmtp;
 
@@ -110,8 +124,14 @@ impl TelegraphTestDescriptor {
 
 /// Telegraph-specific test fixture with SMTP capabilities
 pub struct TelegraphTestFixture {
+    _gateway: Option<BrowserTestRuntime>,
     pub fixture: TestFixture,
     pub smtp: Option<std::sync::Arc<TestSmtp>>,
+}
+
+struct BrowserTestRuntime {
+    _http: rustycog::http::OwnedHttpServer,
+    _background: OwnedTaskAbortGuard,
 }
 
 impl TelegraphTestFixture {
@@ -132,7 +152,11 @@ impl TelegraphTestFixture {
             None
         };
 
-        Ok(Self { fixture, smtp })
+        Ok(Self {
+            _gateway: None,
+            fixture,
+            smtp,
+        })
     }
 
     /// Get the database connection
@@ -195,6 +219,27 @@ pub async fn setup_test_server(
     .await?;
 
     Ok((fixture, prefixed_url(&server_url), client, openfga))
+}
+
+pub async fn setup_browser_test_server(
+) -> Result<(TelegraphTestFixture, String, Client, TestOpenFga), Box<dyn std::error::Error>> {
+    let mut fixture = TelegraphTestFixture::new(Arc::new(TelegraphTestDescriptor)).await?;
+    let openfga = fixture.openfga().clone();
+    let mut config = load_config_fresh::<TelegraphConfig>()?;
+    browser_gateway::configure(&mut config.auth)?;
+    let app = Box::pin(AppBuilder::new(config).build()).await?;
+    let (http, url, client) = browser_gateway::start(
+        axum::Router::new().nest(SERVICE_PREFIX, app.router()),
+        SERVICE_PREFIX,
+    )
+    .await?;
+    let tasks = app.start_background_tasks();
+    let background = OwnedTaskAbortGuard::new(&tasks);
+    fixture._gateway = Some(BrowserTestRuntime {
+        _http: http,
+        _background: background,
+    });
+    Ok((fixture, url, client, openfga))
 }
 
 fn prefixed_url(server_url: &str) -> String {
