@@ -227,12 +227,12 @@ Only `push/master` calls the E2E automatically after the builds. Coverage and
 Sonar remain independent of this campaign. The PR comment is separate and
 opt-in; forks are not admitted.
 
-Le mode automatique acquiert les trois bundles non instrumentés du **même
-run/attempt/SHA**, avec les mêmes contrôles API/digest/ELF que le mode manuel.
-Il empaquette les images sans Cargo, ferme les probes et vérifie leur cleanup
-avant admission locale. Le SHA applicatif est donc celui de la CI courante,
-pas celui du run historique43420550908. Le mode manuel saved-images demeure
-disponible séparément ; aucun fallback «latest», cache ou recompilation cachée.
+The automatic campaign acquires all four non-instrumented bundles from the
+**same CI run, attempt, and SHA**, including `recovery` from **Build (Monolith)**.
+It applies the same API, digest, and ELF checks as the manual mode, packages the
+images without Cargo, and verifies that the probe resources are cleaned up
+before starting the campaign. The manual saved-images mode remains available
+separately. Neither mode falls back to `latest`, a cache, or a rebuild.
 
 Les résultats publics expurgés alimentent :
 - `k6-e2e-report-<run>-<attempt>` :HTML Allure, page d'accueil, status.json/badge.json

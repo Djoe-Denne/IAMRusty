@@ -239,7 +239,7 @@ def main():
         raise SystemExit("CI binary acquisition refused: " + str(error)) from None
     except Exception:
         raise SystemExit("CI binary acquisition refused; no cache or rebuild fallback") from None
-    print("Three trusted CI binary artifacts acquired by immutable ID and verified digest")
+    print(f"{len(ROLES)} trusted CI binary artifacts acquired by immutable ID and verified digest")
 
 
 if __name__ == "__main__":
