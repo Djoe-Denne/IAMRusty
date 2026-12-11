@@ -1,5 +1,5 @@
 use crate::{entries, read, relative, CheckResult, Findings};
-use std::path::Path;
+use std::{ffi::OsStr, path::Path};
 
 const LEGACY: &str = "RUST_ENVIRONMENT";
 
@@ -41,7 +41,7 @@ fn check_file(root: &Path, path: &Path, findings: &mut Findings) -> CheckResult<
 
 fn yaml(path: &Path) -> bool {
     path.extension()
-        .and_then(|ext| ext.to_str())
+        .and_then(OsStr::to_str)
         .is_some_and(|ext| matches!(ext, "yaml" | "yml"))
 }
 

@@ -41,7 +41,7 @@ fn rust_file(file: &Path) -> CheckResult<syn::File> {
 
 fn entries(directory: &Path) -> CheckResult<impl Iterator<Item = fs::DirEntry>> {
     fs::read_dir(directory)
-        .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map(Vec::into_iter)
         .map_err(|error| format!("{}: {error}", directory.display()))
 }
