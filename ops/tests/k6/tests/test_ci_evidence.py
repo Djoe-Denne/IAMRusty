@@ -229,6 +229,7 @@ class ParentTests(unittest.TestCase):
             ("run_id", provider_before, "b" * 32), ("fixture_profile", provider_after, "link-conflicts"),
             *((key, provider_after, 8) for key in ("authorize", "token", "profile", "pkce_validated")),
             ("owners", db_before, 1), ("attested_secondary", db_after, True),
+            ("closed_sessions", db_after, 3),
             *((key, db_after, count + 1) for key, count in db_after.items()),
         ):
             saved = target[key]
