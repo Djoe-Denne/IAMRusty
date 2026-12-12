@@ -16,6 +16,7 @@ pub struct CommandRegistryFactory;
 
 impl CommandRegistryFactory {
     /// Register the two v2 operations against the same boot catalogue.
+    #[must_use]
     pub fn create_oauth_registry(
         clients: BTreeMap<String, Arc<dyn FederatedOAuthClient>>,
         config: &CommandConfig,

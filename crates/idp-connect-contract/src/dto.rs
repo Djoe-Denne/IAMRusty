@@ -158,6 +158,7 @@ fn valid_authentication_nonce(nonce: &str) -> bool {
 
 impl AuthorizeAuthenticationRequest {
     /// Shared by the v2 HTTP boundary and typed command validation.
+    #[must_use]
     pub fn valid_context(&self) -> bool {
         valid_authentication_nonce(&self.nonce)
             && match (
@@ -173,6 +174,7 @@ impl AuthorizeAuthenticationRequest {
 
 impl CompleteAuthorizationRequest {
     /// Require the original nonce and a well-formed verifier when present.
+    #[must_use]
     pub fn valid_context(&self) -> bool {
         valid_authentication_nonce(&self.expected_nonce)
             && self

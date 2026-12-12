@@ -45,6 +45,7 @@ impl AuthorizeAuthenticationCommand {
     const KEY: &'static str = "authorize_authentication";
 
     /// Move the validated wire request into the command.
+    #[must_use]
     pub fn new(instance: String, request: AuthorizeAuthenticationRequest) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -108,6 +109,7 @@ impl CompleteAuthorizationCommand {
     const KEY: &'static str = "complete_authorization";
 
     /// Move the code and its verification context without cloning them.
+    #[must_use]
     pub fn new(instance: String, request: CompleteAuthorizationRequest) -> Self {
         Self {
             id: Uuid::new_v4(),

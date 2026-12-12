@@ -45,6 +45,7 @@ impl BeginAuthorizationCommand {
     const KEY: &'static str = "begin_authorization";
 
     /// The instance comes from the registered route, not a query parameter.
+    #[must_use]
     pub fn new(instance: String, request: Authorization) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -105,6 +106,7 @@ impl CompleteAuthenticationCommand {
     const KEY: &'static str = "complete_authentication";
 
     /// Credentials and assertions are moved, never cloned for a retry.
+    #[must_use]
     pub fn new(instance: String, handle: String, evidence: Option<Evidence>) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -168,6 +170,7 @@ impl RedeemAuthorizationCodeCommand {
     const KEY: &'static str = "redeem_authorization_code";
 
     /// Bind one exchange to the instance from the route.
+    #[must_use]
     pub fn new(
         instance: String,
         client: String,

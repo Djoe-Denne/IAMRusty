@@ -121,8 +121,14 @@ mod tests {
             client_id: "north".into(),
             redirect_uri: "https://work.example.org/callback".into(),
         };
+        let nonce = Nonce::new_random_len(32);
         let encoded = signer
-            .sign(&client, "subject".into(), "nonce".into(), "access".into())
+            .sign(
+                &client,
+                "subject".into(),
+                nonce.secret().clone(),
+                "access".into(),
+            )
             .await?;
         let token: CoreIdToken = encoded.parse().map_err(|_| "invalid ID token")?;
         let verifier = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
@@ -132,11 +138,10 @@ mod tests {
                 serde_json::from_str(signer.jwks())?,
             ))
         };
-        let nonce = Nonce::new("nonce".into());
         assert!(token.claims(&verifier("north")?, &nonce).is_ok());
         assert!(token.claims(&verifier("south")?, &nonce).is_err());
         assert!(token
-            .claims(&verifier("north")?, &Nonce::new("other".into()))
+            .claims(&verifier("north")?, &Nonce::new_random_len(32))
             .is_err());
         Ok(())
     }

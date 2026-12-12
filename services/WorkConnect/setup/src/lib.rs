@@ -48,6 +48,7 @@ fn boot_error(stage: &str) -> DomainError {
 
 impl AppBuilder {
     /// Capture settings before resolving any private material.
+    #[must_use]
     pub const fn new(config: Config) -> Self {
         Self(config)
     }
@@ -156,6 +157,7 @@ impl Application {
     }
 
     /// Shared database-aware readiness.
+    #[must_use]
     pub fn readiness(&self) -> Arc<ReadinessProbe> {
         self.probe.clone()
     }

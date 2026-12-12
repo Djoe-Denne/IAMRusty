@@ -17,6 +17,7 @@ pub struct CommandRegistryFactory;
 
 impl CommandRegistryFactory {
     /// Each handler resolves its own connection from the same boot-time catalogue.
+    #[must_use]
     pub fn create_work_connect_registry(
         connections: BTreeMap<String, Bridge>,
         config: &CommandConfig,

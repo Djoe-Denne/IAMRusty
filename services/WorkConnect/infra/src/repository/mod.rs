@@ -11,6 +11,7 @@ pub struct Store(PgPool);
 
 impl Store {
     /// Share the writer with the standard `RustyCog` readiness check.
+    #[must_use]
     pub fn readiness_connection(&self) -> sea_orm::DatabaseConnection {
         sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(self.0.clone())
     }

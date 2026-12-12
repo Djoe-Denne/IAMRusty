@@ -55,6 +55,7 @@ pub struct Authorization {
 
 impl Connection {
     /// Whether this request can start a login on the connection.
+    #[must_use]
     pub fn accepts(&self, request: &Authorization) -> bool {
         request.client_id == self.client_id
             && request.redirect_uri == self.redirect_uri
@@ -69,6 +70,7 @@ impl Connection {
     }
 
     /// Map an upstream stable identifier to a connection-local subject.
+    #[must_use]
     pub fn subject(&self, stable_id: &str) -> String {
         digest(&format!(
             "{}:{}:{stable_id}",
@@ -80,6 +82,7 @@ impl Connection {
 
 impl Authorization {
     /// Match the S256 proof at the back-channel exchange.
+    #[must_use]
     pub fn matches_verifier(&self, verifier: &str) -> bool {
         (43..=128).contains(&verifier.len())
             && verifier
@@ -94,11 +97,13 @@ impl Authorization {
 }
 
 /// Base64url SHA-256 digest.
+#[must_use]
 pub fn digest(value: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes()))
 }
 
 /// Canonical unpadded 256-bit value.
+#[must_use]
 pub fn is_digest(value: &str) -> bool {
     value.len() == 43
         && URL_SAFE_NO_PAD
