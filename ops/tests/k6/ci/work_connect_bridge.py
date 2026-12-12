@@ -1,0 +1,302 @@
+"""Provision the standalone WorkConnect target for the isolated browser pilot."""
+
+from contextlib import closing
+from http.client import HTTPSConnection
+import json
+from pathlib import Path
+import re
+import secrets
+import ssl
+import uuid
+
+from binaries import RECOVERY_ROLE, require, strict_json
+from recovery_mesh import container, secret_volume
+from runtime import NS
+
+
+ROLE = "work-connect"
+BINARY = "/app/bin/work-connect-service"
+MOUNT = "/run/work-connect"
+PROXY = "/run/pilot"
+PROXY_PORT = 9443
+LANDING = "<!doctype html><meta charset=utf-8><title>WorkConnect pilot return</title>"
+SLUGS = ("northwind", "northwindsso")
+PEER_FIELDS = {"ldap_endpoint", "ldap_ca", "saml_metadata", "saml_certificate", "saml_entity_id"}
+
+
+def _validate(origin, peers, clients):
+    match = re.fullmatch(r"https://127\.0\.0\.1:([1-9][0-9]{0,4})", origin)
+    require(match and int(match[1]) <= 65535 and int(match[1]) != 443, "E2E_WORK_ORIGIN")
+    require(set(clients) == set(SLUGS) and all(
+        isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", value)
+        for value in clients.values()) and len(set(clients.values())) == 2, "E2E_WORK_CLIENTS")
+    require(set(peers) == PEER_FIELDS and all(
+        isinstance(value, str) and value.strip() for value in peers.values()), "E2E_WORK_PEERS")
+    # Only the namespace-local fixture service can be the bind destination.
+    require(re.fullmatch(r"ldaps://[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                         rf"(?:\.{re.escape(NS)}\.svc\.cluster\.local)?:6360/?",
+                         peers["ldap_endpoint"]), "E2E_WORK_DIRECTORY")
+    return int(match[1])
+
+
+def _config(origin, peers, run_id):
+    # Both authorities represent the same synthetic organization, not an IAM registration.
+    organization = uuid.uuid5(uuid.NAMESPACE_URL, "work-connect-disposable:" + run_id)
+    config = f"""origin = "{origin}"
+database_url_file = "{MOUNT}/writer-url"
+
+[server]
+host = "127.0.0.1"
+port = 0
+tls_enabled = true
+tls_port = 8443
+tls_cert_path = "{MOUNT}/tls.crt"
+tls_key_path = "{MOUNT}/tls.key"
+"""
+    providers = {
+        "northwind": f"""type = "ldap"
+endpoint = {json.dumps(peers["ldap_endpoint"])}
+people_dn = "dc=example,dc=org"
+ca_file = "{MOUNT}/directory-ca.pem"
+""",
+        "northwindsso": f"""type = "saml"
+entity_id = {json.dumps(peers["saml_entity_id"])}
+metadata_file = "{MOUNT}/idp.xml"
+certificate_file = "{MOUNT}/metadata-signer.crt"
+""",
+    }
+    for slug in SLUGS:
+        config += f"""
+[[connections]]
+organization = "{organization}"
+slug = "{slug}"
+client_id = "{slug}"
+redirect_uri = "{origin}/fixture/{slug}/callback"
+client_secret_file = "{MOUNT}/{slug}-client"
+signing_key_file = "{MOUNT}/{slug}.pem"
+
+[connections.provider]
+{providers[slug]}"""
+    return config
+
+
+def _material(pki, cli):
+    require(pki.resolve() == pki and all(
+        path.is_file() and not path.is_symlink() for path in (pki / "ca.crt", pki / "ca.key")),
+        "E2E_WORK_PKI")
+    root = pki / ROLE
+    require(not root.exists() and not root.is_symlink(), "E2E_WORK_PKI_COLLISION")
+    root.mkdir(mode=0o700)
+    extension = root / "tls.ext"
+    extension.write_text("basicConstraints=critical,CA:FALSE\n"
+                         "keyUsage=critical,digitalSignature,keyEncipherment\n"
+                         "extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n", encoding="ascii")
+    for leaf in ("tls", "pilot"):
+        cli("openssl", ["req", "-new", "-newkey", "rsa:2048", "-noenc", "-sha256",
+                        "-subj", "/CN=work-connect-" + leaf, "-keyout", str(root / (leaf + ".key")),
+                        "-out", str(root / (leaf + ".csr"))])
+        cli("openssl", ["x509", "-req", "-sha256", "-days", "1", "-in", str(root / (leaf + ".csr")),
+                        "-CA", str(pki / "ca.crt"), "-CAkey", str(pki / "ca.key"),
+                        "-set_serial", "0x" + secrets.token_hex(16), "-extfile", str(extension),
+                        "-out", str(root / (leaf + ".crt"))])
+    for slug in SLUGS:
+        cli("openssl", ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072",
+                        "-out", str(root / (slug + ".pem"))])
+    files = {"ca.crt": (pki / "ca.crt").read_bytes()}
+    for name in ("tls.crt", "tls.key", "pilot.crt", "pilot.key", *(slug + ".pem" for slug in SLUGS)):
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size, "E2E_WORK_PKI")
+        path.chmod(0o600)
+        files[name] = path.read_bytes()
+    return files
+
+
+def _writer(campaign, database):
+    # Campaign.sql passes statements on stdin, never in the process argument list.
+    password = campaign.r.cli("openssl", ["rand", "-hex", "32"]).decode("ascii").strip()
+    require(re.fullmatch(r"[0-9a-f]{64}", password), "E2E_WORK_DATABASE_PASSWORD")
+    campaign.sql(f"CREATE ROLE {database} LOGIN PASSWORD '{password}';\n"
+                 f"CREATE DATABASE {database};\n"
+                 f"REVOKE ALL ON DATABASE {database} FROM PUBLIC;\n"
+                 f"GRANT CONNECT ON DATABASE {database} TO {database};")
+    # Store::connect creates the proof table and indexes on this writer.
+    campaign.sql(f"GRANT USAGE, CREATE ON SCHEMA public TO {database};", database)
+    return (f"postgresql://{database}:{password}@postgres.{NS}.svc.cluster.local:5432/{database}"
+            f"?sslmode=verify-full&sslrootcert={MOUNT}/ca.crt")
+
+
+def _pilot_routes():
+    def match(method, path):
+        return {"path": path, "headers": [{"name": ":method", "string_match": {"exact": method}}]}
+
+    def forward(method, path):
+        return {"match": match(method, path), "route": {"cluster": ROLE}}
+
+    routes = [forward("GET", "/work-connect/ready")]
+    for slug in SLUGS:
+        prefix = f"/work-connect/{slug}/"
+        routes.extend(forward("GET", prefix + path)
+                      for path in (".well-known/openid-configuration", "jwks", "authorize"))
+        routes.append(forward("POST", prefix + "token"))
+        routes.append(forward("POST", prefix + ("ldap" if slug == "northwind" else "acs")))
+        # A nonempty static page keeps Chromium on the redirect URL without reflecting its query.
+        routes.append({
+            "match": match("GET", f"/fixture/{slug}/callback"),
+            "direct_response": {"status": 200, "body": {"inline_string": LANDING}},
+            "response_headers_to_add": [
+                {"header": {"key": key, "value": value}, "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}
+                for key, value in (("content-type", "text/html; charset=utf-8"), ("cache-control", "no-store"),
+                                   ("referrer-policy", "no-referrer"), ("content-security-policy", "default-src 'none'"))
+            ],
+        })
+    return routes
+
+
+def _envoy_config(port):
+    def address(number):
+        return {"socket_address": {"address": "127.0.0.1", "port_value": number}}
+
+    def transport(kind, context):
+        return {"name": "envoy.transport_sockets.tls", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3." + kind,
+            "common_tls_context": context}}
+
+    # No admin listener, access logs, wildcard host, rewrite, external DNS or fallback route.
+    manager = {
+        "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+        "stat_prefix": "work_pilot", "normalize_path": False, "merge_slashes": False,
+        "path_with_escaped_slashes_action": "REJECT_REQUEST",
+        "route_config": {"name": "pilot", "virtual_hosts": [
+            {"name": "bridge", "domains": [f"127.0.0.1:{port}"], "routes": _pilot_routes()}]},
+        "http_filters": [{"name": "envoy.filters.http.router", "typed_config": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}],
+    }
+    listener = {
+        "name": "pilot", "address": address(PROXY_PORT), "filter_chains": [{
+            "transport_socket": transport("DownstreamTlsContext", {"tls_certificates": [{
+                "certificate_chain": {"filename": PROXY + "/pilot.crt"},
+                "private_key": {"filename": PROXY + "/pilot.key"}}]}),
+            "filters": [{"name": "envoy.filters.network.http_connection_manager", "typed_config": manager}],
+        }],
+    }
+    cluster = {
+        "name": ROLE, "type": "STATIC", "connect_timeout": "5s",
+        "load_assignment": {"cluster_name": ROLE, "endpoints": [
+            {"lb_endpoints": [{"endpoint": {"address": address(8443)}}]}]},
+        "transport_socket": transport("UpstreamTlsContext", {"validation_context": {
+            "trusted_ca": {"filename": PROXY + "/ca.crt"},
+            "match_typed_subject_alt_names": [{"san_type": "IP_ADDRESS", "matcher": {"exact": "127.0.0.1"}}],
+        }}),
+    }
+    return json.dumps({"static_resources": {"listeners": [listener], "clusters": [cluster]}})
+
+
+def _deployment(name, run_id, image, envoy, files, port):
+    labels = {"aiforall.dev/k6-run": run_id, "aiforall.dev/k6-role": ROLE}
+    main = container(ROLE, image, [BINARY],
+                     [{"name": "WORK_CONNECT_CONFIG", "value": MOUNT + "/work-connect.toml"}],
+                     [{"name": "config", "mountPath": MOUNT, "readOnly": True}])
+    main["securityContext"]["readOnlyRootFilesystem"] = True
+    main["ports"] = [{"name": "https", "containerPort": 8443}]
+    # Probe the entire in-Pod route with the browser's authority before opening the forward.
+    main["readinessProbe"] = {
+        "exec": {"command": ["curl", "--silent", "--fail", "--max-time", "3", "--noproxy", "*",
+                             "--cacert", MOUNT + "/ca.crt", "--connect-to",
+                             f"127.0.0.1:{port}:127.0.0.1:{PROXY_PORT}",
+                             f"https://127.0.0.1:{port}/work-connect/ready"]},
+        "periodSeconds": 3, "timeoutSeconds": 5,
+    }
+    proxy = container("pilot", envoy, ["/usr/local/bin/envoy", "-c", PROXY + "/envoy.json",
+                      "--disable-hot-restart", "--concurrency", "1", "--log-level", "off"],
+                      [], [{"name": "pilot", "mountPath": PROXY, "readOnly": True}])
+    proxy["imagePullPolicy"] = "IfNotPresent"
+    proxy["securityContext"]["readOnlyRootFilesystem"] = True
+    proxy["ports"] = [{"name": "pilot", "containerPort": PROXY_PORT}]
+    proxy_files = {"pilot.crt", "pilot.key", "envoy.json"}
+    volumes = [secret_volume("config", name, sorted(files.keys() - proxy_files)),
+               secret_volume("pilot", name, sorted(proxy_files | {"ca.crt"}))]
+    return {
+        "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": NS},
+        "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": {
+            "metadata": {"labels": labels | {"aiforall.dev/kind-minimal": "true"}},
+            "spec": {"automountServiceAccountToken": False, "securityContext": {
+                "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+                "seccompProfile": {"type": "RuntimeDefault"}},
+                "containers": [main, proxy], "volumes": volumes},
+        }},
+    }
+
+
+def _get(context, port, path):
+    # Direct connection: neither proxy environment nor HTTP redirects select a second target.
+    with closing(HTTPSConnection("127.0.0.1", port, context=context, timeout=10)) as connection:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        require(response.status == 200 and response.headers.get_content_type() == "application/json",
+                "E2E_WORK_HTTP")
+        raw = response.read(65537)
+        require(len(raw) <= 65536, "E2E_WORK_HTTP_LIMIT")
+        value = strict_json(raw)
+        require(isinstance(value, dict), "E2E_WORK_JSON")
+        return value
+
+
+def _admit_callback(context, port, slug):
+    with closing(HTTPSConnection("127.0.0.1", port, context=context, timeout=10)) as connection:
+        connection.request("GET", f"/fixture/{slug}/callback?probe=1")
+        response = connection.getresponse()
+        require(response.status == 200 and response.headers.get("Content-Type") == "text/html; charset=utf-8"
+                and response.headers.get("Cache-Control") == "no-store"
+                and response.headers.get("Referrer-Policy") == "no-referrer"
+                and response.read(len(LANDING) + 1) == LANDING.encode(), "E2E_WORK_CALLBACK")
+
+
+def _admit(ca, port):
+    context = ssl.create_default_context(cafile=str(ca))
+    report = _get(context, port, "/work-connect/ready")
+    checks = report.get("checks")
+    require(report.get("status") == "ready" and report.get("service") == "work-connect-service"
+            and isinstance(checks, dict) and isinstance(checks.get("database"), dict)
+            and checks["database"].get("status") == "ok", "E2E_WORK_READY")
+    for slug in SLUGS:
+        issuer = f"https://127.0.0.1:{port}/work-connect/{slug}"
+        discovery = _get(context, port, f"/work-connect/{slug}/.well-known/openid-configuration")
+        require(discovery == {
+            "issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+            "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/jwks",
+            "scopes_supported": ["openid"], "response_types_supported": ["code"],
+            "subject_types_supported": ["pairwise"], "id_token_signing_alg_values_supported": ["RS256"],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+            "grant_types_supported": ["authorization_code"], "code_challenge_methods_supported": ["S256"],
+        }, "E2E_WORK_DISCOVERY")
+        _admit_callback(context, port, slug)
+
+
+def create_bridge(campaign, *, bridge_origin: str, peers: dict, clients: dict) -> None:
+    """Run after companion image loading and peer provisioning, before browser admission."""
+    port = _validate(bridge_origin, peers, clients)
+    state = campaign.state
+    run_id = state["run_id"]
+    require(re.fullmatch(r"[a-f0-9]{32}", run_id) and state["name"] == "k6-" + run_id
+            and state["values"]["database"] == "k6_" + run_id, "E2E_WORK_SCOPE")
+    recovery = state["images"]["roles"].get(RECOVERY_ROLE, {})
+    image = recovery.get("tag", "")
+    abi = recovery.get("abi", {})
+    require(re.fullmatch(r"local/k6-recovery:k6-[1-9][0-9]*-[1-9][0-9]*", image)
+            and abi.get("resolution") == "PASS" and BINARY in abi.get("paths", []), "E2E_WORK_IMAGE")
+    envoy = strict_json(Path(__file__).with_name("fixtures.lock.json").read_bytes()).get("envoy", "")
+    require(re.fullmatch(r"envoyproxy/envoy:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}", envoy),
+            "E2E_WORK_ENVOY_PIN")
+    pki = campaign.root / "private/pki"
+    files = _material(pki, campaign.r.cli)
+    files.update({"work-connect.toml": _config(bridge_origin, peers, run_id), "envoy.json": _envoy_config(port),
+                  "directory-ca.pem": peers["ldap_ca"], "idp.xml": peers["saml_metadata"],
+                  "metadata-signer.crt": peers["saml_certificate"],
+                  "writer-url": _writer(campaign, state["values"]["database"] + "_work")})
+    files.update({slug + "-client": clients[slug] for slug in SLUGS})
+    name = state["name"] + "-" + ROLE
+    campaign.secret(name, files)
+    campaign.create(_deployment(name, run_id, image, envoy, files, port))
+    campaign.rollout(name)
+    campaign.forward(ROLE, port, PROXY_PORT)
+    _admit(pki / "ca.crt", port)

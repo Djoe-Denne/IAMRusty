@@ -8,11 +8,11 @@
     { "action": "skill", "resource": "review-*", "effect": "deny" }
   ],
   "agents": {
-    "plan": { "model": "openai/gpt-6.3-astra#xhigh" },
-    "general": { "model": "openai/gpt-6.3-astra#high" },
-    "explore": { "model": "openai/gpt-6.3-astra#high" },
+    "plan": { "model": "openai/gpt-6.3-astra#medium" },
+    "general": { "model": "openai/gpt-6.3-astra#medium" },
+    "explore": { "model": "openai/gpt-6.3-astra#medium" },
     "build": {
-      "model": "openai/gpt-6.3-astra#xhigh",
+      "model": "openai/gpt-6.3-astra#medium",
       "description": "Refine and prioritize approved work, handle routine tasks directly, and select specialists for architecture, verification, or independent review.",
       "permissions": [
         { "action": "browse_*", "resource": "*", "effect": "deny" },
@@ -22,7 +22,7 @@
     },
     "build-web": {
       "mode": "primary",
-      "model": "openai/gpt-6.3-astra#high",
+      "model": "openai/gpt-6.3-astra#medium",
       "description": "Work on Web tasks that need rendered pages or browser verification.",
       "permissions": [
         { "action": "kubernetes-mcp-server_*", "resource": "*", "effect": "deny" },
@@ -31,7 +31,7 @@
     },
     "build-infra": {
       "mode": "primary",
-      "model": "openai/gpt-6.3-astra#high",
+      "model": "openai/gpt-6.3-astra#medium",
       "description": "Investigate authorized local infrastructure with Kubernetes and Inspektor Gadget.",
       "permissions": [
         { "action": "browse_*", "resource": "*", "effect": "deny" }
