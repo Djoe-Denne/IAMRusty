@@ -1,6 +1,7 @@
 // Chromium transport, with the signing key retained only in this k6 VU.
 // No platform access token and no injected authenticated browser fixture.
 import encoding from 'k6/encoding';
+import { browserPublicJwk } from './browser-key.js';
 
 export function safeBody(value) {
   if (value === null || typeof value !== 'object') return true;
@@ -35,8 +36,7 @@ export function authorization(url, provider, callback) {
 export async function browserOAuth(page, origin) {
   const keys = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-  const exported = await crypto.subtle.exportKey('jwk', keys.publicKey);
-  const jwk = { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y };
+  const jwk = await browserPublicJwk(keys.publicKey);
   async function send(path, body, proof, method = 'POST') {
     // k6 serializes a present undefined property as null across page.evaluate.
     const request = { url: origin + path, proof, method, ...(body === undefined ? {} : { body }) };

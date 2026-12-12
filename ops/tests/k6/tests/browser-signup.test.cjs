@@ -14,7 +14,8 @@ const fixture = { run_id: run, accounts: cases.map((name, index) => ({
   case: name, email: `${run}-${name}@example.invalid`,
   password: 'Synthetic-Offline-Only-A9!', username: `offline_${index}`,
 })) };
-const sessionSource = fs.readFileSync(path.join(root, 'lib/browser-session.js'), 'utf8');
+const sessionSource = ['browser-key.js', 'browser-session.js']
+  .map((file) => fs.readFileSync(path.join(root, 'lib', file), 'utf8')).join('\n');
 const scenarioSource = fs.readFileSync(path.join(root, 'scenarios/auth/browser-signup-setup.js'), 'utf8');
 function script(source) {
   return source.replace(/^import .*?;\r?$/gm, '')

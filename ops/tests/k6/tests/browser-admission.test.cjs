@@ -6,7 +6,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../lib/browser-session.js'), 'utf8')
+const source = ['browser-key.js', 'browser-session.js']
+  .map((file) => fs.readFileSync(path.join(__dirname, '../lib', file), 'utf8')).join('\n')
   .replace(/^import .*?;\r?$/gm, '').replace(/^export /gm, '');
 const account = { id: 'fixture', email: 'owner@example.invalid' };
 

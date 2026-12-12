@@ -244,6 +244,38 @@ class ShippedScenarioTests(unittest.TestCase):
                                            *fixture_args,
                                            str(HERE / "scenarios" / case["script"])])
 
+    def test_browser_public_coordinates_keep_their_leading_zero_in_k6(self):
+        # Public-only uncompressed P-256 points with a leading zero in X and Y respectively.
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            script = directory / "coordinates.js"
+            helper = json.dumps((HERE / "lib/browser-key.js").as_uri())
+            script.write_text(f"import {{ browserPublicJwk }} from {helper};\n" + """
+import encoding from 'k6/encoding';
+import { Counter } from 'k6/metrics';
+const valid = new Counter('valid_public_points');
+export const options = { vus: 1, iterations: 1, thresholds: { valid_public_points: ['count==2'] } };
+export default async function () {
+  valid.add(0);
+  for (const point of [
+    'BACSt2-Mq7EEWU2DITFRyMQ7FXM_Uz2jcxngeGamLc_gxIhzQAAHia0tKJyBNWkgBdbfAHtO1GywItwcHfhxUmA',
+    'BFF-bDkjI-BmpZj74sMTvhFFpB0IeWtnv0TQRMrOGmiSAAQC2jg78wbeCOvSkbaJo9vqveIDhsUZW2sjNVO6a4A',
+  ]) {
+    const raw = encoding.b64decode(point, 'rawurl');
+    const key = await crypto.subtle.importKey('raw', raw, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+    const jwk = await browserPublicJwk(key);
+    const x = new Uint8Array(encoding.b64decode(jwk.x, 'rawurl'));
+    const y = new Uint8Array(encoding.b64decode(jwk.y, 'rawurl'));
+    if (x.length !== 32 || y.length !== 32) throw new Error('SHORT_PUBLIC_COORDINATE');
+    const restored = new Uint8Array([4, ...x, ...y]);
+    if (encoding.b64encode(restored.buffer, 'rawurl') === point) valid.add(1);
+  }
+}
+""", encoding="utf-8")
+            result = self.invoke(directory, ["run", "--quiet", "--no-usage-report", "--address", "127.0.0.1:0",
+                                             str(script)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_shipped_cases_are_bounded_and_keep_named_check_tags(self):
         catalogue = json.loads((HERE / "scenarios/catalog.json").read_text(encoding="utf-8"))
         for case in catalogue["cases"]:

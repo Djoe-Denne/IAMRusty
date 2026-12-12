@@ -5,9 +5,11 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: webcrypto });
-const source = (await readFile(new URL('../lib/browser-oauth.js', import.meta.url), 'utf8'))
+const load = async (file) => (await readFile(new URL(`../lib/${file}`, import.meta.url), 'utf8'))
   .replace("import encoding from 'k6/encoding';",
     "const encoding = { b64encode: (value) => Buffer.from(typeof value === 'string' ? value : new Uint8Array(value)).toString('base64url') };");
+const keyUrl = `data:text/javascript;base64,${Buffer.from(await load('browser-key.js')).toString('base64')}`;
+const source = (await load('browser-oauth.js')).replace("'./browser-key.js'", JSON.stringify(keyUrl));
 const { authorization, browserOAuth, safeBody } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const origin = 'https://127.0.0.1:18443';

@@ -165,6 +165,7 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(child.returncode, 0, child.stderr)
             self.assertIn("usage:", child.stdout)
             self.assertTrue((context / "ops/tests/k6/lib/browser-oauth.js").is_file())
+            self.assertTrue((context / "ops/tests/k6/lib/browser-key.js").is_file())
 
     def test_container_executes_real_oauth_with_closed_environment_and_same_origins(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -49,6 +49,11 @@ the virtual user's browsers to respect the shared 25 ms minimum. Scenarios
 that submit previously prepared proofs control their own deadlines. No
 request is retried.
 
+Both k6 browser clients derive the public JWK from the uncompressed P-256
+point. [k6 2.3.0's JWK export](https://github.com/grafana/k6/blob/v2.3.0/internal/js/modules/k6/webcrypto/jwk.go#L212-L213)
+can omit leading zero bytes. IAM requires 32 bytes per coordinate, so the
+offline contract test covers a leading zero on each axis.
+
 IAM runs with browser admission throughout the campaign. The signup scenario
 creates the run-owned password accounts through IAM's browser endpoints. The
 password recovery case uses the real confirmation flow; the parent reads the

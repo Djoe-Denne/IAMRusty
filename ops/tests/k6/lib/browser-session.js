@@ -3,6 +3,7 @@
 import { sleep } from 'k6';
 import http from 'k6/http';
 import encoding from 'k6/encoding';
+import { browserPublicJwk } from './browser-key.js';
 import { campaignTarget } from './campaign-target.js';
 
 // Challenge issuance and protected requests can both use the same reserved
@@ -105,8 +106,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
   }
   const keys = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-  const exported = await crypto.subtle.exportKey('jwk', keys.publicKey);
-  const jwk = { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y };
+  const jwk = await browserPublicJwk(keys.publicKey);
 
   function send(method, path, body, name, proof) {
     return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
