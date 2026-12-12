@@ -142,6 +142,25 @@ GitHub is the provider covered by this delivery.
 
 ## Verification
 
+The [first hosted attempt](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48972345564)
+stopped between Chromium version validation and signup start. It did not
+reach Link. The revised case separately checks the exact login shell's
+HTTP status before using the browser API. This distinguishes the steps;
+the original cause was not identified.
+
+[CI 48973766714](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48973766714)
+passed at head `edb6ca42`, including the corrected four-session database
+fixture and [56 Web browser cases](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48973766714/job/150630461355).
+The [deployed campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48975364967)
+passed **193/193 named checks in 11 scenarios** on merge preview
+`121e6b2036cf78ee34a6d8f4dd22c9bd478c79a5`. This includes the 59 Link
+checks over 81 requests, 37 Chromium OAuth checks, 19 password-binding
+checks, 24 TOTP checks, 20 logout checks and 12 recovery checks. The
+[receipt](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48975364967/artifacts/16617169607)
+matched SHA-256 `9c3c43f3c6702fd883c6f799c01391ba4191b4f8e2d774aae4cbc0c5fcbf9c19`
+and the exact catalogue. All parent correlations, renderer sandbox,
+restoration and cleanup passed with zero owned resources running.
+
 Run `npm run test:login` in `web/` for the Web fixtures. From the repository
 root, run `node --test ops/tests/k6/tests/browser-link.test.mjs ops/tests/k6/tests/browser-oauth.test.mjs`
 for the offline scenario controls. The [hosted PR procedure](../../ops/tests/k6/ci/README.md#run-the-complete-campaign-on-a-pr)
