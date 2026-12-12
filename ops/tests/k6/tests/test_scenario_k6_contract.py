@@ -175,6 +175,8 @@ class K6ContractTests(unittest.TestCase):
 
 @unittest.skipUnless(K6 and Path(K6).is_file(), "preinstalled k6 required for script inspection")
 class ShippedScenarioTests(unittest.TestCase):
+    bridge_target = dict(version=1, profile="work-connect-disposable", run_id=RUN,
+                         origin="https://127.0.0.1:18446")
     target = dict(version=1, profile="iam-native-parity", run_id=RUN,
                   origin="https://127.0.0.1:18443", provider="https://localhost:18445/oauth/authorize",
                   issuer="https://127.0.0.1:18443/iam", audience="aiforall")
@@ -194,6 +196,15 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
+            if case["lifecycle"] == "work-connect":
+                fixture = directory / "work-connect-fixture.json"
+                fixture.write_text(json.dumps({
+                    "run_id": RUN, "password": "Synthetic-Inspect-Only-A9!",
+                    "northwind": "a" * 43, "northwindsso": "b" * 43,
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"WORK_CONNECT_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.bridge_target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
             profile = case["id"] in {"auth-profile-email-request", "auth-profile-email-confirm"}
             if profile or case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding",
                                          "auth-browser-recovery-cutoff"}:
@@ -280,7 +291,8 @@ export default async function () {
         catalogue = json.loads((HERE / "scenarios/catalog.json").read_text(encoding="utf-8"))
         for case in catalogue["cases"]:
             with self.subTest(case=case["id"]):
-                result = self.inspect(case, self.target)
+                target = self.bridge_target if case["lifecycle"] == "work-connect" else self.target
+                result = self.inspect(case, target)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 options = json.loads(result.stdout)
                 self.assertEqual(list(options["scenarios"]), [case["id"]])
@@ -306,6 +318,12 @@ export default async function () {
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["checks"],
                                  {"pass": {"passes": 1, "fails": 0}, "fail": {"passes": 0, "fails": 1}})
+
+    def test_bridge_refuses_the_iam_target(self):
+        case = {"id": "work-connect-browser", "script": "pilots/work-connect.js", "lifecycle": "work-connect"}
+        result = self.inspect(case, self.target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WORK_TARGET_INVALID", result.stderr)
 
     def test_refuses_insecure_foreign_malformed_or_stale_target_metadata(self):
         case = {"id": "iam-health", "script": "smoke/iam-health.js", "lifecycle": "standard"}
