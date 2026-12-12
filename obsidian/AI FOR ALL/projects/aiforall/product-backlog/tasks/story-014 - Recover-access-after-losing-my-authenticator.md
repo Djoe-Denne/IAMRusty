@@ -1,15 +1,16 @@
 ---
 id: STORY-014
 title: Recover access after losing my authenticator
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-11-21T20:00:34Z'
-updated_date: '2026-12-01T18:37:16Z'
+updated_date: '2026-12-12T15:14:33Z'
 labels: []
 dependencies: []
 documentation:
   - >-
     https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html#resetting-mfa
+  - docs/missions/20261212-account-protection.md
 ordinal: 14000
 ---
 
@@ -29,10 +30,16 @@ This story does not specify the timing of code consumption during an interrupted
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - When 2FA is activated, offer a single-use recovery code and explain that it should be stored separately from the phone that runs the authenticator.
-- [ ] #2 E2 - A person who cannot get an app code can start recovery by proving an established sign-in method and presenting their previously saved unused recovery code. In this recovery journey, neither proof alone opens an ordinary session or authorizes replacement.
-- [ ] #3 E3 - After both proofs, the person sets up a new app and confirms a first valid code. On success, the old configuration no longer works, 2FA has not been turned off, and the recovery code cannot be reused.
-- [ ] #4 E4 - If recovery proof is missing, invalid, or already used, or recovery is cancelled or fails, do not replace the factor, open an ordinary session, or end existing sessions. Password reset and inbox access do not authorize a new code after loss.
-- [ ] #5 E5 - On successful recovery, all prior oodhive sessions immediately lose access and cannot renew. Recovery opens no new session. The person signs in normally afterward with the new app available.
-- [ ] #6 E6 - After successful recovery, send a security email to an already verified address. If none is available, send no email.
+- [x] #1 E1 - When 2FA is activated, offer a single-use recovery code and explain that it should be stored separately from the phone that runs the authenticator.
+- [x] #2 E2 - A person who cannot get an app code can start recovery by proving an established sign-in method and presenting their previously saved unused recovery code. In this recovery journey, neither proof alone opens an ordinary session or authorizes replacement.
+- [x] #3 E3 - After both proofs, the person sets up a new app and confirms a first valid code. On success, the old configuration no longer works, 2FA has not been turned off, and the recovery code cannot be reused.
+- [x] #4 E4 - If recovery proof is missing, invalid, or already used, or recovery is cancelled or fails, do not replace the factor, open an ordinary session, or end existing sessions. Password reset and inbox access do not authorize a new code after loss.
+- [x] #5 E5 - On successful recovery, all prior oodhive sessions immediately lose access and cannot renew. Recovery opens no new session. The person signs in normally afterward with the new app available.
+- [x] #6 E6 - After successful recovery, send a security email to an already verified address. If none is available, send no email.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PR #127: activation and successful app changes offer a single-use backup. Native tests cover password and provider recovery, cancellation, retired codes, notification selection and session revocation. Chrome and hosted auth-browser-totp confirm the sessionless outcome and normal next sign-in. Effective on merge.
+<!-- SECTION:NOTES:END -->

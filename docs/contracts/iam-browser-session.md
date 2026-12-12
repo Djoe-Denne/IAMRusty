@@ -121,8 +121,11 @@ RFC 9449 OAuth token-endpoint/resource-server conformance.
 Proof JWS validation is a separate, closed profile. It must not relax or replace
 the existing platform access-JWT issuer/audience/expiry validation configuration.
 
-Pending challenge request JSON is `{operation,public_jwk?}`. Operations are the exact
-names `password`, `github_start`, `complete`, `mfa`, `account`, `renew`, `logout`.
+Pending sign-in challenge request JSON is `{operation,public_jwk?}`. Sign-in
+operations are `password`, `github_start`, `complete` and `mfa`. Established
+sessions use `session-challenge` for `account`, `renew`, `logout` and
+`authenticator`. The latter authorizes planned replacement; lost-app
+recovery instead uses `mfa` on the pending sign-in.
 They map to the exact method/path pairs in section 2, not arbitrary supplied URLs.
 `password`/`github_start` create a pending flow if necessary and require a public
 P-256 JWK; other operations select the stored immutable key from the flow/session
@@ -345,7 +348,10 @@ freshness, bounded authoritative fallback and fail-closed behaviour.
 Unavailability does not extend the session or assert logout.
 
 Use a 5-second local HTTP operation deadline and at most a 3-second writer
-budget within it, except for the separately bounded logout admission barrier.
+budget within it. In replicated mode the HTTP budget is 8 seconds for
+logout and 9 seconds for `authenticator` and `mfa`. The latter two wait
+5 seconds after commit only on a successful factor change, as described
+in the [account protection contract](browser-account-protection.md).
 Provider callback completion has a separate 30-second total
 deadline, also respecting existing shorter connector deadlines and the pending
 lifetime. Cancellation/timeout cannot commit a late visible
