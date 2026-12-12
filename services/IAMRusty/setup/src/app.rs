@@ -24,7 +24,7 @@ use iam_infra::{
     repository::{
         SeaOrmAuthenticationSessionWriter, SeaOrmIdentityRepository,
         SeaOrmOAuthTransactionWriteRepository, SeaOrmSessionCheckpointWriter,
-        SeaOrmSigningKeyRegistry, bootstrap_platform_signing_key,
+        SeaOrmSigningKeyRegistry, SeaOrmWorkConnectionRepository, bootstrap_platform_signing_key,
         browser_session::PostgresBrowserSessionStore,
         combined_email_verification_repository::CombinedEmailVerificationRepository,
         combined_password_reset_token_repository::CombinedPasswordResetTokenRepository,
@@ -87,6 +87,7 @@ use iam_application::{
         registration::{RegistrationUseCase, RegistrationUseCaseImpl},
         token::{TokenUseCase, TokenUseCaseImpl},
         user::{UserUseCase, UserUseCaseImpl},
+        work_connection::{WorkConnectionCatalogue, WorkConnectionUseCaseImpl},
     },
 };
 
@@ -597,6 +598,7 @@ async fn build_iam_app<EP>(
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
+    let work_connections = WorkConnectionCatalogue::from_config(&config)?;
     seed_isolated_signing_keys(&config, signing_keys)?;
     install_oauth_state_secret(&config)?;
     info!("Building IAM service...");
@@ -628,6 +630,7 @@ where
     let usecases = setup_iam_usecases(
         &db_pool,
         IamUsecasesDeps {
+            work_connections,
             oauth_transaction_writer,
             totp_store: totp_store.clone(),
             repos,
@@ -962,6 +965,7 @@ struct AuthRegistrationDeps<EP> {
 }
 
 struct IamUsecasesDeps<EP> {
+    work_connections: WorkConnectionCatalogue,
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     totp_store: Arc<dyn iam_domain::port::totp::TotpStore>,
     repos: IamRepos,
@@ -1133,6 +1137,7 @@ where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
     let IamUsecasesDeps {
+        work_connections,
         oauth_transaction_writer,
         totp_store,
         repos,
@@ -1192,7 +1197,14 @@ where
             access_token_expiration_seconds: token_service.access_token_expiration_seconds(),
         },
     );
+    let work_connections = Arc::new(WorkConnectionUseCaseImpl::new(
+        work_connections,
+        Arc::new(SeaOrmWorkConnectionRepository::new(
+            db_pool.get_write_connection(),
+        )),
+    ));
     IamRegistryUseCases {
+        work_connections,
         oauth,
         provider,
         token,

@@ -147,17 +147,24 @@ enum Request {
     Rollback(u64),
 }
 
+/// # Errors
+/// Rejects empty, padded, oversized or multiline connection labels.
+pub fn validate_label(label: &str) -> Result<(), Refusal> {
+    if label.is_empty()
+        || label.len() > MAX_LABEL_BYTES
+        || label.trim() != label
+        || label.chars().any(char::is_control)
+    {
+        return Err(Refusal::InvalidConfiguration);
+    }
+    Ok(())
+}
+
 impl Change<'_> {
     fn request(self) -> Result<Request, Refusal> {
         let label_hash = |label: &str| {
-            if label.is_empty()
-                || label.len() > MAX_LABEL_BYTES
-                || label.trim() != label
-                || label.chars().any(char::is_control)
-            {
-                return Err(Refusal::InvalidConfiguration);
-            }
-            Ok(Fingerprint::from(Sha256::digest(label.as_bytes())))
+            validate_label(label)?;
+            Ok::<_, Refusal>(Fingerprint::from(Sha256::digest(label.as_bytes())))
         };
         Ok(match self {
             Self::Create { label } => Request::Create(label_hash(label)?),

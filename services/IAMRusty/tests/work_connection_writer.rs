@@ -5,6 +5,15 @@ mod writer_barrier;
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use iam_application::{
+    command::work_connection::{
+        apply_work_connection, work_connection_receipt, WorkConnectionChange,
+    },
+    usecase::work_connection::WorkConnectionTarget,
+};
+use iam_configuration::{
+    AppConfig, IdpConnectorConfig, WorkConnectionConfig, WorkConnectionVersion, WorkProtocol,
+};
 use iam_domain::{
     entity::work_connection::{
         Administration, ApprovedSlot, Fact, Operation, Receipt, Refusal, Registration, TestOutcome,
@@ -75,6 +84,137 @@ async fn history(db: &DatabaseConnection, connection: Uuid) -> Vec<serde_json::V
     .iter()
     .map(|row| serde_json::from_str(&row.try_get::<String>("", "fact").unwrap()).unwrap())
     .collect()
+}
+
+fn configure_registry(config: &mut AppConfig) -> WorkConnectionTarget {
+    let origin = "https://platform.example";
+    config.jwt.public_base_url = origin.into();
+    config.jwt.issuer = config.jwt.platform_issuer();
+    config.jwt.jwks_url = Some(format!("{origin}/iam/.well-known/jwks.json"));
+    config.auth.jwt.platform_issuer = Some(config.jwt.issuer.clone());
+    config.auth.jwt.jwks_url.clone_from(&config.jwt.jwks_url);
+    for connector in &mut config.idp.connectors {
+        for uri in &mut connector.redirect_uris {
+            *uri = format!("{origin}{}", url::Url::parse(uri).unwrap().path());
+        }
+    }
+    config.idp.connectors.push(IdpConnectorConfig {
+        id: "research".into(),
+        base_url: "https://connect.example/oauth-connect/research".into(),
+        hmac_secret: "test-only-fixture".into(),
+        pkce_supported: true,
+        redirect_uris: ["callback", "signup-callback", "test-callback"]
+            .map(|path| format!("{origin}/iam/api/auth/research/{path}"))
+            .into(),
+    });
+    let target = WorkConnectionTarget {
+        organization_id: Uuid::new_v4(),
+        registration_id: Uuid::new_v4(),
+        connection_id: Uuid::new_v4(),
+    };
+    config.work_connections = vec![WorkConnectionConfig {
+        organization_id: target.organization_id,
+        registration_id: target.registration_id,
+        connection_id: target.connection_id,
+        authority_id: Uuid::new_v4(),
+        slug: "research".into(),
+        protocol: WorkProtocol::Oidc,
+        issuer: "https://issuer.example/research".into(),
+        namespace: "directory-a".into(),
+        client_id: "iam-research".into(),
+        default_version: 1,
+        versions: [1_u8, 2]
+            .map(|n| WorkConnectionVersion {
+                version: u64::from(n),
+                approved_fingerprint: [n; 32],
+                deployed_fingerprint: [n; 32],
+            })
+            .into(),
+    }];
+    target
+}
+
+async fn registry_app(config: AppConfig) -> iam_setup::app::IAMRustyApp {
+    Box::pin(iam_setup::app::build_app_state_with_event_publisher(
+        config,
+        common::mock_publisher(Arc::new(common::MockEventPublisher::new())),
+        readiness::ComponentStatus::Injected,
+        None,
+    ))
+    .await
+    .expect("compose the complete IAM command registry on the fixture writer")
+}
+
+#[tokio::test]
+#[serial]
+async fn full_registry_recovers_only_the_exact_committed_draft_after_material_retirement() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_registry(&mut config);
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let authorized = || Administration::Current {
+        organization_id: target.organization_id,
+        principal: &actor,
+    };
+    let draft = |label: &str| WorkConnectionChange::Draft {
+        label: label.to_owned(),
+        configuration_version: 2,
+    };
+    let op = operation(Some(1));
+    let original = {
+        let app = registry_app(config.clone()).await;
+        let commands = app.state().command_service;
+        let create = WorkConnectionChange::Create {
+            label: "Initial".into(),
+        };
+        apply_work_connection(&commands, authorized(), target, operation(None), create)
+            .await
+            .unwrap();
+        apply_work_connection(&commands, authorized(), target, op, draft("Replacement"))
+            .await
+            .unwrap()
+    };
+    assert_eq!(original.fact, Fact::Drafted);
+    assert_eq!(original.version, 2);
+    config.work_connections[0]
+        .versions
+        .retain(|v| v.version == 1);
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let retry = Operation {
+        correlation_id: Uuid::new_v4(),
+        ..op
+    };
+    let replay = |auth, label| apply_work_connection(&commands, auth, target, retry, draft(label));
+    assert_eq!(
+        replay(Administration::Denied, "Replacement")
+            .await
+            .unwrap_err()
+            .code(),
+        "work_connection_forbidden"
+    );
+    assert_eq!(replay(authorized(), "Replacement").await.unwrap(), original);
+    assert_eq!(
+        replay(authorized(), "Changed").await.unwrap_err().code(),
+        "work_connection_conflict"
+    );
+    assert_eq!(
+        work_connection_receipt(&commands, authorized(), target, op.id)
+            .await
+            .unwrap(),
+        Some(original)
+    );
+    let fresh = operation(Some(2));
+    let result = apply_work_connection(&commands, authorized(), target, fresh, draft("New")).await;
+    assert_eq!(result.unwrap_err().code(), "work_connection_invalid");
+    assert!(
+        work_connection_receipt(&commands, authorized(), target, fresh.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(history(&fixture.db(), target.connection_id).await.len(), 2);
 }
 
 #[tokio::test]

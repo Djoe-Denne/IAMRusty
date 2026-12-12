@@ -9,6 +9,7 @@ pub mod provider;
 pub mod registration;
 pub mod token;
 pub mod user;
+pub mod work_connection;
 
 pub use organization_signer::{
     ConfigureOrganizationSignerInput, OrganizationSignerFacade, OrganizationSignerFacadeImpl,
