@@ -611,6 +611,19 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.jobs[name]["if"], "fromJSON(needs.plan.outputs.selection).full")
         self.assertEqual(self.jobs["ci-status"]["if"], "always()")
 
+    def test_clippy_base_checkout_survives_target_cleanup(self):
+        steps = self.jobs["clippy"]["steps"]
+        checkout, = [step["with"] for step in steps if "actions/checkout@" in step.get("uses", "")
+                     and step["with"].get("ref") == "${{ github.event.pull_request.base.sha }}"]
+        path = checkout["path"]
+        base = (ROOT / path).resolve()
+        target = self.workflow["env"]["CARGO_TARGET_DIR"].removeprefix("${{ github.workspace }}/")
+        self.assertIn(ROOT, base.parents)
+        self.assertFalse(base.is_relative_to((ROOT / target).resolve()))
+        commands = "\n".join(step.get("run", "") for step in steps)
+        self.assertIn(f'run_clippy "$GITHUB_WORKSPACE/{path}"', commands)
+        self.assertIn(f"--base-checkout {path} ", commands)
+
     def test_cache_is_shared_without_target_archives_and_installer_is_pinned(self):
         action = yaml.load((ROOT / ".github/actions/setup-compiler-cache/action.yml").read_text(),
                            Loader=yaml.BaseLoader)

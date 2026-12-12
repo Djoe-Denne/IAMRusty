@@ -725,7 +725,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          path: target/ci-clippy-base
+          # A partial registry cache hit can recursively clean Cargo's target directory.
+          path: .tmp/ci-clippy-base
           submodules: true
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
@@ -787,7 +788,7 @@ jobs:
           )
           run_clippy "$GITHUB_WORKSPACE"
           if [[ "$CI_EVENT" == 'pull_request' ]]; then
-            run_clippy "$GITHUB_WORKSPACE/target/ci-clippy-base"
+            run_clippy "$GITHUB_WORKSPACE/.tmp/ci-clippy-base"
           fi
 
       - name: Validate fresh complete compiler reports and record provenance
@@ -808,7 +809,7 @@ jobs:
           TESTED_SHA: ${{ github.sha }}
         run: |
           python3 -B ops/ci/clippy_regressions.py --base "$BASE_SHA" --head "$HEAD_SHA" --tested "$TESTED_SHA" \
-            --base-checkout target/ci-clippy-base --tested-report target/sonar
+            --base-checkout .tmp/ci-clippy-base --tested-report target/sonar
       - uses: ./.github/actions/compiler-cache-stats
 
   sonar:
