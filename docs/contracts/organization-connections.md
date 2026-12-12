@@ -1,0 +1,200 @@
+# Organization sign-in connections
+
+**Proposed, unimplemented.** [ADR-0421](../adr/0421-organization-connections.md),
+STORY-024.02 E1–E3. These are expected outcomes, not qualification results.
+
+## E1 — Control one organization (01–08, 64)
+
+**Trust.** Derive IAM, OAuthConnect, bridge and gateway registrations from one
+operator-approved catalogue. Validate the entire catalogue before serving:
+organization, non-reused connection and authority IDs, canonical unique provider
+slug, protocol, upstream identity namespace, exact HTTPS issuer, client, callback
+set and versioned trust material. Reject duplicates, reserved aliases, incomplete
+entries and disagreement with durable authority history. A replacement authority
+needs a new registration and explicit links. Never reuse a retired slug or
+issuer for another authority. Configuration revision is not identity.
+
+Keep the [boot and v2 rules](oauthconnect-multi-instances.md): no live client
+reload, partial registry or browser-selected URL. A changed deployment requires
+coordinated validation. Admit traffic only for matching registration fingerprints;
+stale replicas fail closed. Stage candidates separately from the active material.
+Direct OIDC bypasses WorkConnect. LDAP/SAML use the [bridge](work-connect.md).
+
+**Administration.** Base `B = /hive/api/organizations/{organization_id}/work-connections`.
+Every request requires [gateway session admission](browser-session-edge-admission.md)
+and a fresh proof for the exact request. Hive checks the current organization
+admin permission, including owner, on **organization_id**, not the nested UUID.
+Check the organization block and reject stale cached allows. Membership alone
+is insufficient. Check again on test finish, enable and receipt reads.
+
+- `GET B` lists scoped registration choices and connections. `POST B` with
+  `{registration_id,label}` creates an inactive connection and draft (`201`).
+- For `C = B/{connection_id}`, `GET C` returns current policy, redacted revision
+  history, test status, admission generation and ETag. `POST C/revisions` with
+  `{label,configuration_version}` appends a draft (`201`) within that authority.
+  Never accept credentials, arbitrary endpoints, paths or account identifiers.
+- `POST C/test {revision}` returns `202 {test_id,expires_at}`. The initiating
+  administrator uses the IAM Test flow below. `POST C/tests/{test_id}/finish`
+  credits only the same administrator's current, unexpired, successful round trip
+  for that exact candidate and fingerprint. Return `200` with `verified` or
+  `failed` and a safe reason. Pending, superseded or expired results cannot pass.
+  Test never creates an account, link, session, membership or grant, and never
+  changes the active configuration. It does not use a normal login as a probe.
+- `POST C/enable {revision}` selects only the current verified candidate with
+  matching deployed material. `POST C/suspend` stops admission; resuming requires
+  a successful new test and enable. `POST C/revoke` is terminal. These return
+  `200` with the committed policy. `POST C/rollback {revision}` copies a safe
+  historical configuration into a **new draft** (`201`); test and enable again.
+
+**Ordering and recovery.** Require an operation ID on each mutation and
+`If-Match` on existing connections. Serialize creation by organization and
+registration. IAM compares the expected version, organization, actor scope,
+transition and candidate in one writer transaction. Advance the ETag for every
+committed change. A later draft or test supersedes prior candidate evidence,
+not the active policy. Enable, suspend and revoke also advance a never-reused
+admission generation. A failed operation cannot overwrite the winner.
+
+Hive passes the verified `(issuer, subject)`, organization, operation ID,
+expected version and typed input through a private, workload-authenticated TLS
+port; the monolith injects an equivalent in-process capability. No forwarded
+browser credentials or direct table access. In both deployments, register
+typed commands in the Hive and IAM factories, compose ports in `setup` and
+use `execute_once` for non-replayable work. Commit a redacted receipt with
+the change. An authorized identical retry reads that receipt, never reruns
+the test; changed input under the same ID conflicts. After an uncertain reply,
+read `GET B/operations/{operation_id}` before starting any new operation.
+
+Return `400` for malformed input, `401` for missing session, `403` for missing
+authority, `404` for an absent or foreign resource after authorization, `409`
+for stale versions, conflicts or illegal transitions, `503` for unavailable
+authority or uncertain commit. Never report an uncertain change as successful.
+
+## E2 — Select, return and associate (67–71)
+
+**Discovery.** `POST /iam/api/browser/enterprise/connections {entry}` resolves
+an opaque, revocable organization-issued reference to its server-side scope.
+Return `200` with only enabled, eligible connection IDs and labels; invalid,
+expired or empty scopes return the same empty list. No global organization
+search, email inference or membership grant. Require same-origin transport
+and bounded requests. The reference is a selector, not authentication.
+
+**Start.** Relative to `/iam/api/browser/enterprise`, POST `/start` or
+`/signup/start` with `{entry,connection_id,return_to?}`, `/link/start` with
+`{entry,connection_id}`, or `/test/start` with `{test_id}`. IAM re-resolves the
+selection and current policy. Only Test may use a non-active candidate. Require
+a fresh [browser proof](iam-browser-session.md) per operation: pending challenge
+for Login/Signup; established session-challenge for Link/Test. Test must match
+the authorized initiator. Bind the target principal at START, never on return.
+
+Before returning `200 {authorization_url}`, persist the organization, authority,
+registration fingerprint, revision and generation (or Test revision and ID),
+intent, target if any, browser key/flow, normalized return path, exact callback,
+expiry, signed state binding, browser nonce binding, separate authentication
+nonce and S256 verifier. Use [IAM v2](iam-oauthconnect-v2.md) unchanged.
+
+**Return.** Permit only exact registered GET `/iam/api/auth/<slug>/callback`
+for Login or Link, `/signup-callback` for Signup and `/test-callback` for Test.
+The latter two require extending the proposed bridge's single callback to a
+closed set, one exact URI per flow, checked again at redemption. Keep existing
+providers and their routes unchanged. No wildcard exemption, platform bearer,
+Relink fallback or caller-selected intent. Strip incoming principal headers.
+Consume a matching [writer transaction](../adr/0412-oauth-transaction-persistante-liee-navigateur.md)
+once before exchange, including bound provider errors; mismatches never exchange.
+Stage only the result and `303` to `/login/complete`, `/account/settings`,
+`/signup/complete` or `/work-connections/test/complete` respectively. No
+credentials or provider details in the redirect. Test records only the outcome.
+
+**Concurrency.** Support two simultaneous enterprise Login attempts, even on
+the same connection. Give each a distinct key, transaction, short-lived
+HttpOnly binding and non-authorizing tab selector. Bind the bridge form or
+SAML request to its own attempt, not the most recent cookie for the slug.
+No tab can complete or cancel another's attempt. The first successful session
+commit for a shared browser login generation wins; competing finalization
+returns `409 flow_unavailable` without replacing or clearing the winner.
+Keep one pending Link per established session. Existing provider semantics
+are unchanged.
+
+Recheck the active authority and generation at consumption, result recording,
+and in the transaction committing a link, signup, MFA or session. Never hold
+writer locks across provider I/O. If suspension commits first, even an already
+exchanged or MFA-pending attempt fails `409 flow_unavailable`; re-enabling or
+rolling back cannot revive it. An earlier committed session is not revoked
+by suspension. This stops platform admission, not an upstream page already open.
+
+**Confirmation.** Apply [ADR-0413's enterprise exception](../adr/0413-oauthconnect-multi-instances-profils.md#enterprise-login-exception--2026-12-12).
+Only an explicit link for the selected authority, exact issuer and verified
+subject identifies the account. Missing or changed provider email never blocks
+that lookup, changes addresses or selects another account. No link: offer
+separate Signup or Link with a new START; no implicit account or transfer.
+
+- Login uses signed `POST /iam/api/browser/complete`, then `202 mfa_required`
+  and signed `/iam/api/browser/mfa` if enrolled. Recheck account epoch, link,
+  platform identity and current factor evidence at commit. Only success returns
+  `200 authenticated` and the bound session. Navigate to the stored allowlisted
+  application path or `/`; the destination still checks access.
+- POST `/signup/complete` or `/link/complete` under the enterprise base previews
+  without mutation. Only the matching `/confirm` commits. Reuse the
+  [signup and link rules](web-signup-account.md): fresh established-method
+  authentication under ten minutes including required MFA for Link, existing
+  verified address for guided linking, no replacement of methods or primary
+  address. Import only an eligible secondary address. Signup without provider
+  email requires an available user-entered address, initially unverified, and
+  username. Commit signup, link and first session together. Return existing
+  `409` guidance for conflicts without identifying the other account.
+
+**Correlation is separate.** A sign-in link may exist without a directory
+person. For [managed populations](enterprise-provisioning.md), require trusted
+WorkConnect evidence binding the current organization, population, source,
+epoch, person and directory revision to the verified authority and subject.
+For LDAP, recompute the bridge subject from the canonical immutable `entryUUID`
+in the approved directory namespace, organization and exact issuer. Without a
+proven mapping report `Unresolved`; never join by email, DN, label or equal
+strings across namespaces. IAM alone confirms the scoped person-to-principal
+association with explicit consent and current account and provider proof.
+Compare association revision and uniqueness atomically; one competing claim
+wins. Reject stale evidence for access. Re-import cannot restore a revoked link.
+
+## E3 — Enforce access independently (72)
+
+Hive authorizes the [exact principal](authz-trust-domain-boundary.md). Neither
+authentication, an association nor a successful test grants rights. Check the
+authoritative organization block on the next protected action, including
+existing sessions, alternate login and stale projections. A confirmed block
+overrides manual and inherited grants; unknown block status fails closed.
+Do not disable the personal account or unrelated organizations. Preserve the
+block through relinking and source changes. Only newer authoritative active
+evidence **and** explicit current administrator approval allow recomputation
+under ADR-0420. Never restore saved privileges.
+
+## Failure, cleanup and evidence
+
+Bound cancellation/refusal returns the browser's safe `400` outcome; unavailable
+dependencies fail closed (`503`, possibly locally at the bridge). No new
+session or account change on refusal, cancellation or expiry. Retain the
+bridge's exact LDAP origin, error and token rules. Audit transitions and
+sign-in outcomes by opaque actor, scope, revision, correlation, time and safe
+reason. No credentials, claims, codes, URLs, assertions or other-account data.
+On terminal paths invalidate the attempt and discard transient material.
+Bounded expiry cleanup must also work after abandonment or restart without
+user credentials, reauthentication or provider calls. Preserve replay fences
+through their rejection window, audit receipts, authority tombstones and blocks.
+
+**Backend k6 E2E: required, E1–E3.** Agree the boundary and stage the hosted
+peers first. Prove two organizations, admin versus member, failed candidate,
+CAS race and cutover with PostgreSQL and real OpenFGA. Then exercise the
+registered gateway/IAM/OAuthConnect/LDAP Chromium journey: explicit link,
+MFA, two tabs, suspension, return, account read, one allowed and one denied
+action, cancellation and outage. Review the rendered Web flow separately.
+Keep STORY-024.01's deployed gate open through this integration. The pilot
+is not IAM proof. E3 additionally needs STORY-031.01 enforcement: demonstrate
+a previously granted principal blocked after alternate login while unrelated
+access survives. A nonmember denial or queued withdrawal is insufficient.
+
+**Backend test boundary.** Use the existing [k6 campaign](../../ops/tests/k6/ci/README.md)
+and [scenario catalogue](../../ops/tests/k6/scenarios/catalog.json). No oodhive
+Web build or separate test harness is required. Follow `auth-oauth-browser`:
+use the qualification shell, headless Chromium via `k6/browser`, browser-side
+`fetch` through the gateway and real provider redirects. Use `k6/http` for
+HTTP cases. Verify backend responses, session state and effective authorization
+with independent observations, sandbox, restoration and cleanup evidence.
+Keep the bridge-only pilot separate from IAM acceptance.

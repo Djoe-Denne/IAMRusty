@@ -44,6 +44,9 @@ Contrats :
 - [`enterprise-provisioning.md`](enterprise-provisioning.md)
   — Accepted, unimplemented: one authority per population, explicit association, ordered reconciliation and recovery.
 
+- [`organization-connections.md`](organization-connections.md)
+  — Proposed: administrator-scoped revisions, explicit test and activation, sign-in admission and account association.
+
 - [`k6-scenario-registration.md`](k6-scenario-registration.md)
   — Proposed: shared scenario registration and run-bound evidence for STORY-020.
 
