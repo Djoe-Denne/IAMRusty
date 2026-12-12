@@ -17,6 +17,6 @@ subtle.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 url.workspace = true
 
-[dev-dependencies]
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["command"] }
 async-trait.workspace = true
 uuid.workspace = true

@@ -1,5 +1,7 @@
 //! Authorization journeys for a single immutable enterprise connection.
 
+pub mod command;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::OsRng, RngCore};
 use std::{sync::Arc, time::Duration};
@@ -81,7 +83,7 @@ impl Bridge {
 
     /// # Errors
     /// Refuse invalid requests before contacting a provider or writing state.
-    pub async fn begin(&self, request: Authorization) -> Result<Begin, Failure> {
+    async fn begin(&self, request: Authorization) -> Result<Begin, Failure> {
         if !self.client.accepts(&request) {
             return Err(Failure::Denied);
         }
@@ -107,7 +109,7 @@ impl Bridge {
     ///
     /// # Errors
     /// A missing or mismatched transaction never produces a code.
-    pub async fn finish(&self, handle: &str, evidence: Option<Evidence>) -> Result<Url, Failure> {
+    async fn finish(&self, handle: &str, evidence: Option<Evidence>) -> Result<Url, Failure> {
         if !is_digest(handle) {
             return Err(Failure::Denied);
         }
@@ -158,7 +160,7 @@ impl Bridge {
 
     /// # Errors
     /// Require client authentication before atomic consumption and PKCE verification.
-    pub async fn redeem(
+    async fn redeem(
         &self,
         id: &str,
         secret: &str,

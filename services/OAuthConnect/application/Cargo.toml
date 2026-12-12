@@ -1,0 +1,19 @@
+[package]
+name = "oauth-connect-application"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Typed, single-dispatch commands for OAuthConnect"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+idp-connect-contract = { path = "../../../crates/idp-connect-contract" }
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["command"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

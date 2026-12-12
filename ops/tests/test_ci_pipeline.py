@@ -68,7 +68,11 @@ class PlannerTests(unittest.TestCase):
         p.validate_inventory(self.data, self.root)
         self.assertEqual(p.coverage_packages(self.data, "lazaret", self.root), [])
         self.assertEqual(set(p.INVENTORY["builds"]), {
-            "iam", "telegraph", "hive", "manifesto", "monolith", "sentinel-sync", "ext-authz", "oauth"})
+            "iam", "telegraph", "hive", "manifesto", "monolith", "sentinel-sync", "ext-authz", "oauth", "work-connect"})
+        for group, command_package in (("oauth", "oauth-connect-application"),
+                                       ("work-connect", "work-connect-application")):
+            self.assertIn(command_package, {item["name"] for item in p.coverage_packages(self.data, group, self.root)})
+            self.assertTrue(p.execution_scope("full")["integration"][group])
         self.assertEqual(build.build_arguments("iam")[:2], ["build", "--locked"])
 
     def test_unknown_workspace_package_is_not_silently_omitted(self):

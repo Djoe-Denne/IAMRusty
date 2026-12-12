@@ -15,13 +15,21 @@ integration will need; deploying the bridge does not add that callback to IAM.
 
 - `domain`: validated authorization inputs, issuer-scoped subjects, protocol
   and atomic storage ports. No HTTP, LDAP, SAML or database dependencies.
-- `application`: one authorization journey, one-use redemption, refusal and
-  cancellation. It never writes an account link or a permission.
+- `application`: the [command factory](application/src/command/factory.rs)
+  registers `begin_authorization`, `complete_authentication` and
+  `redeem_authorization_code`. Only their handlers can call the private
+  bridge operations. Neither authentication nor cancellation writes a link
+  or a permission.
 - `infra`: OpenLDAP over TLS, SP-initiated Redirect/POST, RS256 signing and
   PostgreSQL transactions. The writer is shared by all replicas.
 - `configuration` and `setup`: strict catalogue, private material, shared
   health/readiness and owned server lifecycle.
 - `http`: static per-instance routes and the pre-session directory form.
+  Discovery and JWKS serve public startup data. All interactive operations
+  go through `GenericCommandService::execute_once` with a fresh context.
+  Neither retry configuration nor a timeout authorizes a second use of a
+  browser transaction, assertion or code. A timeout does not roll back a
+  transaction the handler already committed.
   The service has no platform bearer routes, queue, outbox, projection or
   cross-service domain commands. The browser and OIDC client use different
   proofs. No private signing key is shared with IAM.

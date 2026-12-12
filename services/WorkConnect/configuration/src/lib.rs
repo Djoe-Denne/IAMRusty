@@ -18,6 +18,9 @@ pub struct Config {
     /// Standard `RustyCog` logging settings.
     #[serde(default)]
     pub logging: LoggingConfig,
+    /// Standard command settings. Single-use operations never retry.
+    #[serde(default)]
+    pub command: rustycog::config::CommandConfig,
     /// File containing the private PostgreSQL writer URL.
     pub database_url_file: PathBuf,
     /// Browser-facing origin, with no path.

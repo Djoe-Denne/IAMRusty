@@ -290,6 +290,20 @@ jobs:
           service: oauth
           role: oauth
 
+  build-work-connect:
+    name: Build (WorkConnect)
+    needs: [fmt, plan]
+    if: fromJSON(needs.plan.outputs.selection).build['work-connect']
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/build-service
+        with:
+          service: work-connect
+
   ext-authz-unit:
     name: Ext Authz (unit + HTTP Check stand-in, not Envoy proof)
     runs-on: ubuntu-latest
@@ -574,6 +588,32 @@ jobs:
       service: manifesto
       scope: ${{ fromJSON(needs.plan.outputs.selection).full && 'full' || 'partial' }}
 
+  test-oauth:
+    name: Coverage (OAuthConnect)
+    needs: [build-oauth, plan, fmt]
+    if: >-
+      !cancelled() && needs.fmt.result == 'success' && needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.selection).integration.oauth &&
+      (needs.build-oauth.result == 'success' ||
+      (needs.build-oauth.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).build.oauth))
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      service: oauth
+      scope: ${{ fromJSON(needs.plan.outputs.selection).full && 'full' || 'partial' }}
+
+  test-work-connect:
+    name: Coverage (WorkConnect)
+    needs: [build-work-connect, plan, fmt]
+    if: >-
+      !cancelled() && needs.fmt.result == 'success' && needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.selection).integration['work-connect'] &&
+      (needs.build-work-connect.result == 'success' ||
+      (needs.build-work-connect.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).build['work-connect']))
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      service: work-connect
+      scope: ${{ fromJSON(needs.plan.outputs.selection).full && 'full' || 'partial' }}
+
   test-sentinel:
     name: Coverage (Sentinel Sync)
     needs: [build-sentinel, plan, fmt]
@@ -608,7 +648,7 @@ jobs:
   merge-coverage:
     name: Merge coverage
     runs-on: ubuntu-24.04
-    needs: [plan, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared]
+    needs: [plan, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared]
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).has_coverage }}
     timeout-minutes: 15
     permissions:
@@ -909,7 +949,7 @@ jobs:
     name: CI scope and result
     if: always()
     runs-on: ubuntu-24.04
-    needs: [fmt, plan, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
+    needs: [fmt, plan, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, build-work-connect, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

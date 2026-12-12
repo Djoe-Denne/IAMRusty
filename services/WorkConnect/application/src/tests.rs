@@ -2,8 +2,22 @@ use super::{
     digest, Arc, Authenticator, Authorization, Bridge, Connection, Evidence, Failure, Signer,
     Transaction, TransactionRepository,
 };
+use crate::command::{
+    BeginAuthorizationCommand, CommandRegistryFactory, CompleteAuthenticationCommand,
+    RedeemAuthorizationCodeCommand,
+};
 use async_trait::async_trait;
-use std::{collections::HashMap, sync::Mutex};
+use rustycog::{
+    command::{CommandContext, CommandError, GenericCommandService},
+    config::CommandConfig,
+};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+};
 use uuid::Uuid;
 use work_connect_domain::port::Redirect as Upstream;
 
@@ -96,6 +110,141 @@ fn request() -> Authorization {
 
 fn proof(user: &str) -> Evidence {
     Evidence::Directory(user.into(), "valid".into())
+}
+
+fn service(connections: BTreeMap<String, Bridge>) -> GenericCommandService {
+    let mut config = CommandConfig::default();
+    config.retry.max_attempts = 3;
+    let registry = CommandRegistryFactory::create_work_connect_registry(connections, &config);
+    GenericCommandService::new(Arc::new(registry))
+}
+
+#[derive(Default)]
+struct FailingProvider(AtomicUsize);
+
+#[async_trait]
+impl Authenticator for FailingProvider {
+    async fn start(&self) -> Result<Option<Upstream>, Failure> {
+        Ok(None)
+    }
+
+    async fn authenticate(&self, _: Option<String>, _: Evidence) -> Result<String, Failure> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(Failure::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn unavailable_provider_is_not_replayed_or_reclassified_as_denial() -> Result<(), CommandError>
+{
+    let mut connection = bridge(Arc::default(), 1);
+    let peer = Arc::new(FailingProvider::default());
+    connection.upstream = peer.clone();
+    let registry = service(BTreeMap::from([("east".to_owned(), connection)]));
+    let start = BeginAuthorizationCommand::new("east".into(), request());
+    let pending = registry.execute_once(start, CommandContext::new()).await?;
+    let complete = || {
+        CompleteAuthenticationCommand::new(
+            "east".into(),
+            pending.handle.clone(),
+            Some(proof("synthetic-login")),
+        )
+    };
+    assert!(matches!(
+        registry
+            .execute_once(complete(), CommandContext::new())
+            .await,
+        Err(CommandError::Infrastructure { .. })
+    ));
+    assert!(matches!(
+        registry
+            .execute_once(complete(), CommandContext::new())
+            .await,
+        Err(CommandError::Validation { .. })
+    ));
+    assert_eq!(peer.0.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn registered_connection_cannot_consume_another_connections_code() -> Result<(), CommandError>
+{
+    let shared = Arc::new(Pending::default());
+    let registry = service(BTreeMap::from([
+        ("east".into(), bridge(shared.clone(), 1)),
+        ("west".into(), bridge(shared, 2)),
+    ]));
+    let start = BeginAuthorizationCommand::new("east".into(), request());
+    let transaction = registry.execute_once(start, CommandContext::new()).await?;
+    let finish =
+        CompleteAuthenticationCommand::new("east".into(), transaction.handle, Some(proof("alex")));
+    let callback = registry.execute_once(finish, CommandContext::new()).await?;
+    let code = callback
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .ok_or_else(|| CommandError::validation("missing_code", "Missing code"))?
+        .1
+        .into_owned();
+    let redeem = |slug: &str| {
+        RedeemAuthorizationCodeCommand::new(
+            slug.into(),
+            "client".into(),
+            "synthetic".into(),
+            CALLBACK.into(),
+            code.clone(),
+            VERIFIER.into(),
+        )
+    };
+    for slug in ["west", "unknown"] {
+        assert!(matches!(
+            registry
+                .execute_once(redeem(slug), CommandContext::new())
+                .await,
+            Err(CommandError::Validation { .. })
+        ));
+    }
+    let issued = registry
+        .execute_once(redeem("east"), CommandContext::new())
+        .await?;
+    assert_eq!(
+        issued.id_token,
+        bridge(Arc::default(), 1).client.subject("fixed-id")
+    );
+    Ok(())
+}
+
+#[test]
+fn command_diagnostics_exclude_proofs_credentials_and_client_secrets() {
+    let handle = digest("browser-binding");
+    let start = BeginAuthorizationCommand::new("east".into(), request());
+    let finish = CompleteAuthenticationCommand::new(
+        "east".into(),
+        handle.clone(),
+        Some(Evidence::Directory(
+            "private-user".into(),
+            "private-password".into(),
+        )),
+    );
+    let exchange = RedeemAuthorizationCodeCommand::new(
+        "east".into(),
+        "client".into(),
+        "private-secret".into(),
+        CALLBACK.into(),
+        digest("code"),
+        VERIFIER.into(),
+    );
+    let rendered = format!("{start:?} {finish:?} {exchange:?}");
+    for sensitive in [
+        CALLBACK,
+        VERIFIER,
+        "private-",
+        &handle,
+        &digest("code"),
+        "opaque=",
+        &digest("nonce"),
+    ] {
+        assert!(!rendered.contains(sensitive));
+    }
 }
 
 async fn code(client: &Bridge, user: &str) -> Result<String, Failure> {

@@ -10,27 +10,43 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use readiness::{attach_ready, ReadinessProbe};
-use rustycog::http::{AppState, RouteBuilder};
+use rustycog::{
+    command::{CommandContext, CommandError, GenericCommandService},
+    http::{AppState, RouteBuilder},
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::{Arc, LazyLock};
-use work_connect_application::Bridge;
+use work_connect_application::command::{
+    BeginAuthorizationCommand, CompleteAuthenticationCommand, RedeemAuthorizationCodeCommand,
+};
 use work_connect_domain::{port::Evidence, Authorization, Failure};
 
 /// Shared standalone and monolith prefix.
 pub const SERVICE_PREFIX: &str = "/work-connect";
 
+/// Public material only. Private protocol clients belong to application handlers.
+pub struct Publication {
+    /// Canonical external issuer.
+    pub issuer: String,
+    /// Public verification keys encoded as JSON.
+    pub jwks: String,
+}
+
 struct Endpoints {
-    bridge: Bridge,
+    commands: Arc<GenericCommandService>,
+    slug: String,
+    publication: Publication,
     cookie: String,
     form: String,
     origin: String,
 }
 
 /// Create only the explicitly registered instance routes.
-pub fn create_router(state: AppState, entries: Vec<(String, Bridge)>, origin: &str) -> Router {
+pub fn create_router(state: AppState, entries: Vec<(String, Publication)>, origin: &str) -> Router {
+    let commands = state.command_service.clone();
     let mut router = RouteBuilder::new(state).health_check().into_router();
-    for (slug, bridge) in entries {
+    for (slug, publication) in entries {
         let instance = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/jwks", get(jwks))
@@ -41,7 +57,9 @@ pub fn create_router(state: AppState, entries: Vec<(String, Bridge)>, origin: &s
             .route("/acs", post(acs).layer(DefaultBodyLimit::max(512 * 1024)))
             .layer(middleware::from_fn(private_response))
             .with_state(Arc::new(Endpoints {
-                bridge,
+                commands: commands.clone(),
+                slug: slug.clone(),
+                publication,
                 origin: origin.to_owned(),
                 cookie: format!("__Host-work-{slug}"),
                 form: include_str!("directory.html").replace("{{connection}}", &slug),
@@ -89,7 +107,7 @@ static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
 type Endpoint = State<Arc<Endpoints>>;
 
 async fn discovery(State(state): Endpoint) -> Response {
-    let issuer = state.bridge.issuer();
+    let issuer = &state.publication.issuer;
     Json(json!({
         "issuer": issuer, "authorization_endpoint": format!("{issuer}/authorize"),
         "token_endpoint": format!("{issuer}/token"), "jwks_uri": format!("{issuer}/jwks"),
@@ -103,7 +121,7 @@ async fn discovery(State(state): Endpoint) -> Response {
 async fn jwks(State(state): Endpoint) -> Response {
     (
         [(header::CONTENT_TYPE, "application/json")],
-        state.bridge.jwks().to_owned(),
+        state.publication.jwks.clone(),
     )
         .into_response()
 }
@@ -113,7 +131,11 @@ async fn authorize(
     query: Result<Query<Authorization>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Rejection> {
     let Query(request) = query.map_err(|_| Failure::Denied)?;
-    let start = state.bridge.begin(request).await?;
+    let command = BeginAuthorizationCommand::new(state.slug.clone(), request);
+    let start = state
+        .commands
+        .execute_once(command, CommandContext::new())
+        .await?;
     let (page, same_site) = start.location.map_or_else(
         || (Html(state.form.clone()).into_response(), "Strict"),
         |location| (Redirect::to(&location).into_response(), "None"),
@@ -185,7 +207,11 @@ async fn finish(
     if handles.next().is_some() {
         return Err(Failure::Denied.into());
     }
-    let target = state.bridge.finish(handle, proof).await?;
+    let command = CompleteAuthenticationCommand::new(state.slug.clone(), handle.to_owned(), proof);
+    let target = state
+        .commands
+        .execute_once(command, CommandContext::new())
+        .await?;
     let clear = format!(
         "{}=; HttpOnly; Secure; Path=/; Max-Age=0; SameSite=None",
         state.cookie
@@ -219,15 +245,17 @@ async fn token(
     let credentials = String::from_utf8(STANDARD.decode(encoded).map_err(|_| Failure::Denied)?)
         .map_err(|_| Failure::Denied)?;
     let (client, secret) = credentials.split_once(':').ok_or(Failure::Denied)?;
+    let command = RedeemAuthorizationCodeCommand::new(
+        state.slug.clone(),
+        client.to_owned(),
+        secret.to_owned(),
+        data.redirect_uri,
+        data.code,
+        data.code_verifier,
+    );
     let tokens = state
-        .bridge
-        .redeem(
-            client,
-            secret,
-            &data.redirect_uri,
-            &data.code,
-            &data.code_verifier,
-        )
+        .commands
+        .execute_once(command, CommandContext::new())
         .await?;
     Ok(Json(
         json!({"access_token": tokens.access_token, "token_type": "Bearer", "expires_in": 60,
@@ -237,6 +265,15 @@ async fn token(
 }
 
 struct Rejection(Failure);
+
+impl From<CommandError> for Rejection {
+    fn from(error: CommandError) -> Self {
+        match error {
+            CommandError::Validation { .. } => Self(Failure::Denied),
+            _ => Self(Failure::Unavailable),
+        }
+    }
+}
 
 impl From<Failure> for Rejection {
     fn from(error: Failure) -> Self {

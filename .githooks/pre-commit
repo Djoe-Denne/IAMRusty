@@ -1,5 +1,14 @@
 #!/bin/sh
 set -eu
 
+if ! git diff --cached --quiet -- Cargo.lock ':(glob)**/Cargo.toml' .github/ci/inventory.json ops/ci/pipeline.py ops/ci/staged_inventory.py .githooks/pre-commit; then
+    echo "Checking staged Cargo packages against the CI inventory..."
+    if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+        python3 -B ops/ci/staged_inventory.py
+    else
+        python -B ops/ci/staged_inventory.py
+    fi
+fi
+
 echo "Checking Rust formatting with cargo fmt..."
 cargo fmt --all -- --check

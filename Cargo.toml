@@ -24,6 +24,7 @@ members = [
     # OAuthConnect declarative configuration and pure mapping (ADR 0413)
     "services/OAuthConnect",
     "services/OAuthConnect/configuration",
+    "services/OAuthConnect/application",
     "services/OAuthConnect/domain",
     "services/OAuthConnect/infra",
     "services/OAuthConnect/http",

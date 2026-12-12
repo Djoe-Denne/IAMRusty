@@ -45,7 +45,7 @@ use wiremock::ResponseTemplate;
 fn prefixed(pair: &Pair) -> Router {
     must(
         create_prefixed_router(
-            state(),
+            pair.registered(),
             pair.entries(),
             Arc::new(ReadinessProbe::new("oauth-connect-routing-test")),
         ),
@@ -74,6 +74,27 @@ async fn b_fixture_actual_oauth_two_vendor_preflight_is_independent_of_registry_
         backend.counts(1, 1).await;
         backend.credentials().await;
     }
+}
+
+#[tokio::test]
+async fn authenticated_operations_cannot_bypass_an_empty_command_registry() {
+    let pair = Pair::start().await;
+    let router = must(
+        create_prefixed_router(
+            state(),
+            pair.entries(),
+            Arc::new(ReadinessProbe::new("oauth-no-commands")),
+        ),
+        "routes without registered handlers",
+    );
+    for (path, body) in [
+        (FORGE_AUTHORIZE, authorize_body()),
+        (FORGE_COMPLETE, complete_body()),
+    ] {
+        let reply = send(&router, signed("POST", path, &body, KEY_A)).await;
+        reply.empty_error(StatusCode::BAD_GATEWAY);
+    }
+    pair.zero().await;
 }
 
 #[tokio::test]
@@ -118,7 +139,7 @@ async fn b5_two_post_operations_select_two_actual_clients_with_identical_request
 async fn b5_unprefixed_router_nested_once_retains_full_original_uri_for_hmac() {
     let pair = Pair::start().await;
     let inner = must(
-        create_router(state(), pair.entries()),
+        create_router(pair.registered(), pair.entries()),
         "valid embeddable registry construction",
     );
     let router = Router::new().nest("/oauth-connect", inner);
@@ -176,7 +197,7 @@ async fn b5_canonical_slug_boundaries_one_and_fifty_ascii_letters_accept_real_cl
     .await;
     let router = must(
         create_prefixed_router(
-            state(),
+            r_fixture::registered(&[("z", &short), (FIFTY, &long)]),
             vec![
                 ("z".into(), short.connect()),
                 (FIFTY.into(), long.connect()),
@@ -613,7 +634,7 @@ async fn b5_health_and_ready_follow_only_the_supplied_platform_probe_without_oau
             .with_liveness("initialized", live.clone()),
     );
     let router = must(
-        create_prefixed_router(state(), pair.entries(), probe),
+        create_prefixed_router(pair.registered(), pair.entries(), probe),
         "registry with platform probe",
     );
     let health = send(&router, raw_request("GET", "/oauth-connect/health", "")).await;

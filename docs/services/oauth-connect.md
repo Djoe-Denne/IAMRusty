@@ -24,6 +24,21 @@ negotiation is introduced. Per-instance HMAC signs the complete v2 path.
 HTTP on the development Compose network is the existing local exception,
 not production guidance.
 
+## Command dispatch
+
+The [application factory](../../services/OAuthConnect/application/src/command/factory.rs)
+registers `authorize_authentication` and `complete_authorization` once per
+service. Setup gives provider clients to the handlers and only route names
+and HMAC keys to HTTP. The shared v2 receiver verifies the original path
+and body and validates nonce and PKCE before dispatch. The authenticated
+route supplies the instance; the request body cannot switch providers.
+
+Both operations use `GenericCommandService::execute_once` with a fresh
+context, including when a provider fails. A missing handler is an empty
+502, never a direct provider call. Command diagnostics identify the
+operation and its unique ID without serializing the request. This follows
+[ADR 0103](../adr/0103-ports-adapters-command-factory.md).
+
 ## Operator-owned configuration
 
 There is no `services/OAuthConnect/config` directory to mount. Compose requires

@@ -3,7 +3,7 @@
 use axum::Router;
 use readiness::ReadinessProbe;
 use rustycog::{
-    command::{CommandRegistryBuilder, GenericCommandService},
+    command::GenericCommandService,
     config::ServerConfig,
     core::error::DomainError,
     http::{start_router_owned, AppState, HttpShutdownBudget, OwnedHttpServer, UserIdExtractor},
@@ -11,13 +11,13 @@ use rustycog::{
 };
 use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
 use tokio::time::Instant;
-use work_connect_application::Bridge;
+use work_connect_application::{command::CommandRegistryFactory, Bridge};
 use work_connect_configuration::{Config, Provider};
 use work_connect_domain::{
     port::{Authenticator, Signer},
     Connection,
 };
-use work_connect_http::{create_prefixed_router, create_router, SERVICE_PREFIX};
+use work_connect_http::{create_prefixed_router, create_router, Publication, SERVICE_PREFIX};
 use work_connect_infra::{repository::Store, Directory, Issuer, ServiceProvider};
 
 /// One composition root in both deployment modes.
@@ -120,14 +120,29 @@ impl AppBuilder {
                 Bridge::new(client, secret, upstream, store.clone(), Arc::new(signer)),
             ));
         }
-        let commands = Arc::new(CommandRegistryBuilder::new().build());
+        let publications = entries
+            .iter()
+            .map(|(slug, bridge)| {
+                (
+                    slug.clone(),
+                    Publication {
+                        issuer: bridge.issuer().to_owned(),
+                        jwks: bridge.jwks().to_owned(),
+                    },
+                )
+            })
+            .collect();
+        let commands = Arc::new(CommandRegistryFactory::create_work_connect_registry(
+            entries.into_iter().collect(),
+            &config.command,
+        ));
         let state = AppState::new(
             Arc::new(GenericCommandService::new(commands)),
             UserIdExtractor::from_inline_jwks(r#"{"keys":[]}"#, None).map_err(|_| failed())?,
             Arc::new(InMemoryPermissionChecker::new()),
         );
         Ok(Application {
-            router: create_router(state, entries, &config.origin),
+            router: create_router(state, publications, &config.origin),
             probe,
             server: config.server,
         })

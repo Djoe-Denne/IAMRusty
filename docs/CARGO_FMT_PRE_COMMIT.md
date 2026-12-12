@@ -1,7 +1,16 @@
-# Cargo Fmt Pre-Commit Hook
+# Cargo inventory and formatting pre-commit hook
 
-Use the repository hook in `.githooks/pre-commit` to block commits when Rust
-formatting is out of date.
+The repository hook in `.githooks/pre-commit` checks Rust package registration
+before formatting. When a manifest, lockfile, CI inventory, validator or hook is
+staged, it uses Python 3 and Git to export the staged workspace manifests,
+Rust targets and inventory to a temporary directory. It runs the same
+`validate_inventory` check as CI, using `cargo metadata --locked --no-deps`.
+An unstaged fix does not make an invalid commit pass. The existing formatting
+check still applies to the working tree.
+
+Run `python -B ops/ci/staged_inventory.py` to check the index directly, or
+`python -B ops/ci/pipeline.py inventory` to check the working tree.
+See [CI service lanes](guides/ci-cache-and-service-lanes.md) for registration.
 
 ## One-Time Setup
 
@@ -21,7 +30,7 @@ chmod +x .githooks/pre-commit
 
 ## What The Hook Checks
 
-Before each commit, Git runs:
+After any required inventory validation, Git runs:
 
 ```bash
 cargo fmt --all -- --check

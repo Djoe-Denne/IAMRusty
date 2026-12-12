@@ -6,7 +6,8 @@
     "hive": ["hive-service", "hive-migration", "hive-domain", "hive-application", "hive-infra", "hive-http", "hive-setup", "hive-configuration"],
     "manifesto": ["manifesto-service", "manifesto-migration", "manifesto-domain", "manifesto-application", "manifesto-infra", "manifesto-http_server", "manifesto-setup", "manifesto-configuration"],
     "lazaret": ["lazaret-service", "lazaret-migration", "lazaret-domain", "lazaret-application", "lazaret-infra", "lazaret-http", "lazaret-setup", "lazaret-configuration"],
-    "oauth": ["oauth-connect-service", "oauth-connect-domain", "oauth-connect-infra", "oauth-connect-http", "oauth-connect-setup", "oauth-connect-configuration"],
+    "oauth": ["oauth-connect-service", "oauth-connect-domain", "oauth-connect-application", "oauth-connect-infra", "oauth-connect-http", "oauth-connect-setup", "oauth-connect-configuration"],
+    "work-connect": ["work-connect-service", "work-connect-domain", "work-connect-application", "work-connect-infra", "work-connect-http", "work-connect-setup", "work-connect-configuration"],
     "monolith": ["oodhive-monolith"],
     "sentinel-sync": ["sentinel-sync"],
     "ext-authz": ["ext-authz"],
@@ -22,9 +23,12 @@
     "monolith": ["oodhive-monolith"],
     "sentinel-sync": ["sentinel-sync"],
     "ext-authz": ["ext-authz"],
-    "oauth": ["oauth-connect-service"]
+    "oauth": ["oauth-connect-service"],
+    "work-connect": ["work-connect-service"]
   },
   "coverage": {
+    "oauth": ["oauth-connect-service", "oauth-connect-domain", "oauth-connect-application", "oauth-connect-infra", "oauth-connect-http", "oauth-connect-setup", "oauth-connect-configuration"],
+    "work-connect": ["work-connect-service", "work-connect-domain", "work-connect-application", "work-connect-infra", "work-connect-http", "work-connect-setup", "work-connect-configuration"],
     "iam": ["iam-service", "iam-domain", "iam-application", "iam-infra", "iam-http_server", "iam-setup", "iam-configuration"],
     "telegraph": ["telegraph-service", "telegraph-domain", "telegraph-application", "telegraph-infra", "telegraph-http_server", "telegraph-setup", "telegraph-configuration"],
     "hive": ["hive-service", "hive-domain", "hive-application", "hive-infra", "hive-http", "hive-setup", "hive-configuration"],
@@ -35,7 +39,6 @@
   },
   "baseline_gaps": {
     "lazaret": "No baseline CI build or coverage lane; live fixture expansion is outside this change.",
-    "oauth": "Native build and E2E producer; no baseline coverage lane.",
     "operator": "No baseline CI coverage lane; admit/controller/live-test features stay opt-in.",
     "monolith": "Native build; no baseline coverage lane.",
     "ext-authz": "Native build and existing unit/HTTP stand-in gate; no baseline coverage lane.",
@@ -48,10 +51,11 @@
     "manifesto": ["lazaret", "operator", "sentinel-sync", "monolith"],
     "lazaret": ["manifesto", "operator", "monolith"],
     "oauth": ["iam", "ext-authz", "monolith"],
+    "work-connect": ["oauth", "monolith"],
     "ext-authz": ["iam", "telegraph", "hive", "manifesto", "lazaret", "oauth", "operator", "monolith"],
     "operator": ["manifesto", "lazaret"],
     "sentinel-sync": ["iam", "hive", "manifesto", "telegraph"],
     "monolith": [],
-    "readiness": ["iam", "telegraph", "hive", "manifesto", "lazaret", "oauth", "monolith"]
+    "readiness": ["iam", "telegraph", "hive", "manifesto", "lazaret", "oauth", "work-connect", "monolith"]
   }
 }

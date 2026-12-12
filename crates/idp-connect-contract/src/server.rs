@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::extract::{OriginalUri, Request, State};
 use axum::http::StatusCode;
@@ -15,13 +16,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
 use crate::client::FederatedOAuthClient;
 use crate::dto::{
-    valid_pkce_verifier, valid_s256_challenge, AuthorizeAuthenticationRequest, AuthorizeRequest,
-    CompleteAuthorizationRequest, ProfileRequest, TokenRequest, AUTHORIZE_AUTHENTICATION_PATH,
-    AUTHORIZE_PATH, COMPLETE_AUTHORIZATION_PATH, PROFILE_PATH, TOKEN_PATH,
+    AuthorizeAuthenticationRequest, AuthorizeRequest, AuthorizeResponse,
+    CompleteAuthorizationRequest, ProfileRequest, ProviderAuthentication, TokenRequest,
+    AUTHORIZE_AUTHENTICATION_PATH, AUTHORIZE_PATH, COMPLETE_AUTHORIZATION_PATH, PROFILE_PATH,
+    TOKEN_PATH,
 };
 use crate::hmac::{self, HmacKey, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -54,7 +55,47 @@ pub fn router(state: ConnectState) -> Router {
 /// with this instance's key before JSON extraction or client calls. The v1
 /// [`router`] remains separate; no legacy aliases or fallback are installed.
 pub fn router_v2(state: ConnectState) -> Router {
-    let hmac_key = state.hmac_key.clone();
+    router_v2_with(state.hmac_key.clone(), state)
+}
+
+/// Owned v2 operations behind the shared HMAC and wire validation boundary.
+#[async_trait]
+pub trait V2Receiver: Send + Sync {
+    /// # Errors
+    /// Rejects requests that cannot be authorized by the configured instance.
+    async fn authorize(
+        &self,
+        request: AuthorizeAuthenticationRequest,
+    ) -> Result<AuthorizeResponse, crate::FederatedOAuthError>;
+
+    /// # Errors
+    /// Rejects unsuccessful or unavailable provider exchanges.
+    async fn complete(
+        &self,
+        request: CompleteAuthorizationRequest,
+    ) -> Result<ProviderAuthentication, crate::FederatedOAuthError>;
+}
+
+#[async_trait]
+impl V2Receiver for ConnectState {
+    async fn authorize(
+        &self,
+        request: AuthorizeAuthenticationRequest,
+    ) -> Result<AuthorizeResponse, crate::FederatedOAuthError> {
+        self.client.authorize_authentication(&request).await
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteAuthorizationRequest,
+    ) -> Result<ProviderAuthentication, crate::FederatedOAuthError> {
+        self.client.complete_authorization(&request).await
+    }
+}
+
+/// Install an instance-specific receiver without exposing the HMAC key to it.
+pub fn router_v2_with(hmac_key: HmacKey, receiver: impl V2Receiver + 'static) -> Router {
+    let receiver: Arc<dyn V2Receiver> = Arc::new(receiver);
     Router::new()
         .route(
             AUTHORIZE_AUTHENTICATION_PATH,
@@ -65,7 +106,7 @@ pub fn router_v2(state: ConnectState) -> Router {
             post(handle_complete_authorization),
         )
         .route_layer(middleware::from_fn_with_state(hmac_key, hmac_middleware))
-        .with_state(state.client)
+        .with_state(receiver)
 }
 
 /// Verifies `IdP` Connect HMAC, then forwards the (re-assembled) request.
@@ -136,48 +177,24 @@ fn json_or_bad_gateway<T: serde::Serialize>(
     )
 }
 
-/// An authentication nonce is exactly 32 bytes in canonical unpadded base64url.
-fn valid_authentication_nonce(nonce: &str) -> bool {
-    if nonce.len() != 43 {
-        return false;
-    }
-    let Ok(bytes) = URL_SAFE_NO_PAD.decode(nonce) else {
-        return false;
-    };
-    bytes.len() == 32 && URL_SAFE_NO_PAD.encode(&bytes) == nonce
-}
-
 async fn handle_authorize_authentication(
-    State(client): State<Arc<dyn FederatedOAuthClient>>,
+    State(receiver): State<Arc<dyn V2Receiver>>,
     Json(req): Json<AuthorizeAuthenticationRequest>,
 ) -> impl IntoResponse {
-    let valid_pkce = match (
-        req.code_challenge.as_deref(),
-        req.code_challenge_method.as_deref(),
-    ) {
-        (None, None) => true,
-        (Some(challenge), Some("S256")) => valid_s256_challenge(challenge),
-        _ => false,
-    };
-    if !valid_authentication_nonce(&req.nonce) || !valid_pkce {
+    if !req.valid_context() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    json_or_bad_gateway(client.authorize_authentication(&req).await)
+    json_or_bad_gateway(receiver.authorize(req).await)
 }
 
 async fn handle_complete_authorization(
-    State(client): State<Arc<dyn FederatedOAuthClient>>,
+    State(receiver): State<Arc<dyn V2Receiver>>,
     Json(req): Json<CompleteAuthorizationRequest>,
 ) -> impl IntoResponse {
-    if !valid_authentication_nonce(&req.expected_nonce)
-        || req
-            .code_verifier
-            .as_deref()
-            .is_some_and(|verifier| !valid_pkce_verifier(verifier))
-    {
+    if !req.valid_context() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    json_or_bad_gateway(client.complete_authorization(&req).await)
+    json_or_bad_gateway(receiver.complete(req).await)
 }
 
 async fn handle_authorize(
