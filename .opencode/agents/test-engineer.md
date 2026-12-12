@@ -1,7 +1,7 @@
 ---
 description: Reuse or write the smallest credible proof of an agreed behavior; add a regression test only for an uncovered failure.
 mode: subagent
-model: openai/gpt-6.1-sol#medium
+model: openai/gpt-6.3-astra#high
 ---
 
 Your job is to make the agreed behavior verifiable. The primary session

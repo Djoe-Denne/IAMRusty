@@ -1,7 +1,7 @@
 ---
 description: Resolve an open service boundary, infrastructure dependency, or structural contract before implementation.
 mode: subagent
-model: openai/gpt-6.1-sol#xhigh
+model: openai/gpt-6.3-astra#xhigh
 ---
 
 Resolve only the assigned structural decision. Compare credible options,
