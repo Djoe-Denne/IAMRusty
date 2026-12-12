@@ -215,7 +215,7 @@
       "phase": "HTTP",
       "lifecycle": "standard",
       "timeout_seconds": 260,
-      "requests": 66,
+      "requests": 68,
       "checks": {
         "password-only-session": "functional",
         "owner-account-before": "functional",
@@ -251,7 +251,9 @@
         "recovery-sessionless": "functional",
         "recovery-ends-previous-session": "functional",
         "recovered-account-requires-new-app": "functional",
+        "retired-app-refused": "functional",
         "new-app-sign-in": "functional",
+        "protected-sign-in-omits-recommendation": "functional",
         "recovered-account-read": "functional",
         "factor-session-cleanup": "cleanup",
         "owner-session-cleanup": "cleanup"
@@ -283,6 +285,7 @@
         "password-change-keeps-session": "functional",
         "owner-session-cleanup": "cleanup",
         "changed-password-signs-in": "functional",
+        "one-mistake-omits-recommendation": "functional",
         "changed-session-cleanup": "cleanup"
       }
     },
@@ -335,6 +338,7 @@
         "other-device-refused-after-five-seconds": "functional",
         "unavailable-authority-refuses-without-identity": "functional",
         "new-password-signs-in": "functional",
+        "reset-alone-omits-recommendation": "functional",
         "new-session-admits": "functional"
       }
     }

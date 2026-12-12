@@ -60,30 +60,48 @@ async fn authenticator_notification_reaches_only_the_selected_recipient() {
     let recipient = "app-change@example.invalid";
     let result = tokio::time::timeout(Duration::from_secs(25), async {
         let event = AuthenticatorChanged::new(Uuid::new_v4(), recipient.to_owned());
-        if scenario.fixture.sqs().send_event(&event).await.is_err() {
-            return false;
-        }
+        scenario
+            .fixture
+            .sqs()
+            .send_event(&event)
+            .await
+            .map_err(|_| "publish")?;
         loop {
-            let Ok(messages) = scenario.fixture.smtp().get_emails().await else {
-                return false;
-            };
+            let messages = scenario
+                .fixture
+                .smtp()
+                .get_emails()
+                .await
+                .map_err(|_| "mail read")?;
             if let Some(message) = messages.first() {
-                return messages.len() == 1
-                    && message.subject == "Your oodhive authenticator has changed"
-                    && message.to.len() == 1
-                    && message.to[0].address == recipient
-                    && message
-                        .text
-                        .contains("Two-factor authentication is still enabled")
-                    && !message.text.contains("otpauth:");
+                if messages.len() != 1
+                    || message.to.len() != 1
+                    || message.to[0].address != recipient
+                {
+                    return Err("recipient or message count");
+                }
+                if message.subject != "Your oodhive authenticator has changed" {
+                    return Err("subject");
+                }
+                // MailHog exposes raw MIME parts, including quoted-printable
+                // soft line breaks inside a sentence.
+                for body in [&message.text, &message.html] {
+                    let unfolded = body.replace("=\r\n", "").replace("=\n", "");
+                    if !unfolded.contains("Two-factor authentication is still enabled") {
+                        return Err("missing confirmation in MIME alternative");
+                    }
+                    if unfolded.contains("otpauth:") {
+                        return Err("unexpected provisioning material");
+                    }
+                }
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     })
     .await;
     scenario.stop().await.expect("join owned Telegraph tasks");
-    assert!(
-        matches!(result, Ok(true)),
-        "expected one authenticator change notice"
-    );
+    result
+        .expect("authenticator notice delivery deadline")
+        .expect("authenticator notice contract");
 }

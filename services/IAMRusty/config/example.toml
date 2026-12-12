@@ -29,6 +29,10 @@ id = "gitlab"
 base_url = "http://127.0.0.1:8085/oauth-connect/gitlab"
 hmac_secret = "change-me-gitlab-connect-hmac"
 
+# Enable after configuring the corresponding Telegraph mail route.
+# [profile_email_verification]
+# landing_url = "https://127.0.0.1:15444/account/settings"
+
 [jwt]
 expiration_seconds = 900  # 15 minutes
 

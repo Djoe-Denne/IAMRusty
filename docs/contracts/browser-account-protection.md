@@ -22,12 +22,27 @@ outstanding recommendations. The sign-in response can carry
 `recommend_totp: true`; the notice offers activation or dismissal without gating navigation.
 No new failure threshold, security email or per-request alert is introduced.
 
+Let `N(u)` be the number of unclaimed notices for account `u`. Initially
+`N(u) = 0`. Its primary key and conflict-tolerant insert make every qualifying
+transition map `N(u)` to `min(1, N(u) + 1)` when unprotected. Activation
+maps it to zero. A completed eligible sign-in returns the notice exactly
+when its conditional delete removes one row. The writer lock orders these
+operations; even two simultaneous eligible completions cannot both remove
+that row. A failed transaction restores it. A reset or account read does
+not claim it. This proves at most one committed instruction per group, not
+delivery of a response lost after commit.
+
 ## Changing authenticators
 
 Initial activation returns a single-use recovery code in the successful
 confirmation response. IAM stores only its digest, bound to that enrollment.
-Codes, setup material and verification fragments must be excluded from logs,
-URLs sent to the server, events and durable browser storage.
+Authenticator codes and setup material stay out of logs, request URLs,
+events and durable browser storage. The [saved-address delivery contract](iam-profile-email-verification.md)
+allows the email link in the private mail outbox and mail transport. Web
+keeps the fragment in memory, except for an explicit sign-in handoff in
+same-tab session storage. Settings consumes that handoff on return and
+discards the pending prompt on departure. Neither the provider nor a
+server request URL receives the fragment.
 
 - Planned replacement begins with a signed request from settings. The owner
   signs in again with an established method and the existing app. Provisioning

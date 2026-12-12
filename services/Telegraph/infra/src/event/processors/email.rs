@@ -62,7 +62,7 @@ impl EmailEventProcessor {
 
         let email_communication = email_communication?;
         // Validate recipient has email
-        let email = email_communication
+        email_communication
             .recipient
             .email
             .as_ref()
@@ -78,8 +78,6 @@ impl EmailEventProcessor {
         info!(
             event_id = %event.event_id,
             event_type = event.event_type.clone(),
-            email = %email,
-            subject = %email_communication.subject,
             "Email sent successfully using communication factory"
         );
 

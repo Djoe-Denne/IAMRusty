@@ -86,8 +86,9 @@ export default async function () {
   record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')), true);
 
   const fresh = await browserSession(origin);
-  record(contract, 'changed-password-signs-in',
-    identity(await fresh.password({ ...account, password }, 'changed-password'), account, true), true);
+  const signedIn = await fresh.password({ ...account, password }, 'changed-password');
+  record(contract, 'changed-password-signs-in', identity(signedIn, account, true), true);
+  record(contract, 'one-mistake-omits-recommendation', json(signedIn).recommend_totp === undefined, true);
   record(contract, 'changed-session-cleanup', logoutConfirmed(await fresh.logout('changed-cleanup')));
   contract.finish();
 }

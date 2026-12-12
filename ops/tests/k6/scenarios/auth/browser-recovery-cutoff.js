@@ -92,9 +92,9 @@ export default async function () {
 
   waitUntil(confirmationReceived + 24_000);
   const fresh = await browserSession(origin);
-  record(contract, 'new-password-signs-in',
-    identity(await fresh.password({ ...account, password: recovery.new_password }, 'fresh-session'),
-      account, true), true);
+  const signedIn = await fresh.password({ ...account, password: recovery.new_password }, 'fresh-session');
+  record(contract, 'new-password-signs-in', identity(signedIn, account, true), true);
+  record(contract, 'reset-alone-omits-recommendation', json(signedIn).recommend_totp === undefined, true);
   const freshAccount = await fresh.prepare('account', 'GET', ACCOUNT, 'fresh-account');
   // Apply is still paused: challenge and read use the reserved writer lane.
   // Keep the second call outside that lane's 25 ms minimum admission spacing.

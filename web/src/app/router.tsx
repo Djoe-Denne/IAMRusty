@@ -6,7 +6,7 @@ import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
 import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
 import { TotpSettings } from "../features/sign-in/TotpSettings";
-import { AddressConfirmation, ProfileAddresses, takeAddressFragment } from "../features/sign-in/ProfileAddresses";
+import { AddressConfirmation, ProfileAddresses, useAddressLink } from "../features/sign-in/ProfileAddresses";
 import { ProtectionNotice } from "../features/sign-in/ProtectionNotice";
 import { browserChangePassword, passwordChangeError } from "../features/sign-in/browserClient";
 import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
@@ -68,11 +68,10 @@ function PublicProjectRouteFallback() {
   );
 }
 
-let addressFragment = takeAddressFragment();
-
 function AccountSettingsRoute() {
   const { appearance } = useUiAppearance();
   const navigate = useNavigate();
+  const { link, dismiss } = useAddressLink();
   const [revision, refreshAddresses] = useState(0);
   const { state, retry, saveState, saveProfile, resetSave, logoutState, signOut } = useBrowserAccount();
 
@@ -95,9 +94,9 @@ function AccountSettingsRoute() {
         notice={<>
           {state.account && <ProtectionNotice bindingKeyId={state.account.bindingKeyId} />}
           {(state.kind === "signed-out" || state.kind === "verified") && (
-            <AddressConfirmation initial={addressFragment} account={state.account}
+            <AddressConfirmation key={link.revision} token={link.token} account={state.account}
               onVerified={() => { refreshAddresses(previous => previous + 1); }}
-              onDismiss={() => { addressFragment = null; }} />
+              onDismiss={dismiss} />
           )}
         </>}
         signInMethods={state.kind === "verified" ? <>

@@ -1,6 +1,6 @@
 import { Alert, Button, Paper, Stack, TextField, Typography } from "@mui/material";
 import { QRCodeSVG } from "qrcode.react";
-import { RecoveryCode, ReplaceApp } from "./AuthenticatorChange";
+import { ManualSetup, RecoveryCode, ReplaceApp } from "./AuthenticatorChange";
 import { useLocation } from "react-router";
 import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import {
@@ -163,11 +163,7 @@ export function TotpSettings({ bindingKeyId, username, owner }: { bindingKeyId: 
             <QRCodeSVG value={enrollment.uri} size={208} level="M" marginSize={4}
               role="img" aria-label="QR code pour l’application d’authentification"
               style={{ display: "block", maxWidth: "100%", height: "auto" }} />
-            <Typography>
-              Pour une saisie manuelle, utilise le nom {enrollment.issuer} — {username} et choisis un code
-              basé sur le temps (6 chiffres, 30 secondes, SHA-1).
-            </Typography>
-            <Typography sx={{ overflowWrap: "anywhere" }}>Clé de configuration : <code>{enrollment.key}</code></Typography>
+            <ManualSetup setup={enrollment} username={username} />
             <Typography>Saisis ton mot de passe actuel et le code affiché pour terminer l’activation.</Typography>
             <TextField inputRef={passwordInput} name="current-password" label="Mot de passe actuel"
               type="password" autoComplete="current-password" value={password} disabled={pending}

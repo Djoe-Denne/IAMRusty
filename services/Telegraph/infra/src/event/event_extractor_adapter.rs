@@ -2,7 +2,9 @@
 
 use crate::event::json_utils::json_to_string_map;
 use async_trait::async_trait;
-use iam_events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED};
+use iam_events::{
+    AUTHENTICATOR_CHANGED, PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED,
+};
 use rustycog::events::DomainEvent;
 use serde_json;
 use std::collections::HashMap;
@@ -33,6 +35,11 @@ impl EventExtractor for JsonEventExtractor {
         &self,
         event: &dyn DomainEvent,
     ) -> Result<HashMap<String, String>, DomainError> {
+        if event.event_type() == AUTHENTICATOR_CHANGED {
+            // This flat private intent has no `data` envelope. Its recipient
+            // belongs to the event context; the static notice needs no variables.
+            return Ok(HashMap::new());
+        }
         // Serialize the domain event to JSON
         let event_json = event.to_json().map_err(|e| {
             DomainError::EventProcessingError(format!("Failed to serialize event to JSON: {e}"))

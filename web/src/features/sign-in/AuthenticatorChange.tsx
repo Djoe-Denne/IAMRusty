@@ -10,14 +10,32 @@ import {
 
 const pendingKey = "oodhive-app-replacement";
 
+function CopyableValue({ label, value }: { label: string; value: string }) {
+  return <TextField fullWidth multiline label={label} value={value} autoComplete="off"
+    onFocus={event => { event.target.select(); }}
+    slotProps={{
+      input: { readOnly: true, sx: { fontFamily: "monospace" } },
+      htmlInput: { dir: "ltr", spellCheck: false },
+    }} />;
+}
+
+export function ManualSetup({ setup, username }: { setup: BrowserTotpEnrollment; username?: string }) {
+  return <>
+    <Typography>
+      Pour une saisie manuelle, utilise le nom {setup.issuer}{username && ` — ${username}`} et choisis un code
+      basé sur le temps (6 chiffres, 30 secondes, SHA-1).
+    </Typography>
+    <CopyableValue label="Clé de configuration" value={setup.key} />
+  </>;
+}
+
 export function RecoveryCode({ value, onDone }: { value: string; onDone: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   return <Stack spacing={1.5} sx={{ width: "100%", alignItems: "flex-start" }}>
     <Typography ref={heading} component="h3" variant="subtitle1" tabIndex={-1}>Garde ton code de secours</Typography>
     <Typography variant="body2">Ce code à usage unique ne sera plus affiché. Garde-le dans un endroit sûr, séparé du téléphone qui contient ton application.</Typography>
-    <Typography component="code" dir="ltr" sx={{ fontFamily: "monospace", border: 1, borderColor: "divider",
-      borderRadius: 1, px: 2, py: 1.5, maxWidth: "100%", overflowWrap: "anywhere", userSelect: "all" }}>{value}</Typography>
+    <CopyableValue label="Nouveau code de secours" value={value} />
     <Button variant="contained" onClick={onDone}>J’ai enregistré mon code</Button>
   </Stack>;
 }
@@ -91,7 +109,7 @@ function ChangeForm({ change, onBack }: { change: AppChange; onBack: () => void 
       <Typography>Scanne ce QR code avec ta nouvelle application. L’ancienne reste active jusqu’à la confirmation.</Typography>
       <QRCodeSVG value={setup.uri} size={192} marginSize={4} level="M" role="img"
         aria-label="QR code pour la nouvelle application" style={{ maxWidth: "100%", height: "auto" }} />
-      <Typography sx={{ overflowWrap: "anywhere" }}>Clé de saisie manuelle : <code>{setup.key}</code></Typography>
+      <ManualSetup setup={setup} />
       <TextField name="new-app-code" label="Code de la nouvelle application" value={proof} required autoFocus
         onChange={event => { setProof(event.target.value); }} disabled={busy} autoComplete="one-time-code"
         slotProps={{ htmlInput: { inputMode: "numeric", pattern: "[0-9]{6}", maxLength: 6 } }} />
@@ -99,7 +117,7 @@ function ChangeForm({ change, onBack }: { change: AppChange; onBack: () => void 
         {lost ? "Toutes tes sessions seront fermées." : "Seule cette session restera ouverte."} Un nouveau code de secours remplacera le précédent.
       </Typography>
     </> : lost ? <>
-      <Typography>Utilise le code de secours enregistré lors de l’activation de la double authentification.</Typography>
+      <Typography>Utilise le dernier code de secours que tu as enregistré et qui n’a pas encore servi.</Typography>
       <TextField name="recovery-code" label="Code de secours" type="password" autoComplete="off" autoFocus
         required value={proof} disabled={busy} onChange={event => { setProof(event.target.value); }}
         slotProps={{ htmlInput: { maxLength: 64, autoCapitalize: "none", spellCheck: false } }} />
@@ -119,24 +137,28 @@ function clearIntent() {
   try { sessionStorage.removeItem(pendingKey); } catch { /* No retained intent. */ }
 }
 
-function readIntent(owner: string): string | null {
+function readIntent(owner: string, bindingKeyId: string): string | null {
   try {
-    const [account, request, timestamp] = (sessionStorage.getItem(pendingKey) ?? "").split(":");
+    const [account, request, timestamp, originalKey] = (sessionStorage.getItem(pendingKey) ?? "").split(":");
     const age = Date.now() - Number(timestamp);
-    if (account === owner && request && /^[a-f0-9-]{36}$/i.test(request) && age >= 0 && age < 600_000) return request;
+    if (account === owner && originalKey && originalKey !== bindingKeyId
+      && request && /^[a-f0-9-]{36}$/i.test(request) && age >= 0 && age < 600_000) return request;
   } catch { /* A fresh attempt can be started. */ }
   return null;
 }
 
 export function ReplaceApp({ bindingKeyId, owner }: { bindingKeyId: string; owner: string }) {
-  const [intent, setIntent] = useState(() => readIntent(owner));
+  const [intent, setIntent] = useState(() => readIntent(owner, bindingKeyId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const active = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const navigate = useNavigate();
   useEffect(() => () => active.current?.abort(), []);
-  useEffect(() => { if (intent) heading.current?.focus(); }, [intent]);
+  useEffect(() => {
+    if (intent) heading.current?.focus();
+    else clearIntent();
+  }, [intent]);
 
   async function start() {
     if (active.current) return;
@@ -147,7 +169,7 @@ export function ReplaceApp({ bindingKeyId, owner }: { bindingKeyId: string; owne
     try {
       const id = await requestReplacement(bindingKeyId, controller.signal);
       if (controller.signal.aborted) return;
-      sessionStorage.setItem(pendingKey, `${owner}:${id}:${String(Date.now())}`);
+      sessionStorage.setItem(pendingKey, `${owner}:${id}:${String(Date.now())}:${bindingKeyId}`);
       await navigate("/login?return_to=%2Faccount%2Fsettings");
     } catch {
       if (!controller.signal.aborted) setError(true);

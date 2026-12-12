@@ -1,5 +1,5 @@
 import { Alert, Button, Chip, Divider, Paper, Stack, Typography } from "@mui/material";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   BrowserSignInError, confirmAddressLink, requestAddressLink, savedAddresses,
@@ -10,17 +10,19 @@ const resumeKey = "oodhive-pending-address";
 const valid = /^[A-Za-z0-9_-]{43}$/;
 const settings = "/account/settings";
 const signIn = "/login?return_to=%2Faccount%2Fsettings";
+const sendLabel = (sent: boolean) => sent ? "Renvoyer le lien" : "Envoyer un lien de vérification";
 
 // Strip the fragment before the router starts. Only an explicit sign-in
 // handoff needs to survive a full document navigation in this tab.
-export function takeAddressFragment(): string | null {
+function takeAddressFragment(): string | null {
   if (typeof window === "undefined") return null;
   if (location.pathname !== settings || !location.hash || location.hash === "#double-authentification") return null;
   const token = location.hash.slice(1);
   history.replaceState(history.state, "", settings);
-  try { sessionStorage.removeItem(resumeKey); } catch { /* No cross-document continuation. */ }
   return valid.test(token) ? token : "";
 }
+
+let initialFragment = takeAddressFragment();
 
 function resumedLink(): string | null {
   try {
@@ -29,25 +31,34 @@ function resumedLink(): string | null {
     const [when, token] = raw.split(":");
     const age = Date.now() - Number(when);
     if (token && valid.test(token) && age >= 0 && age < 86_400_000) return token;
-    sessionStorage.removeItem(resumeKey);
   } catch { /* Storage is optional; the original email still works. */ }
   return null;
 }
 
-export function AddressConfirmation({ initial, account, onVerified, onDismiss }: {
-  initial: string | null; account?: VerifiedBrowserAccount | undefined;
+export function useAddressLink() {
+  const [link, setLink] = useState(() => ({ token: initialFragment ?? resumedLink(), revision: 0 }));
+  useLayoutEffect(() => {
+    initialFragment = null;
+    try { sessionStorage.removeItem(resumeKey); } catch { /* Optional sign-in handoff. */ }
+    // Pasting another mail link into an open settings tab is a same-document
+    // navigation. A new entry unmounts and cancels any previous confirmation.
+    function receive() {
+      const token = takeAddressFragment();
+      if (token !== null) setLink(previous => ({ token, revision: previous.revision + 1 }));
+    }
+    window.addEventListener("hashchange", receive);
+    return () => { window.removeEventListener("hashchange", receive); };
+  }, []);
+  return { link, dismiss: () => { setLink(previous => ({ ...previous, token: null })); } };
+}
+
+export function AddressConfirmation({ token, account, onVerified, onDismiss }: {
+  token: string | null; account?: VerifiedBrowserAccount | undefined;
   onVerified: () => void; onDismiss: () => void;
 }) {
-  const [token, setToken] = useState(() => initial ?? resumedLink());
   const [state, setState] = useState<"ready" | "saving" | "invalid" | "unavailable" | "verified">("ready");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
-
-  function clear() {
-    setToken(null);
-    onDismiss();
-    try { sessionStorage.removeItem(resumeKey); } catch { /* Nothing else to clear. */ }
-  }
 
   async function confirm() {
     if (!account || !token || active.current) return;
@@ -57,7 +68,7 @@ export function AddressConfirmation({ initial, account, onVerified, onDismiss }:
     try {
       await confirmAddressLink(account.bindingKeyId, token, request.signal);
       if (request.signal.aborted) return;
-      clear();
+      onDismiss();
       setState("verified");
       onVerified();
     } catch (error) {
@@ -84,7 +95,7 @@ export function AddressConfirmation({ initial, account, onVerified, onDismiss }:
       {token && <Button component={Link} to={signIn} disabled={busy} onClick={() => {
         try { sessionStorage.setItem(resumeKey, `${String(Date.now())}:${token}`); } catch { /* Reopen the email after sign-in. */ }
       }}>{account ? "Utiliser un autre compte" : "Se connecter et reprendre"}</Button>}
-      <Button disabled={busy} onClick={clear}>Fermer</Button>
+      <Button disabled={busy} onClick={onDismiss}>Fermer</Button>
     </Stack>
   </Paper>;
 }
@@ -109,7 +120,10 @@ export function ProfileAddresses({ bindingKeyId }: { bindingKeyId: string }) {
         if (!request.signal.aborted) setSent(previous => new Set(previous).add(id));
       } else {
         const addresses = await savedAddresses(bindingKeyId, request.signal);
-        if (!request.signal.aborted) setRows(addresses);
+        if (!request.signal.aborted) {
+          setRows(addresses);
+          setSent(previous => new Set(addresses.filter(row => !row.verified && previous.has(row.id)).map(row => row.id)));
+        }
       }
     } catch (failure) {
       if (!request.signal.aborted) setError(failure instanceof BrowserSignInError && failure.code === "too_many_attempts"
@@ -135,8 +149,8 @@ export function ProfileAddresses({ bindingKeyId }: { bindingKeyId: string }) {
         {!row.verified && <>
           {sent.has(row.id) && <Typography role="status" variant="body2">Demande enregistrée. Consulte ta boîte de réception.</Typography>}
           <Button variant="outlined" disabled={busy} onClick={() => { void perform(row.id); }}
-            aria-label={`${sent.has(row.id) ? "Renvoyer le lien" : "Vérifier"} : ${row.email}`}>
-            {sent.has(row.id) ? "Renvoyer le lien" : "Envoyer un lien de vérification"}
+            aria-label={`${sendLabel(sent.has(row.id))} : ${row.email}`}>
+            {sendLabel(sent.has(row.id))}
           </Button>
         </>}
       </Stack>)}

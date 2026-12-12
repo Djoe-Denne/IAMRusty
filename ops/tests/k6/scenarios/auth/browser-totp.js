@@ -99,10 +99,11 @@ async function replaceApp(current, earlier, owner, requestId, previousCode) {
   record(contract, 'reauthenticated-session-retained',
     identity(await current.account('retained-account'), account), true);
   record(contract, 'other-session-ended', edgeRefused(earlier.accountChallenge('earlier-closed')), true);
-  return next;
+  return { backup: next, app: setup };
 }
 
-async function recoverApp(current, recoveryCode) {
+async function recoverApp(current, replacement) {
+  const recoveryCode = replacement.backup;
   const pending = await browserSession(origin);
   const password = await pending.password(account, 'recovery-sign-in');
   record(contract, 'replacement-remains-protected', password.status === 202
@@ -127,8 +128,19 @@ async function recoverApp(current, recoveryCode) {
   // Confirmation consumed this app step. Wait for the next real one.
   const pause = ((step + 1) * 30000 + 1000 - Date.now()) / 1000;
   if (pause > 0) sleep(pause);
-  const accepted = await browser.mfa(codeAt(setup.secret, Math.floor(Date.now() / 30000)), 'new-app');
+  let fresh = Math.floor(Date.now() / 30000);
+  if (codeAt(replacement.app.secret, fresh) === codeAt(setup.secret, fresh)) {
+    sleep(((fresh + 1) * 30000 + 1000 - Date.now()) / 1000);
+    fresh = Math.floor(Date.now() / 30000);
+  }
+  const old = codeAt(replacement.app.secret, fresh);
+  const currentCode = codeAt(setup.secret, fresh);
+  const retired = await browser.mfa(old, 'retired-app');
+  record(contract, 'retired-app-refused', old !== currentCode && retired.status === 400
+    && json(retired)?.error?.code === 'invalid_code' && !browser.sessionCookie(), true);
+  const accepted = await browser.mfa(currentCode, 'new-app');
   record(contract, 'new-app-sign-in', identity(accepted, account, true) && Boolean(browser.sessionCookie()), true);
+  record(contract, 'protected-sign-in-omits-recommendation', json(accepted).recommend_totp === undefined, true);
   record(contract, 'recovered-account-read', identity(await browser.account('recovered-account'), account), true);
   return browser;
 }
@@ -226,8 +238,8 @@ export default async function () {
       && Boolean(fresh.sessionCookie()), true);
   record(contract, 'factor-session-admits-account',
     identity(await fresh.account('factor-account'), account));
-  const nextBackup = await replaceApp(fresh, earlier, owner, requestId, initialBackup);
-  const recovered = await recoverApp(fresh, nextBackup);
+  const replacement = await replaceApp(fresh, earlier, owner, requestId, initialBackup);
+  const recovered = await recoverApp(fresh, replacement);
   const factorLogout = await recovered.logout('factor-cleanup');
   logoutStatus.add(factorLogout.status);
   logoutMetadata.add(Number(noStore(factorLogout)) + 2 * Number(header(factorLogout, 'Set-Cookie') !== undefined));

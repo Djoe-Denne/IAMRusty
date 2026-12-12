@@ -134,14 +134,38 @@ test("008: the saved address list requests only the chosen unverified address", 
   await page.goto("/login?return_to=%2Faccount%2Fsettings");
   await signIn(page);
   await page.getByRole("button", { name: "Afficher mes adresses" }).click();
-  await expect(page.getByRole("button", { name: /^Vérifier :/ })).toHaveCount(1);
-  await page.getByRole("button", { name: /^Vérifier : camille.travail/ }).click();
+  await expect(page.getByRole("button", { name: /^Envoyer un lien de vérification :/ })).toHaveCount(1);
+  await page.getByRole("button", { name: "Envoyer un lien de vérification : camille.travail@example.invalid" }).click();
   await expect(page.getByText(/Demande enregistrée/)).toBeVisible();
   expect(observed.requests).toBe(1);
   await page.getByRole("button", { name: /^Renvoyer le lien/ }).click();
   await expect(page.getByText(/Patiente une minute/)).toBeVisible();
   expect(observed.requests).toBe(2);
   expect(observed.confirmations).toBe(0);
+});
+
+test("008: a new fragment supersedes the open prompt; leaving settings drops it", async ({ page }) => {
+  const observed = await fixture(page, "mail");
+  await page.goto("/login?return_to=%2Faccount%2Fsettings");
+  await signIn(page);
+  await expect(page.getByText(user.email, { exact: true })).toBeVisible();
+  const confirm = page.getByRole("button", { name: "Confirmer l’adresse" });
+  for (const fragment of ["P".repeat(43), emailProof]) {
+    await page.evaluate(value => { window.location.hash = value; }, fragment);
+    await expect(page).toHaveURL(/\/account\/settings$/);
+    await expect(confirm).toBeVisible();
+    expect(observed.confirmations).toBe(0);
+  }
+  await confirm.click();
+  await expect(page.getByRole("alert")).toContainText("Ce lien ne peut pas");
+  await page.getByRole("link", { name: "oodhive", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Paramètres du compte" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText(user.email, { exact: true })).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await expect(page.getByText(/Ce lien ne peut pas/)).toHaveCount(0);
+  expect(observed.confirmations).toBe(1);
+  expect(observed.requests).toBe(0);
 });
 
 test("009: a nonblocking recommendation leads to activation without activating the factor", async ({ page }) => {
@@ -158,6 +182,42 @@ test("009: a nonblocking recommendation leads to activation without activating t
   await expect(page.getByText("Renforce la protection de ton compte")).toHaveCount(0);
 });
 
+test("009: not now dismisses the notice and leaves the account accessible without activation", async ({ page }) => {
+  const observed = await fixture(page, "notice");
+  await page.goto("/login");
+  await signIn(page);
+  await page.getByRole("button", { name: "Pas maintenant" }).click();
+  await expect(page.getByText("Renforce la protection de ton compte")).toHaveCount(0);
+  await page.getByRole("link", { name: "Paramètres du compte" }).click();
+  await expect(page.getByText(user.email, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Activer la double authentification" })).toBeVisible();
+  await expect(page.getByText("Renforce la protection de ton compte")).toHaveCount(0);
+  expect(observed.changes).toEqual([]);
+  expect(observed.signIns).toBe(1);
+});
+
+test("013: going back from sign-in does not start setup on the original session", async ({ page }) => {
+  const observed = await fixture(page, "replace");
+  await page.goto("/login?return_to=%2Faccount%2Fsettings");
+  await signIn(page);
+  const start = page.getByRole("button", { name: /Me reconnecter pour changer/ });
+  await start.click();
+  await expect(page.locator('input[name="email"]')).toBeVisible();
+  await page.goBack();
+  await expect(start).toBeVisible();
+  await expect(page.getByRole("button", { name: "Configurer la nouvelle application" })).toHaveCount(0);
+  expect(observed.changes).toEqual(["request"]);
+});
+
+async function checkSelectable(page: Page, name: string, length: number) {
+  const field = page.getByRole("textbox", { name, exact: true });
+  await expect(field).toHaveJSProperty("readOnly", true);
+  await field.focus();
+  await field.press("ControlOrMeta+a");
+  expect(await field.evaluate((element: HTMLTextAreaElement) =>
+    element.selectionEnd - element.selectionStart)).toBe(length);
+}
+
 test("013: reauthenticate with the old app before confirming the new one", async ({ page }) => {
   const observed = await fixture(page, "replace");
   await page.goto("/login?return_to=%2Faccount%2Fsettings");
@@ -170,9 +230,12 @@ test("013: reauthenticate with the old app before confirming the new one", async
   await page.getByRole("button", { name: "Vérifier le code" }).click();
   await page.getByRole("button", { name: "Configurer la nouvelle application" }).click();
   await expect(page.locator('input[name="new-app-code"]')).toBeVisible();
+  await expect(page.getByText(/6 chiffres, 30 secondes, SHA-1/)).toBeVisible();
+  await checkSelectable(page, "Clé de configuration", 32);
   await page.locator('input[name="new-app-code"]').fill("123456");
   await page.getByRole("button", { name: "Confirmer la nouvelle application" }).click();
   await expect(page.getByText(/Application remplacée/)).toBeVisible();
+  await checkSelectable(page, "Nouveau code de secours", 43);
   await page.getByRole("button", { name: "J’ai enregistré mon code" }).click();
   expect(observed.changes).toEqual(["request", "begin", "confirm"]);
   await expect(page.getByRole("heading", { name: "Paramètres du compte" })).toBeVisible();
@@ -186,6 +249,7 @@ test("014: a lost app requires a backup and confirmation, then normal sign-in", 
   await page.getByRole("button", { name: /Je n’ai plus accès/ }).click();
   const input = page.locator('input[name="recovery-code"]');
   await expect(input).toBeVisible();
+  await expect(page.getByText(/dernier code de secours/)).toBeVisible();
   await input.fill("unavailable");
   await page.getByRole("button", { name: "Vérifier le code de secours" }).click();
   await expect(page.getByRole("alert")).toContainText("non valide ou déjà utilisé");
@@ -196,6 +260,8 @@ test("014: a lost app requires a backup and confirmation, then normal sign-in", 
   await page.getByRole("button", { name: "Confirmer la nouvelle application" }).click();
   await expect(page.getByText(/Toutes les sessions ont pris fin/)).toBeVisible();
   await expect(page.getByRole("img", { name: /QR code/ })).toHaveCount(0);
+  await checkSelectable(page, "Nouveau code de secours", 43);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole("button", { name: "J’ai enregistré mon code" }).click();
   await expect(page.locator('input[name="email"]')).toBeVisible();
   expect(observed.accountReads).toBe(0);

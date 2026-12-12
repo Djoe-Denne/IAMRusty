@@ -126,6 +126,13 @@ on port 15444; use `OODHIVE_BROWSER_PORT` for a different free port and
 match it in the configured origin. Have both database boundaries ready
 before admitting browser sign-in.
 
+For saved-address verification, set `IAM_PROFILE_EMAIL_VERIFICATION__LANDING_URL`
+in the private IAM file to the exact trusted Web origin plus `/account/settings`
+(for example `https://127.0.0.1:15444/account/settings` when using that origin).
+Enable the Telegraph `profile_email_verification_requested` and
+`authenticator_changed` routes before issuing mail. The origin is a deployment
+decision; IAM rejects verification requests without an explicit HTTPS destination.
+
 Start the qualification stack under its own Compose project:
 
 ```shell

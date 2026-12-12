@@ -815,7 +815,9 @@ class Campaign:
                 require(browser_accounts is not None and evidence.LINK_EMAIL_CASE in self.state["completed_cases"]
                         and (case == PROFILE_REQUEST_CASE or PROFILE_REQUEST_CASE in self.state["completed_cases"]),
                         "E2E_PROFILE_CASE_ORDER")
-                self.scenario(case, browser_account=browser_accounts["owner-omitted"])
+                owner = browser_accounts["owner-omitted"]
+                self.scenario(case, browser_account=owner)
+                self.verify_address_record(owner, confirmed=case == PROFILE_CONFIRM_CASE)
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":
@@ -827,22 +829,39 @@ class Campaign:
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
 
-    def profile_confirmation(self, account):
+    def profile_owner(self, account):
         run = self.state["run_id"]
         subject = account["id"]
         require(re.fullmatch(r"[a-f0-9]{32}", run) and self.session_replica.writer == "k6_" + run
                 and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", subject)
                 and account["email"] == f"{run}-owner-omitted@example.invalid", "E2E_PROFILE_OWNER")
+        return subject, f"{run}-link-omitted@example.invalid"
+
+    def verify_address_record(self, account, *, confirmed):
+        subject, email = self.profile_owner(account)
+        # Distinguish the saved-row proof from the platform's signup flag.
+        result = self.sql(
+            "SELECT count(*) FROM public.user_emails e JOIN public.profile_email_verifications p "
+            "ON p.address_id=e.id AND p.user_id=e.user_id AND p.email=e.email COLLATE \"C\" "
+            f"WHERE e.user_id='{subject}' AND e.email='{email}' AND NOT e.is_primary AND NOT e.is_verified "
+            f"AND (p.confirmed_at IS NOT NULL) IS {'TRUE' if confirmed else 'FALSE'} "
+            "AND (SELECT count(*) FROM public.rustycog_outbox_events o "
+            f"WHERE o.aggregate_id=e.user_id AND o.event_type='profile_email_verification_requested')=1;",
+            self.session_replica.writer)
+        require(result == "1", "E2E_PROFILE_SAVED_ROW")
+
+    def profile_confirmation(self, account):
+        subject, email = self.profile_owner(account)
         # A duplicate email after the immediate resend would also fail this check.
         link = self.sql(
             "SELECT payload_json->>'verification_url' FROM public.rustycog_outbox_events "
             f"WHERE aggregate_id='{subject}' AND event_type='profile_email_verification_requested' "
-            f"AND payload_json->>'email'='{run}-link-omitted@example.invalid';",
+            f"AND payload_json->>'email'='{email}';",
             self.session_replica.writer)
         prefix = "https://127.0.0.1:18443/account/settings#"
         require(link.startswith(prefix) and re.fullmatch(r"[a-zA-Z0-9_-]{43}", link[len(prefix):]),
                 "E2E_PROFILE_CONFIRMATION_MISSING")
-        return {"run_id": run, "token": link[len(prefix):]}
+        return {"run_id": self.state["run_id"], "token": link[len(prefix):]}
 
     def run_san(self):
         self.scenario("auth-envoy-san-good")
