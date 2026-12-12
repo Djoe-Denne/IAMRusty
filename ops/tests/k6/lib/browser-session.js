@@ -1,8 +1,24 @@
 // Backend HTTP qualification only: no IndexedDB/browser-capability claim.
 // Uses the campaign's pinned k6 WebCrypto, not a platform Bearer credential.
+import { sleep } from 'k6';
 import http from 'k6/http';
 import encoding from 'k6/encoding';
+import { browserPublicJwk } from './browser-key.js';
 import { campaignTarget } from './campaign-target.js';
+
+// Challenge issuance and protected requests can both use the same reserved
+// IAM lane (25 ms minimum). Share the recovery scenario's 50 ms margin across
+// this VU's browsers, counting from the last response, even on a fast runner.
+const CHECK_SPACING_MS = 50;
+let nextCheckAt = 0;
+
+function spacedCheck(request) {
+  const remaining = nextCheckAt - Date.now();
+  if (remaining > 0) sleep(Math.min(remaining, CHECK_SPACING_MS) / 1000);
+  const response = request();
+  nextCheckAt = Date.now() + CHECK_SPACING_MS;
+  return response;
+}
 
 export function browserFixture(caseId) {
   const target = campaignTarget();
@@ -90,8 +106,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
   }
   const keys = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-  const exported = await crypto.subtle.exportKey('jwk', keys.publicKey);
-  const jwk = { kty: exported.kty, crv: exported.crv, x: exported.x, y: exported.y };
+  const jwk = await browserPublicJwk(keys.publicKey);
 
   function send(method, path, body, name, proof) {
     return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
@@ -108,8 +123,9 @@ export async function browserSession(origin, fixtureSessionCookie) {
     const payload = operation === 'request' ? { operation, method, target: path }
       : { operation, ...(['password', 'signup'].includes(operation) ? { public_jwk: jwk } : {}) };
     const issuedBefore = Date.now();
-    const response = send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
+    const issue = () => send('POST', `/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
       payload, `${name}-challenge`);
+    const response = pending ? issue() : spacedCheck(issue);
     const challenge = json(response);
     if (response.status !== 200 || !noStore(response) || !tokenless(response)
         || typeof challenge?.nonce !== 'string' || !challenge.nonce.length
@@ -134,7 +150,10 @@ export async function browserSession(origin, fixtureSessionCookie) {
   }
 
   async function operation(operation, method, path, body, name, pending = false) {
-    return submit(await prepare(operation, method, path, name, pending), body, name);
+    const prepared = await prepare(operation, method, path, name, pending);
+    const request = () => submit(prepared, body, name);
+    // Explicitly staged proofs use submit directly at the scenario's own deadline.
+    return operation === 'account' || operation === 'request' ? spacedCheck(request) : request();
   }
 
   return {
@@ -189,7 +208,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
       return cookies?.length === 1 ? cookies[0] : undefined;
     },
     accountChallenge(name) {
-      return send('POST', '/iam/api/browser/session-challenge', { operation: 'account' }, name);
+      return spacedCheck(() => send('POST', '/iam/api/browser/session-challenge', { operation: 'account' }, name));
     },
     accountWithoutProof(name) {
       return send('GET', '/iam/api/browser/account', undefined, name);

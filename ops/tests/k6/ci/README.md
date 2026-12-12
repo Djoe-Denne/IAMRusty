@@ -43,6 +43,17 @@ Before running the catalogue, the parent verifies that a checkpoint from
 the actual gateway probe reached the initialized subscriber. The bootstrap
 boolean in the public admission receipt is only evidence of that step.
 
+Issuing a session challenge and admitting the protected request can both
+require an IAM lookup. The browser helper spaces these calls by 50 ms across
+the virtual user's browsers to respect the shared 25 ms minimum. Scenarios
+that submit previously prepared proofs control their own deadlines. No
+request is retried.
+
+Both k6 browser clients derive the public JWK from the uncompressed P-256
+point. [k6 2.3.0's JWK export](https://github.com/grafana/k6/blob/v2.3.0/internal/js/modules/k6/webcrypto/jwk.go#L212-L213)
+can omit leading zero bytes. IAM requires 32 bytes per coordinate, so the
+offline contract test covers a leading zero on each axis.
+
 IAM runs with browser admission throughout the campaign. The signup scenario
 creates the run-owned password accounts through IAM's browser endpoints. The
 password recovery case uses the real confirmation flow; the parent reads the
@@ -292,8 +303,11 @@ The job summary and Allure show the available allowlisted counters and named
 check results. A failed check is `failed`; an observed pass from a failed phase
 is still `broken` because it does not prove that the phase passed. Partial
 observations are retained in the campaign artifact's `processes.json`, separate
-from passing phase summaries. Raw stdout/stderr, browser logs and OAuth data
-remain private.
+from passing phase summaries. If `existing-session-survives-activation` fails,
+`activation_account_status` reports the HTTP status of the account read when
+available (`0` means no HTTP response). A `200` still requires the expected
+account identity and response policy. Raw stdout/stderr, browser logs and
+OAuth data remain private.
 
 Le générateur Allure2.46.2 est acquis en répertoire temporaire, par URL/version,
 taille et SHA256 épinglés dans allure.lock.json, puis extraction sans liens ni

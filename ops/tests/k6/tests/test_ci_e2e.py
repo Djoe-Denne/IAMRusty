@@ -65,6 +65,35 @@ class SanResponseTests(unittest.TestCase):
                     path.write_text(json.dumps(receipt | delta), encoding="utf-8")
                     self.assertIsNone(c.read_factor_logout_response(path, run, case))
 
+    def test_failed_activation_only_publishes_the_current_childs_account_status(self):
+        run = "a" * 32
+        case = "auth-browser-totp"
+        summary = dict(version=1, run_id=run, phase="HTTP", cases=[case], expected=1,
+                       started=1, completed=0, iterations=1, requests=28,
+                       checks={"existing-session-survives-activation": dict(passes=0, fails=1)})
+        for delta in ({}, {"run_id": "b" * 32}, {"case": "iam-health"}, {"body": "private"}, {"status": True}):
+            with self.subTest(delta=delta), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                output = root / "private/cases" / case
+                (output / "private").mkdir(parents=True)
+                (output / "private/summary.json").write_text(json.dumps(summary))
+                receipt = {"run_id": run, "case": case, "status": 503} | delta
+                (output / "private/summary.json.activation-account.json").write_text(json.dumps(receipt))
+                state = dict(run_id=run, tools=dict(k6=dict(path="/unexecuted/k6", sha256="tool")),
+                             completed_cases=[], process_evidence={})
+                parent = c.Campaign(Mock(directory=root, state=state))
+                parent.public.mkdir()
+                child = Mock(code=99, cleanup=True)
+                child.execute.return_value = 99
+                with patch.object(c, "new_output", return_value=output), patch.object(c, "Child", return_value=child), \
+                     patch.object(c, "sha", side_effect=lambda path: b.sha(path) if Path(path) == c.evidence.CATALOG_PATH else "tool"):
+                    with self.assertRaises(c.evidence.EvidenceError):
+                        parent.scenario(case, browser_account={})
+                process = json.loads((parent.public / "processes.json").read_text())[case]
+                self.assertEqual(process["failed_summary"], summary)
+                self.assertEqual(process.get("activation_account_status"), None if delta else 503)
+                self.assertFalse((parent.public / "cases").exists())
+
 
 def provenance():
     return dict(schema="aiforall.k6-images/v1", target_sha=SHA, harness_sha=H, sdk_sha=SDK,

@@ -18,6 +18,8 @@ const helperSource = await readFile(new URL('../lib/browser-session.js', import.
 const oauthSource = await readFile(new URL('../lib/browser-oauth.js', import.meta.url), 'utf8');
 const scenarioSource = await readFile(new URL('../scenarios/auth/provider-link-email.js', import.meta.url), 'utf8');
 const dataUrl = (value) => `data:text/javascript;base64,${Buffer.from(value).toString('base64')}`;
+const keyUrl = dataUrl((await readFile(new URL('../lib/browser-key.js', import.meta.url), 'utf8'))
+  .replace("import encoding from 'k6/encoding';", encodingImport));
 let sequence = 0;
 
 function fixture() {
@@ -177,11 +179,14 @@ async function loadScenario(value = fixture(), mutation) {
   globalThis.open = () => typeof value === 'string' ? value : JSON.stringify(value);
   const suffix = '\n// offline import ' + sequence++;
   const helper = dataUrl(helperSource
+    .replace("'./browser-key.js'", JSON.stringify(keyUrl))
+    .replace("import { sleep } from 'k6';", 'const sleep = globalThis.__linkSleep;')
     .replace("import http from 'k6/http';", 'const http = globalThis.__linkHttp;')
     .replace("import encoding from 'k6/encoding';", encodingImport)
     .replace("import { campaignTarget } from './campaign-target.js';",
       'const campaignTarget = () => globalThis.__linkTarget;') + suffix);
-  const oauth = dataUrl(oauthSource.replace("import encoding from 'k6/encoding';", encodingImport));
+  const oauth = dataUrl(oauthSource.replace("import encoding from 'k6/encoding';", encodingImport)
+    .replace("'./browser-key.js'", JSON.stringify(keyUrl)));
   const script = scenarioSource
     .replace("import { sleep } from 'k6';", 'const sleep = globalThis.__linkSleep;')
     .replace("import http from 'k6/http';", 'const http = globalThis.__linkHttp;')

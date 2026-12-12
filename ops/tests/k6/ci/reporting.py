@@ -72,6 +72,10 @@ def failure_details(case, process, run_id):
             failed = ", ".join(name for name in sorted(observed) if observed[name]["fails"])
             message += f"; {counters}; failed checks: {failed or 'none observed'}"
             message += f"; observed checks: {len(observed)}/{len(evidence.CASES[case][1])}"
+            account_status = process.get("activation_account_status")
+            if (case == "auth-browser-totp" and observed.get("existing-session-survives-activation", {}).get("fails")
+                    and type(account_status) is int and (account_status == 0 or 100 <= account_status <= 599)):
+                message += f"; activation_account_status={account_status}"
     if status != "captured":
         state = {"missing": "missing", "invalid": "invalid", "not_collected": "not collected"}.get(
             status if isinstance(status, str) else None, "unavailable")
