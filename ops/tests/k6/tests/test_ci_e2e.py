@@ -338,13 +338,15 @@ class RestorationTests(unittest.TestCase):
                 db.execute("INSERT INTO users VALUES (?, 'test-password-hash')", (account["id"],))
                 db.execute("INSERT INTO user_emails VALUES (?, ?, TRUE, TRUE)", (account["id"], account["email"]))
             self.assertEqual(parent.link_email_state(owners), c.evidence.LINK_EMAIL_BASELINE | dict(users=4, outbox=0))
+            # The attested owner ends the stale session before signing in again.
+            db.execute("INSERT INTO iam_browser_states VALUES (?, 'session', TRUE)", (owners["attested"]["id"],))
             for kind, account in owners.items():
                 member, link = account["id"], f"{run}-link-{kind}"
                 db.execute("INSERT INTO user_emails VALUES (?, ?, FALSE, ?)",
                            (member, link + "@example.invalid", kind == "attested"))
                 db.execute("INSERT INTO provider_tokens VALUES (?, 'github', ?)", (member, link))
                 db.execute("INSERT INTO iam_browser_states VALUES (?, 'session', TRUE)", (member,))
-            expected = c.evidence.LINK_EMAIL_STATE | dict(users=4, outbox=0)
+            expected = c.evidence.LINK_EMAIL_STATE | dict(users=4, outbox=0, closed_sessions=4)
             self.assertEqual(parent.link_email_state(owners), expected)
             for profile, query, changed in (
                 ("attested", "UPDATE user_emails SET is_verified = FALSE WHERE user_id = ? AND NOT is_primary", "attested_secondary"),
@@ -355,6 +357,8 @@ class RestorationTests(unittest.TestCase):
                 ("attested", "UPDATE users SET password_hash = NULL WHERE id = ?", "password_owners"),
                 ("false", "DELETE FROM provider_tokens WHERE user_id = ? AND provider = 'github'", "new_method"),
                 ("attested", "INSERT INTO user_emails VALUES (?, 'extra@example.invalid', FALSE, FALSE)", "extra_rows"),
+                ("attested", "DELETE FROM iam_browser_states WHERE rowid = "
+                             "(SELECT min(rowid) FROM iam_browser_states WHERE user_id = ?)", "closed_sessions"),
                 ("omitted", "UPDATE iam_browser_states SET terminated = FALSE WHERE user_id = ?", "active_sessions"),
                 ("false", "INSERT INTO refresh_tokens VALUES (?)", "refreshes"),
             ):

@@ -46,7 +46,8 @@ export default async function () {
       && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     page = await context.newPage();
     // Establish same-origin fetch context; no shell UI or application JS is used.
-    await page.goto(origin + '/login', { timeout: 15000 });
+    const entry = await page.goto(origin + '/login', { timeout: 15000 }).catch(() => null);
+    expect('login-entry-ready', entry?.status() === 200 && page.url() === origin + '/login');
     const client = await browserOAuth(page, origin);
     const providers = [], callbacks = [], iamRequests = [], pending = [], nonces = [];
     let observationFailed = false;
@@ -101,47 +102,57 @@ export default async function () {
     const retired = await client.send('/iam/api/browser/session-challenge', { operation: 'account' });
     expect('logout-session-retired', retired.status === 403 && retired.noStore
       && retired.body === null && !retired.principalHeaders);
-    const login = await client.signed('github_start', 'github/start', { return_to: '/status' });
-    expect('login-start', privateResult(login)
-      && authorization(login.body?.authorization_url, target.provider, origin + loginCallback));
-    const loginOAuth = await cookies(oauthName);
-    expect('login-oauth-cookie', loginOAuth.length === 1 && cookieValid(loginOAuth[0]));
-    nonces.push(loginOAuth[0].value);
-    await page.goto(login.body.authorization_url, { timeout: 15000 });
-    expect('login-shell', page.url() === origin + '/login/complete');
-    const afterCallback = await cookies(sessionName);
-    expect('callback-no-session', afterCallback.length === 1 && afterCallback[0].value === session[0].value);
-    const completed = await client.signed('complete', 'complete');
-    expect('login-identity', privateResult(completed) && completed.body?.state === 'authenticated'
-      && completed.body.return_to === '/status' && completed.body.user?.id === user.id
-      && completed.body.user?.email === email);
-    const loggedIn = await client.signed('account', 'account', undefined, false, 'GET');
-    expect('login-account', privateResult(loggedIn) && loggedIn.body?.id === user.id && loggedIn.body.email === email);
+
+    for (const returnTo of ['/status', '/']) {
+      const direct = returnTo === '/';
+      const signer = await browserOAuth(page, origin);
+      const beforeLogin = await cookies(sessionName);
+      const login = await signer.signed('github_start', 'github/start', { return_to: returnTo });
+      expect(direct ? 'direct-login-start' : 'login-start', privateResult(login)
+        && authorization(login.body?.authorization_url, target.provider, origin + loginCallback));
+      const loginOAuth = await cookies(oauthName);
+      expect(direct ? 'direct-login-oauth-cookie' : 'login-oauth-cookie',
+        loginOAuth.length === 1 && cookieValid(loginOAuth[0]));
+      nonces.push(loginOAuth[0].value);
+      await page.goto(login.body.authorization_url, { timeout: 15000 });
+      expect(direct ? 'direct-login-shell' : 'login-shell', page.url() === origin + '/login/complete');
+      const afterCallback = await cookies(sessionName);
+      expect(direct ? 'direct-callback-no-session' : 'callback-no-session',
+        beforeLogin.length === 1 && afterCallback.length === 1 && afterCallback[0].value === beforeLogin[0].value);
+      const completed = await signer.signed('complete', 'complete');
+      expect(direct ? 'direct-login-identity' : 'login-identity',
+        privateResult(completed) && completed.body?.state === 'authenticated'
+        && completed.body.return_to === returnTo && completed.body.user?.id === user.id
+        && completed.body.user?.email === email);
+      const loggedIn = await signer.signed('account', 'account', undefined, false, 'GET');
+      expect(direct ? 'direct-login-account' : 'login-account',
+        privateResult(loggedIn) && loggedIn.body?.id === user.id && loggedIn.body.email === email);
+      const signedOut = await signer.signed('logout', 'logout', {}, false);
+      expect(direct ? 'final-logout' : 'origin-logout', signedOut.status === 204 && signedOut.noStore);
+      const refused = await signer.send('/iam/api/browser/session-challenge', { operation: 'account' });
+      expect(direct ? 'logout-session-refused' : 'origin-logout-session-refused',
+        refused.status === 403 && refused.noStore && refused.body === null && !refused.principalHeaders);
+    }
     await Promise.all(pending);
     expect('oauth-observations', !observationFailed
       && [...providers, ...callbacks, ...iamRequests].every((row) => row.headers !== null));
-    expect('provider-authorizations', providers.length === 2
+    const expectedCallbacks = [signupCallback, loginCallback, loginCallback];
+    expect('provider-authorizations', providers.length === expectedCallbacks.length
       && providers.every((row, index) => row.method === 'GET'
-        && authorization(row.url, target.provider, origin + [signupCallback, loginCallback][index])));
+        && authorization(row.url, target.provider, origin + expectedCallbacks[index])));
     expect('provider-no-credentials', providers.every((row) =>
       header(row.headers, 'authorization') === undefined && header(row.headers, 'cookie') === undefined));
-    expect('oauth-callback-headers', callbacks.length === 2
-      && callbacks.every((row, index) => row.path === [signupCallback, loginCallback][index]
-        && row.status === 303 && header(row.headers, 'location') === ['/signup/complete', '/login/complete'][index]
+    expect('oauth-callback-headers', callbacks.length === expectedCallbacks.length
+      && callbacks.every((row, index) => row.path === expectedCallbacks[index]
+        && row.status === 303 && header(row.headers, 'location') === (index === 0 ? '/signup/complete' : '/login/complete')
         && /no-store/i.test(header(row.headers, 'cache-control') || '')
         && !String(header(row.headers, 'set-cookie') || '').includes(sessionName + '=')));
-    const finalLogout = await client.signed('logout', 'logout', {}, false);
-    expect('final-logout', finalLogout.status === 204 && finalLogout.noStore);
-    const refused = await client.send('/iam/api/browser/session-challenge', { operation: 'account' });
-    expect('logout-session-refused', refused.status === 403 && refused.noStore
-      && refused.body === null && !refused.principalHeaders);
-    await Promise.all(pending);
-    expect('oauth-iam-cardinality', iamRequests.length === 23);
+    expect('oauth-iam-cardinality', iamRequests.length === 33);
     expect('browser-no-bearer', !observationFailed && iamRequests.every((row) =>
       row.headers !== null && header(row.headers, 'authorization') === undefined));
     const callbackRequests = iamRequests.filter((row) =>
       [signupCallback, loginCallback].some((path) => row.url.startsWith(origin + path + '?')));
-    expect('callback-request-headers', callbackRequests.length === 2
+    expect('callback-request-headers', callbackRequests.length === expectedCallbacks.length
       && callbackRequests.every((row, index) => row.method === 'GET'
         && String(header(row.headers, 'cookie') || '').split(/;\s*/)
           .includes(`${oauthName}=${nonces[index]}`)));

@@ -82,10 +82,10 @@ spec:
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: "{{ $v.name }}-iam-env", key: {{ $key }}}}
             {{- end }}
-            # Start in compatibility mode for the legacy SAN and OAuth witnesses.
             - {name: IAM_BROWSER__REPLICATED_ACCOUNT, value: "true"}
             - {name: IAM_BROWSER__LINK__ENABLED, value: "true"}
-            - {name: IAM_BROWSER__LINK__MAXIMUM_AUTH_AGE_SECONDS, value: "600"}
+            # Shorter than the product ceiling so the Link case can observe real expiry.
+            - {name: IAM_BROWSER__LINK__MAXIMUM_AUTH_AGE_SECONDS, value: "30"}
             - {name: IAM_AUTH__MESH__TRUSTED_GATEWAY_SAN, value: envoy-mesh}
             {{- end }}
             - {name: PGSSLMODE, value: verify-full}
