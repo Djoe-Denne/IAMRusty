@@ -9,7 +9,7 @@ CI outcome so wait time does not look like agent time.
 
 ```text
 Wave: <identity>; approved scope: <story revisions / examples>; base: <SHA>
-Ownership: <lot, root session ID, verified agent=build and openai/gpt-6.3-astra#xhigh, absolute worktree, branch, shared surfaces>
+Ownership: <lot, root session ID, verified agent=build and openai/gpt-6.3-astra#medium, absolute worktree, branch, shared surfaces>
 Admission: <independent | sequenced after ... | blocked because ...>
 Wake-up: <lot/phase, prompt ID and cutoff or exact revision/run, background job ID, log, deadline, next action>
 Contract: <observable evidence, exclusions, migrations and integration order>
@@ -36,7 +36,7 @@ structurally. Perform these steps only for work packages authorized to start.
 1. Prepare the lot's worktree and record its exact branch and base. Prefer the
    existing verified Build session when resuming. Before any new dispatch,
    confirm that `build` is a primary profile (`GET /api/agent/build`) and
-   that the OpenAI `gpt-6.3-astra` model and its `xhigh` variant are enabled
+   that the OpenAI `gpt-6.3-astra` model and its `medium` variant are enabled
    in the native model catalogue (`GET /api/model`). If unavailable or
    quota-limited, report the blocker; never select a fallback on your own.
 2. Create a top-level session with `POST /api/session`. Supply the explicit
@@ -50,7 +50,7 @@ structurally. Perform these steps only for work packages authorized to start.
    {
      "title": "Build | STORY-021 | Sentinel Sync test pilot",
      "agent": "build",
-     "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "xhigh"},
+     "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "medium"},
      "location": {"directory": "C:/absolute/repository/.worktrees/s021"}
    }
    ```
