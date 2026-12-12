@@ -1,15 +1,16 @@
 ---
 id: STORY-009
 title: Recommend two-factor authentication after unusual sign-in attempts
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-11-21T18:49:50Z'
-updated_date: '2026-12-01T18:37:15Z'
+updated_date: '2026-12-12T15:14:05Z'
 labels: []
 dependencies: []
 documentation:
   - >-
     https://cheatsheetseries.owasp.org/cheatsheets/Credential_Stuffing_Prevention_Cheat_Sheet.html#notify-users-about-unusual-security-events
+  - docs/missions/20261212-account-protection.md
 ordinal: 9000
 ---
 
@@ -31,8 +32,14 @@ The interface is part of the intended journey. No delivery is scheduled. This st
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - When repeated failed sign-ins produce a qualifying security alert for an account without 2FA, show a recommendation to enable it at the next successful sign-in without blocking navigation.
-- [ ] #2 E2 - Enable 2FA opens the separate activation journey. Choosing Not now or leaving activation incomplete does not change account access or enable 2FA.
-- [ ] #3 E3 - Do not show the recommendation again for the same alert after it has been shown. Several qualifying alerts pending at sign-in result in one notice.
-- [ ] #4 E4 - A single failed sign-in, an alert only about password-reset requests, or an account that already has 2FA enabled does not trigger this recommendation.
+- [x] #1 E1 - When repeated failed sign-ins produce a qualifying security alert for an account without 2FA, show a recommendation to enable it at the next successful sign-in without blocking navigation.
+- [x] #2 E2 - Enable 2FA opens the separate activation journey. Choosing Not now or leaving activation incomplete does not change account access or enable 2FA.
+- [x] #3 E3 - Do not show the recommendation again for the same alert after it has been shown. Several qualifying alerts pending at sign-in result in one notice.
+- [x] #4 E4 - A single failed sign-in, an alert only about password-reset requests, or an account that already has 2FA enabled does not trigger this recommendation.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PR #127: the owner selected the existing password disablement transition. Positive trigger and claim verified on native IAM with PostgreSQL; grouping proven by the one-row invariant. Chrome verified dismissal and activation navigation. Hosted password binding, recovery cutoff and TOTP verified all three exclusions. Effective on merge.
+<!-- SECTION:NOTES:END -->

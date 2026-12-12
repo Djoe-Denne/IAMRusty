@@ -1,7 +1,8 @@
 # Browser account protection
 
-Proposed implementation contract for STORY-008, STORY-009, STORY-013 and
-STORY-014, based on `cf46e1f6`. The [browser contract](iam-browser-session.md)
+Implementation contract for STORY-008, STORY-009, STORY-013 and
+STORY-014 in [PR #127](https://github.com/Djoe-Denne/IAMRusty/pull/127).
+The [browser contract](iam-browser-session.md)
 governs proof binding, replay, origin, cookies and the writer boundary.
 
 ## Addresses and the sign-in notice
@@ -61,7 +62,7 @@ server request URL receives the fragment.
   offered after every successful rotation.
 - The reauthenticated session alone moves to the new epoch on planned
   replacement. Recovery moves no session. A successful response waits out
-  the same admission horizon as confirmed logout. Renewal is fenced at the
+  the replica admission horizon, including clock uncertainty. Renewal is fenced at the
   writer commit; by the time success is reported, earlier sessions cannot
   start protected requests. Work already admitted can finish.
 
