@@ -46,7 +46,8 @@ export default async function () {
       && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     page = await context.newPage();
     // Establish same-origin fetch context; no shell UI or application JS is used.
-    await page.goto(origin + '/login', { timeout: 15000 });
+    const entry = await page.goto(origin + '/login', { timeout: 15000 }).catch(() => null);
+    expect('login-entry-ready', entry?.status() === 200 && page.url() === origin + '/login');
     const client = await browserOAuth(page, origin);
     const providers = [], callbacks = [], iamRequests = [], pending = [], nonces = [];
     let observationFailed = false;

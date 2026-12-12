@@ -39,7 +39,7 @@ class SummaryTests(unittest.TestCase):
             for name in e.CASES[case][1]:
                 self.assertIn("'" + name + "'", source, (case, name))
             self.assertIn("'group'", source)
-        self.assertEqual(sum(len(e.CASES[case][1]) for case in default_ids), 44)
+        self.assertEqual(sum(len(e.CASES[case][1]) for case in default_ids), 45)
 
     def test_all_registered_phases_are_accepted(self):
         values = {case: summary(case) for case in e.CASES}

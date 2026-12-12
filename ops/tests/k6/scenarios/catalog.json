@@ -46,6 +46,7 @@
       "requests": 0,
       "checks": {
         "browser-version": "functional",
+        "login-entry-ready": "functional",
         "registration-start": "functional",
         "registration-no-session": "functional",
         "oauth-cookie-attributes": "functional",

@@ -136,7 +136,11 @@ test('linked sign-in checks both originating page and direct home through the sa
         handlers.response?.({ url: () => path + '?code=private-code&state=private-state',
           status: () => 303, allHeaders: async () => ({ location: shell, 'cache-control': 'no-store' }) });
         currentUrl = origin + shell;
-      } else currentUrl = url;
+      } else {
+        assert.equal(url, origin + '/login');
+        currentUrl = url;
+        return { status: () => 200 };
+      }
     },
     async evaluate(_function, input) {
       request(input.url, input.method, input.proof ? { dpop: input.proof } : {});
@@ -204,7 +208,7 @@ test('linked sign-in checks both originating page and direct home through the sa
   const module = await import(`data:text/javascript;base64,${Buffer.from(scenario).toString('base64')}`);
   try { await module.default(); } catch { assert.fail(JSON.stringify(checks)); }
   assert.deepEqual(destinations, ['/status', '/']);
-  assert.equal(checks.length, 36);
+  assert.equal(checks.length, 37);
   assert.equal(new Set(checks.map(({ name }) => name)).size, checks.length);
   assert.equal(checks.every(({ value }) => value), true);
 });
