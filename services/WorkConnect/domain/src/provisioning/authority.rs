@@ -1,10 +1,11 @@
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{Position, Reason};
 
 /// Stable namespace; neither revision nor epoch changes a resource's identity.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Scope {
     /// Owning organization.
     pub organization: Uuid,
@@ -15,7 +16,7 @@ pub struct Scope {
 }
 
 /// Scheme accepted for the source's stable keys.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SourceKind {
     /// Directory entry UUID.
     Ldap,
@@ -26,19 +27,19 @@ pub enum SourceKind {
 }
 
 /// Source order is comparable only within one binding epoch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Epoch(pub u64);
 
 /// Writer's compare-and-set version for source selection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConfigRevision(pub u64);
 
 /// Monotone publication version, independent of source order and cutovers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct DirectoryRevision(pub u64);
 
 /// Exact approved configuration against which a producer ran.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     /// Resource namespace.
     pub scope: Scope,

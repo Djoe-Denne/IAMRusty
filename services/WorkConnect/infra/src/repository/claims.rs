@@ -5,14 +5,14 @@ use async_trait::async_trait;
 use sqlx::{postgres::PgRow, PgConnection, Row};
 use uuid::Uuid;
 use work_connect_domain::{
-    port::repository::ProvisioningRepository,
+    port::repository::{Committed, ProvisioningRepository},
     provisioning::{
-        claim, Admin, Authority, Binding, Claim, ConfigRevision, DirectoryRevision, Epoch, Head,
-        Overlap, Position, Reason, Scope, Selection, SourceKind,
+        claim, Admin, Authority, Binding, Claim, ConfigRevision, Coverage, Cut, DirectoryRevision,
+        Epoch, Head, Input, Overlap, Position, Reason, Receipt, Scope, Selection, SourceKind,
     },
 };
 
-use super::Store;
+use super::{publication, Store};
 
 #[async_trait]
 impl ProvisioningRepository for Store {
@@ -34,17 +34,34 @@ impl ProvisioningRepository for Store {
         tx.commit().await.map_err(unavailable)?;
         Ok(next)
     }
+
+    async fn stage(
+        &self,
+        authority: Authority,
+        cut: &Cut,
+        coverage: Coverage,
+    ) -> Result<(), Reason> {
+        publication::stage(self, authority, cut, coverage).await
+    }
+
+    async fn apply(&self, authority: Authority, input: &Input) -> Result<Committed, Reason> {
+        publication::apply(self, authority, input).await
+    }
+
+    async fn drain_next(&self, authority: Authority) -> Result<Option<Receipt>, Reason> {
+        publication::drain_next(self, authority).await
+    }
 }
 
-fn unavailable(_: sqlx::Error) -> Reason {
+pub(super) fn unavailable<T>(_: T) -> Reason {
     Reason::Unavailable
 }
 
-fn counter(value: u64) -> Result<i64, Reason> {
+pub(super) fn counter(value: u64) -> Result<i64, Reason> {
     i64::try_from(value).map_err(|_| Reason::Unavailable)
 }
 
-fn read_counter(row: &PgRow, column: &str) -> Result<u64, Reason> {
+pub(super) fn read_counter(row: &PgRow, column: &str) -> Result<u64, Reason> {
     let value: i64 = row.try_get(column).map_err(unavailable)?;
     u64::try_from(value).map_err(|_| Reason::Unavailable)
 }
@@ -86,11 +103,10 @@ async fn lock_authority(db: &mut PgConnection, admin: Admin) -> Result<(), Reaso
     Ok(())
 }
 
-async fn selection(
+pub(super) async fn lock_head(
     db: &mut PgConnection,
-    admin: Admin,
-    population: Uuid,
-) -> Result<Selection, Reason> {
+    organization: Uuid,
+) -> Result<Option<(Head, bool)>, Reason> {
     // Deliberately do not filter by the requested population: another name
     // cannot hide the existing owner. The head lock also fences publication.
     let row = sqlx::query(
@@ -101,10 +117,24 @@ async fn selection(
          JOIN work_connect_provisioning_bindings b USING (organization_id, population_id, epoch)
          WHERE h.organization_id = $1 FOR UPDATE OF h",
     )
-    .bind(admin.organization)
+    .bind(organization)
     .fetch_optional(db)
     .await
     .map_err(unavailable)?;
+    row.map(|row| {
+        Ok((
+            read_head(&row, organization)?,
+            row.try_get("pending_gap").map_err(unavailable)?,
+        ))
+    })
+    .transpose()
+}
+
+async fn selection(
+    db: &mut PgConnection,
+    admin: Admin,
+    population: Uuid,
+) -> Result<Selection, Reason> {
     let mut facts = Selection {
         organization: admin.organization,
         config: ConfigRevision(0),
@@ -113,10 +143,9 @@ async fn selection(
         overlap: Overlap::None,
         pending_gap: false,
     };
-    if let Some(row) = row {
-        let head = read_head(&row, admin.organization)?;
+    if let Some((head, pending_gap)) = lock_head(db, admin.organization).await? {
         facts.config = head.binding.config;
-        facts.pending_gap = row.try_get("pending_gap").map_err(unavailable)?;
+        facts.pending_gap = pending_gap;
         if head.binding.scope.population == population {
             facts.current = Some(head);
         } else {

@@ -46,3 +46,114 @@ CREATE TABLE IF NOT EXISTS work_connect_provisioning_heads (
     FOREIGN KEY (organization_id, population_id, epoch)
         REFERENCES work_connect_provisioning_bindings (organization_id, population_id, epoch)
 );
+
+-- Claim permission is not permission to confirm a cut or lift a block.
+CREATE TABLE IF NOT EXISTS work_connect_control_authority (
+    organization_id uuid NOT NULL,
+    principal bytea NOT NULL CHECK (octet_length(principal) = 32),
+    action text NOT NULL CHECK (action IN ('confirm', 'recover')),
+    fence bigint NOT NULL CHECK (fence >= 0),
+    PRIMARY KEY (organization_id, principal, action)
+);
+
+CREATE TABLE IF NOT EXISTS work_connect_stages (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    run uuid NOT NULL,
+    complete boolean NOT NULL,
+    proof text NOT NULL,
+    snapshot text NOT NULL,
+    PRIMARY KEY (organization_id, population_id, epoch, run, complete),
+    FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
+);
+
+CREATE TABLE IF NOT EXISTS work_connect_receipts (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    source_position bigint NOT NULL CHECK (source_position > 0),
+    receipt text NOT NULL,
+    predecessor bigint CHECK (predecessor >= 0 AND predecessor < source_position),
+    pending_delta text,
+    CHECK ((predecessor IS NULL) = (pending_delta IS NULL)),
+    PRIMARY KEY (organization_id, population_id, epoch, source_position),
+    UNIQUE (organization_id, population_id, epoch, predecessor),
+    FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
+);
+
+CREATE TABLE IF NOT EXISTS work_connect_operations (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    operation uuid NOT NULL,
+    source_position bigint NOT NULL,
+    PRIMARY KEY (organization_id, population_id, epoch, operation),
+    FOREIGN KEY (organization_id, population_id, epoch, source_position) REFERENCES work_connect_receipts
+);
+
+CREATE TABLE IF NOT EXISTS work_connect_controls (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    action text NOT NULL CHECK (action IN ('confirm', 'recover')),
+    control_id uuid NOT NULL,
+    principal bytea NOT NULL CHECK (octet_length(principal) = 32),
+    fence bigint NOT NULL,
+    digest bytea NOT NULL CHECK (octet_length(digest) = 32),
+    report text NOT NULL,
+    evidence text NOT NULL,
+    PRIMARY KEY (organization_id, population_id, epoch, action, control_id),
+    FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
+);
+
+-- No epoch or generation in the permanent resource namespace. Only trusted
+-- association synchronization may populate the reference to qualified evidence.
+CREATE TABLE IF NOT EXISTS work_connect_resources (
+    organization_id uuid NOT NULL REFERENCES work_connect_provisioning_organizations,
+    population_id uuid NOT NULL,
+    source_id uuid NOT NULL,
+    stable_key text NOT NULL,
+    is_person boolean NOT NULL,
+    resource_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    scim_id text UNIQUE,
+    target_reference uuid,
+    association_revision bigint CHECK (association_revision >= 0),
+    confirmed boolean NOT NULL DEFAULT false,
+    block text,
+    CHECK ((target_reference IS NULL) = (association_revision IS NULL)),
+    CHECK (NOT confirmed OR (is_person AND target_reference IS NOT NULL)),
+    CHECK (is_person OR (block IS NULL AND target_reference IS NULL)),
+    PRIMARY KEY (organization_id, population_id, source_id, stable_key)
+);
+
+-- A held change owns its provider IDs before any local resource exists.
+-- Reservations survive publication, deletion and binding epoch changes.
+CREATE TABLE IF NOT EXISTS work_connect_scim_owners (
+    scim_id text PRIMARY KEY,
+    organization_id uuid NOT NULL REFERENCES work_connect_provisioning_organizations,
+    population_id uuid NOT NULL,
+    source_id uuid NOT NULL,
+    is_person boolean NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS work_connect_directory (
+    organization_id uuid PRIMARY KEY REFERENCES work_connect_provisioning_heads,
+    population_id uuid NOT NULL,
+    revision bigint NOT NULL CHECK (revision > 0),
+    directory text NOT NULL
+);
+
+-- Retain this publication journal after delivery: it is also withdrawal history.
+CREATE TABLE IF NOT EXISTS work_connect_publication_intents (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    revision bigint NOT NULL CHECK (revision > 0),
+    source_cursor bigint NOT NULL,
+    report text NOT NULL,
+    withdrawals text NOT NULL,
+    lifted_key text,
+    PRIMARY KEY (organization_id, population_id, revision),
+    FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
+);

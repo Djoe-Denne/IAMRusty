@@ -16,7 +16,11 @@ pub(super) fn step(facts: &Facts, input: &Input) -> Result<Decision, Reason> {
     }
 }
 
-fn admit(facts: &Facts, requested: Binding, control: Option<Control>) -> Result<(), Reason> {
+/// Check the locked binding and independent authority before loading any receipt.
+///
+/// # Errors
+/// Rejects foreign, disabled, unauthorized or superseded operations.
+pub fn admit(facts: &Facts, requested: Binding, control: Option<Control>) -> Result<(), Reason> {
     let current = facts.head.binding;
     let authorized = match (facts.authority, control) {
         (Authority::Workload(binding), None) => binding == requested,

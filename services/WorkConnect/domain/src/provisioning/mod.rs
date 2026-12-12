@@ -27,6 +27,7 @@ pub use directory::{
     Activity, Attributes, Cause, Directory, Edge, Entry, GroupKey, Key, Mutation, Observation,
     Person, PersonKey, ResourceOwner, ScimId, Snapshot, TargetEvidence, Withdrawal,
 };
+pub use reduce::admit;
 pub use stream::{
     Control, ControlReceipt, Counts, Coverage, Cut, Delta, Envelope, Input, Issue, Lookup, Order,
     Outcome, Position, Reason, Receipt, Recovery, Report, Review, Stage,
@@ -69,6 +70,7 @@ pub struct Facts {
 
 impl Facts {
     /// Start with an empty population and no prior receipts.
+    #[must_use]
     pub fn new(head: Head, authority: Authority) -> Self {
         Self {
             head,
@@ -109,6 +111,7 @@ pub struct Publication {
 
 impl Publication {
     /// Durable intent identity for re-evaluating current eligibility after commit.
+    #[must_use]
     pub const fn intent(&self) -> (Scope, DirectoryRevision) {
         (self.next.binding.scope, self.next.revision)
     }

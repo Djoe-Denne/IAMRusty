@@ -3,6 +3,8 @@
 mod fixtures;
 
 mod provisioning_claims {
+    mod publication;
+
     use anyhow::{anyhow, ensure, Result};
     use sqlx::{PgPool, Row};
     use uuid::Uuid;

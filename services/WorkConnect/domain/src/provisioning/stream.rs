@@ -1,13 +1,14 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{Admin, Binding, DirectoryRevision, Mutation, Observation, PersonKey, Snapshot};
 
 /// Proven source order in a single binding epoch; zero is the initial cursor.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Position(pub u64);
 
 /// Authorized operation identity, independent of local allocation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     /// Binding the producer used.
     pub binding: Binding,
@@ -18,7 +19,7 @@ pub struct Envelope {
 }
 
 /// One atomic ordered change.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Delta {
     /// Producer and retry evidence.
     pub envelope: Envelope,
@@ -29,7 +30,7 @@ pub struct Delta {
 }
 
 /// Non-sensitive reason why a change is not publishable.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Issue {
     /// Interrupted, failed or truncated reads.
     Interrupted,
@@ -48,7 +49,7 @@ pub enum Issue {
 }
 
 /// Writer verification of the full staged run, never just the last page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Coverage {
     /// Consistent cut, all reads and sets complete, stable visibility, valid final order.
     Complete,
@@ -57,7 +58,7 @@ pub enum Coverage {
 }
 
 /// Immutable staged run evidence loaded by the writer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     /// Fixed source, epoch, scope and configuration.
     pub binding: Binding,
@@ -145,7 +146,7 @@ pub enum Reason {
 }
 
 /// Change counts for a directory publication, never enforcement confirmation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Counts {
     /// Added, changed or removed persons.
     pub people: usize,
@@ -158,7 +159,7 @@ pub struct Counts {
 }
 
 /// Return to callers only after the writer confirms commit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     /// Unique publication version for this population.
     pub revision: DirectoryRevision,
@@ -169,7 +170,7 @@ pub struct Report {
 }
 
 /// Source receipt state, distinct from downstream delivery.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Outcome {
     /// Retain the delta and request predecessor replay.
     PendingGap,
@@ -182,7 +183,7 @@ pub enum Outcome {
 }
 
 /// Ordering proof preserved with the original operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Order {
     /// Required predecessor.
     After(Position),
@@ -191,7 +192,7 @@ pub enum Order {
 }
 
 /// One logical source receipt per binding and position, including all aliases.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
     /// First accepted operation identity.
     pub envelope: Envelope,
