@@ -28,9 +28,11 @@ pub mod user_email_read;
 pub mod user_email_write;
 pub mod user_read;
 pub mod user_write;
+pub mod work_connection;
 
 pub use authentication_session::SeaOrmAuthenticationSessionWriter;
 pub use identity_repository::SeaOrmIdentityRepository;
 pub use oauth_transaction_write::SeaOrmOAuthTransactionWriteRepository;
 pub use session_liveness::SeaOrmSessionCheckpointWriter;
 pub use signing_key_registry::{bootstrap_platform_signing_key, SeaOrmSigningKeyRegistry};
+pub use work_connection::SeaOrmWorkConnectionRepository;

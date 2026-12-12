@@ -23,6 +23,8 @@ fn registration() -> Registration {
         connection_id: Uuid::from_u128(3),
         authority_id: Uuid::from_u128(4),
         authority_fingerprint: [5; 32],
+        issuer_fingerprint: [6; 32],
+        slug_fingerprint: [7; 32],
     }
 }
 

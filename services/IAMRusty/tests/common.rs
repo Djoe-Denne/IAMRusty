@@ -733,6 +733,12 @@ async fn roll_back_fixture_migrations(
             IF current_schema() IS DISTINCT FROM 'public' THEN
                 RAISE EXCEPTION 'expected the IAM fixture public schema';
             END IF;
+            IF to_regclass('public.iam_work_connections') IS NOT NULL THEN
+                TRUNCATE public.iam_work_connection_test_results,
+                         public.iam_work_connection_history,
+                         public.iam_work_connection_materials,
+                         public.iam_work_connections;
+            END IF;
             IF to_regclass('public.iam_totp_recovery') IS NOT NULL THEN
                 DELETE FROM public.iam_authenticator_changes;
                 DELETE FROM public.iam_totp_recovery;

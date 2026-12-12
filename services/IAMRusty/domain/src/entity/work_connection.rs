@@ -9,24 +9,29 @@
 use std::collections::BTreeMap;
 
 use rustycog::permission::PrincipalRef;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 type Fingerprint = [u8; 32];
 
 // Keep Test within the IAM browser OAuth transaction window.
-const MAX_TEST_SECONDS: i64 = 600;
+pub const MAX_TEST_SECONDS: i64 = 600;
 const MAX_LABEL_BYTES: usize = 128;
 
 /// The catalogue pins protocol, canonical slug, exact issuer, upstream identity
 /// namespace and client in the immutable authority fingerprint.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Registration {
     pub organization_id: Uuid,
     pub registration_id: Uuid,
     pub connection_id: Uuid,
     pub authority_id: Uuid,
     pub authority_fingerprint: Fingerprint,
+    /// Independent catalogue digests reserve each name across authorities.
+    pub issuer_fingerprint: Fingerprint,
+    pub slug_fingerprint: Fingerprint,
 }
 
 /// Trusted catalogue projection. Only include versions whose exact material
@@ -60,7 +65,9 @@ pub enum Administration<'a> {
 }
 
 impl Administration<'_> {
-    fn actor(self, registration: Registration) -> Result<Fingerprint, Refusal> {
+    /// # Errors
+    /// Rejects missing authority, invalid principals and foreign organizations.
+    pub fn actor(self, registration: Registration) -> Result<Fingerprint, Refusal> {
         let Self::Current {
             organization_id,
             principal,
@@ -128,7 +135,7 @@ pub enum Change<'a> {
 
 /// Bind every caller-controlled input, excluding writer lookups, generated
 /// identifiers, clock and per-attempt correlation. Retain no display text.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Request {
     Create(Fingerprint),
     Draft(Fingerprint, u64),
@@ -168,7 +175,7 @@ impl Change<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestOutcome {
     Passed,
     Failed,
@@ -192,7 +199,8 @@ pub struct TestReport {
     pub outcome: TestOutcome,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Fact {
     Created,
     Drafted,
@@ -204,7 +212,8 @@ pub enum Fact {
     RolledBack { source: u64 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Audit {
     pub organization_id: Uuid,
     pub connection_id: Uuid,
@@ -221,7 +230,8 @@ pub struct Audit {
     pub fact: Fact,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub audit: Audit,
     registration: Registration,
@@ -261,7 +271,8 @@ pub enum Refusal {
     Exhausted,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Revision {
     number: u64,
     label: String,
@@ -300,7 +311,8 @@ impl Revision {
 }
 
 /// Only an enabled revision can become a rollback source.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Activation {
     registration: Registration,
     revision: Revision,
@@ -322,15 +334,16 @@ pub struct Admission {
     material: Fingerprint,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 enum State {
     Inactive,
-    Enabled(Activation),
+    Enabled(Box<Activation>),
     Suspended,
     Revoked,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Evidence {
     Untested,
     Pending {
@@ -346,7 +359,8 @@ enum Evidence {
 
 /// Only the working candidate and current activation are resident. History
 /// and idempotency records are append-only writer data, not growing vectors.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     registration: Registration,
     version: u64,
@@ -357,6 +371,40 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// The writer pins this version to the same material for all revisions.
+    #[must_use]
+    pub const fn configuration(&self) -> (u64, Fingerprint) {
+        (
+            self.candidate.configuration_version,
+            self.candidate.material,
+        )
+    }
+
+    /// A persisted snapshot must agree with the immutable registration,
+    /// receipt and journal coordinates before it can enter a writer decision.
+    #[must_use]
+    pub fn matches_record(&self, registration: Registration, receipt: &Receipt) -> bool {
+        let audit = &receipt.audit;
+        self.registration == registration
+            && receipt.registration == registration
+            && audit.organization_id == registration.organization_id
+            && audit.connection_id == registration.connection_id
+            && audit.authority_id == registration.authority_id
+            && audit.version == self.version
+            && audit.revision == self.revision()
+            && audit.generation == self.generation
+            && self.version >= self.revision()
+            && self.revision() > 0
+            && self.generation < self.version
+            && receipt.expected_version
+                == (self.version > 1).then_some(self.version.saturating_sub(1))
+            && self.active().is_none_or(|active| {
+                active.registration == registration
+                    && active.revision.number <= self.revision()
+                    && self.generation != 0
+            })
+    }
+
     #[must_use]
     pub const fn version(&self) -> u64 {
         self.version
@@ -373,9 +421,9 @@ impl Policy {
     }
 
     #[must_use]
-    pub const fn active(&self) -> Option<&Activation> {
+    pub fn active(&self) -> Option<&Activation> {
         match &self.state {
-            State::Enabled(active) => Some(active),
+            State::Enabled(active) => Some(active.as_ref()),
             _ => None,
         }
     }
@@ -410,10 +458,10 @@ impl Policy {
         if !matches!(self.evidence, Evidence::Verified { expires_at } if now < expires_at) {
             return Err(Refusal::NotVerified);
         }
-        self.cutover(State::Enabled(Activation {
+        self.cutover(State::Enabled(Box::new(Activation {
             registration: self.registration,
             revision: self.candidate.clone(),
-        }))?;
+        })))?;
         Ok(Fact::Enabled)
     }
 
@@ -461,6 +509,8 @@ impl WriterSnapshot<'_> {
             || registration.registration_id.is_nil()
             || registration.authority_id.is_nil()
             || registration.authority_fingerprint == [0; 32]
+            || registration.issuer_fingerprint == [0; 32]
+            || registration.slug_fingerprint == [0; 32]
             || self.current.is_some_and(|p| p.registration != registration)
         {
             return Err(Refusal::WrongRegistration);
@@ -580,7 +630,6 @@ impl WriterSnapshot<'_> {
         let mut next = current.clone();
         next.version = increment(current.version)?;
         let fact = match change {
-            Change::Create { .. } => return Err(Refusal::InvalidTransition),
             Change::Draft {
                 label,
                 configuration_version,
@@ -635,7 +684,7 @@ impl WriterSnapshot<'_> {
                 next.cutover(State::Suspended)?;
                 Fact::Suspended
             }
-            Change::Suspend => return Err(Refusal::InvalidTransition),
+            Change::Create { .. } | Change::Suspend => return Err(Refusal::InvalidTransition),
             Change::Revoke => {
                 next.cutover(State::Revoked)?;
                 Fact::Revoked

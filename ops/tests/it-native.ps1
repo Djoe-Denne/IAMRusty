@@ -51,7 +51,7 @@ function Resolve-ItTestBinary {
             'auth_email_password', 'auth_complete_registration', 'auth_password_reset',
             'browser_recovery_race', 'jwks', 'sqs_event_routing_tests', 'user',
             'internal_provider_token', 'password_reset_cooldown',
-            'verified_idp_https', 'organization_account_guard',
+            'verified_idp_https', 'organization_account_guard', 'work_connection_writer',
             'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
             'session_writer_concurrency', 'session_liveness_fallback_db',
             'profile_email_verification', 'browser_session'
