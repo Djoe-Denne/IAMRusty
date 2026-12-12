@@ -255,6 +255,30 @@ class ShippedScenarioTests(unittest.TestCase):
                                            *fixture_args,
                                            str(HERE / "scenarios" / case["script"])])
 
+    def test_work_connect_pkce_vector_runs_in_the_actual_k6_engine(self):
+        # RFC 7636 Appendix B. Inspection alone never executes the VU code.
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            script = directory / "pkce.js"
+            helper = json.dumps((HERE / "lib/browser-key.js").as_uri())
+            script.write_text(f"import {{ asciiBytes }} from {helper};\n" + """
+import encoding from 'k6/encoding';
+import { check } from 'k6';
+export const options = { vus: 1, iterations: 1, thresholds: { checks: ['rate==1'] } };
+export default async function () {
+  const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const digest = await crypto.subtle.digest('SHA-256', asciiBytes(verifier));
+  const challenge = encoding.b64encode(digest, 'rawurl');
+  if (check(challenge, { 'RFC7636': v => v === 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' })) {
+    console.log('WORK_PKCE_VERIFIED');
+  }
+}
+""", encoding="utf-8")
+            result = self.invoke(directory, ["run", "--quiet", "--no-usage-report", "--address",
+                                             "127.0.0.1:0", str(script)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("WORK_PKCE_VERIFIED", result.stderr)
+
     def test_browser_public_coordinates_keep_their_leading_zero_in_k6(self):
         # Public-only uncompressed P-256 points with a leading zero in X and Y respectively.
         with tempfile.TemporaryDirectory() as scratch:

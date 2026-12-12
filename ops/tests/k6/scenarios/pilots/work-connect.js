@@ -1,6 +1,7 @@
 // Isolated bridge qualification. The test is the OIDC client, never a platform user.
 import { browser } from 'k6/browser';
 import { scenarioContract } from '../../lib/case-contract.js';
+import { asciiBytes } from '../../lib/browser-key.js';
 import encoding from 'k6/encoding';
 import http from 'k6/http';
 
@@ -33,10 +34,6 @@ function random() {
   return encoding.b64encode(crypto.getRandomValues(new Uint8Array(32)).buffer, 'rawurl');
 }
 
-function ascii(input) {
-  return Uint8Array.from(input, (letter) => letter.charCodeAt(0)).buffer;
-}
-
 async function verify(token, issuer, slug, nonce, keys) {
   const parts = token.split('.');
   const decode = (s) => JSON.parse(encoding.b64decode(s, 'rawurl', 's'));
@@ -47,7 +44,7 @@ async function verify(token, issuer, slug, nonce, keys) {
   const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
   const publicKey = await crypto.subtle.importKey('jwk', key, algorithm, false, ['verify']);
   const valid = await crypto.subtle.verify(algorithm, publicKey,
-    encoding.b64decode(parts[2], 'rawurl'), ascii(`${parts[0]}.${parts[1]}`));
+    encoding.b64decode(parts[2], 'rawurl'), asciiBytes(`${parts[0]}.${parts[1]}`));
   expect(`${slug}-signature`, valid);
   const claims = decode(parts[1]);
   const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
@@ -64,7 +61,7 @@ async function journey(slug, cancel) {
     const issuer = `${target.origin}/work-connect/${slug}`;
     const callback = `${target.origin}/fixture/${slug}/callback`;
     const nonce = random(), state = random(), verifier = random();
-    const challenge = encoding.b64encode(await crypto.subtle.digest('SHA-256', ascii(verifier)), 'rawurl');
+    const challenge = encoding.b64encode(await crypto.subtle.digest('SHA-256', asciiBytes(verifier)), 'rawurl');
     const query = `client_id=${slug}&response_type=code&scope=openid&state=${state}&nonce=${nonce}`
       + `&redirect_uri=${encodeURIComponent(callback)}&code_challenge=${challenge}&code_challenge_method=S256`;
     await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
