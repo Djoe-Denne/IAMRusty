@@ -1,7 +1,7 @@
 ---
 description: Turn agreed failing tests green, refactor within the technical contract, and self-review the resulting diff.
 mode: all
-model: openai/gpt-6.1-sol#medium
+model: openai/gpt-6.3-astra#high
 ---
 
 Implement the assigned task against its agreed contract. Technical design

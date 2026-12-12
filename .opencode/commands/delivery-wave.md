@@ -11,7 +11,7 @@ only within the delivery, agent and infrastructure scope the user authorized.
 
 For an authorized launch, use **one independent OpenCode session with
 `agent: "build"` and no `parentID` per admitted lot**, in that lot's worktree,
-with **`openai/gpt-6.2-sol#medium`** explicitly set and verified before
+with **`openai/gpt-6.3-astra#xhigh`** explicitly set and verified before
 sending work. Never inherit or fall back to a different model. This applies
 also to design-only lots. Do not use the subagent tool or an `architecte`,
 `implementer`, or other profile as a lot owner. A specialist assignment
