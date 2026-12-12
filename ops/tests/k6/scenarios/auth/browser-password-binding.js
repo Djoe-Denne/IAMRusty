@@ -41,6 +41,29 @@ function renewed(response) {
   return response.status === 204 && noStore(response) && header(response, 'Set-Cookie') === undefined;
 }
 
+async function changePassword(owner) {
+  const path = '/iam/api/auth/password/reset-authenticated';
+  const originalSession = owner.sessionCookie();
+  const next = `${account.password}-Updated2!`;
+  const change = (current, name) => owner.resource('POST', path,
+    { current_password: current, new_password: next }, name);
+
+  const rejected = await change(`${account.password}-mistyped`, 'change-incorrect-current');
+  record(contract, 'incorrect-current-password-rejected',
+    rejected.status === 400 && json(rejected)?.error?.error_code === 'incorrect_current_password'
+    && tokenless(rejected) && header(rejected, 'Set-Cookie') === undefined, true);
+
+  // The original password must still work on the same account after the refusal.
+  const changed = await change(account.password, 'change-password');
+  record(contract, 'password-change-confirmed',
+    changed.status === 200 && json(changed)?.message === 'Password has been successfully changed'
+    && tokenless(changed) && header(changed, 'Set-Cookie') === undefined, true);
+  const read = await owner.account('account-after-change');
+  record(contract, 'password-change-keeps-session',
+    owner.sessionCookie() === originalSession && identity(read, account), true);
+  return next;
+}
+
 export default async function () {
   contract.start();
   const owner = await browserSession(origin);
@@ -58,9 +81,14 @@ export default async function () {
 
   record(contract, 'owner-reads-after', identity(await owner.account('owner-after'), account));
   record(contract, 'owner-renews-after', renewed(await owner.renew('owner-renew-after')));
-  record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')));
-
   await assertInvalidCredentials();
+  const password = await changePassword(owner);
+  record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')), true);
+
+  const fresh = await browserSession(origin);
+  record(contract, 'changed-password-signs-in',
+    identity(await fresh.password({ ...account, password }, 'changed-password'), account, true), true);
+  record(contract, 'changed-session-cleanup', logoutConfirmed(await fresh.logout('changed-cleanup')));
   contract.finish();
 }
 

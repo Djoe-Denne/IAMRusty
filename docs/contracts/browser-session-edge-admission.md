@@ -1,11 +1,13 @@
 # Browser session admission through the mesh
 
-- Status: **Proposed / Unimplemented**; owner constraints confirmed on 2026-12-06.
+- Status: **Proposed / Partial**; owner constraints confirmed on 2026-12-06.
+  See the [implemented browser recovery path and evidence](../missions/20261212-story-003-recovery.md).
 - Authority: [ADR 0415](../adr/0415-iam-browser-session-proof-binding.md).
 - Reuses [ADR 0317](../adr/0317-bounded-replica-session-admission.md) and its
   [replica proof and fallback contract](password-recovery-replica-admission.md).
-- Baseline: `492472905528dca082f07d325ea6a3ab0bbef98e` still admits browser
-  reads through the IAM writer and still issues platform user access JWTs.
+- Historical baseline: `492472905528dca082f07d325ea6a3ab0bbef98e` admitted browser
+  reads through the IAM writer and issued platform user access JWTs. See the
+  [retirement contract](platform-user-auth-retirement.md) for the current boundary.
 
 ## Public and internal channels
 
@@ -128,7 +130,8 @@ proof is never reused to repeat logout.
 [ADR-0417](../adr/0417-browser-only-platform-user-access.md) defines the product
 boundary. IAM's browser-serving configuration excludes legacy JSON credential
 issuance and refresh. Check refuses platform access JWTs on the browser edge.
-Legacy profiles for isolated fixtures are outside the public product boundary.
+The [retirement contract](platform-user-auth-retirement.md) also removes
+the former compatibility profile from isolated fixtures.
 Preserve organization and external issuer trust, workload credentials,
 provider artifacts, purpose-limited registration continuations, and
 issuer-qualified resource authorization. A pending registration result

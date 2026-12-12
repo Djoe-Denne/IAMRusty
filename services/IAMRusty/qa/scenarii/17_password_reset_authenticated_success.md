@@ -8,30 +8,27 @@ original credential unchanged.
 ## Why
 Verify users can securely change passwords while logged in.
 
-## Correct current password
+## Browser journey
 
-1. In the IAM HTTP/PostgreSQL test fixture, sign in to a fresh password
-   account and retain its access and refresh tokens. Confirm the account has
-   a persisted `refresh_tokens` row and no reset email intent.
-2. POST `/api/auth/password/reset-authenticated` with the existing bearer,
-   correct `current_password`, and valid `new_password`.
-3. Expect `200` with exactly
-   `{"message":"Password has been successfully changed"}` and no `Set-Cookie`
-   header. Before any further sign-in or refresh, confirm there are zero
-   `refresh_tokens` rows for the account and zero `rustycog_outbox_events` rows
-   with `event_type = 'password_reset_requested'` and `aggregate_id` equal to
-   that account's ID. The latter checks that IAM did not initiate a reset email.
-4. Verify that the original access token still works on `GET /api/me`, the
-   old refresh token returns `401` on `POST /api/token/refresh`, and the
-   authentication epoch remains unchanged.
-5. Explicitly sign in with the old password and expect `401`. Sign in with the
-   new password and expect `200`.
+1. Sign in to a fresh password account. In account settings, submit an
+   incorrect current password and a valid, distinct replacement.
+2. Expect `400` with `incorrect_current_password`. The form identifies the
+   current-password field and keeps the account signed in. The proposed
+   password has not taken effect.
+3. Retry with the original current password. Both attempts use the existing
+   browser session and a fresh proof for
+   `POST /iam/api/auth/password/reset-authenticated`.
+4. Expect `200` with `{"message":"Password has been successfully changed"}`.
+   Neither response sets a new cookie. Confirm that settings shows success
+   and that the same session can read the same account.
+5. Before another sign-in, verify the unchanged authentication epoch, one
+   active session, no reset token and no `password_reset_requested` event
+   for that account. A separate sign-in rejects the old password and accepts
+   the replacement.
 
-## Incorrect current password
+## Evidence
 
-1. Sign in to a separate password account and use its bearer to call the
-   same change endpoint with an incorrect `current_password` and a valid,
-   distinct proposed password.
-2. Expect `400` with error code `incorrect_current_password`.
-3. Explicitly sign in with the proposed password and expect `401`. Sign in
-   with the original password and expect `200`.
+The [IAM PostgreSQL test](../../tests/browser_recovery_race.rs) observes
+durable state and outbox effects. The [hosted binding case](../../../../ops/tests/k6/scenarios/auth/browser-password-binding.js)
+uses the HTTPS gateway. The [Chromium fixture](../../../../web/e2e-login/browser-binding.spec.ts)
+checks visible feedback and retry behavior with controlled HTTP responses.

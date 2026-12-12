@@ -203,7 +203,7 @@
       "phase": "HTTP",
       "lifecycle": "standard",
       "timeout_seconds": 105,
-      "requests": 24,
+      "requests": 34,
       "checks": {
         "owner-password-session": "functional",
         "owner-read-before": "functional",
@@ -215,10 +215,15 @@
         "unrelated-key-cannot-renew": "functional",
         "owner-reads-after": "functional",
         "owner-renews-after": "functional",
-        "owner-session-cleanup": "cleanup",
         "same-invalid-credential-response": "functional",
         "unknown-email-no-session": "functional",
-        "wrong-password-no-session": "functional"
+        "wrong-password-no-session": "functional",
+        "incorrect-current-password-rejected": "functional",
+        "password-change-confirmed": "functional",
+        "password-change-keeps-session": "functional",
+        "owner-session-cleanup": "cleanup",
+        "changed-password-signs-in": "functional",
+        "changed-session-cleanup": "cleanup"
       }
     },
     {
