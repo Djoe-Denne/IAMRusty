@@ -201,6 +201,7 @@ Wiki (pointeurs, pas canon) : `obsidian/AI FOR ALL/projects/iamrusty/decisions/`
 | [0417](0417-browser-only-platform-user-access.md) | Public platform user access is browser-only; legacy issuance and bearer admission are excluded from the browser-serving profile | Accepted | Pending deployed qualification |
 | [0418](0418-retire-platform-user-bearer-authentication.md) | Retire the platform-user bearer path and compatibility fixture profile; [observable contract](../contracts/platform-user-auth-retirement.md) | Proposed | In progress |
 | [0419](0419-enterprise-sign-in-bridge.md) | WorkConnect: translate LDAP and SAML to OIDC for OAuthConnect; [service contract](../contracts/work-connect.md) | Proposed | Partial |
+| [0420](0420-enterprise-provisioning-authority.md) | Enterprise provisioning authority, ordered reconciliation and recovery; [contract](../contracts/enterprise-provisioning.md) | Accepted | Unimplemented |
 
 **0413 was accepted on 2026-11-06** after the user chose « Valider v2 et nonce
 (Recommandé) » and « Email primaire seul ». The v2 authorize/complete API,

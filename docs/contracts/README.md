@@ -41,6 +41,9 @@ Contrats :
 - [`oauth-provider-intents.md`](oauth-provider-intents.md)
   — Proposed: separate provider Login, Signup and Link with browser-bound intent and explicit mutation boundaries.
 
+- [`enterprise-provisioning.md`](enterprise-provisioning.md)
+  — Accepted, unimplemented: one authority per population, explicit association, ordered reconciliation and recovery.
+
 - [`k6-scenario-registration.md`](k6-scenario-registration.md)
   — Proposed: shared scenario registration and run-bound evidence for STORY-020.
 
