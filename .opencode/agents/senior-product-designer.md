@@ -1,6 +1,7 @@
 ---
 description: Facilitates oodhive UX and visual direction workshops, maintains approved design decisions, and independently reviews rendered user journeys.
 mode: all
+model: openai/gpt-6.3-astra#high
 permissions:
   - action: shell
     resource: "*"

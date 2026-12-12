@@ -74,9 +74,12 @@ Mapping actuel OpenCode :
 - `emergency-engineer` et `emergency-thinker` → `openai/gpt-6-astra#max`.
 - `build` (lead par défaut) → sélection habituelle du modèle en session ;
   aucun nouveau modèle imposé. L'ancien profil Luna orchestrator est retiré.
-- Autres agents inchangés : `architecte`, `security-reviewer`, `adr-*` →
-  `openai/gpt-6.1-sol#xhigh` ; `correctness-reviewer`, `rust-perf-reviewer` →
-  `openai/gpt-6-astra#high` ; lecture/mécanique et debuggers infra → GLM Flash.
+- The six review profiles use `openai/gpt-6.3-astra#high`: `correctness-reviewer`,
+  `test-reviewer`, `security-reviewer`, `rust-perf-reviewer`,
+  `frontend-perf-reviewer`, and `senior-product-designer`. The model is set in
+  each [agent file](https://opencode.ai/docs/agents).
+- `architecte` and `adr-*` → `openai/gpt-6.1-sol#xhigh`; reading, mechanical
+  tasks and infrastructure debugging → GLM Flash.
 
 Le mapping initial Luna pour emergency-engineer est historique, pas une
 contrainte technique. Aucun variant `ultra` n'est utilisé pour Astra : le
