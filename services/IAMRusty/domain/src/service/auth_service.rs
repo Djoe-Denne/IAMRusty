@@ -555,7 +555,7 @@ where
         id: Uuid,
         current_password: &str,
         code: &str,
-    ) -> Result<(), TotpError> {
+    ) -> Result<String, TotpError> {
         let store = self.totp_store()?;
         let user = self
             .user_repository

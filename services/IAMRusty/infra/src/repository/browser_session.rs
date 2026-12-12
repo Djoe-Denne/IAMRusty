@@ -185,6 +185,7 @@ impl PostgresBrowserSessionStore {
             | (BrowserOperation::Mfa, "factor" | "provider_factor")
             | (
                 BrowserOperation::Account
+                | BrowserOperation::Authenticator
                 | BrowserOperation::Renew
                 | BrowserOperation::Logout
                 | BrowserOperation::GithubLinkStart
@@ -230,6 +231,7 @@ impl PostgresBrowserSessionStore {
     ) -> Result<StateRow, BrowserSessionError> {
         match operation {
             BrowserOperation::Account
+            | BrowserOperation::Authenticator
             | BrowserOperation::Renew
             | BrowserOperation::Logout
             | BrowserOperation::GithubLinkStart
@@ -271,7 +273,10 @@ impl PostgresBrowserSessionStore {
                  SELECT r.reference_hash FROM iam_browser_registrations r
                  JOIN iam_browser_states s USING (reference_hash) WHERE s.terminated LIMIT 128);
              DELETE FROM iam_browser_link_attempts WHERE id IN (
-                 SELECT id FROM iam_browser_link_attempts WHERE expires_at<=CURRENT_TIMESTAMP LIMIT 128)",
+                 SELECT id FROM iam_browser_link_attempts WHERE expires_at<=CURRENT_TIMESTAMP LIMIT 128);
+             DELETE FROM iam_authenticator_changes WHERE user_id IN (
+                 SELECT user_id FROM iam_authenticator_changes WHERE expires_at<=CURRENT_TIMESTAMP LIMIT 128)
+                 AND expires_at<=CURRENT_TIMESTAMP",
         )
         .await
         .map_err(unavailable)?;
@@ -443,6 +448,7 @@ impl PostgresBrowserSessionStore {
 #[path = "browser_session_tests.rs"]
 mod tests;
 
+mod authenticator;
 mod established;
 mod evidence;
 #[path = "browser_session_factor.rs"]
@@ -688,18 +694,22 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
     }
 
     async fn admit_account(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError> {
-        if grant.operation != BrowserOperation::Account {
-            return Err(BrowserSessionError::SessionUnavailable);
-        }
-        let tx = self.transaction().await?;
-        // Keep the user -> session lock order used by reset and renewal. This
-        // post-command fence validates liveness but must not publish activity.
-        let row = self.lock_session(&tx, &grant.reference_hash).await?;
-        if row.user_id != grant.user_id {
-            return Err(BrowserSessionError::SessionUnavailable);
-        }
-        self.check_state(&row, BrowserOperation::Account)?;
-        tx.commit().await.map_err(unavailable)
+        self.final_account_fence(grant, false).await.map(|_| ())
+    }
+
+    async fn finish_sign_in(&self, grant: &BrowserGrant) -> Result<bool, BrowserSessionError> {
+        self.final_account_fence(grant, true).await
+    }
+
+    async fn change_authenticator(
+        &self,
+        operation: BrowserOperation,
+        reference: &str,
+        proof: &str,
+        action: iam_domain::port::browser_session::AuthenticatorAction,
+    ) -> Result<iam_domain::port::browser_session::AuthenticatorResult, BrowserSessionError> {
+        self.authenticator_action(operation, reference, proof, action)
+            .await
     }
 
     async fn pending_factor(
@@ -860,6 +870,39 @@ async fn persist_pending_factor(
 }
 
 impl PostgresBrowserSessionStore {
+    async fn final_account_fence(
+        &self,
+        grant: &BrowserGrant,
+        sign_in: bool,
+    ) -> Result<bool, BrowserSessionError> {
+        if grant.operation != BrowserOperation::Account {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        let tx = self.transaction().await?;
+        let row = self.lock_session(&tx, &grant.reference_hash).await?;
+        if row.user_id != grant.user_id {
+            return Err(BrowserSessionError::SessionUnavailable);
+        }
+        // The user lock serializes concurrent sign-ins with activation and
+        // the failure threshold. A later alert belongs to a later sign-in.
+        let recommend = sign_in
+            && tx
+                .execute_raw(statement(
+                    "DELETE FROM iam_totp_notices n USING iam_browser_states s
+             WHERE s.reference_hash=$1 AND s.user_id=n.user_id AND s.created_at >= n.raised_at
+               AND NOT EXISTS (SELECT 1 FROM totp_credentials t
+                               WHERE t.user_id=n.user_id AND t.last_used_step IS NOT NULL)",
+                    vec![grant.reference_hash.clone().into()],
+                ))
+                .await
+                .map_err(unavailable)?
+                .rows_affected()
+                == 1;
+        self.check_state(&row, BrowserOperation::Account)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(recommend)
+    }
+
     async fn touch_session(
         &self,
         grant: &BrowserGrant,

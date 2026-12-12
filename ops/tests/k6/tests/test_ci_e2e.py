@@ -219,6 +219,8 @@ class RestorationTests(unittest.TestCase):
             if case in c.BROWSER_PASSWORD_CASES:
                 self.assertEqual(kwargs, {"browser_account": {"email": case}})
                 transitions.append(case)
+            elif case in c.PROFILE_CASES:
+                self.assertEqual(kwargs, {"browser_account": {"email": "owner-omitted"}})
             else:
                 self.assertEqual(kwargs, {})
 

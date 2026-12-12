@@ -1,5 +1,7 @@
 import { Alert, Button, Paper, Stack, TextField, Typography } from "@mui/material";
 import { QRCodeSVG } from "qrcode.react";
+import { RecoveryCode, ReplaceApp } from "./AuthenticatorChange";
+import { useLocation } from "react-router";
 import { useCallback, useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import {
   BrowserSignInError, browserBeginTotp, browserCancelTotp, browserConfirmTotp, browserTotpStatus,
@@ -14,7 +16,7 @@ function errorCode(error: unknown) {
   return error instanceof BrowserSignInError ? error.code : undefined;
 }
 
-export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string; username: string }) {
+export function TotpSettings({ bindingKeyId, username, owner }: { bindingKeyId: string; username: string; owner: string }) {
   const heading = useId();
   const messageId = useId();
   const active = useRef<AbortController | null>(null);
@@ -31,6 +33,12 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
   const [code, setCode] = useState("");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
+  const [recovery, setRecovery] = useState("");
+  const { hash } = useLocation();
+
+  useEffect(() => {
+    if (hash === "#double-authentification" && status.kind === "ready") headingRef.current?.focus();
+  }, [hash, status.kind]);
 
   const readStatus = useCallback((signal: AbortSignal) =>
     browserTotpStatus(bindingKeyId, signal).then(
@@ -74,8 +82,9 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
         const setup = await browserBeginTotp(bindingKeyId, signal);
         if (!signal.aborted) setEnrollment(setup);
       } else if (enrollment && action === "confirm") {
-        await browserConfirmTotp(bindingKeyId, enrollment, password, code, signal);
+        const recoveryCode = await browserConfirmTotp(bindingKeyId, enrollment, password, code, signal);
         if (!signal.aborted) {
+          setRecovery(recoveryCode);
           setEnrollment(undefined);
           setStatus({ kind: "ready", factor: { enabled: true, enrollmentAvailable: false } });
         }
@@ -117,7 +126,7 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
   }
 
   return (
-    <Paper component="section" aria-labelledby={heading} variant="outlined" sx={{ p: 2 }}>
+    <Paper component="section" id="double-authentification" aria-labelledby={heading} variant="outlined" sx={{ p: 3 }}>
       <Stack spacing={2} sx={{ alignItems: "flex-start" }}>
         <Typography id={heading} ref={headingRef} tabIndex={-1} variant="h6" component="h2">Double authentification</Typography>
         {message && <Alert id={messageId} severity="warning">{message}</Alert>}
@@ -135,6 +144,8 @@ export function TotpSettings({ bindingKeyId, username }: { bindingKeyId: string;
             La double authentification est activée.
           </Alert>
         )}
+        {recovery && <RecoveryCode value={recovery} onDone={() => { setRecovery(""); }} />}
+        {status.kind === "ready" && status.factor.enabled && !recovery && <ReplaceApp bindingKeyId={bindingKeyId} owner={owner} />}
         {status.kind === "ready" && !status.factor.enabled && !status.factor.enrollmentAvailable && (
           <Typography>La configuration n’est pas disponible pour ce compte.</Typography>
         )}

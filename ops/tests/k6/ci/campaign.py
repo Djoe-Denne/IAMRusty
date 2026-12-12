@@ -45,6 +45,9 @@ from safety import Child, Rejected, child_environment, new_output, private_path
 HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
 BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
+PROFILE_REQUEST_CASE = "auth-profile-email-request"
+PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
+PROFILE_CASES = (PROFILE_REQUEST_CASE, PROFILE_CONFIRM_CASE)
 BROWSER_PASSWORD_CASES = {
     "auth-browser-totp": "totp",
     "auth-browser-password-binding": "binding",
@@ -563,11 +566,17 @@ class Campaign:
         with attempt.open("x", encoding="ascii") as marker:
             marker.write("attempted")
         try:
-            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE):
+            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE, *PROFILE_CASES):
                 require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 fixture = output / "private/browser-account.json"
                 write_json(fixture, browser_account)
                 env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
+            if case == PROFILE_CONFIRM_CASE:
+                # Only this run's private outbox can provide the saved-address link.
+                proof = self.profile_confirmation(browser_account)
+                path = output / "private/profile-confirmation.json"
+                write_json(path, proof)
+                env["K6_PROFILE_CONFIRMATION_FILE"] = str(path)
             if case == BROWSER_RECOVERY_CASE:
                 require(browser_recovery is not None, "E2E_BROWSER_RECOVERY_FIXTURE_MISSING")
                 fixture = output / "private/browser-recovery.json"
@@ -802,6 +811,11 @@ class Campaign:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 owners = {profile: browser_accounts[f"owner-{profile}"] for profile in LINK_PROFILES}
                 correlation["link_email"] = self.run_link_email(owners)
+            elif case in PROFILE_CASES:
+                require(browser_accounts is not None and evidence.LINK_EMAIL_CASE in self.state["completed_cases"]
+                        and (case == PROFILE_REQUEST_CASE or PROFILE_REQUEST_CASE in self.state["completed_cases"]),
+                        "E2E_PROFILE_CASE_ORDER")
+                self.scenario(case, browser_account=browser_accounts["owner-omitted"])
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":
@@ -812,6 +826,23 @@ class Campaign:
         require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
+
+    def profile_confirmation(self, account):
+        run = self.state["run_id"]
+        subject = account["id"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and self.session_replica.writer == "k6_" + run
+                and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", subject)
+                and account["email"] == f"{run}-owner-omitted@example.invalid", "E2E_PROFILE_OWNER")
+        # A duplicate email after the immediate resend would also fail this check.
+        link = self.sql(
+            "SELECT payload_json->>'verification_url' FROM public.rustycog_outbox_events "
+            f"WHERE aggregate_id='{subject}' AND event_type='profile_email_verification_requested' "
+            f"AND payload_json->>'email'='{run}-link-omitted@example.invalid';",
+            self.session_replica.writer)
+        prefix = "https://127.0.0.1:18443/account/settings#"
+        require(link.startswith(prefix) and re.fullmatch(r"[a-zA-Z0-9_-]{43}", link[len(prefix):]),
+                "E2E_PROFILE_CONFIRMATION_MISSING")
+        return {"run_id": run, "token": link[len(prefix):]}
 
     def run_san(self):
         self.scenario("auth-envoy-san-good")

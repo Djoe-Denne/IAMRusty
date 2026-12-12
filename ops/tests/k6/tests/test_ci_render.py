@@ -209,6 +209,7 @@ class CiRenderTests(unittest.TestCase):
         resources = [
             ("GET", "/iam/api/browser/account"),
             ("POST", password_change),
+            ("POST", "/iam/api/me/email-verification/request"),
             ("POST", "/iam/api/me/totp/enrollment"),
             ("DELETE", "/iam/api/me/totp/enrollment/00000000-0000-4000-8000-000000000001"),
         ]
@@ -220,6 +221,8 @@ class CiRenderTests(unittest.TestCase):
                 self.assertEqual(match["path"], path)
             else:
                 self.assertRegex(path, match["safe_regex"]["regex"])
+                if path.endswith("/email-verification/request"):
+                    self.assertRegex("/iam/api/me/email-verification/confirm", match["safe_regex"]["regex"])
             self.assertEqual(route["route"]["cluster"], "iam")
             overrides = route["typed_per_filter_config"]
             self.assertTrue(overrides["envoy.filters.http.ext_authz"]["disabled"])

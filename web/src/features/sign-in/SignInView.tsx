@@ -39,6 +39,7 @@ export interface SignInViewProps {
   unconfirmedEmail?: string | undefined;
   onCredentials: (credentials: { email: string; password: string }) => void | Promise<void>;
   onVerification: (code: string) => void | Promise<void>;
+  onRecoverApp?: () => void;
   onGitHub: () => void | Promise<void>;
   onConfirmAccount: () => void | Promise<void>;
   onRestart: () => void;
@@ -67,6 +68,7 @@ function SignInPanel({
   unconfirmedEmail,
   onCredentials,
   onVerification,
+  onRecoverApp,
   onGitHub,
   onConfirmAccount,
   onRestart,
@@ -303,6 +305,8 @@ function SignInPanel({
                   {verification ? "Vérifier le code" : "Se connecter"}
                 </ActionButton>
                 {!verification && <Link component={RouterLink} to="/reset-password">Mot de passe oublié ?</Link>}
+                {verification && onRecoverApp && <ActionButton emphasis="quiet" type="button" disabled={busy}
+                  onClick={onRecoverApp}>Je n’ai plus accès à mon application</ActionButton>}
               </Stack>
             </Box>}
 

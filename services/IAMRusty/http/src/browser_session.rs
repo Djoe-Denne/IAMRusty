@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod account_tests;
+mod authenticator;
 mod cookies;
 pub(crate) mod github_signup;
 mod guard;
@@ -178,6 +179,7 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
         .route("/api/browser/github/link/complete", any(link::complete))
         .route("/api/browser/github/link/confirm", any(link::confirm))
         .route("/api/browser/mfa", any(dispatch))
+        .route("/api/browser/authenticator", any(dispatch))
         .route("/api/browser/renew", any(dispatch))
         .route("/api/browser/logout", any(dispatch));
     if !context
@@ -228,12 +230,14 @@ async fn boundary(
         let context = context.as_ref().ok_or_else(unavailable)?;
         context.check(&request)?;
         let _permit = context.slots.try_acquire().map_err(|_| unavailable())?;
-        let response_budget =
-            if context.replicated_account() && request.uri().path().ends_with("/logout") {
-                LOGOUT_RESPONSE_BUDGET
-            } else {
-                Duration::from_secs(5)
-            };
+        let response_budget = match (
+            context.replicated_account(),
+            request.uri().path().rsplit('/').next(),
+        ) {
+            (true, Some("logout")) => LOGOUT_RESPONSE_BUDGET,
+            (true, Some("authenticator" | "mfa")) => Duration::from_secs(9),
+            _ => Duration::from_secs(5),
+        };
         tokio::time::timeout(response_budget, next.run(request))
             .await
             .map_err(|_| unavailable())
@@ -276,7 +280,10 @@ async fn dispatch(
         "challenge" => challenge(&context.service, &headers, &body).await,
         "complete" => provider::complete(&context.service, &state, &headers, &body).await,
         "account" if body.is_empty() => account(&context.service, &state, &headers).await,
-        "mfa" => mfa(&context.service, &state, &headers, &body).await,
+        "mfa" => mfa(context, &state, &headers, &body).await,
+        "authenticator" => {
+            authenticator::change(context, &headers, &body, BrowserOperation::Authenticator).await
+        }
         "renew" | "logout" => lifecycle(context, &headers, &body, &operation).await,
         _ => Err(invalid_request()),
     }
@@ -305,6 +312,7 @@ async fn challenge(
         "password" => BrowserOperation::Password,
         "account" => BrowserOperation::Account,
         "mfa" => BrowserOperation::Mfa,
+        "authenticator" => BrowserOperation::Authenticator,
         "renew" => BrowserOperation::Renew,
         "logout" => BrowserOperation::Logout,
         "github_start" => BrowserOperation::GithubStart,
@@ -447,12 +455,16 @@ fn finalized(outcome: BrowserCompletion) -> Result<Response, BrowserRejection> {
             user,
             return_to,
             remaining,
+            recommend_totp,
         } => {
             let user: crate::handlers::user::UserResponse = (*user).into();
-            let mut response = Json(json!({
+            let mut result = json!({
                 "state":"authenticated", "user":user, "return_to":return_to,
-            }))
-            .into_response();
+            });
+            if recommend_totp {
+                result["recommend_totp"] = json!(true);
+            }
+            let mut response = Json(result).into_response();
             cookies::set(&mut response, ReferenceKind::Session, &reference, remaining)?;
             cookies::set(&mut response, ReferenceKind::Pending, "", 0)?;
             Ok(response)
@@ -467,14 +479,17 @@ struct MfaBody {
 }
 
 async fn mfa(
-    service: &BrowserSessionUseCase,
+    context: &BrowserHttpContext,
     state: &AppState,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<Response, BrowserRejection> {
-    let body: MfaBody = object_body(body)?;
+    let Ok(body) = object_body::<MfaBody>(body) else {
+        return authenticator::change(context, headers, body, BrowserOperation::Mfa).await;
+    };
     let (reference, proof) = request_proof(headers, BrowserOperation::Mfa)?;
-    let outcome = service
+    let outcome = context
+        .service
         .mfa(&state.command_service, &reference, proof, &body.code)
         .await?;
     finalized(outcome)

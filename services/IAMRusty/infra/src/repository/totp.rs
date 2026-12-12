@@ -3,14 +3,17 @@
 use super::{authentication_session::lock_user, entity::totp_credentials as credentials};
 use crate::auth::totp::{TotpCipher, STEP_SECONDS};
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, Utc};
 use iam_domain::port::totp::{
     PasswordFactorProof, TotpEnrollment, TotpError, TotpStatus, TotpStore, VerifiedTotpStep,
 };
+use rand::RngCore;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
     DbBackend, DbErr, EntityTrait, QueryFilter, Set, Statement, TransactionTrait,
 };
+use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc};
 use uuid::Uuid;
 
@@ -39,7 +42,7 @@ impl SeaOrmTotpStore {
         })
     }
 
-    fn cipher(&self) -> Result<&TotpCipher, TotpError> {
+    pub(super) fn cipher(&self) -> Result<&TotpCipher, TotpError> {
         self.cipher.as_ref().ok_or(TotpError::Unavailable)
     }
 
@@ -134,7 +137,7 @@ pub(super) fn active(user_id: Uuid) -> sea_orm::Select<credentials::Entity> {
     credentials::Entity::find_by_id(user_id).filter(credentials::Column::LastUsedStep.is_not_null())
 }
 
-const fn step(now: DateTime<Utc>) -> i64 {
+pub(super) const fn step(now: DateTime<Utc>) -> i64 {
     now.timestamp().div_euclid(STEP_SECONDS)
 }
 
@@ -167,6 +170,34 @@ pub(crate) async fn consume_totp_step(
     .await
     .map_err(storage_error)?;
     Ok(())
+}
+
+/// Only the digest enters the database. The code is returned once after commit.
+pub(super) async fn rotate_recovery(
+    tx: &DatabaseTransaction,
+    user_id: Uuid,
+    enrollment_id: Uuid,
+) -> Result<String, TotpError> {
+    let mut random = [0; 32];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut random)
+        .map_err(|_| TotpError::Unavailable)?;
+    let code = URL_SAFE_NO_PAD.encode(random);
+    let digest = Sha256::digest(code.as_bytes()).to_vec();
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO iam_totp_recovery(user_id,enrollment_id,digest) VALUES ($1,$2,$3)
+         ON CONFLICT (user_id) DO UPDATE SET enrollment_id=EXCLUDED.enrollment_id,digest=EXCLUDED.digest",
+        [user_id.into(), enrollment_id.into(), digest.into()],
+    )).await.map_err(storage_error)?;
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "DELETE FROM iam_totp_notices WHERE user_id=$1",
+        [user_id.into()],
+    ))
+    .await
+    .map_err(storage_error)?;
+    Ok(code)
 }
 
 #[async_trait]
@@ -236,7 +267,7 @@ impl TotpStore for SeaOrmTotpStore {
         enrollment_id: Uuid,
         expected_password_hash: &str,
         code: &str,
-    ) -> Result<(), TotpError> {
+    ) -> Result<String, TotpError> {
         let cipher = self.cipher()?;
         let tx = self.writer.begin().await.map_err(storage_error)?;
         let user = lock_user(&tx, user_id).await.map_err(storage_error)?;
@@ -269,7 +300,9 @@ impl TotpStore for SeaOrmTotpStore {
         .update(&tx)
         .await
         .map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
+        let recovery = rotate_recovery(&tx, user_id, enrollment_id).await?;
+        tx.commit().await.map_err(storage_error)?;
+        Ok(recovery)
     }
 
     async fn cancel(&self, user_id: Uuid, enrollment_id: Uuid) -> Result<(), TotpError> {

@@ -198,6 +198,16 @@ impl PostgresBrowserSessionStore {
         ))
     }
 
+    pub(super) async fn validate_recovery_provider(
+        &self,
+        tx: &DatabaseTransaction,
+        row: &StateRow,
+        user: &users::Model,
+    ) -> Result<(), BrowserSessionError> {
+        let details = provider_result(tx, &row.reference_hash).await?;
+        validate_linked_provider_account(tx, row, user, &details, &self.issuer).await
+    }
+
     async fn lock_provider_factor(
         &self,
         tx: &DatabaseTransaction,

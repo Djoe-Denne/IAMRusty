@@ -342,7 +342,7 @@ async function openAccountSettingsFixture(page: Page,
           } else {
             totp.enabled = true;
             totp.pending = null;
-            await route.fulfill({ status: 204 });
+            await route.fulfill({ json: { recovery_code: "R".repeat(43) } });
           }
         } else {
           expect(request.postDataJSON()).toEqual({});
@@ -510,6 +510,9 @@ test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then conf
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
   await main.getByRole("button", { name: "Activer", exact: true }).click();
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toBeVisible();
+  await expect(main.getByText("R".repeat(43))).toBeVisible();
+  await main.getByRole("button", { name: "J’ai enregistré mon code" }).click();
+  await expect(main.getByText("R".repeat(43))).toHaveCount(0);
   await expect(code).toHaveCount(0);
   await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
   await expect(main.getByText(manualTotpSecret)).toHaveCount(0);

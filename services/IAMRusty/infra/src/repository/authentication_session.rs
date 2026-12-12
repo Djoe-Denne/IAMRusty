@@ -7,8 +7,8 @@ use iam_domain::{
     port::repository::AuthenticationSessionWriter,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
-    QueryFilter, QuerySelect, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    DbBackend, DbErr, EntityTrait, QueryFilter, QuerySelect, Set, Statement, TransactionTrait,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -84,6 +84,18 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
         updated.password_failure_count = Set(count);
         updated.password_sign_in_disabled = Set(count == PASSWORD_FAILURE_LIMIT);
         updated.update(&tx).await.map_err(storage_error)?;
+        if count == PASSWORD_FAILURE_LIMIT {
+            tx.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO iam_totp_notices(user_id)
+                 SELECT $1::uuid WHERE NOT EXISTS (SELECT 1 FROM totp_credentials
+                       WHERE user_id = $1 AND last_used_step IS NOT NULL)
+                 ON CONFLICT (user_id) DO NOTHING",
+                [user_id.into()],
+            ))
+            .await
+            .map_err(storage_error)?;
+        }
         tx.commit().await.map_err(storage_error)
     }
 

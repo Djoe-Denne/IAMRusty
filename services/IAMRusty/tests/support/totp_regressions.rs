@@ -239,7 +239,7 @@ async fn activate(
     let app_code = code(&seed, usable_step(None).await?);
     let response = confirm(gateway, account, id, PASSWORD, &app_code).await;
     ensure!(
-        response.status() == StatusCode::NO_CONTENT,
+        response.status() == StatusCode::OK,
         "fixture activation failed (got {})",
         response.status()
     );

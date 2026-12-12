@@ -769,7 +769,6 @@ async fn verified_recovery_restores_durably_disabled_password_sign_in() {
         let db = fixture.db();
         let email = "disabled-password@example.com";
         let original = "OriginalPassword123!";
-        let replacement = "ReplacementPassword123!";
         let user = DbFixtures::create_user_with_email_password(
             &db,
             email,
@@ -801,6 +800,12 @@ async fn verified_recovery_restores_durably_disabled_password_sign_in() {
         let (mut admitted, response) = login(original).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         admitted.remember_cookies(&response).unwrap();
+        assert!(response
+            .json::<Value>()
+            .await
+            .unwrap()
+            .get("recommend_totp")
+            .is_none());
         let state = db
             .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -836,86 +841,104 @@ async fn verified_recovery_restores_durably_disabled_password_sign_in() {
             initial_sessions,
             "disablement leaves an existing session intact and issues no new one"
         );
-        assert_eq!(
-            admitted
-                .signed(Method::GET, "account")
-                .await
-                .unwrap()
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
+        let current = admitted.signed(Method::GET, "account").await.unwrap();
+        assert_eq!(current.send().await.unwrap().status(), StatusCode::OK);
         let stale_renewal = admitted
             .signed(Method::POST, "renew")
             .await
             .unwrap()
             .json(&json!({}));
-
-        let reset_url = format!("{base_url}/api/auth/password");
-        let request = client
-            .post(format!("{reset_url}/reset-request"))
-            .json(&json!({"email": email}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(request.status(), StatusCode::OK);
-        let confirm = |token: &str| {
-            client
-                .post(format!("{reset_url}/reset-confirm"))
-                .json(&json!({"token": token, "new_password": replacement}))
-                .send()
-        };
-        assert!(!confirm("invalid-reset-proof")
-            .await
-            .unwrap()
-            .status()
-            .is_success());
-        assert_eq!(
-            login(original).await.unwrap().1.status(),
-            StatusCode::UNAUTHORIZED
-        );
-
-        let reset_token = events
-            .wait_for_event_count(2, Duration::from_secs(5))
-            .await
-            .into_iter()
-            .filter_map(|event| serde_json::from_str::<IamDomainEvent>(&event.json_data).ok())
-            .find_map(|event| match event {
-                IamDomainEvent::PasswordResetRequested(event) if event.user_id == user.id() => {
-                    Some(event.reset_token)
-                }
-                _ => None,
-            })
-            .expect("reset request issued a proof for the disabled account");
-        let response = confirm(&reset_token).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(!response.headers().contains_key(reqwest::header::SET_COOKIE));
-        let body: Value = response.json().await.unwrap();
-        assert_eq!(
-            body,
-            json!({"message": "Password has been successfully reset"})
-        );
-        assert_eq!(live_browser_sessions(&db, user.id()).await, 0);
-        error(
-            stale_renewal.send().await.unwrap(),
-            StatusCode::UNAUTHORIZED,
-            "session_unavailable",
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            login(original).await.unwrap().1.status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let (mut fresh, response) = login(replacement).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        fresh.remember_cookies(&response).unwrap();
-        assert!(fresh.has_session());
-        assert_eq!(live_browser_sessions(&db, user.id()).await, 1);
+        let owner = user.id();
+        verified_reset(&db, &client, &base_url, &events, owner, stale_renewal).await;
     })
     .await;
+}
+
+async fn verified_reset(
+    db: &sea_orm::DatabaseConnection,
+    client: &Client,
+    base_url: &str,
+    events: &common::MockEventPublisher,
+    owner: uuid::Uuid,
+    stale_renewal: reqwest::RequestBuilder,
+) {
+    let email = "disabled-password@example.com";
+    let original = "OriginalPassword123!";
+    let replacement = "ReplacementPassword123!";
+    let login = |password: &'static str| browser_password(client, base_url, email, password);
+    let reset_url = format!("{base_url}/api/auth/password");
+    let request = client
+        .post(format!("{reset_url}/reset-request"))
+        .json(&json!({"email": email}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(request.status(), StatusCode::OK);
+    let confirm = |token: &str| {
+        client
+            .post(format!("{reset_url}/reset-confirm"))
+            .json(&json!({"token": token, "new_password": replacement}))
+            .send()
+    };
+    assert!(!confirm("invalid-reset-proof")
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert_eq!(
+        login(original).await.unwrap().1.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let reset_token = events
+        .wait_for_event_count(2, Duration::from_secs(5))
+        .await
+        .into_iter()
+        .filter_map(|event| serde_json::from_str::<IamDomainEvent>(&event.json_data).ok())
+        .find_map(|event| match event {
+            IamDomainEvent::PasswordResetRequested(event) if event.user_id == owner => {
+                Some(event.reset_token)
+            }
+            _ => None,
+        })
+        .expect("reset request issued a proof for the disabled account");
+    let response = confirm(&reset_token).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(reqwest::header::SET_COOKIE));
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body,
+        json!({"message": "Password has been successfully reset"})
+    );
+    assert_eq!(live_browser_sessions(db, owner).await, 0);
+    error(
+        stale_renewal.send().await.unwrap(),
+        StatusCode::UNAUTHORIZED,
+        "session_unavailable",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        login(original).await.unwrap().1.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let (mut fresh, response) = login(replacement).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    fresh.remember_cookies(&response).unwrap();
+    assert!(fresh.has_session());
+    assert_eq!(live_browser_sessions(db, owner).await, 1);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["recommend_totp"],
+        true
+    );
+    let (_, next) = login(replacement).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+    assert!(next
+        .json::<Value>()
+        .await
+        .unwrap()
+        .get("recommend_totp")
+        .is_none());
 }
 
 #[tokio::test]

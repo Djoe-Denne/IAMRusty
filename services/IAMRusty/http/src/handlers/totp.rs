@@ -80,7 +80,7 @@ pub async fn confirm(
     owner: PlatformUser,
     Extension(login): Extension<Arc<dyn LoginUseCase>>,
     request: Result<Json<ConfirmRequest>, JsonRejection>,
-) -> Result<StatusCode, AuthError> {
+) -> Result<impl IntoResponse, AuthError> {
     let Json(request) = request.map_err(|_| invalid_confirmation())?;
     if request.current_password.trim().is_empty()
         || request.code.len() != 6
@@ -88,7 +88,7 @@ pub async fn confirm(
     {
         return Err(invalid_confirmation());
     }
-    login
+    let recovery_code = login
         .confirm_totp(
             owner.user_id,
             request.enrollment_id,
@@ -97,7 +97,10 @@ pub async fn confirm(
         )
         .await
         .map_err(|error| enrollment_error(&error))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        [(CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "recovery_code": recovery_code })),
+    ))
 }
 
 pub async fn cancel(

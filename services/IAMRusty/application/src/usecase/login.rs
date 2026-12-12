@@ -113,7 +113,7 @@ pub trait LoginUseCase: Send + Sync {
         id: Uuid,
         current_password: &str,
         code: &str,
-    ) -> Result<(), TotpError>;
+    ) -> Result<String, TotpError>;
     async fn cancel_totp(&self, user_id: Uuid, id: Uuid) -> Result<(), TotpError>;
     async fn verify_email(
         &self,
@@ -208,7 +208,7 @@ where
         id: Uuid,
         current_password: &str,
         code: &str,
-    ) -> Result<(), TotpError> {
+    ) -> Result<String, TotpError> {
         self.auth_service
             .confirm_totp(user_id, id, current_password, code)
             .await

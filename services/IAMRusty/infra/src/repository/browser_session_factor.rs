@@ -99,6 +99,22 @@ impl PostgresBrowserSessionStore {
         .ok_or(BrowserSessionError::FlowUnavailable)
     }
 
+    pub(super) async fn validate_recovery_source(
+        &self,
+        tx: &DatabaseTransaction,
+        row: &StateRow,
+        user: &users::Model,
+    ) -> Result<(), BrowserSessionError> {
+        if row.kind == "provider_factor" {
+            return self.validate_recovery_provider(tx, row, user).await;
+        }
+        let snapshot = self.pending_row(tx, row).await?.snapshot()?;
+        check_password_snapshot(tx, user, &snapshot)
+            .await
+            .map_err(flow_error)?;
+        Ok(())
+    }
+
     pub(super) async fn load_pending_factor(
         &self,
         grant: &BrowserGrant,

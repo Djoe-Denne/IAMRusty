@@ -7,7 +7,7 @@ type SignInOperation = "password" | "github_start" | "complete" | "mfa";
 type SignupOperation = "signup" | "signup_complete";
 type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
-type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | "account" | "renew" | "logout";
+type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | "account" | "renew" | "logout" | "authenticator";
 type RequestMethod = "GET" | "POST" | "PATCH" | "DELETE";
 export interface BrowserAccount {
   id: string;
@@ -29,6 +29,7 @@ const paths: Record<Operation, string> = {
   github_start: "/iam/api/browser/github/start",
   complete: "/iam/api/browser/complete",
   mfa: "/iam/api/browser/mfa",
+  authenticator: "/iam/api/browser/authenticator",
   account: "/iam/api/browser/account",
   renew: "/iam/api/browser/renew",
   logout: "/iam/api/browser/logout",
@@ -48,6 +49,9 @@ const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
 const sessionChallengePath = "/iam/api/browser/session-challenge";
 const profilePath = "/iam/api/me";
 const passwordChangePath = "/iam/api/auth/password/reset-authenticated";
+const addressesPath = "/iam/api/me/email-addresses";
+const requestAddressPath = "/iam/api/me/email-verification/request";
+const confirmAddressPath = "/iam/api/me/email-verification/confirm";
 const totpPath = "/iam/api/me/totp";
 const totpEnrollmentPath = `${totpPath}/enrollment`;
 const sessionEnvelope = /^[A-Za-z0-9_-]{97}[AQgw]$/;
@@ -200,8 +204,18 @@ async function requestJson(path: string, method: RequestMethod, body: unknown, s
     signal,
   });
   const totpResource = path === totpPath || path === totpEnrollmentPath || path.startsWith(`${totpEnrollmentPath}/`);
+  if (path === requestAddressPath || path === confirmAddressPath || path === addressesPath) {
+    if (response.status === 401 || response.status === 403) throw new BrowserSignInError("session_unavailable");
+    if (response.status === 404) throw new BrowserSignInError("address_unavailable");
+    if (response.status === 429) throw new BrowserSignInError("too_many_attempts");
+    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
+    if ((path === requestAddressPath && response.status === 202)
+      || (path === confirmAddressPath && response.status === 204)) {
+      return { status: response.status, value: undefined };
+    }
+  }
   if ((path === paths.renew || path === paths.logout
-    || path === `${totpEnrollmentPath}/confirm` || (totpResource && method === "DELETE"))
+    || (totpResource && method === "DELETE"))
     && response.status === 204) {
     return { status: 204, value: undefined };
   }
@@ -277,9 +291,11 @@ async function boundOperation(
   expectedKeyId?: string,
   guidedExisting = false,
 ): Promise<{ status: number; value: unknown; keyId: string }> {
-  const established = operation === "account" || operation === "renew" || operation === "logout"
+  const established = operation === "account" || operation === "renew" || operation === "logout" || operation === "authenticator"
     || operation.startsWith("github_link_");
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(operation === "logout" ? 10_000 : 5_000)]);
+  const waitsForRevocation = operation === "logout" || ((operation === "mfa" || operation === "authenticator")
+    && body.action === "confirm");
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitsForRevocation ? 10_000 : 5_000)]);
   const starting = operation === "password" || operation === "github_start" || operation === "signup"
     || operation === "github_signup_start";
   const created = starting ? await newBrowserBinding(deadline) : undefined;
@@ -320,6 +336,17 @@ async function boundOperation(
   return { ...result, keyId: binding.keyId };
 }
 
+// A one-render hint, never a credential or an account decision. A new
+// document or another account cannot inherit an old recommendation.
+let recommendation: string | undefined;
+export function hasRecommendation(keyId: string): boolean {
+  return recommendation === keyId;
+}
+
+export function consumeRecommendation(keyId: string) {
+  if (hasRecommendation(keyId)) recommendation = undefined;
+}
+
 export async function browserSignIn(
   operation: SignInOperation,
   body: Record<string, string>,
@@ -332,7 +359,10 @@ export async function browserSignIn(
     return { kind: "provider", authorizationUrl: parseProviderUrl(result.value) };
   }
   const parsed = parseSignInResult(result.status, result.value);
-  if (parsed.kind === "authenticated") updateSessionHint(result.keyId, true);
+  if (parsed.kind === "authenticated") {
+    updateSessionHint(result.keyId, true);
+    recommendation = object(result.value).recommend_totp === true ? result.keyId : undefined;
+  }
   return parsed;
 }
 
@@ -469,6 +499,41 @@ export async function browserChangePassword(keyId: string, current: string, next
   if (result.status !== 200 || typeof object(result.value).message !== "string") return invalidResponse();
 }
 
+export interface SavedAddress {
+  id: string;
+  email: string;
+  isPrimary: boolean;
+  verified: boolean;
+}
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export async function savedAddresses(keyId: string, signal: AbortSignal): Promise<SavedAddress[]> {
+  const { status, value } = await boundResourceRequest(keyId, addressesPath, "GET", undefined, signal);
+  if (status !== 200 || !Array.isArray(value)) return invalidResponse();
+  const seen = new Set<string>();
+  return value.map((entry: unknown) => {
+    const row = object(entry);
+    if (typeof row.id !== "string" || !uuid.test(row.id) || seen.has(row.id)
+      || typeof row.email !== "string" || !row.email.trim() || row.email.length > 320
+      || typeof row.is_primary !== "boolean" || typeof row.is_verified !== "boolean") return invalidResponse();
+    seen.add(row.id);
+    return { id: row.id, email: row.email, isPrimary: row.is_primary, verified: row.is_verified };
+  });
+}
+
+export async function requestAddressLink(keyId: string, id: string, signal: AbortSignal) {
+  if (!uuid.test(id)) return invalidResponse();
+  const result = await boundResourceRequest(keyId, requestAddressPath, "POST", { address_id: id }, signal);
+  if (result.status !== 202) return invalidResponse();
+}
+
+export async function confirmAddressLink(keyId: string, token: string, signal: AbortSignal) {
+  if (!publicIdentifier.test(token)) return invalidResponse();
+  const result = await boundResourceRequest(keyId, confirmAddressPath, "POST", { token }, signal);
+  if (result.status !== 204) return invalidResponse();
+}
+
 export interface BrowserTotpStatus {
   enabled: boolean;
   enrollmentAvailable: boolean;
@@ -491,9 +556,12 @@ export async function browserTotpStatus(keyId: string, signal: AbortSignal): Pro
 
 export async function browserBeginTotp(keyId: string, signal: AbortSignal): Promise<BrowserTotpEnrollment> {
   const result = await boundResourceRequest(keyId, totpEnrollmentPath, "POST", {}, signal);
+  return parseEnrollment(result);
+}
+
+function parseEnrollment(result: { status: number; value: unknown }): BrowserTotpEnrollment {
   const { enrollment_id, otpauth_uri } = object(result.value);
-  if (result.status !== 201 || typeof enrollment_id !== "string"
-    || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(enrollment_id)
+  if (result.status !== 201 || typeof enrollment_id !== "string" || !uuid.test(enrollment_id)
     || typeof otpauth_uri !== "string" || /\s/.test(otpauth_uri)) return invalidResponse();
   let uri: URL;
   try { uri = new URL(otpauth_uri); } catch { return invalidResponse(); }
@@ -511,11 +579,49 @@ export async function browserBeginTotp(keyId: string, signal: AbortSignal): Prom
 
 export async function browserConfirmTotp(
   keyId: string, enrollment: BrowserTotpEnrollment, password: string, code: string, signal: AbortSignal,
-): Promise<void> {
+): Promise<string> {
   const result = await boundResourceRequest(keyId, `${totpEnrollmentPath}/confirm`, "POST", {
     enrollment_id: enrollment.id, current_password: password, code,
   }, signal);
-  if (result.status !== 204) return invalidResponse();
+  return recoveryCode(result);
+}
+
+function recoveryCode(result: { status: number; value: unknown }): string {
+  const code = object(result.value).recovery_code;
+  if (result.status !== 200 || typeof code !== "string" || !publicIdentifier.test(code)) return invalidResponse();
+  return code;
+}
+
+export async function requestReplacement(keyId: string, signal: AbortSignal): Promise<string> {
+  const result = await boundOperation("authenticator", { action: "request" }, signal, keyId);
+  const id = object(result.value).request_id;
+  if (result.status !== 201 || typeof id !== "string" || !uuid.test(id)) return invalidResponse();
+  return id;
+}
+
+export type AppChange = { kind: "replace"; keyId: string; requestId: string } | { kind: "recover" };
+
+function appOperation(change: AppChange, body: Record<string, string>, signal: AbortSignal) {
+  return change.kind === "replace"
+    ? boundOperation("authenticator", body, signal, change.keyId)
+    : boundOperation("mfa", body, signal);
+}
+
+export async function prepareApp(change: AppChange, recovery: string, signal: AbortSignal) {
+  const result = await appOperation(change, change.kind === "replace"
+    ? { action: "begin", request_id: change.requestId }
+    : { action: "recover", recovery_code: recovery }, signal);
+  return parseEnrollment(result);
+}
+
+export async function confirmApp(change: AppChange, id: string, code: string, signal: AbortSignal) {
+  const result = await appOperation(change, { action: "confirm", enrollment_id: id, code }, signal);
+  return recoveryCode(result);
+}
+
+export async function cancelApp(change: AppChange, id: string, signal: AbortSignal) {
+  const result = await appOperation(change, { action: "cancel", enrollment_id: id }, signal);
+  if (result.status !== 200 || object(result.value).state !== "cancelled") return invalidResponse();
 }
 
 export async function browserCancelTotp(keyId: string, enrollmentId: string, signal: AbortSignal): Promise<void> {

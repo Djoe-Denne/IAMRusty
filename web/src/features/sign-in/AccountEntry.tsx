@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { BrowserSignInError, browserAccount, browserLogout, hasSessionHint, sessionHintKey, type VerifiedBrowserAccount } from "./browserClient";
 import { useActivityRenewal } from "./useActivityRenewal";
+import { ProtectionNotice } from "./ProtectionNotice";
 
 export function AccountEntry({ signInPath }: { signInPath: string }) {
   const [account, setAccount] = useState<VerifiedBrowserAccount | null>(null);
@@ -98,6 +99,7 @@ export function AccountEntry({ signInPath }: { signInPath: string }) {
     return <Button ref={signInLink} component={Link} to={signInPath} lang="fr">Se connecter</Button>;
   }
   return <Stack lang="fr" spacing={1} sx={{ alignItems: "center" }}>
+      <ProtectionNotice key={account.bindingKeyId} bindingKeyId={account.bindingKeyId} />
       <Typography variant="body2" role="status" sx={{ overflowWrap: "anywhere" }}>
         Connecté en tant que {account.username}
       </Typography>
