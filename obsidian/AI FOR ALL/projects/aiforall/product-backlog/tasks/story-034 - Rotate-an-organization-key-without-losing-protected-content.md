@@ -1,0 +1,38 @@
+---
+id: STORY-034
+title: Rotate an organization key without losing protected content
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:33Z'
+updated_date: '2026-12-12T16:00:16Z'
+labels:
+  - enterprise
+  - business
+dependencies: []
+references:
+  - >-
+    obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
+    Enterprise-sign-in-directory-access-and-organization-encryption.md
+documentation:
+  - docs/plans/story-022-security-max-qualification.md
+  - https://docs.cloud.google.com/kms/docs/envelope-encryption
+ordinal: 55000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+As the key administrator, I want to change the active key version while retaining authorized access to earlier content and recoverable backups.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Technical work: [STORY-034.01](story-034.01%20-%20Rotate-key-versions-and-prove-backup-recovery.md)
+
+References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - After a verified switch, new writes use the new version. Earlier records and backups remain readable while the necessary key versions are authorized.
+- [ ] #2 E2 - I can distinguish a successful switch from completed migration. An interrupted rotation can resume without losing content or duplicating it.
+- [ ] #3 E3 - Before retirement I can see unresolved dependencies, including backups. If an external key has been permanently destroyed, oodhive does not claim that dependent content is recoverable.
+<!-- AC:END -->

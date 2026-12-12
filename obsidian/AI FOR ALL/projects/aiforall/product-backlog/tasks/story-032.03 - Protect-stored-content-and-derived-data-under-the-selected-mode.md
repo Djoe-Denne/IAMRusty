@@ -1,0 +1,38 @@
+---
+id: STORY-032.03
+title: Protect stored content and derived data under the selected mode
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:55Z'
+labels:
+  - enterprise
+  - technical
+dependencies:
+  - STORY-032.02
+  - STORY-033.01
+documentation:
+  - docs/plans/story-022-security-max-qualification.md
+  - https://docs.cloud.google.com/kms/docs/envelope-encryption
+parent_task_id: STORY-032
+type: task
+ordinal: 71000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Apply the approved coverage matrix at data owners and processing boundaries. Give each organization independent protection even when the platform manages shared key infrastructure.
+
+**Covers:** [STORY-032](story-032%20-%20Choose-who-controls-encryption-when-I-create-an-organization.md), E2–E4. **Relative effort:** L.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Depends on: [STORY-032.02](story-032.02%20-%20Apply-the-selected-encryption-mode-during-organization-creation.md), [STORY-033.01](story-033.01%20-%20Qualify-an-organization-scoped-external-KMS-connection.md)
+
+References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Verify storage and authorized recovery for every covered category, including indexes, embeddings, generated results and backups. Demonstrate separation from personal accounts and other organizations.
+- [ ] #2 E2 - Verify protected searches and AI processing respect the selected mode. No unsupported storage or processing path may be advertised as protected or silently accept plaintext persistence.
+<!-- AC:END -->

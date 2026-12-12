@@ -1,0 +1,40 @@
+---
+id: STORY-032
+title: Choose who controls encryption when I create an organization
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:32Z'
+updated_date: '2026-12-12T16:00:15Z'
+labels:
+  - enterprise
+  - business
+dependencies: []
+references:
+  - >-
+    obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
+    Enterprise-sign-in-directory-access-and-organization-encryption.md
+documentation:
+  - docs/plans/story-022-security-max-qualification.md
+  - docs/adr/0306-hive-iam-configuration-signature.md
+ordinal: 53000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+As an organization creator, I want to choose a shared platform-managed key, a dedicated platform-managed key or a key in my enterprise's external key management service (KMS) before storing private content.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Related: [STORY-022](story-022%20-%20Modernize-and-enforce-oodhive-cryptography.md)
+- Technical work: [STORY-032.01](story-032.01%20-%20Define-organization-encryption-coverage-and-recovery-boundaries.md), [STORY-032.02](story-032.02%20-%20Apply-the-selected-encryption-mode-during-organization-creation.md), [STORY-032.03](story-032.03%20-%20Protect-stored-content-and-derived-data-under-the-selected-mode.md)
+
+References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Separate organization signing contract](../../../../../../docs/adr/0306-hive-iam-configuration-signature.md)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Before confirmation I see who controls the key, what is covered, what remains available for recovery and the consequences of losing key access. I can identify the selected mode afterwards.
+- [ ] #2 E2 - Private project content, messages, attachments, drafts, history, indexes, embeddings, AI results and their backups follow the selected protection boundary. Personal accounts and unrelated organizations are outside it.
+- [ ] #3 E3 - The selected mode must be ready before protected data can be stored. If configuration fails, I can correct it; oodhive does not silently select another mode.
+- [ ] #4 E4 - Authorized services may use plaintext for permitted processing, including search and AI. This is not a promise of client-only encryption or authorization to share content with a third party.
+<!-- AC:END -->

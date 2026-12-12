@@ -1,0 +1,39 @@
+---
+id: STORY-025
+title: Sign in with my Active Directory or LDAP account
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:30Z'
+updated_date: '2026-12-12T16:00:12Z'
+labels:
+  - enterprise
+  - business
+dependencies: []
+references:
+  - >-
+    obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
+    Enterprise-sign-in-directory-access-and-organization-encryption.md
+documentation:
+  - https://www.rfc-editor.org/info/rfc4511/
+  - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
+ordinal: 46000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+As a member, I want to sign in through my organization's directory without oodhive storing a copy of my directory password. The directory need not be publicly exposed.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Related: [STORY-005](story-005%20-%20Add-an-external-provider-as-a-sign-in-method.md), [STORY-006](story-006%20-%20Create-an-oodhive-account-with-an-external-provider.md), [STORY-007](story-007%20-%20Sign-in-with-an-already-linked-external-provider.md)
+- Technical work: [STORY-025.01](story-025.01%20-%20Integrate-Active-Directory-and-LDAP-sign-in.md)
+
+References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Directory identifiers](https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - I choose the configured connection. A confirmed work identity and all required oodhive checks, including applicable second factors, let me continue to my destination.
+- [ ] #2 E2 - Renaming my directory account preserves my link. Matching names or emails in different directories never identify me automatically. First use requires explicit signup or linking under STORY-005 to STORY-007.
+- [ ] #3 E3 - If the directory denies sign-in or cannot confirm it, this attempt opens no session. A separately available method remains subject to its own rules and the organization's access restrictions.
+<!-- AC:END -->
