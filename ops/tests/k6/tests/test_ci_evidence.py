@@ -39,7 +39,7 @@ class SummaryTests(unittest.TestCase):
             for name in e.CASES[case][1]:
                 self.assertIn("'" + name + "'", source, (case, name))
             self.assertIn("'group'", source)
-        self.assertEqual(sum(len(e.CASES[case][1]) for case in default_ids), 36)
+        self.assertEqual(sum(len(e.CASES[case][1]) for case in default_ids), 44)
 
     def test_all_registered_phases_are_accepted(self):
         values = {case: summary(case) for case in e.CASES}
@@ -148,14 +148,14 @@ class ParentTests(unittest.TestCase):
     def setUp(self):
         self.before = counters()
         self.after = counters()
-        self.after["cluster.iam.upstream_rq_total"] += 16
-        self.after["cluster.browser_check.upstream_rq_total"] += 9
+        self.after["cluster.iam.upstream_rq_total"] += 23
+        self.after["cluster.browser_check.upstream_rq_total"] += 13
         self.provider = dict(run_id=RUN, fixture_profile="hosted-link-email",
                              authorize=0, token=0, profile=0, pkce_validated=0)
         self.provider_after = dict(run_id=RUN, fixture_profile="hosted-link-email",
-                                   authorize=2, token=2, profile=2, pkce_validated=2)
+                                   authorize=3, token=3, profile=3, pkce_validated=3)
         self.db = dict(users=1, outbox=0, matching_accounts=0, terminated_sessions=0)
-        self.db_after = dict(users=2, outbox=0, matching_accounts=1, terminated_sessions=2)
+        self.db_after = dict(users=2, outbox=0, matching_accounts=1, terminated_sessions=3)
 
     def accept(self):
         e.accept_oauth(self.before, self.after, self.provider, self.provider_after,
@@ -198,7 +198,7 @@ class ParentTests(unittest.TestCase):
         with self.assertRaises(e.EvidenceError):
             self.accept()
         self.provider_after["run_id"] = RUN
-        for field in ("users", "outbox"):
+        for field in ("users", "outbox", "terminated_sessions"):
             self.db_after[field] += 1
             with self.assertRaises(e.EvidenceError):
                 self.accept()
@@ -209,14 +209,14 @@ class ParentTests(unittest.TestCase):
 
     def test_explicit_link_correlation_rejects_missing_or_wrong_upstream_and_stored_effects(self):
         before, after = counters(), counters()
-        after["cluster.iam.upstream_rq_total"] += 37
-        after["cluster.browser_check.upstream_rq_total"] += 45
+        after["cluster.iam.upstream_rq_total"] += 43
+        after["cluster.browser_check.upstream_rq_total"] += 50
         provider_before = dict(run_id=RUN, fixture_profile="hosted-link-email",
                                **{key: 3 for key in ("authorize", "token", "profile", "pkce_validated")})
         provider_after = dict(run_id=RUN, fixture_profile="hosted-link-email",
                               **{key: 6 for key in ("authorize", "token", "profile", "pkce_validated")})
         db_before = e.LINK_EMAIL_BASELINE | dict(users=4, outbox=0)
-        db_after = e.LINK_EMAIL_STATE | dict(users=4, outbox=0)
+        db_after = e.LINK_EMAIL_STATE | dict(users=4, outbox=0, closed_sessions=4)
 
         def accept():
             return e.accept_link_email(before, after, provider_before, provider_after, db_before, db_after, RUN)

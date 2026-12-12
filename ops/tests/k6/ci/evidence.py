@@ -111,8 +111,10 @@ LINK_EMAIL_BASELINE = dict(owners=3, primary_preserved=3, password_owners=3,
                            attested_secondary=0, unproved_secondary=0, new_method=0,
                            saved_emails=3, refreshes=0, active_sessions=0, closed_sessions=0, extra_rows=0)
 LINK_EMAIL_STATE = LINK_EMAIL_BASELINE | dict(attested_secondary=1, unproved_secondary=2,
-                                             new_method=3, saved_emails=6, closed_sessions=3)
-LINK_EMAIL_CORRELATION = dict(iam_delta=37, browser_check_delta=45, provider_delta=3, pkce_delta=3,
+                                             new_method=3, saved_emails=6, closed_sessions=4)
+# Stale sign-in, renewal, refused start, account read and logout add six IAM
+# calls and five browser checks, but no provider authorization or new owner.
+LINK_EMAIL_CORRELATION = dict(iam_delta=43, browser_check_delta=50, provider_delta=3, pkce_delta=3,
                               users_delta=0, outbox_delta=0, **LINK_EMAIL_STATE)
 
 
@@ -206,8 +208,8 @@ def accept_san(good, bad, restored, incarnations):
         raise EvidenceError("SAN_RESTORATION")
 
 
-OAUTH_CORRELATION = dict(iam_delta=16, browser_check_delta=9, provider_delta=2,
-                         pkce_delta=2, users_delta=1, outbox_delta=0)
+OAUTH_CORRELATION = dict(iam_delta=23, browser_check_delta=13, provider_delta=3,
+                         pkce_delta=3, users_delta=1, outbox_delta=0)
 BROWSER_RECOVERY_CORRELATION = dict(stalled_apply=True, writer_unavailable_refused=True,
                                     caught_up=True, iam_requests=11)
 BROWSER_LOGOUT_CORRELATION = dict(hive=1, manifesto=1, telegraph=1)
@@ -233,7 +235,7 @@ def accept_oauth(before, after, provider_before, provider_after, db_before, db_a
             raise EvidenceError("PROVIDER_CARDINALITY")
     if delta(db_before, db_after, "users") != 1 or delta(db_before, db_after, "outbox") != 0:
         raise EvidenceError("DATABASE_EFFECTS")
-    expected = {"matching_accounts": 1, "terminated_sessions": 2}
+    expected = {"matching_accounts": 1, "terminated_sessions": 3}
     if any(db_before.get(name) != 0 or db_after.get(name) != count for name, count in expected.items()):
         raise EvidenceError("OAUTH_BROWSER_STATE")
     return OAUTH_CORRELATION.copy()

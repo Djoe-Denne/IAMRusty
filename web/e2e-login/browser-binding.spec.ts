@@ -207,6 +207,7 @@ async function openAccountSettingsFixture(page: Page,
     [totpTarget, "GET"], [enrollmentTarget, "POST"], [`${enrollmentTarget}/confirm`, "POST"],
   ]);
   const link = { operations: [] as string[], challenges: [] as string[], providerVisits: 0, confirmed: false };
+  let reauthenticated = false;
   const linkPaths = new Map([
     ["github_link_start", "/iam/api/browser/github/link/start"],
     ["github_link_complete", "/iam/api/browser/github/link/complete"],
@@ -234,13 +235,14 @@ async function openAccountSettingsFixture(page: Page,
       if (!record(body)) throw new Error("Missing challenge body");
       const { operation } = body;
       if (operation !== "password" && operation !== "account" && operation !== "renew" && operation !== "request"
+        && !(linkScenario === "reauthentication" && operation === "mfa")
         && !(logoutScenario && operation === "logout")
         && !(linkScenario && typeof operation === "string" && linkPaths.has(operation))) {
         throw new Error("Unexpected profile challenge operation");
       }
-      const established = operation !== "password";
+      const established = operation !== "password" && operation !== "mfa";
       expect(path.endsWith("/session-challenge")).toBe(established);
-      if (!established) {
+      if (operation === "password") {
         password.signIns += 1;
         if (passwordChange) expect(password.signIns, "Password change must retain the existing sign-in").toBe(1);
         if (!publicJwk(body.public_jwk)) throw new Error("Missing public key");
@@ -358,10 +360,11 @@ async function openAccountSettingsFixture(page: Page,
       expect(request.method()).toBe("POST");
       expect(await request.headerValue("origin")).toBe(new URL(request.url()).origin);
       expect(request.postDataJSON()).toEqual({});
+      const previous = reauthenticated ? ["github_link_start"] : [];
       if (linkOperation === "github_link_start") {
-        expect(link.operations).toEqual([]);
+        expect(link.operations).toEqual(previous);
         link.operations.push(linkOperation);
-        if (linkScenario === "reauthentication") {
+        if (linkScenario === "reauthentication" && !reauthenticated) {
           await route.fulfill({ status: 409, json: { error: {
             code: "reauthentication_required", message: "Sign in again with an established method",
           } } });
@@ -374,12 +377,12 @@ async function openAccountSettingsFixture(page: Page,
           await route.fulfill({ status: 200, json: { authorization_url: providerURL } });
         }
       } else if (linkOperation === "github_link_complete") {
-        expect(["success", "resume"]).toContain(linkScenario);
-        const reads = link.operations.length - 1;
+        expect(reauthenticated || linkScenario === "success" || linkScenario === "resume").toBe(true);
+        const reads = link.operations.length - previous.length - 1;
         const maximumReads = linkScenario === "resume" ? 3 : 1;
         expect(reads).toBeLessThan(maximumReads);
         const previews = Array.from({ length: reads }, () => "github_link_complete");
-        expect(link.operations).toEqual(["github_link_start", ...previews]);
+        expect(link.operations).toEqual([...previous, "github_link_start", ...previews]);
         expect(link.providerVisits).toBe(1);
         link.operations.push(linkOperation);
         if (linkScenario === "resume" && reads === 0) {
@@ -393,10 +396,10 @@ async function openAccountSettingsFixture(page: Page,
           } });
         }
       } else {
-        expect(["success", "resume"]).toContain(linkScenario);
+        expect(reauthenticated || linkScenario === "success" || linkScenario === "resume").toBe(true);
         const reads = linkScenario === "resume" ? 3 : 1;
         const previews = Array.from({ length: reads }, () => "github_link_complete");
-        expect(link.operations).toEqual(["github_link_start", ...previews]);
+        expect(link.operations).toEqual([...previous, "github_link_start", ...previews]);
         link.operations.push(linkOperation);
         link.confirmed = true;
         await route.fulfill({ status: 200, json: { state: "linked", provider: "github" } });
@@ -433,6 +436,14 @@ async function openAccountSettingsFixture(page: Page,
         await logoutGate;
         await route.fulfill({ status: 204 });
       }
+    } else if (path === "/iam/api/browser/password" && linkScenario === "reauthentication" && password.signIns === 2) {
+      expect(request.postDataJSON()).toMatchObject({ email: saved.email, return_to: "/account/settings" });
+      await route.fulfill({ status: 202, json: { state: "mfa_required", method: "totp" } });
+    } else if (path === "/iam/api/browser/mfa" && linkScenario === "reauthentication") {
+      expect(password.signIns).toBe(2);
+      expect(request.postDataJSON()).toEqual({ code: "111111" });
+      reauthenticated = true;
+      await route.fulfill({ json: { state: "authenticated", return_to: "/account/settings", user: saved } });
     } else if (path === "/iam/api/browser/password") {
       await route.fulfill({ json: {
         state: "authenticated", return_to: "/",
@@ -833,7 +844,7 @@ test("GitHub link: guided refusal explains the verified oodhive address requirem
   expect(fixture.link.confirmed).toBe(false);
 });
 
-test("GitHub link: insufficient authentication offers established sign-in with settings return and no provider visit", async ({ page }) => {
+test("STORY-005 E7: stale GitHub link requires fresh sign-in, a required factor and explicit confirmation", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "reauthentication");
   const main = page.getByRole("main");
   await main.getByRole("button", { name: /lier github/i }).click();
@@ -856,6 +867,30 @@ test("GitHub link: insufficient authentication offers established sign-in with s
   expect(fixture.link.challenges).toEqual(["github_link_start"]);
   expect(fixture.link.providerVisits).toBe(0);
   expect(fixture.link.confirmed).toBe(false);
+  expect(fixture.writes).toEqual([]);
+
+  await signIn.click();
+  await page.locator('input[name="email"]').fill(fixture.saved.email);
+  await page.locator('input[name="password"]').fill("synthetic-fixture-only");
+  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
+  const code = page.locator('input[name="code"]');
+  await expect(code).toBeFocused();
+  expect(fixture.link.providerVisits).toBe(0);
+  expect(fixture.link.confirmed).toBe(false);
+  await code.fill("111111");
+  await page.getByRole("button", { name: "Vérifier le code" }).click();
+  await expect(page).toHaveURL(/\/account\/settings$/);
+  await expect(main).toContainText(fixture.saved.email);
+  expect(fixture.link.operations).toEqual(["github_link_start"]);
+  await main.getByRole("button", { name: /lier github/i }).click();
+  await expect(page.getByText("linked-preview-fixture")).toBeVisible();
+  expect(fixture.link.providerVisits).toBe(1);
+  expect(fixture.link.confirmed).toBe(false);
+  await main.getByRole("button", { name: /confirmer|lier ce compte/i }).click();
+  await expectGithubLinked(main);
+  expect(fixture.link.operations).toEqual([
+    "github_link_start", "github_link_start", "github_link_complete", "github_link_confirm",
+  ]);
   expect(fixture.writes).toEqual([]);
 });
 
@@ -1235,18 +1270,16 @@ for (const scenario of [
   });
 }
 
-test("binding fixture: provider continuation and logout keep their exact signer", async ({ page, context, baseURL }) => {
-  if (!baseURL) throw new Error("Missing local fixture origin");
+async function linkedProviderFixture(
+  context: BrowserContext, baseURL: string, outcome: "success" | "factor" | "cancelled",
+) {
   const account = { id: "6f31cf47-09e7-4321-9998-f97423cb57bc", username: "linked-fixture", email: null, avatar_url: null };
   const keys = new Map<string, CryptoKey>();
   const challenges = new Map<string, { keyId: string; nonce: string }>();
   let sessionKey = "";
   let providerKey = "";
-  let accountReads = 0;
-  let completions = 0;
-  let terminations = 0;
-  let renewals = 0;
-  let canRenew = true;
+  const observed = { accountReads: 0, completions: 0, terminations: 0, renewals: 0, canRenew: true };
+  let destination = "";
   await context.route("https://provider.example.invalid/local-response-fixture", (route) => route.fulfill({
     contentType: "text/html",
     body: `<a href="${new URL("/login/complete", baseURL).href}">Return from synthetic provider</a>`,
@@ -1270,9 +1303,9 @@ test("binding fixture: provider continuation and logout keep their exact signer"
         if (operation === "password") sessionKey = keyId;
         else providerKey = keyId;
       } else {
-        expect(["account", "complete", "renew", "logout"]).toContain(operation);
+        expect(["account", "complete", "mfa", "renew", "logout"]).toContain(operation);
         expect("public_jwk" in body).toBe(false);
-        keyId = operation === "complete" ? providerKey : sessionKey;
+        keyId = operation === "complete" || operation === "mfa" ? providerKey : sessionKey;
       }
       if (!keyId || !keys.has(keyId)) throw new Error("Unknown fixture key");
       const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(established ? 73 : 32))).toString("base64url");
@@ -1289,30 +1322,46 @@ test("binding fixture: provider continuation and logout keep their exact signer"
     await assertProof(request, key, challenge.nonce, operation === "account" ? "GET" : "POST");
     if (operation === "github_start") {
       expect(sessionKey === providerKey).toBe(false);
+      const body: unknown = request.postDataJSON();
+      if (!record(body) || typeof body.return_to !== "string") throw new Error("Missing login destination");
+      destination = body.return_to;
       await route.fulfill({ json: { authorization_url: "https://provider.example.invalid/local-response-fixture" } });
     } else if (operation === "account") {
       expect(request.postData()).toBe(null);
       expect(challenge.keyId).toBe(sessionKey);
-      accountReads += 1;
-      await route.fulfill({ json: { ...account, github_linked: completions > 0 } });
-    } else if (operation === "password" || operation === "complete") {
+      observed.accountReads += 1;
+      await route.fulfill({ json: { ...account, github_linked: observed.completions > 0 } });
+    } else if (operation === "password" || operation === "complete" || operation === "mfa") {
       if (operation === "complete") {
         expect(challenge.keyId).toBe(providerKey);
-        completions += 1;
+        observed.completions += 1;
+        if (outcome === "cancelled") {
+          await route.fulfill({ status: 400, json: { error: { code: "provider_cancelled", message: "Cancelled" } } });
+          return;
+        }
+        if (outcome === "factor") {
+          await route.fulfill({ status: 202, json: { state: "mfa_required", method: "totp" } });
+          return;
+        }
+        sessionKey = providerKey;
+      } else if (operation === "mfa") {
+        expect(outcome).toBe("factor");
+        expect(observed.completions).toBe(1);
+        expect(request.postDataJSON()).toEqual({ code: "111111" });
         sessionKey = providerKey;
       }
-      await route.fulfill({ json: { state: "authenticated", user: account, return_to: operation === "complete" ? "/status" : "/" } });
+      await route.fulfill({ json: { state: "authenticated", user: account, return_to: operation === "password" ? "/" : destination } });
     } else if (operation === "renew") {
       expect(challenge.keyId).toBe(sessionKey);
       expect(request.postDataJSON()).toEqual({});
-      renewals += 1;
-      await route.fulfill(canRenew
+      observed.renewals += 1;
+      await route.fulfill(observed.canRenew
         ? { status: 204 }
         : { status: 401, json: { error: { code: "session_unavailable", message: "Unavailable" } } });
     } else if (operation === "logout") {
       expect(challenge.keyId).toBe(sessionKey);
-      terminations += 1;
-      await route.fulfill(terminations === 1
+      observed.terminations += 1;
+      await route.fulfill(observed.terminations === 1
         ? { status: 503, json: { error: { code: "authentication_unavailable", message: "Unavailable" } } }
         : { status: 204 });
     } else {
@@ -1320,6 +1369,41 @@ test("binding fixture: provider continuation and logout keep their exact signer"
     }
   });
   await context.route("**/iam/.well-known/jwks.json", (route) => route.fulfill({ json: { keys: [] } }));
+  return observed;
+}
+
+for (const outcome of ["success", "factor", "cancelled"] as const) {
+  test(`STORY-007: linked GitHub login handles ${outcome} before protected navigation`, async ({ page, context, baseURL }) => {
+    if (!baseURL) throw new Error("Missing local fixture origin");
+    const observed = await linkedProviderFixture(context, baseURL, outcome);
+    await page.goto(outcome === "factor" ? "/login?return_to=%2Fstatus" : "/login");
+    await page.getByRole("button", { name: "Continuer avec GitHub" }).click();
+    await page.getByRole("link", { name: "Return from synthetic provider" }).click();
+    if (outcome === "cancelled") {
+      await expect(page.getByRole("alert")).toContainText("La connexion avec GitHub n’a pas abouti");
+      await expect(page.getByRole("button", { name: "Continuer avec GitHub" })).toBeEnabled();
+      expect(observed.accountReads).toBe(0);
+      expect(observed.completions).toBe(1);
+      return;
+    }
+    if (outcome === "factor") {
+      const code = page.locator('input[name="code"]');
+      await expect(code).toBeFocused();
+      await expect(page).toHaveURL(/\/login\/complete$/);
+      expect(observed.accountReads).toBe(0);
+      await code.fill("111111");
+      await page.getByRole("button", { name: "Vérifier le code" }).click();
+    }
+    await expect(page).toHaveURL(new URL(outcome === "factor" ? "/status" : "/", baseURL).href);
+    await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
+    expect(observed.completions).toBe(1);
+    expect(observed.accountReads).toBeGreaterThan(0);
+  });
+}
+
+test("binding fixture: provider continuation and logout keep their exact signer", async ({ page, context, baseURL }) => {
+  if (!baseURL) throw new Error("Missing local fixture origin");
+  const observed = await linkedProviderFixture(context, baseURL, "success");
   async function signInWithPassword() {
     await page.goto("/login");
     await page.locator('input[name="email"]').fill("fixture@example.invalid");
@@ -1329,7 +1413,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   await signInWithPassword();
   await expect(page).toHaveURL(new URL("/", baseURL).href);
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
-  await page.goto("/login");
+  await page.goto("/login?return_to=%2Fstatus");
   await page.getByRole("button", { name: "Continuer avec GitHub" }).click();
   await expect(page).toHaveURL("https://provider.example.invalid/local-response-fixture");
 
@@ -1338,18 +1422,18 @@ test("binding fixture: provider continuation and logout keep their exact signer"
     await otherTab.goto("/");
     // The previously bound session is usable while a different provider key is pending.
     await expect(otherTab.getByText("Connecté en tant que linked-fixture")).toBeVisible();
-    expect(accountReads).toBe(3);
+    expect(observed.accountReads).toBe(3);
   } finally {
     await otherTab.close();
   }
   await page.getByRole("link", { name: "Return from synthetic provider" }).click();
   await expect(page).toHaveURL(new URL("/status", baseURL).href);
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
-  expect(completions).toBe(1);
-  expect(accountReads).toBe(5);
-  expect(renewals).toBe(0);
+  expect(observed.completions).toBe(1);
+  expect(observed.accountReads).toBe(5);
+  expect(observed.renewals).toBe(0);
   await page.keyboard.press("Tab");
-  await expect.poll(() => renewals).toBe(1);
+  await expect.poll(() => observed.renewals).toBe(1);
 
   await page.getByRole("link", { name: "oodhive", exact: true }).click();
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
@@ -1365,16 +1449,16 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   await expect(logout).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("link", { name: "Se connecter" })).toBeFocused();
-  expect(terminations).toBe(2);
-  expect(renewals).toBe(1);
+  expect(observed.terminations).toBe(2);
+  expect(observed.renewals).toBe(1);
 
   await signInWithPassword();
   await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
-  canRenew = false;
+  observed.canRenew = false;
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Se connecter" })).toBeVisible();
   await expect(page.getByText("Connecté en tant que linked-fixture")).toHaveCount(0);
-  expect(renewals).toBe(2);
+  expect(observed.renewals).toBe(2);
 });
 
 test("binding fixture: capacity refuses new keys without evicting retained signers, then reclaims only an expired key", async ({ page }) => {

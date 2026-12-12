@@ -77,3 +77,73 @@ reading alone cannot. The [PostgreSQL idle test](../../services/IAMRusty/tests/s
 observes both transitions and the live inactive profile exercises the deployed
 refusal. This argument concerns the server's deadline check, not client time
 or a network latency guarantee.
+
+## STORY-005: adding GitHub as a sign-in method
+
+**Backend k6 E2E: required for E7** in `auth-provider-link-email`.
+The [earlier evidence](../../obsidian/AI%20FOR%20ALL/projects/aiforall/product-evidence/web-signup-account-delivery.md)
+covers E1–E6 and E8, including cancellation, conflicts and address ownership.
+The December 10 owner observation confirms a real GitHub link and later
+sign-in to the same account. It did not cover the retry after stale sign-in.
+
+Let `a` be the original authentication time, `t` the decision time and `L`
+the configured Link window, at most 600 seconds. The
+[recency rule](../../services/IAMRusty/domain/src/port/browser_link.rs)
+requires `0 ≤ t − a < L`. Renewal extends the idle deadline without replacing
+`a`. Therefore, once `t ≥ a + L`, any number of ordinary renewals cannot make
+the authentication recent again. The exact boundary is tested at 599,999
+and 600,000 ms. The [native confirmation test](../../services/IAMRusty/tests/support/browser_link_http.rs)
+checks that stale confirmation after a successful renewal invalidates the
+attempt without changing the account, methods or session.
+
+The [deployed case](../../ops/tests/k6/scenarios/auth/provider-link-email.js)
+uses a 30-second limit only in its disposable chart. It verifies successful
+renewal, refused Link, unchanged account and fresh password sign-in for
+the same owner, followed by preview and explicit confirmation. No provider
+exchange is allowed for the stale attempt. Three completed links must still
+produce exactly three exchanges, with a fourth closed session for the stale
+attempt. The [Chromium settings test](../../web/e2e-login/browser-binding.spec.ts)
+uses controlled responses to exercise the in-page retry, required second
+factor and return to settings without linking automatically.
+
+## STORY-007 and STORY-007.03: signing in with a linked identity
+
+**Backend k6 E2E: required for E1, E4, G1 and G3** in `auth-oauth-browser`.
+GitHub is the provider covered by this delivery.
+
+- **E1–E2 / G1:** [native B05](../../services/IAMRusty/tests/support/browser_github_session.rs)
+  varies the address independently of the linked provider identity. An
+  absent or changed address resolves to the same owner. An unlinked identity
+  does not sign in by matching an email. The database assertions cover
+  account, address and method counts. The hosted case checks identity again
+  on the protected account route.
+- **E3 / G1:** native B06 covers cancellation without an exchange or session.
+  The connector failure test checks that failed exchanges make no business
+  writes. The Web test requires a retryable error with no protected read.
+- **E4 / G3:** [the Chromium protocol case](../../ops/tests/k6/scenarios/auth/oauth-browser.js)
+  signs in twice after registration, checks `/status` and the direct-entry
+  home destination, reads the same account and signs out after each. The
+  parent checks one account, three closed sessions and three complete
+  provider exchanges. The Web tests verify actual navigation, including a
+  return to `/status` only after a required local factor.
+- **E5 / G2 — conditional, not applicable to GitHub OAuth v1.** The
+  [current contract](../contracts/iam-browser-session.md#6-github-e5-and-alternate-issuers)
+  accepts no evidence from this provider as proof of sufficient MFA on the
+  current sign-in. Thus the antecedent of E5 is false for every supported
+  GitHub response. The absence of a local prompt when local TOTP is off is
+  **not** a successful provider-MFA test. A future provider with accepted
+  fresh evidence needs an explicit policy and a positive E5 case.
+- **E6 / G2:** the native B07 test uses real IAM and PostgreSQL with a
+  controlled connector. It observes a pending factor, no authenticated
+  session or protected read, then successful completion for the original
+  owner. The hosted no-local-factor journey and the rendered factor prompt
+  exercise the other boundaries. No new interactive GitHub consent or
+  GitHub MFA claim is inferred from simulated responses.
+
+## Verification
+
+Run `npm run test:login` in `web/` for the Web fixtures. From the repository
+root, run `node --test ops/tests/k6/tests/browser-link.test.mjs ops/tests/k6/tests/browser-oauth.test.mjs`
+for the offline scenario controls. The [hosted PR procedure](../../ops/tests/k6/ci/README.md#run-the-complete-campaign-on-a-pr)
+checks the exact merge revision. Use the PR's verified receipt for the
+deployed result, including the parent correlations, restoration and cleanup.

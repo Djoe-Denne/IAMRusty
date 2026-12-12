@@ -60,6 +60,24 @@ in `services/IAMRusty/tests/browser_recovery_race.rs` independently checks
 session counts and the absence of a reset email event. The k6 case exercises
 HTTP, not the rendered settings form.
 
+### GitHub sign-in and explicit linking
+
+`auth-oauth-browser` uses Chromium, IAM, OAuthConnect and the run-owned
+provider simulator. After signup and logout, two separate sign-ins must
+return the same account, first for `/status` and then for `/`. The page
+uses the browser API, not the rendered Web application. The parent checks
+three provider exchanges and three terminated sessions for one new account.
+
+`auth-provider-link-email` first lets the attested owner's authentication
+age past the hosted fixture's **30-second** Link limit. After 31 seconds,
+renewal must succeed while Link still requires reauthentication. The old
+session must still see an unlinked account. After cleanup the same owner
+signs in again, previews the provider identity and explicitly confirms.
+The parent expects four closed sessions for three owners and only three
+provider exchanges. The short limit applies only to the disposable test
+chart. The product maximum is ten minutes. A direct run of this scenario
+requires the same short-window fixture.
+
 ### Same-session admission across services
 
 The campaign deploys standalone Hive, Telegraph, and Manifesto processes
@@ -242,18 +260,13 @@ images without Cargo, and verifies that the probe resources are cleaned up
 before starting the campaign. The manual saved-images mode remains available
 separately. Neither mode falls back to `latest`, a cache, or a rebuild.
 
-Les résultats publics expurgés alimentent :
-- `k6-e2e-report-<run>-<attempt>` :HTML Allure, page d'accueil, status.json/badge.json
-  et résultats Allure JSON, sans attachments/logs privés.
-- Le résumé du job GitHub :statut et34contrôles prouvés.
-- [GitHub Pages](https://djoe-denne.github.io/IAMRusty/) et son badge README :
-  dernier run automatique publié, source/harness/SHA et lien au run affichés.
-
-Allure contient les34contrôles fonctionnels et un cas distinct pour le contrat
-parent (deltas, sandbox, restauration, cleanup). Les checks absents sont **non
-prouvés/broken**, pas des passes inventées. Même avec34checks verts, un contrat
-parent rouge rend le badge rouge. Les timings et l'historique de tests ne sont
-pas inventés ;aucun historique inter-runs persistant n'est configuré ici.
+The public report artifact `k6-e2e-report-<run>-<attempt>` contains the
+Allure site, status and badge JSON, and sanitized results. The GitHub job
+summary and [Pages](https://djoe-denne.github.io/IAMRusty/) use the named
+checks in the [catalogue](../scenarios/catalog.json). Allure also reports
+the independent parent verdict for counters, sandbox, restoration and
+cleanup. Missing checks are unproven. A failed parent verdict fails the
+campaign even if every scenario passed.
 
 On a scenario failure, the `Project sanitized public metrics and Allure results`
 step prints the scenario and k6 exit code, including when no summary was written.

@@ -109,8 +109,9 @@ test('invalid challenge cannot trigger the protected operation', async () => {
   }
 });
 
-test('scenario executes its closed assertions and 23 IAM browser requests offline', async () => {
+test('linked sign-in checks both originating page and direct home through the same account', async () => {
   const checks = [];
+  const destinations = [];
   const handlers = {};
   const user = { id: '01234567-0123-4567-89ab-0123456789ab', email: 'a'.repeat(32) + '@example.invalid',
     username: 'a'.repeat(32) };
@@ -146,6 +147,7 @@ test('scenario executes its closed assertions and 23 IAM browser requests offlin
         return ok({ nonce: 'one-use-fixture-nonce', key_id: 'key', expires_in: 60 });
       }
       if (input.url.endsWith('/github/signup/start') || input.url.endsWith('/github/start')) {
+        if (input.url.endsWith('/github/start')) destinations.push(input.body.return_to);
         oauth = 'opaque-oauth-cookie';
         const redirect = origin + '/iam/api/auth/github/'
           + (input.url.endsWith('/signup/start') ? 'signup-callback' : 'callback');
@@ -162,7 +164,7 @@ test('scenario executes its closed assertions and 23 IAM browser requests offlin
         active = true;
         const signup = input.url.endsWith('/signup/confirm');
         session = signup ? 'signup-session' : 'login-session';
-        return ok({ state: 'authenticated', user, return_to: signup ? '/' : '/status' });
+        return ok({ state: 'authenticated', user, return_to: signup ? '/' : destinations.at(-1) });
       }
       if (input.url.endsWith('/account')) return input.proof ? ok(user)
         : { ...ok(null, 403), isJSON: false, contentType: 'text/plain', principalHeaders: false };
@@ -201,7 +203,8 @@ test('scenario executes its closed assertions and 23 IAM browser requests offlin
     .replace("'../../lib/browser-oauth.js'", JSON.stringify(helperUrl));
   const module = await import(`data:text/javascript;base64,${Buffer.from(scenario).toString('base64')}`);
   try { await module.default(); } catch { assert.fail(JSON.stringify(checks)); }
-  assert.equal(checks.length, 28);
+  assert.deepEqual(destinations, ['/status', '/']);
+  assert.equal(checks.length, 36);
   assert.equal(new Set(checks.map(({ name }) => name)).size, checks.length);
   assert.equal(checks.every(({ value }) => value), true);
 });

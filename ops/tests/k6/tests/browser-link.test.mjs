@@ -29,6 +29,7 @@ function fixture() {
 
 async function loadScenario(value = fixture(), mutation) {
   const calls = [], checks = [], proofs = [];
+  let seconds = 0;
   class CookieJar {
     values = {};
     cookiesForURL(url) { return new URL(url).hostname === '127.0.0.1' ? { ...this.values } : {}; }
@@ -119,17 +120,27 @@ async function loadScenario(value = fixture(), mutation) {
         jar.kind = kinds.find((kind) => fixture().accounts[kind].email === payload.email);
         jar.owner = fixture().accounts[jar.kind];
         assert.equal(payload.password, jar.owner.password);
+        jar.authenticatedAt = seconds;
         jar.active = true;
         jar.set(origin, sessionName, 'session-' + jar.kind);
         return response(200, { state: 'authenticated', return_to: '/', user: jar.owner });
       }
       assert.equal(jar.active, true);
+      if (url.endsWith('/renew')) {
+        if (mutation === 'renew-is-sign-in') jar.authenticatedAt = seconds;
+        return response(204);
+      }
       if (url.endsWith('/account')) {
         return response(200, mutation === 'wrong-owner' && jar.committed
-          ? { ...jar.owner, id: fixture().accounts.omitted.id } : jar.owner);
+          ? { ...jar.owner, id: fixture().accounts.omitted.id }
+          : { ...jar.owner, github_linked: Boolean(jar.committed) });
       }
       if (url.endsWith('/me/email-addresses')) return response(200, rows(jar));
       if (url.endsWith('/github/link/start')) {
+        if (seconds - jar.authenticatedAt >= 30) {
+          if (mutation === 'link-before-reauth') jar.committed = true;
+          return response(409, { error: { code: 'reauthentication_required' } });
+        }
         jar.set(origin, oauthName, 'n'.repeat(43));
         const authorizationUrl = provider + '?' + new URLSearchParams({
           response_type: 'code', client_id: 'd'.repeat(64), state: 'state-' + jar.kind,
@@ -157,6 +168,7 @@ async function loadScenario(value = fixture(), mutation) {
     },
   };
   globalThis.__linkHttp = http;
+  globalThis.__linkSleep = (duration) => { seconds += duration; };
   globalThis.__linkTarget = { origin, provider, run_id: run };
   globalThis.__linkContract = { thresholds: {}, start() {}, finish() {},
     check(condition, predicates) { checks.push({ name: Object.keys(predicates)[0], condition }); return condition; } };
@@ -171,6 +183,7 @@ async function loadScenario(value = fixture(), mutation) {
       'const campaignTarget = () => globalThis.__linkTarget;') + suffix);
   const oauth = dataUrl(oauthSource.replace("import encoding from 'k6/encoding';", encodingImport));
   const script = scenarioSource
+    .replace("import { sleep } from 'k6';", 'const sleep = globalThis.__linkSleep;')
     .replace("import http from 'k6/http';", 'const http = globalThis.__linkHttp;')
     .replace("import { campaignTarget } from '../../lib/campaign-target.js';",
       'const campaignTarget = () => globalThis.__linkTarget;')
@@ -182,16 +195,19 @@ async function loadScenario(value = fixture(), mutation) {
   return { module, calls, checks, proofs, helper: await import(helper) };
 }
 
-test('three password owners, exact LINK provenance/readback, 71 requests and 54 unique checks', async () => {
+test('stale Link requires fresh sign-in before explicit confirmation for the same owner', async () => {
   const result = await loadScenario();
   await result.module.default();
-  assert.equal(result.calls.length, 71);
-  assert.equal(result.checks.length, 54);
-  assert.equal(new Set(result.checks.map(({ name }) => name)).size, 54);
+  const attempts = result.calls.filter(({ url }) => url.endsWith('/password'));
+  assert.deepEqual(attempts.map(({ body }) => JSON.parse(body).email),
+    ['attested', ...kinds].map((kind) => fixture().accounts[kind].email));
+  assert.equal(result.calls.length, 81);
+  assert.equal(result.checks.length, 59);
+  assert.equal(new Set(result.checks.map(({ name }) => name)).size, 59);
   assert.equal(result.checks.every(({ condition }) => condition), true);
-  assert.equal(result.proofs.length, 30);
-  assert.equal(new Set(result.proofs.map(({ proofHeader }) => proofHeader.jwk.x)).size, 3);
-  assert.equal(new Set(result.proofs.map(({ claims }) => claims.jti)).size, 30);
+  assert.equal(result.proofs.length, 35);
+  assert.equal(new Set(result.proofs.map(({ proofHeader }) => proofHeader.jwk.x)).size, 4);
+  assert.equal(new Set(result.proofs.map(({ claims }) => claims.jti)).size, 35);
   for (const proof of result.proofs) {
     const key = await crypto.subtle.importKey('jwk', proof.proofHeader.jwk,
       { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
@@ -210,12 +226,12 @@ test('three password owners, exact LINK provenance/readback, 71 requests and 54 
   const sessionChallenges = iam.filter(({ url }) => url.endsWith('/session-challenge'));
   const protectedReads = iam.filter(({ method, url }) => method === 'GET'
     && (url.endsWith('/browser/account') || url.endsWith('/me/email-addresses')));
-  assert.equal(iam.length, 67);
-  assert.equal(sessionChallenges.length, 30);
-  assert.equal(protectedReads.length, 15);
+  assert.equal(iam.length, 77);
+  assert.equal(sessionChallenges.length, 34);
+  assert.equal(protectedReads.length, 16);
   // Expected upstream counts only under the parent's declared route split.
-  assert.equal(iam.length - sessionChallenges.length, 37);
-  assert.equal(sessionChallenges.length + protectedReads.length, 45);
+  assert.equal(iam.length - sessionChallenges.length, 43);
+  assert.equal(sessionChallenges.length + protectedReads.length, 50);
 });
 
 test('invalid private fixture fails before any network request', async () => {
@@ -240,12 +256,13 @@ test('invalid private fixture fails before any network request', async () => {
 test('provenance, no-preview-write, committed state and verification mutations are detected', async () => {
   for (const mutation of ['callback-state', 'foreign-callback', 'preview-write',
     'confirm-no-write', 'false-attested', 'primary-replaced', 'wrong-owner', 'credential-leak',
-    'callback-credentials']) {
+    'callback-credentials', 'renew-is-sign-in', 'link-before-reauth']) {
     const result = await loadScenario(fixture(), mutation);
     await assert.rejects(() => result.module.default(), /^Error: BROWSER_LINK_FAILED$/);
     assert.equal(result.checks.some(({ condition }) => !condition), true, mutation);
-    assert.equal(result.checks.some(({ name, condition }) =>
-      name.endsWith('-logout-confirmed') && condition), true, mutation);
+    const cleanup = ['renew-is-sign-in', 'link-before-reauth'].includes(mutation)
+      ? 'stale-logout-confirmed' : 'attested-logout-confirmed';
+    assert.equal(result.checks.some(({ name, condition }) => name === cleanup && condition), true, mutation);
   }
 });
 

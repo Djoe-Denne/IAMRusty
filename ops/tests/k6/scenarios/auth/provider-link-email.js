@@ -1,3 +1,4 @@
+import { sleep } from 'k6';
 import http from 'k6/http';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { scenarioContract } from '../../lib/case-contract.js';
@@ -92,6 +93,27 @@ function oauthCookieAttributes(response, value) {
     && /;\s*Max-Age=600(?:;|$)/i.test(cookie) && !/;\s*Domain=/i.test(cookie);
 }
 
+async function requireFreshSignIn(owner) {
+  const client = await browserSession(origin);
+  try {
+    expect('stale-owner-sign-in', identity(await client.password(owner, 'initial-sign-in'), owner, true));
+    // The disposable hosted fixture has a 30-second Link window. Session
+    // activity is still allowed but must not count as a new authentication.
+    sleep(31);
+    expect('stale-session-renews', (await client.renew('activity')).status === 204);
+    const start = await client.githubLink('start', 'stale-link-start');
+    expect('stale-link-requires-authentication', start.status === 409
+      && json(start)?.error?.code === 'reauthentication_required'
+      && !client.oauthCookie() && tokenless(start));
+    const account = await client.account('after-stale-link');
+    expect('stale-owner-still-unlinked', identity(account, owner) && json(account).github_linked === false);
+  } finally {
+    if (client.sessionCookie()) {
+      expect('stale-logout-confirmed', logoutConfirmed(await client.logout('stale-cleanup')));
+    }
+  }
+}
+
 export default async function () {
   contract.start();
   try {
@@ -109,6 +131,8 @@ export default async function () {
     expect('link-start-requires-authentication', iamSessionRefused(unauthenticated));
     expect('distinct-link-owners', new Set(kinds.map((kind) => fixture.accounts[kind].id)).size === 3);
 
+    // The first normal Link journey must now reauthenticate this same owner.
+    await requireFreshSignIn(fixture.accounts.attested);
     for (const kind of kinds) {
       const owner = fixture.accounts[kind];
       const secondary = `${run}-link-${kind}@example.invalid`;
