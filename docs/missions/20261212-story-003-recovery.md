@@ -133,6 +133,26 @@ throughput benchmark nor the proof above certifies those properties.
   [catalogue](../../ops/tests/k6/scenarios/catalog.json) counts, restoration
   and cleanup on that revision. The earlier 174 checks predate this change.
 
+### Deployed result for PR #125
+
+The [first PR campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48965170885)
+ran against merge preview `44d04afcce4f82ae3eb871e4214fdf8f55db6604`
+from base `00c43685` and head `553252db`. Its four binary bundles came from
+[CI attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48964700108).
+That CI attempt failed a route inventory assertion and the Clippy baseline
+checkout check; the four builds succeeded. Both the deployed campaign and
+its final revision check passed. The [public receipt](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48965170885/artifacts/16613467002)
+has SHA-256 `f200a5e42f3614a91750545d22253f311c27ae0f32cf5d63eb3b1b2124d8dc23`.
+
+All **179 checks in 11 scenarios** passed once each. Recovery passed 12
+checks over 21 requests. Password binding passed 19 over 34, including the
+new E5 checks. The parent confirmed stalled apply, refusal on writer outage,
+catch-up and forwarding counts. SAN restoration and cleanup passed with zero
+owned resources running. This receipt identifies the first candidate; the
+PR records the final revision's checks separately.
+
+### Interpretation
+
 The E3 experiment brackets T between sending the confirmation and receiving
 success. A refusal by send + 5 s witnesses an early cutoff. A different
 session starts a protected request at or after response + 5 s, necessarily
