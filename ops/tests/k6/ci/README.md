@@ -289,6 +289,13 @@ images without Cargo, and verifies that the probe resources are cleaned up
 before starting the campaign. The manual saved-images mode remains available
 separately. Neither mode falls back to `latest`, a cache, or a rebuild.
 
+The `recovery` bundle also carries the standalone `work-connect-service`
+and `sentinel-sync` binaries for enterprise sign-in and authorization
+fixtures. They are built by the same producer and checked against the
+target inventory. Packaging does not start either process or qualify a
+browser journey. When changing this inventory, use the PR-head workflow
+described above: a harness with a different inventory cannot admit the bundle.
+
 The public report artifact `k6-e2e-report-<run>-<attempt>` contains the
 Allure site, status and badge JSON, and sanitized results. The GitHub job
 summary and [Pages](https://djoe-denne.github.io/IAMRusty/) use the named

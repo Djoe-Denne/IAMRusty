@@ -14,6 +14,9 @@ pub enum Failure {
     /// Input or upstream authentication rejected.
     #[error("request denied")]
     Denied,
+    /// The relying party failed authentication before code redemption.
+    #[error("client authentication failed")]
+    InvalidClient,
     /// A bounded dependency or local resource is unavailable.
     #[error("service unavailable")]
     Unavailable,

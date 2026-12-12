@@ -168,11 +168,11 @@ impl Bridge {
         code: &str,
         verifier: &str,
     ) -> Result<Tokens, Failure> {
-        if id != self.client.client_id
-            || callback != self.client.redirect_uri
-            || !is_digest(code)
-            || !bool::from(digest(secret).as_bytes().ct_eq(self.secret_hash.as_bytes()))
-        {
+        let valid_secret = digest(secret).as_bytes().ct_eq(self.secret_hash.as_bytes());
+        if id != self.client.client_id || !bool::from(valid_secret) {
+            return Err(Failure::InvalidClient);
+        }
+        if callback != self.client.redirect_uri || !is_digest(code) {
             return Err(Failure::Denied);
         }
         let _slot = self

@@ -1,5 +1,6 @@
 //! OIDC evidence with one dedicated signing key per connection.
 
+use crate::CpuBudget;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use openidconnect::{
@@ -23,12 +24,13 @@ use work_connect_domain::{digest, port::Signer, Connection, Failure};
 pub struct Issuer {
     key: Arc<CoreRsaPrivateSigningKey>,
     public: String,
+    cpu: CpuBudget,
 }
 
 impl Issuer {
     /// # Errors
     /// Refuses invalid PEM and keys smaller than 2048 bits.
-    pub fn new(pem: &str) -> Result<Self, Failure> {
+    pub fn new(pem: &str, cpu: CpuBudget) -> Result<Self, Failure> {
         // The workspace OIDC implementation reads PKCS#1 only. Keep the
         // operator-facing format PKCS#8 and convert only in memory.
         let private = PrivateKey::from_pkcs8_pem(pem).map_err(|_| Failure::Denied)?;
@@ -53,6 +55,7 @@ impl Issuer {
         Ok(Self {
             key: Arc::new(key),
             public,
+            cpu,
         })
     }
 }
@@ -73,29 +76,29 @@ impl Signer for Issuer {
         let key = self.key.clone();
         let issuer = IssuerUrl::new(connection.issuer.clone()).map_err(|_| Failure::Unavailable)?;
         let audience = Audience::new(connection.client_id.clone());
-        tokio::task::spawn_blocking(move || {
-            let now = Utc::now();
-            let claims = CoreIdTokenClaims::new(
-                issuer,
-                vec![audience],
-                now + Duration::seconds(60),
-                now,
-                StandardClaims::new(SubjectIdentifier::new(subject)),
-                EmptyAdditionalClaims {},
-            )
-            .set_nonce(Some(Nonce::new(nonce)));
-            CoreIdToken::new(
-                claims,
-                &*key,
-                CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-                Some(&AccessToken::new(access)),
-                None,
-            )
-            .map(|token| token.to_string())
-            .map_err(|_| Failure::Unavailable)
-        })
-        .await
-        .map_err(|_| Failure::Unavailable)?
+        self.cpu
+            .run(move || {
+                let now = Utc::now();
+                let claims = CoreIdTokenClaims::new(
+                    issuer,
+                    vec![audience],
+                    now + Duration::seconds(60),
+                    now,
+                    StandardClaims::new(SubjectIdentifier::new(subject)),
+                    EmptyAdditionalClaims {},
+                )
+                .set_nonce(Some(Nonce::new(nonce)));
+                CoreIdToken::new(
+                    claims,
+                    &*key,
+                    CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+                    Some(&AccessToken::new(access)),
+                    None,
+                )
+                .map(|token| token.to_string())
+                .map_err(|_| Failure::Unavailable)
+            })
+            .await
     }
 }
 
@@ -114,7 +117,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let key = PrivateKey::new(&mut StdRng::seed_from_u64(419), 2048)?;
         let pem = key.to_pkcs8_pem(LineEnding::LF)?;
-        let signer = Issuer::new(&pem)?;
+        let signer = Issuer::new(&pem, crate::CpuBudget::default())?;
         let client = Connection {
             issuer: "https://work.example.org/work-connect/north".into(),
             organization: Uuid::from_u128(1),

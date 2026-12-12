@@ -20,7 +20,15 @@ Après intégration de cette ratification documentaire par le parent, commencer 
 - Pas de DB Connect, événements, queues, OpenFGA, bearer utilisateur, serveur callback navigateur ou nest monolithe. Pas d'adoption lucid-auth, plugin loader ou SDK auth nouveau. Les exceptions 0408 priment sur le gabarit métier et les anciennes mentions HS256 des skills.
 - Slugs de 0411 : lettres, longueur 1–50, canonicalisation minuscule au parse config/IAM, doublons après case-fold interdits. Le routing interne n'accepte que la forme canonique. Instance = autorité logique, pas incarnation/Pod/cluster ; le client_id peut changer sous contrôle, l'issuer et les sujets ne se réinterprètent jamais silencieusement sous le même slug.
 - IAM conserve comptes UUID, services métier, provider+ID externe et stockage de tokens. Ni email, ni username, ni profil `oauth/oidc` ne remplace cette clé.
-- LOGIN : email exigé avant lookup ; lookup provider+ID prioritaire ; rapprochement vers compte email seulement si email_verified provider vrai ; sinon règles actuelles refus/compte incomplet. LINK : intention/cible authentifiées au START et transaction consommée ; absence d'email admise ; identité déjà liée ailleurs refusée. RELINK garde ses règles actuelles, pas celles du LOGIN.
+- Enterprise LOGIN follows the [exception to ADR 0413](../adr/0413-oauthconnect-multi-instances-profils.md#enterprise-login-exception--2026-12-12):
+  only an existing explicit link for the exact authority and verified subject
+  identifies the account, even if the provider omits the email.
+- Other LOGIN operations require email before lookup under decision 5.
+  Prefer the provider and ID link; only a provider-verified email is eligible
+  for email matching. Otherwise apply the existing refusal or incomplete
+  account rules. LINK requires an authenticated intent and target at START
+  and a consumed transaction; it permits missing email and rejects identities
+  linked elsewhere. RELINK retains its own rules.
 - Aucun changement des routes publiques `/iam/api/auth/{provider}/...`, des conditions cookie/state/transaction/PKCE de 0412, ni des codes 400 invalid_provider / 422 connector_not_configured de 0411.
 - Claims riches et actions au nom de l'utilisateur restent différés. Ne pas ajouter `raw_claims`, `extra`, `id_token` au résultat IAM, un paramètre `claims` configurable, refresh/revoke/API déléguée ou nouvel endpoint profil générique.
 

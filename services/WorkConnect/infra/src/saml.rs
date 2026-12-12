@@ -1,6 +1,6 @@
 //! Typed SP-initiated Redirect/POST flow. No unsolicited assertions.
 
-use crate::repository::Store;
+use crate::{repository::Store, CpuBudget};
 use async_trait::async_trait;
 use saml_rs::{
     AcsEndpoint, BrowserInput, CertificatePem, EntityId, FormField, IdpDescriptor,
@@ -22,6 +22,7 @@ use work_connect_domain::{
 pub struct ServiceProvider {
     bindings: Arc<Bindings>,
     store: Store,
+    cpu: CpuBudget,
 }
 
 struct Bindings {
@@ -40,12 +41,14 @@ impl ServiceProvider {
         metadata: &str,
         certificate: String,
         store: Store,
+        cpu: CpuBudget,
     ) -> Result<Self, Failure> {
         let bindings =
             Bindings::new(issuer, entity, metadata, certificate).map_err(|_| Failure::Denied)?;
         Ok(Self {
             bindings: Arc::new(bindings),
             store,
+            cpu,
         })
     }
 }
@@ -177,10 +180,7 @@ impl Authenticator for ServiceProvider {
             return Err(Failure::Denied);
         };
         let bindings = self.bindings.clone();
-        let (subject, reservations) =
-            tokio::task::spawn_blocking(move || bindings.verify(id, response))
-                .await
-                .map_err(|_| Failure::Unavailable)??;
+        let (subject, reservations) = self.cpu.run(move || bindings.verify(id, response)).await?;
         self.store.reserve(reservations.keys).await?;
         Ok(subject)
     }

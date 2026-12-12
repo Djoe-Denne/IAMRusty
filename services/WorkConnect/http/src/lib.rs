@@ -76,19 +76,22 @@ pub fn create_prefixed_router(router: Router, probe: Arc<ReadinessProbe>) -> Rou
 
 async fn private_response(request: axum::extract::Request, next: Next) -> Response {
     let mut response = next.run(request).await;
+    protect_response(&mut response);
+    response
+}
+
+fn protect_response(response: &mut Response) {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::CONTENT_SECURITY_POLICY, POLICY.clone());
-    response
 }
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
@@ -137,7 +140,7 @@ async fn authorize(
         .execute_once(command, CommandContext::new())
         .await?;
     let (page, same_site) = start.location.map_or_else(
-        || (Html(state.form.clone()).into_response(), "Strict"),
+        || (directory_form(state.form.clone()), "Strict"),
         |location| (Redirect::to(&location).into_response(), "None"),
     );
     let cookie = format!(
@@ -145,6 +148,16 @@ async fn authorize(
         state.cookie, start.handle
     );
     Ok(([(header::SET_COOKIE, cookie)], page).into_response())
+}
+
+fn directory_form(html: String) -> Response {
+    // Fetch nulls Origin on native POST under no-referrer. Never send the authorize query.
+    ([(header::REFERRER_POLICY, "strict-origin")], Html(html)).into_response()
+}
+
+fn same_origin(headers: &HeaderMap, expected: &str) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    origins.next().and_then(|v| v.to_str().ok()) == Some(expected) && origins.next().is_none()
 }
 
 #[derive(Deserialize)]
@@ -160,7 +173,7 @@ async fn ldap(
     headers: HeaderMap,
     form: Result<Form<DirectoryForm>, axum::extract::rejection::FormRejection>,
 ) -> Result<Response, Rejection> {
-    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(state.origin.as_str()) {
+    if !same_origin(&headers, &state.origin) {
         return Err(Failure::Denied.into());
     }
     let Form(data) = form.map_err(|_| Failure::Denied)?;
@@ -219,13 +232,65 @@ async fn finish(
     Ok(([(header::SET_COOKIE, clear)], Redirect::to(target.as_str())).into_response())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+// Ignore extension parameters, but reject competing client credentials (RFC 6749 §3.2, §5.2).
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Exchange {
     grant_type: String,
     code: String,
     redirect_uri: String,
     code_verifier: String,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    client_assertion: Option<String>,
+}
+
+impl Exchange {
+    fn command(
+        self,
+        instance: String,
+        headers: &HeaderMap,
+    ) -> Result<RedeemAuthorizationCodeCommand, Rejection> {
+        match self.grant_type.as_str() {
+            "" => return Err(Rejection::InvalidRequest),
+            "authorization_code" => {}
+            _ => return Err(Rejection::UnsupportedGrantType),
+        }
+        if self.code.is_empty() || self.redirect_uri.is_empty() || self.code_verifier.is_empty() {
+            return Err(Rejection::InvalidRequest);
+        }
+        let mut auth = headers.get_all(header::AUTHORIZATION).iter();
+        let value = auth.next().ok_or(Rejection::InvalidClient)?;
+        if auth.next().is_some() || self.client_secret.is_some() || self.client_assertion.is_some()
+        {
+            return Err(Rejection::InvalidRequest);
+        }
+        let encoded = value
+            .to_str()
+            .ok()
+            .and_then(|v| v.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Basic"))
+            .map(|(_, encoded)| encoded.trim_start_matches(' '))
+            .ok_or(Rejection::InvalidClient)?;
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|_| Rejection::InvalidClient)?;
+        let credentials = std::str::from_utf8(&bytes).map_err(|_| Rejection::InvalidClient)?;
+        let (client, secret) = credentials
+            .split_once(':')
+            .ok_or(Rejection::InvalidClient)?;
+        if self.client_id.is_some_and(|id| id != client) {
+            return Err(Rejection::InvalidRequest);
+        }
+        Ok(RedeemAuthorizationCodeCommand::new(
+            instance,
+            client.to_owned(),
+            secret.to_owned(),
+            self.redirect_uri,
+            self.code,
+            self.code_verifier,
+        ))
+    }
 }
 
 async fn token(
@@ -233,26 +298,8 @@ async fn token(
     headers: HeaderMap,
     form: Result<Form<Exchange>, axum::extract::rejection::FormRejection>,
 ) -> Result<Response, Rejection> {
-    let Form(data) = form.map_err(|_| Failure::Denied)?;
-    if data.grant_type != "authorization_code" {
-        return Err(Failure::Denied.into());
-    }
-    let encoded = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-        .ok_or(Failure::Denied)?;
-    let credentials = String::from_utf8(STANDARD.decode(encoded).map_err(|_| Failure::Denied)?)
-        .map_err(|_| Failure::Denied)?;
-    let (client, secret) = credentials.split_once(':').ok_or(Failure::Denied)?;
-    let command = RedeemAuthorizationCodeCommand::new(
-        state.slug.clone(),
-        client.to_owned(),
-        secret.to_owned(),
-        data.redirect_uri,
-        data.code,
-        data.code_verifier,
-    );
+    let Form(data) = form.map_err(|_| Rejection::InvalidRequest)?;
+    let command = data.command(state.slug.clone(), &headers)?;
     let tokens = state
         .commands
         .execute_once(command, CommandContext::new())
@@ -264,29 +311,62 @@ async fn token(
     .into_response())
 }
 
-struct Rejection(Failure);
+enum Rejection {
+    InvalidRequest,
+    InvalidClient,
+    InvalidGrant,
+    UnsupportedGrantType,
+    Unavailable,
+}
 
 impl From<CommandError> for Rejection {
     fn from(error: CommandError) -> Self {
         match error {
-            CommandError::Validation { .. } => Self(Failure::Denied),
-            _ => Self(Failure::Unavailable),
+            CommandError::Validation { code, .. } if code == "invalid_client" => {
+                Self::InvalidClient
+            }
+            CommandError::Validation { code, .. } if code == "invalid_grant" => Self::InvalidGrant,
+            CommandError::Validation { .. } => Self::InvalidRequest,
+            _ => Self::Unavailable,
         }
     }
 }
 
 impl From<Failure> for Rejection {
     fn from(error: Failure) -> Self {
-        Self(error)
+        match error {
+            Failure::Denied => Self::InvalidRequest,
+            Failure::InvalidClient => Self::InvalidClient,
+            Failure::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl Rejection {
+    const fn status_and_code(&self) -> (StatusCode, &'static str) {
+        match self {
+            Self::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
+            Self::InvalidClient => (StatusCode::UNAUTHORIZED, "invalid_client"),
+            Self::InvalidGrant => (StatusCode::BAD_REQUEST, "invalid_grant"),
+            Self::UnsupportedGrantType => (StatusCode::BAD_REQUEST, "unsupported_grant_type"),
+            Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+        }
     }
 }
 
 impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
-        let (status, error) = match self.0 {
-            Failure::Denied => (StatusCode::BAD_REQUEST, "invalid_request"),
-            Failure::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
-        };
-        (status, Json(json!({ "error": error }))).into_response()
+        let (status, error) = self.status_and_code();
+        let mut response = (status, Json(json!({ "error": error }))).into_response();
+        if matches!(self, Self::InvalidClient) {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"WorkConnect\""),
+            );
+        }
+        response
     }
 }
+
+#[cfg(test)]
+mod tests;

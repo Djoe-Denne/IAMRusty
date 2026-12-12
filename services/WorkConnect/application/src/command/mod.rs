@@ -208,8 +208,8 @@ impl Command for RedeemAuthorizationCodeCommand {
         Self::KEY
     }
     fn validate(&self) -> Result<(), CommandError> {
-        // The verifier belongs to the single-use exchange, after atomic consumption.
-        if self.instance.is_empty() || !is_digest(&self.code) {
+        // Check the grant only after client authentication, and PKCE only after consumption.
+        if self.instance.is_empty() || self.code.is_empty() || self.callback.is_empty() {
             return Err(invalid_request());
         }
         Ok(())
@@ -235,6 +235,36 @@ impl CommandHandler<RedeemAuthorizationCodeCommand> for RedeemAuthorizationCodeC
                 &command.verifier,
             )
             .await
-            .map_err(map_failure)
+            .map_err(redemption_error)
+    }
+}
+
+fn redemption_error(error: Failure) -> CommandError {
+    match error {
+        Failure::InvalidClient => CommandError::validation("invalid_client", "Invalid client"),
+        Failure::Denied => CommandError::validation("invalid_grant", "Invalid grant"),
+        Failure::Unavailable => map_failure(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{redemption_error, CommandError, Failure};
+
+    #[test]
+    fn redemption_preserves_client_grant_and_dependency_boundaries() {
+        for (error, expected) in [
+            (Failure::InvalidClient, "invalid_client"),
+            (Failure::Denied, "invalid_grant"),
+        ] {
+            assert!(matches!(
+                redemption_error(error),
+                CommandError::Validation { code, .. } if code == expected
+            ));
+        }
+        assert!(matches!(
+            redemption_error(Failure::Unavailable),
+            CommandError::Infrastructure { .. }
+        ));
     }
 }

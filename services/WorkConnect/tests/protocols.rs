@@ -20,9 +20,11 @@ use url::Url;
 use uuid::Uuid;
 use work_connect_configuration::{Config, Provider};
 use work_connect_domain::{
-    digest, port::repository::TransactionRepository, Authorization, Failure, Transaction,
+    digest,
+    port::{repository::TransactionRepository, Authenticator, Evidence},
+    Authorization, Failure, Transaction,
 };
-use work_connect_infra::repository::Store;
+use work_connect_infra::{repository::Store, CpuBudget, ServiceProvider};
 use work_connect_setup::AppBuilder;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -133,10 +135,19 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
             Provider::Saml {
                 metadata_file,
                 certificate_file,
-                ..
+                entity_id,
             } => {
                 *metadata_file = write(path, "idp.xml", &metadata)?;
                 *certificate_file = write(path, "metadata.crt", &certificate)?;
+                let sp = ServiceProvider::new(
+                    &format!("{origin}/work-connect/{}", item.slug),
+                    entity_id,
+                    &metadata,
+                    certificate.clone(),
+                    Store::connect(&writer).await?,
+                    CpuBudget::default(),
+                )?;
+                signed_response_reservations(&sp, &peer, &writer).await?;
             }
         }
         registrations.push((item.slug.clone(), item.redirect_uri.clone(), secret));
@@ -144,13 +155,7 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     let app = AppBuilder::new(config).build().await?;
     let mut server = app.start().await?;
     let result = async {
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .use_rustls_tls()
-            .add_root_certificate(reqwest::Certificate::from_pem(tls.ca.as_bytes())?)
-            .timeout(Duration::from_secs(12))
-            .build()?;
+        let client = ready_client(&origin, &tls.ca).await?;
         let mut subjects = Vec::new();
         for (slug, redirect, secret) in registrations {
             let rp = RelyingParty {
@@ -161,6 +166,10 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
                 secret,
             };
             subjects.push(rp.login(&password, &peer).await?);
+            if rp.slug == "northwind" {
+                rp.directory_refusals(&password).await?;
+                rp.exchange_refusals(&password, &writer).await?;
+            }
         }
         ensure!(
             subjects.len() == 2 && subjects[0] != subjects[1],
@@ -176,6 +185,86 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     )?);
     ensure!(!server.join().await?.forced, "forced HTTP shutdown");
     result
+}
+
+async fn ready_client(origin: &str, ca: &str) -> Result<Client> {
+    let client = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .use_rustls_tls()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.as_bytes())?)
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    let ready = client
+        .get(format!("{origin}/work-connect/ready"))
+        .send()
+        .await?;
+    ensure!(ready.status() == StatusCode::OK, "writer readiness");
+    let report: serde_json::Value = ready.json().await?;
+    ensure!(
+        report["status"] == "ready" && report["checks"]["database"]["status"] == "ok",
+        "writer not ready"
+    );
+    Ok(client)
+}
+
+async fn signed_response_reservations(
+    sp: &ServiceProvider,
+    peer: &Client,
+    writer: &str,
+) -> Result<()> {
+    let original = sp.start().await?.context("SAML request")?;
+    let other = sp.start().await?.context("second SAML request")?;
+    ensure!(original.pending != other.pending, "distinct SAML requests");
+    let signed = saml_post(peer, &original.location).await?;
+    let evidence = || Evidence::Assertion(signed.clone());
+    ensure!(
+        matches!(
+            sp.authenticate(Some(other.pending), evidence()).await,
+            Err(Failure::Denied)
+        ),
+        "signed response accepted for unrelated request"
+    );
+    let submit = || sp.authenticate(Some(original.pending.clone()), evidence());
+    ensure!(!submit().await?.is_empty(), "original request denied");
+
+    // This disposable writer has processed exactly one signed response. Leave only
+    // one of its two IDs in conflict, in turn, without assuming insertion order.
+    let pool = sqlx::PgPool::connect(writer).await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM work_connect_proofs WHERE payload IS NULL AND expires_at > now()",
+    )
+    .fetch_all(&pool)
+    .await?;
+    ensure!(ids.len() == 2, "response and assertion not both reserved");
+    for id in ids {
+        let parked = digest(&Uuid::new_v4().to_string());
+        move_reservation(&pool, &id, &parked).await?;
+        ensure!(
+            matches!(submit().await, Err(Failure::Denied)),
+            "partial reservation conflict admitted"
+        );
+        let partial: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_connect_proofs WHERE id = $1)")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await?;
+        ensure!(!partial, "partial reservation survived rollback");
+        move_reservation(&pool, &parked, &id).await?;
+    }
+    pool.close().await;
+    Ok(())
+}
+
+async fn move_reservation(pool: &sqlx::PgPool, from: &str, to: &str) -> Result<()> {
+    let changed =
+        sqlx::query("UPDATE work_connect_proofs SET id = $2 WHERE id = $1 AND payload IS NULL")
+            .bind(from)
+            .bind(to)
+            .execute(pool)
+            .await?;
+    ensure!(changed.rows_affected() == 1, "reservation fixture");
+    Ok(())
 }
 
 struct RelyingParty {
@@ -212,14 +301,20 @@ impl RelyingParty {
         Ok(OidcClient::new(&provider, secret, self.client.clone()).await?)
     }
 
-    async fn login(&self, password: &str, peer: &Client) -> Result<String> {
-        let nonce = digest("synthetic-nonce");
-        let issuer = format!("{}/work-connect/{}", self.origin, self.slug);
-        let connector = self.relying_party(issuer.clone()).await?;
+    fn issuer(&self) -> String {
+        format!("{}/work-connect/{}", self.origin, self.slug)
+    }
+
+    async fn begin(
+        &self,
+        connector: &OidcClient,
+        state: &str,
+        nonce: &str,
+    ) -> Result<(Response, String)> {
         let authorization = connector
             .authorize_authentication(&AuthorizeAuthenticationRequest {
-                state: "only-state".into(),
-                nonce: nonce.clone(),
+                state: state.into(),
+                nonce: nonce.into(),
                 redirect_uri: self.redirect.clone(),
                 code_challenge: Some(digest(VERIFIER)),
                 code_challenge_method: Some("S256".into()),
@@ -229,7 +324,7 @@ impl RelyingParty {
         ensure!(
             authorization
                 .authorization_url
-                .starts_with(&format!("{issuer}/authorize?")),
+                .starts_with(&format!("{}/authorize?", self.issuer())),
             "wrong authority"
         );
         let start = self
@@ -248,21 +343,193 @@ impl RelyingParty {
             "cookie attributes"
         );
         let cookie = binding.split(';').next().context("cookie")?.to_owned();
+        Ok((start, cookie))
+    }
+
+    fn directory_login(&self, origin: &str, password: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}/ldap", self.issuer()))
+            .header(header::ORIGIN, origin)
+            .form(&[
+                ("user", "alex"),
+                ("password", password),
+                ("action", "login"),
+            ])
+    }
+
+    async fn directory_refusals(&self, password: &str) -> Result<()> {
+        let connector = self.relying_party(self.issuer()).await?;
+        for state in ["refused", "empty", "cancelled"] {
+            let (start, cookie) = self.begin(&connector, state, &digest(state)).await?;
+            ensure!(start.status() == StatusCode::OK, "directory form missing");
+            let post = if state == "refused" {
+                self.directory_login(&self.origin, &Uuid::new_v4().simple().to_string())
+            } else if state == "empty" {
+                self.directory_login(&self.origin, "")
+            } else {
+                self.client
+                    .post(format!("{}/ldap", self.issuer()))
+                    .header(header::ORIGIN, &self.origin)
+                    .form(&[("action", "cancel")])
+            };
+            let done = post.header(header::COOKIE, cookie).send().await?;
+            let callback = self.callback(&done, state)?;
+            ensure!(
+                callback
+                    .query_pairs()
+                    .any(|(k, v)| k == "error" && v == "access_denied"),
+                "expected only original state and denial for {state}"
+            );
+        }
+        let cases = [
+            ("https://other.invalid", false),
+            (self.origin.as_str(), true),
+        ];
+        for (origin, duplicate) in cases {
+            let (start, cookie) = self
+                .begin(&connector, "binding", &digest("binding"))
+                .await?;
+            ensure!(start.status() == StatusCode::OK, "directory form missing");
+            let binding = if duplicate {
+                format!("{cookie}; {cookie}")
+            } else {
+                cookie
+            };
+            let post = self
+                .directory_login(origin, password)
+                .header(header::COOKIE, binding);
+            let reason = if duplicate {
+                "duplicate binding"
+            } else {
+                "wrong origin"
+            };
+            expect_error(post, "invalid_request")
+                .await
+                .context(reason)?;
+        }
+        Ok(())
+    }
+
+    fn callback(&self, done: &Response, state: &str) -> Result<Url> {
+        ensure!(done.status() == StatusCode::SEE_OTHER, "provider return");
+        let target = done.headers().get(header::LOCATION).context("callback")?;
+        let location = Url::parse(target.to_str()?)?;
+        ensure!(
+            location
+                .as_str()
+                .starts_with(&format!("{}?", self.redirect))
+                && location.fragment().is_none(),
+            "callback mismatch"
+        );
+        ensure!(
+            location.query_pairs().count() == 2
+                && location
+                    .query_pairs()
+                    .any(|(k, v)| k == "state" && v == state),
+            "state mismatch"
+        );
+        Ok(location)
+    }
+
+    async fn directory_code(&self, connector: &OidcClient, password: &str) -> Result<String> {
+        let state = Uuid::new_v4().simple().to_string();
+        let (start, cookie) = self.begin(connector, &state, &digest(&state)).await?;
+        ensure!(start.status() == StatusCode::OK, "directory form missing");
+        let done = self
+            .directory_login(&self.origin, password)
+            .header(header::COOKIE, cookie)
+            .send()
+            .await?;
+        self.callback(&done, &state)?
+            .query_pairs()
+            .find_map(|(k, v)| (k == "code").then(|| v.into_owned()))
+            .context("directory grant missing")
+    }
+
+    async fn exchange_refusals(&self, password: &str, writer: &str) -> Result<()> {
+        let connector = self.relying_party(self.issuer()).await?;
+        let request = |client: &str, secret: &str| {
+            self.client
+                .post(format!("{}/token", self.issuer()))
+                .basic_auth(client, Some(secret))
+        };
+        let exchange = |code: &str, client: &str, secret: &str, redirect: &str| {
+            request(client, secret).form(&[
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", redirect),
+                ("code", code),
+                ("code_verifier", VERIFIER),
+            ])
+        };
+
+        // Only one live grant exists on this disposable writer at this point.
+        let expired = self.directory_code(&connector, password).await?;
+        let pool = sqlx::PgPool::connect(writer).await?;
+        let changed = sqlx::query(
+            "UPDATE work_connect_proofs SET expires_at = now() - interval '1 second'
+             WHERE payload IS NOT NULL AND expires_at > now()
+             AND expires_at <= now() + interval '60 seconds'",
+        )
+        .execute(&pool)
+        .await?;
+        pool.close().await;
+        ensure!(changed.rows_affected() == 1, "expected one live grant");
+        expect_error(
+            exchange(&expired, &self.slug, &self.secret, &self.redirect),
+            "invalid_grant",
+        )
+        .await
+        .context("expired grant")?;
+
+        let code = self.directory_code(&connector, password).await?;
+        let other = format!("{}/other", self.redirect);
+        expect_error(
+            exchange(&code, &self.slug, &self.secret, &other),
+            "invalid_grant",
+        )
+        .await
+        .context("wrong callback")?;
+        let wrong = Uuid::new_v4().simple().to_string();
+        for (client, secret) in [(&wrong, &self.secret), (&self.slug, &wrong)] {
+            expect_error(
+                exchange(&code, client, secret, &self.redirect),
+                "invalid_client",
+            )
+            .await?;
+        }
+        let accepted = exchange(&code, &self.slug, &self.secret, &self.redirect)
+            .send()
+            .await?;
+        ensure!(
+            accepted.status() == StatusCode::OK,
+            "client or callback rejection consumed the valid grant"
+        );
+
+        let code = self.directory_code(&connector, password).await?;
+        expect_error(
+            request(&self.slug, &self.secret).form(&[
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", self.redirect.as_str()),
+                ("code", code.as_str()),
+            ]),
+            "invalid_request",
+        )
+        .await
+    }
+
+    async fn login(&self, password: &str, peer: &Client) -> Result<String> {
+        let nonce = digest("synthetic-nonce");
+        let issuer = self.issuer();
+        let connector = self.relying_party(issuer.clone()).await?;
+        let (start, cookie) = self.begin(&connector, "only-state", &nonce).await?;
         let submitted = if self.slug == "northwind" {
             ensure!(
                 start.status() == StatusCode::OK && start.text().await?.contains("Work username"),
                 "LDAP form"
             );
-            self.client
-                .post(format!("{issuer}/ldap"))
-                .header(header::ORIGIN, &self.origin)
-                .form(&[
-                    ("user", "alex"),
-                    ("password", password),
-                    ("action", "login"),
-                ])
+            self.directory_login(&self.origin, password)
         } else {
-            let response = saml_post(peer, &start).await?;
+            let response = saml_post(peer, start.headers()[header::LOCATION].to_str()?).await?;
             self.client
                 .post(format!("{issuer}/acs"))
                 .form(&[("SAMLResponse", response)])
@@ -286,20 +553,10 @@ impl RelyingParty {
         nonce: String,
         done: Response,
     ) -> Result<String> {
-        let location = Url::parse(done.headers()[header::LOCATION].to_str()?)?;
-        ensure!(
-            location
-                .as_str()
-                .starts_with(&format!("{}?", self.redirect)),
-            "callback mismatch"
-        );
+        let location = self.callback(&done, "only-state")?;
         let pairs = location
             .query_pairs()
             .collect::<std::collections::HashMap<_, _>>();
-        ensure!(
-            pairs.get("state").is_some_and(|s| s == "only-state"),
-            "state mismatch"
-        );
         let code = pairs.get("code").context("code missing")?;
         let complete = CompleteAuthorizationRequest {
             redirect_uri: self.redirect.clone(),
@@ -325,8 +582,41 @@ impl RelyingParty {
     }
 }
 
-async fn saml_post(client: &Client, response: &Response) -> Result<String> {
-    let target = response.headers()[header::LOCATION].to_str()?;
+async fn expect_error(request: reqwest::RequestBuilder, expected: &str) -> Result<()> {
+    let response = request.send().await?;
+    ensure!(
+        !response.headers().contains_key(header::LOCATION),
+        "unexpected redirect"
+    );
+    if expected == "invalid_client" {
+        let challenge = response
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .context("missing client challenge")?
+            .to_str()?;
+        ensure!(
+            response.status() == StatusCode::UNAUTHORIZED
+                && challenge
+                    .split_ascii_whitespace()
+                    .next()
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("Basic")),
+            "expected Basic client challenge"
+        );
+    } else {
+        ensure!(response.status() == StatusCode::BAD_REQUEST, "expected 400");
+    }
+    let body: serde_json::Value = response.json().await?;
+    ensure!(
+        body["error"] == expected
+            && ["code", "access_token", "id_token", "refresh_token"]
+                .iter()
+                .all(|field| body.get(*field).is_none()),
+        "expected {expected} without grant or tokens"
+    );
+    Ok(())
+}
+
+async fn saml_post(client: &Client, target: &str) -> Result<String> {
     ensure!(
         target.starts_with("https://127.0.0.1:"),
         "unexpected fixture IdP"

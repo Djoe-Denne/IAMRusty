@@ -54,7 +54,10 @@ result` check rejects an unsuccessful plan. The
 - `builds` names production Cargo roots. Their dependencies are built transitively.
 - `coverage` lists packages whose unit and integration targets the runner
   partitions. Both Connect services have a unit lane and one integration
-  partition. Register corresponding jobs in `BUILD_JOBS`, `INTEGRATION_JOBS`
+  partition. The shared lane also runs `idp-connect-contract` with its
+  `server` feature. Without that feature the `v2_contract` target can
+  succeed with zero tests. Keep the feature in both the planner and the
+  coverage receipts. Register corresponding jobs in `BUILD_JOBS`, `INTEGRATION_JOBS`
   and the workflow, including coverage aggregation and the final check.
 - `runtime_consumers` adds operational dependents that Cargo alone cannot
   infer. For example, WorkConnect serves OAuthConnect and can be embedded in

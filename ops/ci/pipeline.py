@@ -30,7 +30,7 @@ GROUPS = {
     "readiness": ("crates/readiness", 1),
     "shared": ("crates", 1),
 }
-FEATURES = {"shared": ["apparatus-contracts/test-harness"]}
+FEATURES = {"shared": ["apparatus-contracts/test-harness", "idp-connect-contract/server"]}
 SHA = re.compile(r"[a-f0-9]{40}")
 INVENTORY_PATH = ROOT / ".github/ci/inventory.json"
 INVENTORY = json.loads(INVENTORY_PATH.read_text(encoding="utf-8"))
@@ -262,11 +262,17 @@ def test_partition(targets, group, index):
     return [target for target in split if isolated.get(target, 2) == index]
 
 
+def coverage_features(group, packages):
+    """A per-package Cargo invocation cannot enable an unrelated member's features."""
+    available = {package["name"] for package in packages}
+    for package in packages:
+        available.update(dep.get("rename") or dep["name"] for dep in package.get("dependencies", []))
+    features = [f for f in FEATURES.get(group, []) if f.split("/", 1)[0] in available]
+    return ["--features", ",".join(features)] if features else []
+
+
 def coverage_commands(data, group, lane, shard, root=ROOT):
     packages = coverage_packages(data, group, root)
-    extra = []
-    if FEATURES.get(group):
-        extra = ["--features", ",".join(FEATURES[group])]
     common = ["cargo", "llvm-cov", "--locked", "--no-report", "--no-fail-fast"]
     if lane == "unit":
         if shard != 0:
@@ -279,7 +285,7 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
         if not eligible:
             return []
         args = [arg for p in eligible for arg in ("--package", p["name"])]
-        return [[*common, *args, *extra, "--lib", "--bins"]]
+        return [[*common, *args, *coverage_features(group, eligible), "--lib", "--bins"]]
     if lane != "tests":
         raise ValueError("Unknown coverage lane")
     selected = test_partition(test_targets(data, group, root), group, shard)
@@ -288,7 +294,7 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
         names = [name for pkg, name in selected if pkg == package["name"]]
         if names:
             commands.append([
-                *common, "--package", package["name"], *extra,
+                *common, "--package", package["name"], *coverage_features(group, [package]),
                 *[arg for name in names for arg in ("--test", name)],
             ])
     return commands

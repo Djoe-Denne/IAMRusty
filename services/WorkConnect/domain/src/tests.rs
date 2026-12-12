@@ -45,6 +45,7 @@ fn refuse_misdirected_or_unbound_logins() {
 #[test]
 fn same_directory_id_never_crosses_authorities() {
     let first = connection().subject("directory-id");
+    assert_ne!(first, connection().subject("other-directory-id"));
     let mut other = connection();
     other.organization = Uuid::from_u128(2);
     assert_ne!(first, other.subject("directory-id"));

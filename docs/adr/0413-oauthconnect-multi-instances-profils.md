@@ -69,6 +69,28 @@ La note publiée le 2026-11-06 dans [0407](0407-contrat-authn-federee-vendor-neu
 4. **IAM possède le contexte transactionnel**, Connect la validation OIDC. Pour v2, IAM génère un nonce indépendant aléatoire, lié à sa transaction persistante, distinct du state, du nonce de state et du cookie navigateur. OIDC l'envoie à l'autorité et vérifie sa présence/égalité dans l'ID token. Le verifier PKCE ne quitte IAM qu'après consommation writer commitée, avec le nonce attendu ; Connect ne maintient aucun cache de corrélation entre authorize et complete. OAuth ne transmet pas de paramètre nonce OIDC au vendor. Le choix d'utiliser un nonce OIDC est ici retenu comme défense explicite, **pas présenté comme une obligation de tout Authorization Code flow**.
 5. **Confiance et métier conservés** : HMAC par instance couvrant METHOD/PATH complet/TIMESTAMP/BODY, fenêtre 30 s, HTTPS vérifié par défaut, exceptions locales explicites, allowlists exactes, PKCE sans downgrade, loader strict et secrets de démarrage OpenBao/direct explicites. IAM garde comptes UUID, transactions, login/link/relink et stockage des tokens. En LOGIN, email requis **avant tout lookup**, puis priorité au lien provider+ID, rapprochement email seulement si le provider le déclare vérifié, sinon règles actuelles de compte incomplet/refus. LINK authentifié accepte email absent et refuse l'identité liée ailleurs. Erreurs via les mécanismes RustyCog et conversions du contrat existants, pas de nouveau protocole d'erreurs.
 
+### Enterprise login exception — 2026-12-12
+
+The product owner approved this narrow amendment to decision 5 for
+STORY-007 E2 and STORY-024.02 E2. For an organization connection, IAM may
+resolve an **existing explicit link** without a provider email. Require
+the exact registered authority and the verified subject of that authority.
+For OIDC, bind the exact issuer and subject to the selected connection.
+An identical subject under another issuer does not match.
+
+An absent or changed email neither prevents this lookup nor selects a
+different account. Never use an email fallback, synthesize an address or
+edit saved addresses during enterprise login. Without a confirmed link,
+require a separate explicit signup or linking intent. Apply the usual IAM
+account, browser and second-factor checks before issuing a session. A link
+does not grant organization access.
+
+This decision concerns provider email at login, not whether an oodhive
+account requires an address. It does not ratify the other proposals in
+[ADR 0414](0414-oauth-provider-intents.md) or
+[ADR 0419](0419-enterprise-sign-in-bridge.md). Implementation and deployed
+verification remain separate from this decision.
+
 ### Portée exacte de la supersession partielle — effective le 2026-11-06
 
 - **0408** : remplacer Décision 1–2 (deux services / N+1 = nouveau service), la partie « config + service » de 3, les ports/préfixes distincts de 6 et l'alternative rejetant le service unique. Conserver frontière HTTP hors IAM, registry typé, exceptions stateless de 5, absence de nest de 4 et report de 7. Un nouveau fournisseur compatible devient une entrée de configuration ; un besoin hors des deux profils nécessite un nouveau cadrage.

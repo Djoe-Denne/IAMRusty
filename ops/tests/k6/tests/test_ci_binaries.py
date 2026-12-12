@@ -392,6 +392,8 @@ class PackagingTests(unittest.TestCase):
             "oodhive-monolith": "oodhive-monolith",
             "hive-service": "hive-service", "manifesto-service": "manifesto-service",
             "telegraph-service": "telegraph-service",
+            "work-connect-service": "work-connect-service",
+            "sentinel-sync": "sentinel-sync",
             "hive-migration": "hivemigration",
             "manifesto-migration": "manifestomigration",
             "telegraph-migration": "telegraphmigration",

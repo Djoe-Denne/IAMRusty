@@ -57,6 +57,9 @@ impl Authenticator for TestPeer {
     }
     async fn authenticate(&self, _: Option<String>, evidence: Evidence) -> Result<String, Failure> {
         match evidence {
+            Evidence::Directory(user, password) if user == "pat" && password == "valid" => {
+                Ok("another-id".into())
+            }
             Evidence::Directory(_, password) if password == "valid" => Ok("fixed-id".into()),
             _ => Err(Failure::Denied),
         }
@@ -285,6 +288,11 @@ async fn only_the_bound_client_can_obtain_one_result_even_with_shared_storage(
         .await?;
     assert_eq!(first.id_token, second.id_token);
     assert_ne!(first.access_token, second.access_token);
+    let distinct = code(&a, "pat").await?;
+    let other = a
+        .redeem("client", "synthetic", CALLBACK, &distinct, VERIFIER)
+        .await?;
+    assert_ne!(first.id_token, other.id_token);
     Ok(())
 }
 

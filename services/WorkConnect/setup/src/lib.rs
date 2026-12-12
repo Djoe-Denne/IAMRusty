@@ -18,7 +18,7 @@ use work_connect_domain::{
     Connection,
 };
 use work_connect_http::{create_prefixed_router, create_router, Publication, SERVICE_PREFIX};
-use work_connect_infra::{repository::Store, Directory, Issuer, ServiceProvider};
+use work_connect_infra::{repository::Store, CpuBudget, Directory, Issuer, ServiceProvider};
 
 /// One composition root in both deployment modes.
 pub struct AppBuilder(Config);
@@ -73,7 +73,8 @@ impl AppBuilder {
         let mut entries = Vec::new();
         for item in config.connections {
             let issuer = format!("{}{SERVICE_PREFIX}/{}", config.origin, item.slug);
-            let signer = Issuer::new(&read(&item.signing_key_file)?)
+            let cpu = CpuBudget::default();
+            let signer = Issuer::new(&read(&item.signing_key_file)?, cpu.clone())
                 .map_err(|_| boot_error("issuer key"))?;
             let raw = read(&item.client_secret_file)?;
             let secret = raw.trim_end_matches(['\r', '\n']);
@@ -106,6 +107,7 @@ impl AppBuilder {
                         &read(&metadata_file)?,
                         read(&certificate_file)?,
                         store.as_ref().clone(),
+                        cpu,
                     )
                     .map_err(|_| boot_error("SAML metadata or bindings"))?,
                 ),

@@ -4,6 +4,13 @@ Date : 2026-11-08. Base inspectée : `b028c2fdc213eee26f3e009392301955e920ce5f`.
 
 ## 1. Autorité et périmètre
 
+For enterprise connections, the
+[2026-12-12 amendment to ADR 0413](../adr/0413-oauthconnect-multi-instances-profils.md#enterprise-login-exception--2026-12-12)
+supersedes the email prerequisite and matching rules in sections 5 and 9.
+Test login with a missing or changed email on an existing link, refusal to
+select an account by email alone, and isolation across authorities. An
+unlinked identity needs a separate signup or link operation.
+
 - Déjà acceptés : nonce IAM indépendant et durable, API v2 authorize+complete, consommation writer avant complétion, migration additive nullable, LOGIN/LINK/RELINK uniformes et aucun fallback v1. Le présent texte précise les coutures et l'ordre d'exécution de ces invariants, pas une nouvelle frontière : **aucune nouvelle ADR** et aucun changement de Statut/Réalité de 0413.
 - Connect est un acquis du lot précédent : le parent rapporte **295 PASS**. Ne pas rouvrir ses profils, OIDC/JWKS, AppState HMAC-only ou son listener ; l'[annexe de frontière service, dont §10](oauthconnect-oidc-service-boundary.md#10-amendement--appstate-hmac-only-sans-autorité-jwt), reste applicable. Ces preuves ne sont pas réexécutées ici et ne sont pas des preuves IAM.
 - SDK `93b890ff7b821e9cb2e7d0aeb81957d098778a2f` immuable. IAM dépend du contrat vendor-neutral, jamais de `oauth-connect-infra`, JSONPath ou `openidconnect`. Pas de nouveau profil, claim riche, API métier, autorité JWT, cache de nonce ou harness.

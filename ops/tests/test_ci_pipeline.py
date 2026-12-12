@@ -75,6 +75,27 @@ class PlannerTests(unittest.TestCase):
             self.assertTrue(p.execution_scope("full")["integration"][group])
         self.assertEqual(build.build_arguments("iam")[:2], ["build", "--locked"])
 
+    def test_shared_coverage_runs_the_server_gated_connect_contract(self):
+        contract = next(pkg for pkg in self.data["packages"] if pkg["name"] == "idp-connect-contract")
+        contract["targets"].append({"name": "v2_contract", "kind": ["test"], "test": True})
+        reference = next(pkg for pkg in self.data["packages"] if pkg["name"] == "apparatus-reference-kv")
+        reference["dependencies"].append({"name": "apparatus-contracts"})
+        commands = p.coverage_commands(self.data, "shared", "tests", 0, self.root)
+        selected = [cmd for cmd in commands if "v2_contract" in cmd]
+        self.assertEqual(len(selected), 1)
+        command = selected[0]
+        self.assertEqual(command[command.index("--package") + 1], contract["name"])
+        # Without the feature, Cargo can report success with zero v2 tests.
+        self.assertEqual(command[command.index("--features") + 1], "idp-connect-contract/server")
+        for cmd in commands:
+            if "v2_contract" not in cmd:
+                self.assertFalse(any("idp-connect-contract/server" in arg for arg in cmd))
+            if reference["name"] in cmd:
+                self.assertEqual(cmd[cmd.index("--features") + 1], "apparatus-contracts/test-harness")
+        unit, = p.coverage_commands(self.data, "shared", "unit", 0, self.root)
+        self.assertIn(contract["name"], unit)
+        self.assertIn("apparatus-contracts/test-harness", unit[unit.index("--features") + 1].split(","))
+
     def test_unknown_workspace_package_is_not_silently_omitted(self):
         self.data["packages"].append({
             "name": "unknown", "manifest_path": str(self.root / "new/Cargo.toml")})

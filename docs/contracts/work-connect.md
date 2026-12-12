@@ -29,7 +29,12 @@ client authentication over TLS. Publish no role, membership or account events.
   again. Cancellation returns `access_denied` and the original state.
 - `POST /ldap` authenticates against the configured TLS directory. Require
   a nonempty password and a single stable directory ID. Credentials are
-  transient. Do not log, persist, echo or forward them to IAM.
+  transient. Do not log, persist, echo or forward them to IAM. Only the
+  directory form uses `Referrer-Policy: strict-origin` so native submissions
+  carry an exact `Origin` without the authorization query. Require a single
+  matching origin for login and cancellation. Redirects and all other
+  responses use `no-referrer`. LDAP busy (51) and unavailable (52) during
+  bind or search return HTTP 503 locally, not a user refusal.
 - `POST /acs` accepts only a response to this connection's outstanding SAML
   request. Check trusted metadata, signature coverage, time, issuer,
   audience, recipient, correlation and replay before using a persistent ID.
@@ -39,6 +44,14 @@ client authentication over TLS. Publish no role, membership or account events.
   the code atomically. Return a short-lived RS256 ID token with exact issuer,
   client audience, stable subject and nonce. No refresh token, platform
   scope, group, role, or automatic account assignment.
+- Token errors contain only `error`. Follow [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2):
+  return HTTP 401 `invalid_client` with a Basic challenge for failed client
+  authentication; HTTP 400 `invalid_request` for malformed or incomplete
+  requests or multiple credentials; `unsupported_grant_type` for other
+  grants; and `invalid_grant` for a rejected code, callback or PKCE proof.
+  Authenticate the client and check the callback before consumption. Check
+  the supplied proof after consumption. For dependency failures, return
+  HTTP 503 `temporarily_unavailable` rather than a grant rejection.
 
 Use the [OIDC code flow](https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowAuth)
 and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html). Keep secrets

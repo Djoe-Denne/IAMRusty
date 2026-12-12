@@ -79,17 +79,16 @@ impl Authenticator for Directory {
             .await
             .map_err(|_| Failure::Unavailable)?;
         let bind = async {
-            ldap.simple_bind(&dn, &password)
+            let result = ldap
+                .simple_bind(&dn, &password)
                 .await
-                .map_err(|_| Failure::Unavailable)?
-                .success()
-                .map_err(|_| Failure::Denied)?;
-            let (mut entries, _) = ldap
+                .map_err(|_| Failure::Unavailable)?;
+            check_result(result.rc)?;
+            let ldap3::SearchResult(mut entries, result) = ldap
                 .search(&dn, Scope::Base, "(objectClass=*)", vec!["entryUUID"])
                 .await
-                .map_err(|_| Failure::Unavailable)?
-                .success()
-                .map_err(|_| Failure::Denied)?;
+                .map_err(|_| Failure::Unavailable)?;
+            check_result(result.rc)?;
             if entries.len() != 1 {
                 return Err(Failure::Denied);
             }
@@ -108,6 +107,31 @@ impl Authenticator for Directory {
         tokio::select! {
             result = bind => result,
             _ = driver.drive() => Err(Failure::Unavailable),
+        }
+    }
+}
+
+// RFC 4511, Appendix A.2: classify the status, never the diagnostic text.
+const fn check_result(code: u32) -> Result<(), Failure> {
+    match code {
+        0 => Ok(()),
+        51 | 52 => Err(Failure::Unavailable),
+        _ => Err(Failure::Denied),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_result, Failure};
+
+    #[test]
+    fn only_success_passes_and_busy_or_offline_is_not_a_user_denial() {
+        assert_eq!(check_result(0), Ok(()));
+        for code in [51, 52] {
+            assert_eq!(check_result(code), Err(Failure::Unavailable));
+        }
+        for code in [10, 49, 50, 53] {
+            assert_eq!(check_result(code), Err(Failure::Denied));
         }
     }
 }
