@@ -1,0 +1,38 @@
+---
+id: STORY-024.02
+title: Manage organization connections and explicit account links
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:51Z'
+labels:
+  - enterprise
+  - technical
+dependencies:
+  - STORY-024.01
+documentation:
+  - docs/adr/0305-account-identity-trust-domain.md
+  - docs/adr/0417-browser-only-platform-user-access.md
+parent_task_id: STORY-024
+type: task
+ordinal: 58000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Give authorized administrators a test-before-enable workflow. Keep the work connection separate from the person's account, group mappings and organization membership.
+
+**Covers:** [STORY-024](story-024%20-%20Configure-work-sign-in-for-my-organization.md), E1–E3. **Relative effort:** L.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Depends on: [STORY-024.01](story-024.01%20-%20Decide-the-enterprise-sign-in-boundary-owned-by-oodhive.md)
+
+References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Browser access](../../../../../../docs/adr/0417-browser-only-platform-user-access.md)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Prove configuration, test, enable and disable operations are scoped to one organization. Failed validation or an unauthorized change leaves the active configuration intact.
+- [ ] #2 E2 - Verify the shared signup and linking rules of STORY-005, STORY-006 and STORY-007, including recent account proof, confirmation by the provider, any required second factor and conflict guidance without automatic reassignment.
+- [ ] #3 E3 - Demonstrate that authentication alone grants no organizational rights and that an organization block survives use of a different sign-in method.
+<!-- AC:END -->

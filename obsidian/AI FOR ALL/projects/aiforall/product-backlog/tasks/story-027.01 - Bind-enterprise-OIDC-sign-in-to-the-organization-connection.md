@@ -1,0 +1,38 @@
+---
+id: STORY-027.01
+title: Bind enterprise OIDC sign-in to the organization connection
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:51Z'
+labels:
+  - enterprise
+  - technical
+dependencies:
+  - STORY-024.02
+documentation:
+  - https://openid.net/specs/openid-connect-core-1_0.html
+  - docs/contracts/oauthconnect-multi-instances.md
+  - docs/adr/0417-browser-only-platform-user-access.md
+parent_task_id: STORY-027
+type: task
+ordinal: 61000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Evaluate reuse of the configured OIDC profile and keep provider identity separate from application authorization.
+
+**Covers:** [STORY-027](story-027%20-%20Sign-in-through-my-organizations-OpenID-Connect-provider.md), E1–E3. **Relative effort:** M.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Depends on: [STORY-024.02](story-024.02%20-%20Manage-organization-connections-and-explicit-account-links.md)
+
+References: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) · [Provider profiles](../../../../../../docs/contracts/oauthconnect-multi-instances.md) · [Browser access](../../../../../../docs/adr/0417-browser-only-platform-user-access.md)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Confirm the exact issuer and subject are used within the selected connection. Verify rename continuity, different issuers with equal subjects and explicit first-use linking.
+- [ ] #2 E2 - Qualify the browser return, required local checks and failed or cancelled sign-in using an independent OIDC provider fixture. No organization grant follows from authentication alone.
+<!-- AC:END -->

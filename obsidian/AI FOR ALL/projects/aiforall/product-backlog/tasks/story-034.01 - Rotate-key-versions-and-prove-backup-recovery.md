@@ -1,0 +1,38 @@
+---
+id: STORY-034.01
+title: Rotate key versions and prove backup recovery
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:55Z'
+labels:
+  - enterprise
+  - technical
+dependencies:
+  - STORY-032.03
+documentation:
+  - docs/plans/story-022-security-max-qualification.md
+  - https://docs.cloud.google.com/kms/docs/envelope-encryption
+parent_task_id: STORY-034
+type: task
+ordinal: 72000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Track the active writing version separately from the versions required by stored records and backups.
+
+**Covers:** [STORY-034](story-034%20-%20Rotate-an-organization-key-without-losing-protected-content.md), E1–E3. **Relative effort:** L.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Related: [STORY-022.05](story-022.05%20-%20Qualify-the-SECURITY-MAX-TLS-encryption-and-key-custody-profiles.md)
+- Depends on: [STORY-032.03](story-032.03%20-%20Protect-stored-content-and-derived-data-under-the-selected-mode.md)
+
+References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Verify concurrent writes, interruption and resumption across rotation. Older content remains readable only with the required authorization; unfinished migration is visible.
+- [ ] #2 E2 - Restore representative backups from before and after the switch. Show remaining key dependencies and report unavailable or permanently lost versions accurately.
+<!-- AC:END -->

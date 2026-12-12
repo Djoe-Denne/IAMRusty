@@ -1,0 +1,39 @@
+---
+id: STORY-024
+title: Configure work sign-in for my organization
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:30Z'
+updated_date: '2026-12-12T16:00:11Z'
+labels:
+  - enterprise
+  - business
+dependencies: []
+references:
+  - >-
+    obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
+    Enterprise-sign-in-directory-access-and-organization-encryption.md
+documentation:
+  - docs/adr/0407-contrat-authn-federee-vendor-neutral.md
+  - docs/adr/0305-account-identity-trust-domain.md
+ordinal: 45000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+As an organization administrator, I want to test and enable a work sign-in connection for my organization so that members can choose the right service.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Related: [STORY-005](story-005%20-%20Add-an-external-provider-as-a-sign-in-method.md)
+- Technical work: [STORY-024.01](story-024.01%20-%20Decide-the-enterprise-sign-in-boundary-owned-by-oodhive.md), [STORY-024.02](story-024.02%20-%20Manage-organization-connections-and-explicit-account-links.md)
+
+References: [Federated sign-in](../../../../../../docs/adr/0407-contrat-authn-federee-vendor-neutral.md) · [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - I can name and test an Active Directory/LDAP, SAML 2.0 or OpenID Connect connection before enabling it. An unsuccessful test leaves the working configuration intact.
+- [ ] #2 E2 - When I enable a verified connection, eligible people can select it for this organization. Disabling it stops new sign-ins through that connection without changing another organization's options.
+- [ ] #3 E3 - A member without the required administrative permission cannot change the connection. Testing it neither links a personal account nor grants a role.
+<!-- AC:END -->
