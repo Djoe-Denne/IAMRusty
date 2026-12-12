@@ -42,7 +42,7 @@ pub struct AuthorizeAuthenticationCommand {
 }
 
 impl AuthorizeAuthenticationCommand {
-    const KEY: &'static str = "authorize_authentication";
+    const KEY: &str = "authorize_authentication";
 
     /// Move the validated wire request into the command.
     #[must_use]
@@ -106,7 +106,7 @@ pub struct CompleteAuthorizationCommand {
 }
 
 impl CompleteAuthorizationCommand {
-    const KEY: &'static str = "complete_authorization";
+    const KEY: &str = "complete_authorization";
 
     /// Move the code and its verification context without cloning them.
     #[must_use]
