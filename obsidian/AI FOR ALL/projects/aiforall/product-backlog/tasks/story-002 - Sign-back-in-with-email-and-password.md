@@ -1,10 +1,10 @@
 ---
 id: STORY-002
 title: Sign back in with email and password
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-11-21T15:12:49Z'
-updated_date: '2026-12-10T14:06:39Z'
+updated_date: '2026-12-12T11:51:32Z'
 labels: []
 dependencies: []
 documentation:
@@ -12,6 +12,7 @@ documentation:
   - services/IAMRusty/qa/scenarii/12_login_email_password_success.md
   - services/IAMRusty/qa/scenarii/13_login_email_password_failure.md
   - docs/missions/20261210-account-stories-delivery.md
+  - docs/missions/20261212-browser-sign-in.md
 ordinal: 2000
 ---
 
@@ -56,3 +57,9 @@ Wave evidence for E1–E3 and W3: project return and credential refusal are cove
 
 Live HTTPS Chrome verified return through the normal password form from Service status and direct entry to home, both with a protected account read for the expected account. Unknown address and wrong password each produced 401 invalid_credentials, identical UI feedback, and no authenticated cookie. Canonical project return remains covered by the focused Web/IAM tests; the live browser origin in this run was Service status.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+E1–E3 and STORY-002.01 are complete. The recorded live HTTPS session returned to Service status or home and refused both invalid credential cases identically. Focused tests cover project returns. See the linked report for the protected-read and session evidence.
+<!-- SECTION:FINAL_SUMMARY:END -->

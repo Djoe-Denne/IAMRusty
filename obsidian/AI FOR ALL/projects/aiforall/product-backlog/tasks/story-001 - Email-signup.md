@@ -1,10 +1,10 @@
 ---
 id: STORY-001
 title: Email signup
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-21T14:58:04Z'
-updated_date: '2026-12-10T14:06:38Z'
+updated_date: '2026-12-12T11:51:17Z'
 labels: []
 dependencies: []
 references:
@@ -15,6 +15,7 @@ documentation:
   - docs/functional/projet.md
   - docs/contracts/web-signup-account.md
   - docs/missions/20261210-account-stories-delivery.md
+  - docs/missions/20261212-browser-sign-in.md
 ordinal: 1000
 ---
 
@@ -56,3 +57,9 @@ Wave evidence for E1: the anonymous project page and exact shell route pass the 
 
 2026-12-10 live qualification: real local HTTPS Chromium without an account rendered the independently published public-active Manifesto project title and description on direct navigation and reload (API 200, no credential headers). An independently created private project was readable by its owner and returned 403 anonymously, with a generic unavailable UI and no protected fixture content exposed. Only Taskboard catalogue metadata was synthetic; setup used the normal authenticated API and ACL convergence.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All five examples are complete. PR #97 and the December 10 live Chrome report cover signup, confirmation, resend, separate sign-in and public project entry, with a private-project refusal control. The linked delivery record distinguishes real ingress and mail from the Web fixtures.
+<!-- SECTION:FINAL_SUMMARY:END -->

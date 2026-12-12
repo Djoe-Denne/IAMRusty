@@ -1,16 +1,19 @@
 ---
 id: STORY-010
 title: Stay signed in while using oodhive
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-11-21T19:21:41Z'
-updated_date: '2026-12-10T14:06:41Z'
+updated_date: '2026-12-12T11:51:40Z'
 labels: []
 dependencies: []
+references:
+  - https://github.com/Djoe-Denne/IAMRusty/actions/runs/48968181490
 documentation:
   - docs/functional/identite.md
   - docs/guides/repository-security.md
   - docs/missions/20261210-account-stories-delivery.md
+  - docs/missions/20261212-browser-sign-in.md
 ordinal: 10000
 ---
 
@@ -31,9 +34,9 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 E1 - While the person is using oodhive, if their short-lived access expires but their session can still be renewed, they continue without a new sign-in prompt or an unexpected change of page.
-- [ ] #2 E2 - If the session has ended and cannot be renewed, require normal sign-in before further protected activity. Renewal cannot reopen a session ended by sign-out or password recovery.
+- [x] #2 E2 - If the session has ended and cannot be renewed, require normal sign-in before further protected activity. Renewal cannot reopen a session ended by sign-out or password recovery.
 - [x] #3 E3 - After the person closes the browser without signing out and returns in the same browser, resume their session without a sign-in prompt if it is still valid or renewable. Otherwise require sign-in before protected activity.
-- [ ] #4 E4 - A copy of the cookies or tokens from an oodhive session is not enough on its own to access the account or renew the session from another browser.
+- [x] #4 E4 - A copy of the cookies or tokens from an oodhive session is not enough on its own to access the account or renew the session from another browser.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -45,3 +48,9 @@ Wave evidence for E1–E4: native tests cover renewal, explicit idle aging, logo
 
 Owner-approved activity-driven E1 interpretation proved on real local HTTPS Chromium: trusted activity renewed with 204 and the same protected account returned 200 beyond the original 1800-second cutoff, with zero main-frame navigations. A real Chrome process close/relaunch in the same profile restored the same account while valid; re-opening an inactive profile after the original idle deadline required sign-in with a denied session challenge. Logout and confirmed password recovery also returned the old browser to sign-in. Hosted auth-browser-password-binding passed its 24-request HTTP controls for copied cookie and unrelated signer; the HTTP result is distinct from a separate browser-profile transfer test.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+E1 and E3 retain their live Chrome evidence. E2 and E4 are supported by the deployed binding, logout and recovery checks on the PR #125 merge tree, alongside the native expiration and revocation tests. A session reference by itself does not authorize either protected account access or renewal. No claim is made about transferring a complete browser profile.
+<!-- SECTION:FINAL_SUMMARY:END -->
