@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{Position, Reason};
@@ -66,13 +67,46 @@ pub struct Head {
     pub needs_cut: bool,
 }
 
+/// Opaque index of a verified principal. The issuer is part of the identity.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct AdminPrincipal([u8; 32]);
+
+impl AdminPrincipal {
+    /// Use the exact issuer from the authenticated principal, never a request field.
+    #[must_use]
+    pub fn from_verified(issuer: &str, subject: Uuid) -> Option<Self> {
+        if issuer.trim().is_empty() || subject.is_nil() {
+            return None;
+        }
+        // The fixed-width UUID keeps the two inputs unambiguous.
+        let digest = Sha256::new()
+            .chain_update(b"work-connect/admin/v1\0")
+            .chain_update(subject.as_bytes())
+            .chain_update(issuer.as_bytes())
+            .finalize();
+        Some(Self(digest.into()))
+    }
+
+    /// Database equality key, not an authorization credential.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for AdminPrincipal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AdminPrincipal([redacted])")
+    }
+}
+
 /// Reference to a writer-verified administrator decision, never a request claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Admin {
     /// Organization in which this authority is valid.
     pub organization: Uuid,
     /// Opaque reference to the fully qualified principal.
-    pub principal: Uuid,
+    pub principal: AdminPrincipal,
     /// Current serialized permission evidence.
     pub fence: u64,
 }

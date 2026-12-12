@@ -29,15 +29,15 @@ const fn binding() -> Binding {
     }
 }
 
-const fn admin() -> Admin {
+fn admin() -> Admin {
     Admin {
         organization: id(1),
-        principal: id(9),
+        principal: super::AdminPrincipal::from_verified("https://platform.example", id(9)).unwrap(),
         fence: 8,
     }
 }
 
-const fn control(n: u128) -> Control {
+fn control(n: u128) -> Control {
     Control {
         id: id(n),
         admin: admin(),
@@ -127,6 +127,17 @@ fn held(f: &Facts, input: &Input) -> Receipt {
 
 fn refuses(f: &Facts, input: &Input, expected: Reason) {
     assert_eq!(decide(f, input), Decision::Rejected(expected));
+}
+
+#[test]
+fn administrator_fence_requires_both_issuer_and_subject() {
+    let principal = super::AdminPrincipal::from_verified;
+    let actor = admin().principal;
+    assert_eq!(principal("https://platform.example", id(9)), Some(actor));
+    assert_ne!(principal("https://other.example", id(9)), Some(actor));
+    assert_ne!(principal("https://platform.example", id(10)), Some(actor));
+    assert_eq!(principal("", id(9)), None);
+    assert_eq!(principal("https://platform.example", Uuid::nil()), None);
 }
 
 #[test]

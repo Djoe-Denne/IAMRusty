@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub use authority::{
-    claim, Admin, Authority, Binding, Claim, ConfigRevision, DirectoryRevision, Epoch, Head,
-    Overlap, Scope, Selection, SourceKind,
+    claim, Admin, AdminPrincipal, Authority, Binding, Claim, ConfigRevision, DirectoryRevision,
+    Epoch, Head, Overlap, Scope, Selection, SourceKind,
 };
 pub use directory::{
     Activity, Attributes, Cause, Directory, Edge, Entry, GroupKey, Key, Mutation, Observation,
