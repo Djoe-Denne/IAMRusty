@@ -3,7 +3,7 @@
   "schema": "aiforall.image-targets/v1",
   "groups": {
     "local-full": ["iam", "hive", "telegraph", "manifesto", "lazaret", "sentinel", "ext-authz", "controller"],
-    "workspace": ["iam", "hive", "telegraph", "manifesto", "lazaret", "sentinel", "ext-authz", "controller", "oauth"],
+    "workspace": ["iam", "hive", "telegraph", "manifesto", "lazaret", "sentinel", "ext-authz", "controller", "oauth", "work-connect"],
     "openbao": ["oauth", "lazaret"]
   },
    "extra_outputs": {"workspace": {"oodhive-monolith": "oodhive-monolith"}},
@@ -38,6 +38,11 @@
       "source": "aiforall-oauth-connect-service:latest", "dockerfile": "services/OAuthConnect/Dockerfile",
       "outputs": {"oauth-connect-service": "oauth-connect-service"},
       "inputs": ["services/OAuthConnect/"], "features": []
+    },
+    "work-connect": {
+      "source": "aiforall-work-connect-service:local-full", "dockerfile": "services/WorkConnect/Dockerfile",
+      "outputs": {"work-connect-service": "work-connect-service"},
+      "inputs": ["services/WorkConnect/"], "features": []
     },
     "sentinel": {
       "source": "aiforall-sentinel-sync:local-full", "dockerfile": "ops/deploy/build/Dockerfile.worker",

@@ -17,6 +17,9 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 readiness = { path = "../../crates/readiness" }
+work-connect-configuration = { path = "../../services/WorkConnect/configuration" }
+work-connect-http = { path = "../../services/WorkConnect/http" }
+work-connect-setup = { path = "../../services/WorkConnect/setup" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 iam-application = { path = "../../services/IAMRusty/application" }

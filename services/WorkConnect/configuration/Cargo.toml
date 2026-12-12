@@ -1,0 +1,17 @@
+[package]
+name = "work-connect-configuration"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WorkConnect immutable startup catalogue"
+
+[lints]
+workspace = true
+
+[dependencies]
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["core", "config"] }
+serde.workspace = true
+toml.workspace = true
+url.workspace = true
+uuid.workspace = true

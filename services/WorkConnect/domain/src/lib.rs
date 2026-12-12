@@ -1,0 +1,129 @@
+//! Identity and authorization-code invariants for `WorkConnect`.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+pub mod port;
+
+/// Closed failure categories, with no protocol payload or credential details.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Failure {
+    /// Input or upstream authentication rejected.
+    #[error("request denied")]
+    Denied,
+    /// A bounded dependency or local resource is unavailable.
+    #[error("service unavailable")]
+    Unavailable,
+}
+
+/// One configured, immutable relying party.
+pub struct Connection {
+    /// Organization authority, distinct from a platform account.
+    pub organization: Uuid,
+    /// Exact OIDC issuer, including the connection path.
+    pub issuer: String,
+    /// Registered `OAuthConnect` client.
+    pub client_id: String,
+    /// Registered IAM callback.
+    pub redirect_uri: String,
+}
+
+/// Parameters held for a single browser authorization.
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Authorization {
+    /// Registered client.
+    pub client_id: String,
+    /// Callback to match exactly.
+    pub redirect_uri: String,
+    /// Only the code flow is supported.
+    pub response_type: String,
+    /// Requested claim set.
+    pub scope: String,
+    /// Opaque IAM correlation.
+    pub state: String,
+    /// ID token binding.
+    pub nonce: String,
+    /// PKCE digest.
+    pub code_challenge: String,
+    /// PKCE transformation.
+    pub code_challenge_method: String,
+}
+
+impl Connection {
+    /// Whether this request can start a login on the connection.
+    pub fn accepts(&self, request: &Authorization) -> bool {
+        request.client_id == self.client_id
+            && request.redirect_uri == self.redirect_uri
+            && request.response_type == "code"
+            && request.scope == "openid"
+            && !request.state.is_empty()
+            && request.state.len() <= 512
+            && request.state.bytes().all(|b| b.is_ascii_graphic())
+            && is_digest(&request.nonce)
+            && is_digest(&request.code_challenge)
+            && request.code_challenge_method == "S256"
+    }
+
+    /// Map an upstream stable identifier to a connection-local subject.
+    pub fn subject(&self, stable_id: &str) -> String {
+        digest(&format!(
+            "{}:{}:{stable_id}",
+            self.organization,
+            digest(&self.issuer)
+        ))
+    }
+}
+
+impl Authorization {
+    /// Match the S256 proof at the back-channel exchange.
+    pub fn matches_verifier(&self, verifier: &str) -> bool {
+        (43..=128).contains(&verifier.len())
+            && verifier
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+            && bool::from(
+                digest(verifier)
+                    .as_bytes()
+                    .ct_eq(self.code_challenge.as_bytes()),
+            )
+    }
+}
+
+/// Base64url SHA-256 digest.
+pub fn digest(value: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes()))
+}
+
+/// Canonical unpadded 256-bit value.
+pub fn is_digest(value: &str) -> bool {
+    value.len() == 43
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 32)
+}
+
+/// Server-side state; only random references cross the browser boundary.
+#[derive(Serialize, Deserialize)]
+pub enum Transaction {
+    /// Awaiting an upstream proof.
+    Pending {
+        /// Validated relying party parameters.
+        request: Authorization,
+        /// Correlation data for SP-initiated SSO, absent for LDAP.
+        saml: Option<String>,
+    },
+    /// Redeemable once by the configured client.
+    Approved {
+        /// Original approved parameters.
+        request: Authorization,
+        /// Connection-specific opaque subject.
+        subject: String,
+    },
+}
+
+#[cfg(test)]
+mod tests;

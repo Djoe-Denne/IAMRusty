@@ -28,6 +28,13 @@ members = [
     "services/OAuthConnect/infra",
     "services/OAuthConnect/http",
     "services/OAuthConnect/setup",
+    "services/WorkConnect",
+    "services/WorkConnect/domain",
+    "services/WorkConnect/application",
+    "services/WorkConnect/configuration",
+    "services/WorkConnect/infra",
+    "services/WorkConnect/http",
+    "services/WorkConnect/setup",
     # Modular monolith binary
     "runtime/monolith",
 

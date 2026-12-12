@@ -1,0 +1,37 @@
+[package]
+name = "work-connect-service"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WorkConnect enterprise sign-in bridge"
+
+[lints]
+workspace = true
+
+[dependencies]
+work-connect-configuration = { path = "configuration" }
+work-connect-setup = { path = "setup" }
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["core", "logger"] }
+tokio.workspace = true
+
+[dev-dependencies]
+rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] }
+work-connect-infra = { path = "infra" }
+work-connect-domain = { path = "domain" }
+oauth-connect-configuration = { path = "../OAuthConnect/configuration" }
+oauth-connect-infra = { path = "../OAuthConnect/infra" }
+idp-connect-contract = { path = "../../crates/idp-connect-contract" }
+rand_10.workspace = true
+rsa.workspace = true
+rcgen.workspace = true
+uuid.workspace = true
+serial_test.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+reqwest = { workspace = true, features = ["cookies"] }
+serde_json.workspace = true
+sqlx.workspace = true
+url.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["time"] }

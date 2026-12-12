@@ -1,0 +1,14 @@
+issuer: "{{issuer}}"
+storage:
+  type: memory
+web:
+  https: 0.0.0.0:5554
+  tlsCert: /etc/dex/tls.crt
+  tlsKey: /etc/dex/tls.key
+enablePasswordDB: true
+staticClients:
+  - id: control
+    name: OAuthConnect
+    secret: "{{secret}}"
+    redirectURIs:
+      - https://work.example.org/callback

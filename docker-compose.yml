@@ -373,6 +373,37 @@ services:
     networks:
       - aiforall-network
 
+  # Optional enterprise bridge. No credentials or issuers are enabled by default.
+  work-connect-service:
+    profiles: [enterprise]
+    build:
+      context: .
+      dockerfile: services/WorkConnect/Dockerfile
+    ports:
+      - "127.0.0.1:8447:8443"
+    environment:
+      RUN_ENV: development
+    volumes:
+      - type: bind
+        source: ${WORK_CONNECT_CONFIG_DIR:-../aiforall-work-connect/config}
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WORK_CONNECT_RUNTIME_DIR:-../aiforall-work-connect/runtime}
+        target: /run/work-connect
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      build-artifacts:
+        condition: service_completed_successfully
+      create-databases:
+        condition: service_completed_successfully
+    networks:
+      - aiforall-network
+
   # Database Management Tools
   # These utility services are only launched when the `tools` profile is
   # selected, e.g. `docker compose --profile tools run truncate-db`. They are
@@ -537,6 +568,7 @@ services:
         psql -h postgres -U postgres -c 'CREATE DATABASE hive_dev;' &&
         psql -h postgres -U postgres -c 'CREATE DATABASE manifesto_dev;' &&
         psql -h postgres -U postgres -c 'CREATE DATABASE lazaret_dev;' &&
+        (psql -h postgres -U postgres -lqt | cut -d '|' -f 1 | grep -qw work_connect_dev || createdb -h postgres -U postgres work_connect_dev) &&
         psql -h postgres -U postgres -c 'CREATE DATABASE openfga_dev;' &&
         psql -h postgres -U postgres -c 'GRANT ALL PRIVILEGES ON DATABASE iam_dev TO postgres;' &&
         psql -h postgres -U postgres -c 'GRANT ALL PRIVILEGES ON DATABASE telegraph_dev TO postgres;' &&

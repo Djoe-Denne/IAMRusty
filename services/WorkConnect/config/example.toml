@@ -1,0 +1,39 @@
+# Example only. Mount the registered callback, keys and TLS material before startup.
+origin = "https://work.example.org"
+database_url_file = "/run/work-connect/writer-url"
+
+[server]
+host = "0.0.0.0"
+port = 0
+tls_enabled = true
+tls_port = 8443
+tls_cert_path = "/run/work-connect/tls.crt"
+tls_key_path = "/run/work-connect/tls.key"
+
+[[connections]]
+organization = "2db309a6-8580-42e5-b3ab-d550e755845b"
+slug = "northwind"
+client_id = "northwind"
+redirect_uri = "https://work.example.org/iam/api/auth/northwind/callback"
+client_secret_file = "/run/work-connect/northwind-client"
+signing_key_file = "/run/work-connect/northwind.pem"
+
+[connections.provider]
+type = "ldap"
+endpoint = "ldaps://directory.example.org:636"
+people_dn = "ou=people,dc=example,dc=org"
+ca_file = "/run/work-connect/directory-ca.pem"
+
+[[connections]]
+organization = "2db309a6-8580-42e5-b3ab-d550e755845b"
+slug = "northwindsso"
+client_id = "northwindsso"
+redirect_uri = "https://work.example.org/iam/api/auth/northwindsso/callback"
+client_secret_file = "/run/work-connect/northwindsso-client"
+signing_key_file = "/run/work-connect/northwindsso.pem"
+
+[connections.provider]
+type = "saml"
+entity_id = "https://sso.example.org/idp"
+metadata_file = "/run/work-connect/idp.xml"
+certificate_file = "/run/work-connect/metadata-signer.crt"

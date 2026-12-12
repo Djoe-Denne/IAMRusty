@@ -1,0 +1,22 @@
+[package]
+name = "work-connect-application"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WorkConnect authorization and code exchange"
+
+[lints]
+workspace = true
+
+[dependencies]
+work-connect-domain = { path = "../domain" }
+base64.workspace = true
+rand.workspace = true
+subtle.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+url.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+uuid.workspace = true

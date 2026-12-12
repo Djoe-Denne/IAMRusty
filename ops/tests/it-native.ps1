@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('iam', 'hive', 'manifesto', 'telegraph', 'lazaret')]
+    [ValidateSet('iam', 'hive', 'manifesto', 'telegraph', 'lazaret', 'work-connect')]
     [string[]]$Suite,
     [string]$TestBinary,
     [switch]$IamOpenApi
@@ -16,6 +16,7 @@ $packages = @{
     manifesto = 'manifesto-service'
     telegraph = 'telegraph-service'
     lazaret = 'lazaret-service'
+    'work-connect' = 'work-connect-service'
 }
 function Resolve-ItTestThreads {
     param([string]$Override)
@@ -29,6 +30,9 @@ function Resolve-ItTestThreads {
 function Resolve-ItTestBinary {
     param([string[]]$Suites, [string]$Binary)
     if ([string]::IsNullOrEmpty($Binary)) { return '' }
+    if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'work-connect' -and $Binary -ceq 'protocols') {
+        return $Binary
+    }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'hive' -and
         $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests')) {
         return $Binary

@@ -42,3 +42,26 @@ The historical IAM stateless and provider-link pilots are not catalogue
 entries. They require their own prepared targets and are not qualified by
 this campaign. Do not discover them by globbing the scenario directory.
 See the [scenario registration contract](../../../../docs/contracts/k6-scenario-registration.md).
+
+### WorkConnect protocol pilot
+
+`pilots/work-connect.js` is for an isolated, pre-provisioned Linux/WSL
+Chromium target only. It acts as a test relying party. It is not a hosted
+IAM scenario. Never point it at user accounts. Use a disposable gateway
+with verified TLS on `https://127.0.0.1:<port>`, the `northwind` and
+`northwindsso` test connections, the synthetic `alex` LDAP entry and the
+static SimpleSAMLphp fixture from `services/WorkConnect/tests/fixtures`.
+Register the same-origin, inert, non-logging `/fixture/<slug>/callback`
+page for each test client. Keep these registrations out of real deployments.
+
+Set the normal run ID, origin, private summary path and campaign receipt.
+The receipt has `version: 1`, `profile: work-connect-disposable`, `run_id`
+and `origin`. `WORK_CONNECT_FIXTURE_FILE` points to a separate private
+JSON file with the same `run_id`, synthetic `password` and client secrets
+under their slugs. Run `k6 run ops/tests/k6/scenarios/pilots/work-connect.js`.
+Discard private files and the disposable target after the run. Never archive
+inputs, traces or browser URLs. The checks cover cancellation, LDAP and
+SAML return, discovery, signed evidence and subject separation. The hosted
+catalogue needs an actual enterprise IAM operation and fixture before the
+platform journey can be registered; its GitHub-only browser lifecycle
+does not supply this target.

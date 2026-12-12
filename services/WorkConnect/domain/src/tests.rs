@@ -1,0 +1,67 @@
+use super::{digest, Authorization, Connection, Uuid};
+
+fn connection() -> Connection {
+    Connection {
+        organization: Uuid::from_u128(1),
+        issuer: "https://work.example.org/work-connect/east".into(),
+        client_id: "east".into(),
+        redirect_uri: "https://app.example.org/callback".into(),
+    }
+}
+
+fn request() -> Authorization {
+    Authorization {
+        client_id: "east".into(),
+        redirect_uri: "https://app.example.org/callback".into(),
+        response_type: "code".into(),
+        scope: "openid".into(),
+        state: "opaque".into(),
+        nonce: digest("nonce"),
+        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+        code_challenge_method: "S256".into(),
+    }
+}
+
+#[test]
+fn refuse_misdirected_or_unbound_logins() {
+    let client = connection();
+    assert!(client.accepts(&request()));
+    let mut other = request();
+    other.redirect_uri.push_str("/other");
+    assert!(!client.accepts(&other));
+    let mut weak = request();
+    weak.code_challenge_method = "plain".into();
+    assert!(!client.accepts(&weak));
+    assert!(!client.accepts(&Authorization {
+        nonce: String::new(),
+        ..request()
+    }));
+    assert!(!client.accepts(&Authorization {
+        scope: "openid admin".into(),
+        ..request()
+    }));
+}
+
+#[test]
+fn same_directory_id_never_crosses_authorities() {
+    let first = connection().subject("directory-id");
+    let mut other = connection();
+    other.organization = Uuid::from_u128(2);
+    assert_ne!(first, other.subject("directory-id"));
+    other = connection();
+    other.issuer.push_str("west");
+    assert_ne!(first, other.subject("directory-id"));
+    assert_eq!(first, connection().subject("directory-id"));
+}
+
+#[test]
+fn verifier_matches_rfc_7636_appendix_b_only() {
+    let attempt = request();
+    assert!(attempt.matches_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"));
+    assert!(!attempt.matches_verifier("eBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"));
+    assert!(!Authorization {
+        code_challenge: digest("short"),
+        ..attempt
+    }
+    .matches_verifier("short"));
+}

@@ -1,0 +1,30 @@
+[package]
+name = "work-connect-infra"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WorkConnect protocol and transaction adapters"
+
+[lints]
+workspace = true
+
+[dependencies]
+work-connect-domain = { path = "../domain" }
+work-connect-configuration = { path = "../configuration" }
+async-trait.workspace = true
+chrono.workspace = true
+ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
+openidconnect.workspace = true
+rsa.workspace = true
+saml-rs = "0.8.0"
+rustls.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+sea-orm.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rand_10.workspace = true

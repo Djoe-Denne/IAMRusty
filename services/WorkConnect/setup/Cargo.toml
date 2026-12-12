@@ -1,0 +1,21 @@
+[package]
+name = "work-connect-setup"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Composition root for standalone and embedded WorkConnect"
+
+[lints]
+workspace = true
+
+[dependencies]
+work-connect-configuration = { path = "../configuration" }
+work-connect-domain = { path = "../domain" }
+work-connect-application = { path = "../application" }
+work-connect-http = { path = "../http" }
+work-connect-infra = { path = "../infra" }
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["core", "http"] }
+readiness = { path = "../../../crates/readiness" }
+axum.workspace = true
+tokio = { workspace = true, features = ["time"] }

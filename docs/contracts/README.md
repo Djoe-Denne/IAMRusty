@@ -17,6 +17,9 @@ Conventions :
 
 Contrats :
 
+- [`work-connect.md`](work-connect.md)
+  — Proposed: enterprise LDAP/SAML bridge and its OIDC boundary; companion to ADR 0419.
+
 - [`iam-browser-session.md`](iam-browser-session.md)
   — Proposed / Partial: IAM-owned browser sign-in, key-possession proofs, protected account access, renewal and termination; companion to ADR 0415.
 

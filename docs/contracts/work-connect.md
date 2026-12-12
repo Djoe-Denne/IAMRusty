@@ -1,0 +1,62 @@
+# WorkConnect: enterprise authentication bridge
+
+Proposed contract for [ADR 0419](../adr/0419-enterprise-sign-in-bridge.md).
+The user requested a RustyCog service following the comparison in STORY-024.01.
+
+## Trust and routing
+
+One immutable connection binds one organization, a unique lowercase instance
+slug, a protocol, an HTTPS issuer, a confidential client and one exact IAM
+callback. Never reuse an issuer or provider slug for a different authority.
+Publish the whole validated catalogue or fail startup. Do not select upstream
+addresses from browser input. Configure each issuer as a distinct OIDC
+instance in OAuthConnect. Native enterprise OIDC uses that client directly.
+
+The same RustyCog router serves standalone and embedded deployments under
+`/work-connect`. Only the gateway exposes browser endpoints. WorkConnect
+neither consumes nor issues platform sessions. A transient browser correlation
+cookie has no authorization value. A workload exchanges codes with its own
+client authentication over TLS. Publish no role, membership or account events.
+
+## Operations relative to `/work-connect/{instance}`
+
+- `GET /.well-known/openid-configuration` and `GET /jwks` publish the exact
+  issuer, supported endpoints and public verification keys.
+- `GET /authorize` accepts only code flow, the registered client and callback,
+  `openid`, state, nonce and S256 PKCE. Reject invalid requests locally. Store
+  short-lived, browser-bound correlation before displaying a directory form
+  or starting SP-initiated SAML. The browser never supplies the return target
+  again. Cancellation returns `access_denied` and the original state.
+- `POST /ldap` authenticates against the configured TLS directory. Require
+  a nonempty password and a single stable directory ID. Credentials are
+  transient. Do not log, persist, echo or forward them to IAM.
+- `POST /acs` accepts only a response to this connection's outstanding SAML
+  request. Check trusted metadata, signature coverage, time, issuer,
+  audience, recipient, correlation and replay before using a persistent ID.
+- A successful upstream login returns an opaque single-use code and the
+  original state to the registered callback. `POST /token` requires client
+  authentication, the same redirect URI and the matching verifier. Consume
+  the code atomically. Return a short-lived RS256 ID token with exact issuer,
+  client audience, stable subject and nonce. No refresh token, platform
+  scope, group, role, or automatic account assignment.
+
+Use the [OIDC code flow](https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowAuth)
+and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html). Keep secrets
+and private protocol payloads out of diagnostics. Bound inputs, concurrency,
+storage lifetime and provider waits. Validation failures grant nothing.
+
+## Evidence required
+
+Unit tests cover connection isolation, stable subjects, denial, expiry and
+binding. Native Windows integration tests exercise real PostgreSQL, OpenLDAP
+and SimpleSAMLphp with synthetic identities, signed responses and duplicate
+consumption. Use real OpenFGA where evaluating permissions. Test with Dex
+as an independent OIDC control. Keep simulated failures distinct from peer
+interoperability. Document configuration, deployment, rotation and recovery.
+
+**Backend k6 E2E: required** for the implemented E1 paths. Use Chromium
+through the deployed gateway, IAM and OAuthConnect. Verify actual identity
+and effective access after return, cancellation, refusal, rename and
+equal names across organizations. The existing `auth-oauth-browser` scenario
+alone does not demonstrate this. E2 is a design comparison; its performance
+predictions remain unmeasured until a matched run exists.

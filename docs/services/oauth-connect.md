@@ -1,9 +1,10 @@
 # OAuthConnect
 
-OAuthConnect is the sole standalone federated-authenticator service.
-GitHub is an OAuth profile; GitLab is an OIDC profile. IAM retains platform
-accounts, browser transactions and token authority. No Connect is nested in the
-monolith.
+OAuthConnect is the standalone relying party for OAuth and OIDC. GitHub is
+an OAuth profile; GitLab is an OIDC profile. The optional [WorkConnect
+bridge](work-connect.md) is a separate upstream issuer for LDAP and SAML.
+IAM retains platform accounts, browser transactions and token authority.
+OAuthConnect itself is not nested in the monolith.
 
 ## Listener and IAM bases
 
