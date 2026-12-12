@@ -33,10 +33,11 @@ interface AccountSettingsViewProps {
   logoutState: "idle" | "pending" | "failed";
   onSignOut: () => void;
   signInMethods?: ReactNode;
+  notice?: ReactNode;
 }
 
 export function AccountSettingsView({
-  state, onRetry, saving, saved, saveError, onSave, onResetSave, logoutState, onSignOut, signInMethods,
+  state, onRetry, saving, saved, saveError, onSave, onResetSave, logoutState, onSignOut, signInMethods, notice,
 }: AccountSettingsViewProps) {
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -70,6 +71,7 @@ export function AccountSettingsView({
           <Alert severity="warning">Impossible de confirmer ta déconnexion. Utilise « Se déconnecter » pour réessayer.</Alert>
         )}
         <Typography variant="h4" component="h1">Paramètres du compte</Typography>
+        {notice}
         {state.kind === "pending" && <Typography role="status">Chargement du compte…</Typography>}
         {state.kind === "unavailable" && (
           <Alert severity="warning" action={<Button color="inherit" onClick={onRetry}>Réessayer</Button>}>

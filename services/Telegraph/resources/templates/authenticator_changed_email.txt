@@ -1,0 +1,5 @@
+Your oodhive authenticator has changed
+
+A new authenticator app was confirmed for your account. Two-factor authentication is still enabled.
+
+If you did not make this change, contact support through your usual oodhive channel. Never share your recovery code.

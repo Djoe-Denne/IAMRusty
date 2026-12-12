@@ -25,8 +25,10 @@ provisioning material and does not guarantee that the next write will succeed.
   expires after ten minutes without enabling the factor. Active credentials
   cannot be read or replaced through this API.
 - `POST /iam/api/me/totp/enrollment/confirm` takes `enrollment_id`,
-  `current_password`, and `code` (a string, including leading zeros). `204`
-  means the code was consumed and the factor is active. A bad password or a
+  `current_password`, and `code` (a string, including leading zeros). `200`
+  with `{recovery_code}` and `Cache-Control: no-store` means the app step was
+  consumed and the factor is active. Save the single-use backup separately;
+  it cannot be read back. A bad password or a
   well-formed wrong code returns `401`; malformed input returns `422`. An
   absent, superseded, expired, or cancelled pending enrollment returns `404`
   after current-password proof.
@@ -35,8 +37,7 @@ provisioning material and does not guarantee that the next write will succeed.
 
 Web account settings uses these protected resources with a fresh exact
 resource challenge and proof from the displayed account's browser key for
-each GET, POST or DELETE. Existing JSON clients continue to use their normal
-credentials. Web renders a QR code from the validated provisioning URI in the
+each GET, POST or DELETE. Web renders a QR code from the validated provisioning URI in the
 browser and offers the key for manual setup. The URI, key, password and code
 stay in page memory; rendering does not send the URI to a QR service. The QR
 code and manual key disappear on confirmed activation or when setup is
@@ -46,16 +47,17 @@ or password-recovery policy changes.
 
 ## Password sign-in
 
-`POST /iam/api/auth/login` keeps the normal unprotected response. After a
-valid password and existing login gates, if the factor is active and
-`totp_code` is absent, it returns tokenless `401` with
-`error.error_code = "totp_required"`. Resubmit `email`, `password`, and
-`totp_code` (a string). An invalid or replayed code cannot persist a session
+`POST /iam/api/browser/password` returns a pending `202 mfa_required`
+after a valid password when the factor is active. Submit the code through
+the bound `/iam/api/browser/mfa` operation. The same second step applies to
+linked GitHub sign-in. An invalid or replayed code cannot persist a session
 or return credentials. The current or immediately previous step is accepted
 at most once, including activation. Wrong passwords do not disclose enrollment.
 Five code submissions per resolved enrolled account within a 60-second
 window are allowed; further submissions return `429`. A successful login
-uses the pre-existing `200` response shape.
+uses the [browser response](iam-browser-session.md). See
+[account protection](browser-account-protection.md) for planned replacement
+and lost-app recovery, including what happens to other sessions.
 
 ## Secret custody and deployment
 

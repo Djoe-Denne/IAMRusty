@@ -60,6 +60,24 @@ in `services/IAMRusty/tests/browser_recovery_race.rs` independently checks
 session counts and the absence of a reset email event. The k6 case exercises
 HTTP, not the rendered settings form.
 
+### Account protection
+
+After provider linking, `auth-profile-email-request` and
+`auth-profile-email-confirm` use the omitted-attestation account's saved
+secondary address. The parent checks the exact saved-row proof, unchanged
+signup flag, and single outbox intent. Only the confirmation case receives
+the private fragment. SMTP delivery is checked by the Telegraph integration
+suite, not inferred from that outbox entry.
+
+`auth-browser-totp` activates a factor, replaces it after another sign-in,
+and completes lost-app recovery without creating a session. It checks access
+on the surviving and retired browsers, the retired app and normal sign-in
+with the new app. No setup values or backup codes enter the report.
+The password-binding, recovery-cutoff and TOTP scenarios check that one
+mistake, a reset alone and a protected sign-in do not suggest activation.
+The positive notice transition and one-time claim use the native IAM
+HTTP/PostgreSQL fixture; see the [grouping invariant](../../../../docs/contracts/browser-account-protection.md).
+
 ### GitHub sign-in and explicit linking
 
 `auth-oauth-browser` uses Chromium, IAM, OAuthConnect and the run-owned

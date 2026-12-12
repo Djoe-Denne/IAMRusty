@@ -60,7 +60,7 @@ notification_created = ["test-telegraph-outbound"]
 
 # Telegraph-specific queue configurations
 [queues.telegraph-events]
-events = ["user_signed_up", "password_reset_requested", "user_email_verified", "profile_email_verification_requested"]
+events = ["user_signed_up", "password_reset_requested", "user_email_verified", "profile_email_verification_requested", "authenticator_changed"]
 
 # Event-specific configuration for user_signed_up event
 [queues.telegraph-events.user_signed_up]
@@ -69,6 +69,9 @@ modes = ["email"]
 modes = ["email"]
 
 [queues.telegraph-events.profile_email_verification_requested]
+modes = ["email"]
+
+[queues.telegraph-events.authenticator_changed]
 modes = ["email"]
 
 # Event-specific configuration for user_email_verified event - creates database notification

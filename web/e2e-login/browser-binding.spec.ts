@@ -342,7 +342,7 @@ async function openAccountSettingsFixture(page: Page,
           } else {
             totp.enabled = true;
             totp.pending = null;
-            await route.fulfill({ status: 204 });
+            await route.fulfill({ json: { recovery_code: "R".repeat(43) } });
           }
         } else {
           expect(request.postDataJSON()).toEqual({});
@@ -501,7 +501,9 @@ test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then conf
   await expect(qr).toHaveCount(0);
   await main.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
   await expect(qr).toBeVisible();
-  await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  const manual = main.getByRole("textbox", { name: "Clé de configuration" });
+  await expect(manual).toBeVisible();
+  await expect(manual).toHaveValue(manualTotpSecret);
   await expect(main.getByText(/^Dans ton application d’authentification/)).toBeFocused();
   await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
   const code = main.getByLabel("Code de l’application", { exact: true });
@@ -510,9 +512,14 @@ test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then conf
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
   await main.getByRole("button", { name: "Activer", exact: true }).click();
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toBeVisible();
+  const backup = main.getByRole("textbox", { name: "Nouveau code de secours" });
+  await expect(backup).toBeVisible();
+  await expect(backup).toHaveValue("R".repeat(43));
+  await main.getByRole("button", { name: "J’ai enregistré mon code" }).click();
+  await expect(backup).toHaveCount(0);
   await expect(code).toHaveCount(0);
   await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
-  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(manual).toHaveCount(0);
   await expect(qr).toHaveCount(0);
   expect(fixture.totp.confirmations).toEqual(["012345"]);
   expect(fixture.totp.begins).toHaveLength(1);
@@ -522,7 +529,7 @@ test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then conf
   expect(fixture.totp.reads).toBeGreaterThan(reads);
   expect(fixture.totp.begins).toHaveLength(1);
   await expect(main.getByRole("button", { name: "Activer la double authentification", exact: true })).toHaveCount(0);
-  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(manual).toHaveCount(0);
   await expect(qr).toHaveCount(0);
   expect(fixture.unexpected).toEqual([]);
 });
@@ -561,13 +568,15 @@ test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading aband
   await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
   await start.click();
   await expect(qr).toBeVisible();
-  await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  const manual = main.getByRole("textbox", { name: "Clé de configuration" });
+  await expect(manual).toBeVisible();
+  await expect(manual).toHaveValue(manualTotpSecret);
   await main.getByLabel("Mot de passe actuel", { exact: true }).fill(totpInputs.password);
   await main.getByLabel("Code de l’application", { exact: true }).fill(totpInputs.code);
   try {
     await main.getByRole("button", { name: "Annuler", exact: true }).click();
     await expect.poll(() => fixture.totp.cancellations.length).toBe(1);
-    await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+    await expect(manual).toHaveCount(0);
     await expect(qr).toHaveCount(0);
     await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveCount(0);
     await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
@@ -583,7 +592,8 @@ test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading aband
 
   await start.click();
   await expect(qr).toBeVisible();
-  await expect(main.getByText(manualTotpSecret)).toBeVisible();
+  await expect(manual).toBeVisible();
+  await expect(manual).toHaveValue(manualTotpSecret);
   await expect(main.getByLabel("Mot de passe actuel", { exact: true })).toHaveValue("");
   await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveValue("");
   expect(fixture.totp.begins).toHaveLength(2);
@@ -593,7 +603,7 @@ test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading aband
   expect(fixture.totp.reads).toBeGreaterThan(reads);
   expect(fixture.totp.begins).toHaveLength(2);
   expect(fixture.totp.confirmations).toEqual([]);
-  await expect(main.getByText(manualTotpSecret)).toHaveCount(0);
+  await expect(manual).toHaveCount(0);
   await expect(qr).toHaveCount(0);
   await expect(main.getByLabel("Code de l’application", { exact: true })).toHaveCount(0);
   await expect(main.getByText("La double authentification est activée.", { exact: true })).toHaveCount(0);
@@ -649,7 +659,9 @@ test("STORY-011 protected logout: a late confirmation cannot clear a replacement
     const logout = page.getByRole("button", { name: "Se déconnecter", exact: true });
     await expect(logout, "A verified protected account exposes logout").toBeVisible();
     await page.getByRole("button", { name: "Activer la double authentification", exact: true }).click();
-    await expect(page.getByText(manualTotpSecret)).toBeVisible();
+    const manual = page.getByRole("textbox", { name: "Clé de configuration" });
+    await expect(manual).toBeVisible();
+    await expect(manual).toHaveValue(manualTotpSecret);
     await logout.click();
     await expect.poll(() => fixture.logout.attempts).toBe(1);
     await expect(page).toHaveURL(/\/account\/settings$/);
@@ -659,7 +671,7 @@ test("STORY-011 protected logout: a late confirmation cannot clear a replacement
     replacement = await context.newPage();
     const next = await openAccountSettingsFixture(replacement, undefined, false, undefined, undefined, true);
     await expect(replacement.getByRole("main").getByText(next.saved.email, { exact: true })).toBeVisible();
-    await expect(page.getByText(manualTotpSecret)).toHaveCount(0);
+    await expect(manual).toHaveCount(0);
     // Future requests in either tab now see the replacement's IAM session.
     // The old response is still held by its original route callback.
     await page.route("**/iam/api/**", next.handleSettingsRequest);

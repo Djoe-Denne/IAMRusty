@@ -57,7 +57,7 @@ pub trait TotpStore: Send + Sync {
         enrollment_id: Uuid,
         expected_password_hash: &str,
         code: &str,
-    ) -> Result<(), TotpError>;
+    ) -> Result<String, TotpError>;
 
     async fn cancel(&self, user_id: Uuid, enrollment_id: Uuid) -> Result<(), TotpError>;
 

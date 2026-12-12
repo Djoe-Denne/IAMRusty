@@ -52,13 +52,17 @@ Do not introduce a wildcard browser route.
   provider result, report its safe terminal failure, or return the TOTP-required
   response above. It must not re-exchange the provider code.
 - `POST /iam/api/browser/mfa`: JSON `{code}` plus proof; completes either pending
-  password or provider factor, according to server-owned pending state.
+  password or provider factor, according to server-owned pending state. The
+  distinct tagged recovery actions never finalize a session.
+- `POST /iam/api/browser/authenticator`: established browser operation for
+  planned replacement. See [account protection](browser-account-protection.md).
 - `GET /iam/api/browser/account`: no query; protected account read plus proof.
 - `POST /iam/api/browser/renew`: JSON `{}` plus proof.
 - `POST /iam/api/browser/logout`: JSON `{}` plus proof; current-session termination.
 
 Successful finalization returns `200 {state:"authenticated",user,return_to}` and
-sets the fresh session cookie after commit. `user` has the existing safe
+sets the fresh session cookie after commit. An optional `recommend_totp: true`
+is a one-time display instruction, not a change to the factor policy. `user` has the existing safe
 `UserResponse` fields `{id,username,email,avatar_url}`. It contains no credentials.
 The account read returns that existing response shape after running the real
 `GetUserCommand` for the verified session principal. Renewal returns `204`;

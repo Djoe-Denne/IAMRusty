@@ -219,6 +219,8 @@ class RestorationTests(unittest.TestCase):
             if case in c.BROWSER_PASSWORD_CASES:
                 self.assertEqual(kwargs, {"browser_account": {"email": case}})
                 transitions.append(case)
+            elif case in c.PROFILE_CASES:
+                self.assertEqual(kwargs, {"browser_account": {"email": "owner-omitted"}})
             else:
                 self.assertEqual(kwargs, {})
 
@@ -231,6 +233,7 @@ class RestorationTests(unittest.TestCase):
 
         parent.scenario = Mock(side_effect=scenario)
         parent.prepare_browser_accounts = Mock(side_effect=prepare_accounts)
+        parent.verify_address_record = Mock()
         def recovery(account):
             scenario(c.BROWSER_RECOVERY_CASE, browser_account=account)
             return c.evidence.BROWSER_RECOVERY_CORRELATION
@@ -271,6 +274,8 @@ class RestorationTests(unittest.TestCase):
         parent.run_san.assert_called_once()
         parent.run_oauth.assert_called_once()
         parent.run_link_email.assert_called_once()
+        self.assertEqual([call.kwargs["confirmed"] for call in parent.verify_address_record.call_args_list],
+                         [False, True])
         parent.publish.assert_called_once()
         self.assertEqual(parent.publish.call_args.args[1]["link_email"], c.evidence.LINK_EMAIL_CORRELATION)
         self.assertEqual(parent.publish.call_args.args[1]["browser_logout"], c.evidence.BROWSER_LOGOUT_CORRELATION)
@@ -298,6 +303,54 @@ class RestorationTests(unittest.TestCase):
         receiver.assert_called_once_with({"edge-before": 0}, {"edge-after": 1},
                                          {"provider-before": 0}, {"provider-after": 1},
                                          {"db-before": 0}, {"db-after": 1}, state["run_id"])
+
+    def test_profile_link_requires_a_unique_run_scoped_owner_and_exact_saved_row(self):
+        run = "a" * 32
+        account = {"id": "00000000-0000-4000-8000-000000000001", "email": f"{run}-owner-omitted@example.invalid"}
+        parent = c.Campaign(Mock(directory=Path("unused"), state={"run_id": run}))
+        parent.session_replica = Mock(writer=f"k6_{run}")
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.create_collation("C", lambda x, y: (x > y) - (x < y))
+        db.executescript("""
+            CREATE TABLE user_emails (id, user_id, email, is_primary, is_verified);
+            CREATE TABLE profile_email_verifications (address_id, user_id, email, confirmed_at);
+            CREATE TABLE rustycog_outbox_events (aggregate_id, event_type, payload_json);
+        """)
+        target = f"{run}-link-omitted@example.invalid"
+        link = "https://127.0.0.1:18443/account/settings#" + "x" * 43
+        db.execute("INSERT INTO user_emails VALUES (1,?,?,0,0)", (account["id"], target))
+        db.execute("INSERT INTO profile_email_verifications VALUES (1,?,?,NULL)", (account["id"], target))
+        db.execute("INSERT INTO rustycog_outbox_events VALUES (?, 'profile_email_verification_requested', ?)",
+                   (account["id"], json.dumps({"email": target, "verification_url": link})))
+
+        def sql(query, database):
+            self.assertEqual(database, parent.session_replica.writer)
+            self.assertTrue(query.startswith("SELECT "))
+            return "\n".join(str(row[0]) for row in db.execute(query.replace("public.", "")))
+
+        parent.sql = sql
+        parent.verify_address_record(account, confirmed=False)
+        self.assertEqual(parent.profile_confirmation(account), {"run_id": run, "token": "x" * 43})
+        with self.assertRaisesRegex(b.Refused, "SAVED_ROW"):
+            parent.verify_address_record(account, confirmed=True)
+        db.execute("UPDATE profile_email_verifications SET confirmed_at=1")
+        parent.verify_address_record(account, confirmed=True)
+        for mutation in ("UPDATE user_emails SET is_verified=1", "UPDATE user_emails SET is_primary=1",
+                         "UPDATE profile_email_verifications SET email=upper(email)",
+                         "UPDATE profile_email_verifications SET address_id=2",
+                         "INSERT INTO rustycog_outbox_events SELECT * FROM rustycog_outbox_events"):
+            with self.subTest(mutation=mutation):
+                db.execute("SAVEPOINT baseline")
+                db.execute(mutation)
+                with self.assertRaisesRegex(b.Refused, "SAVED_ROW"):
+                    parent.verify_address_record(account, confirmed=True)
+                db.execute("ROLLBACK TO baseline")
+        with self.assertRaisesRegex(b.Refused, "PROFILE_OWNER"):
+            parent.profile_confirmation({**account, "email": target})
+        db.execute("UPDATE rustycog_outbox_events SET payload_json=replace(payload_json, '18443', '18444')")
+        with self.assertRaisesRegex(b.Refused, "CONFIRMATION_MISSING"):
+            parent.profile_confirmation(account)
 
     def test_link_database_projection_is_read_only_and_discriminating(self):
         # In-memory rows exercise the SELECT and its negative witnesses only.

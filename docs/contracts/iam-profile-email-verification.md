@@ -3,12 +3,14 @@
 This backend slice records ownership proof for an existing saved address.
 It does not change sign-in eligibility, signup verification, password recovery,
 OAuth linking, primary designation, or which addresses are saved on an account.
-Profile UI and browser sign-in continuation are not shipped here.
+The [account protection journey](browser-account-protection.md) includes the
+profile address list and same-tab continuation through ordinary sign-in.
 
 ## API
 
-All routes below are relative to `/iam` and require a normal platform human
-bearer session. The server derives the account from that session.
+All routes below are relative to `/iam` and require an authenticated platform
+user through the browser gateway. Each request uses the displayed account's
+key and a fresh exact resource challenge. IAM derives the owner server-side.
 
 - `GET /api/me/email-addresses` returns `200` and an array of the account's
   `{id,email,is_primary,is_verified}` entries. The status combines legacy
@@ -32,10 +34,12 @@ bearer session. The server derives the account from that session.
 absolute HTTPS URL without userinfo, query or fragment. If unset, issuance
 returns `503`; IAM does not infer an origin from a request. The message link
 adds the opaque random capability as its entire fragment, with no account or
-address in the URL. The future landing must do nothing on open, retain the
-fragment locally during ordinary sign-in, and send it only on explicit
-confirmation after sign-in. It must never pass the capability to an identity
-provider. The link expires after 24 hours and must not be logged.
+address in the URL. Set the destination to the trusted Web origin followed
+by `/account/settings`. The page strips the fragment before routing and
+submits it only after explicit confirmation. An explicit sign-in handoff
+retains the proof in same-tab session storage so it can return across
+provider navigation; the provider receives no proof. Closing the prompt or
+confirming clears it. The link expires after 24 hours and must not be logged.
 
 IAM stores only a digest in the capability record. The raw fragment is present
 in the private outbox and mail transport as part of the delivery URL. Make the

@@ -1,7 +1,9 @@
 //! Tera-based file template service implementation
 
 use async_trait::async_trait;
-use iam_events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED};
+use iam_events::{
+    AUTHENTICATOR_CHANGED, PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED,
+};
 use reqwest::Url;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -305,7 +307,7 @@ impl TemplateService for TeraTemplateService {
 
         let private_link = matches!(
             template_name,
-            PASSWORD_RESET_REQUESTED | PROFILE_EMAIL_VERIFICATION_REQUESTED
+            PASSWORD_RESET_REQUESTED | PROFILE_EMAIL_VERIFICATION_REQUESTED | AUTHENTICATOR_CHANGED
         ) || variables.contains_key("reset_token")
             || variables.contains_key("verification_token");
         if !private_link {

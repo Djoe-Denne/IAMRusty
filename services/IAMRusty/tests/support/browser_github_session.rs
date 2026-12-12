@@ -656,6 +656,81 @@ async fn b05_unlinked_github_does_not_sign_in_by_matching_email() -> anyhow::Res
     .await
 }
 
+struct PendingGithub {
+    browser: BrowserSession,
+    owner: uuid::Uuid,
+    seed: [u8; 20],
+    activation_step: u64,
+    backup: String,
+    idp: fixtures::idp_connect::service::IdpConnectMockService,
+}
+
+async fn github_factor(
+    db: Arc<sea_orm::DatabaseConnection>,
+    base: &str,
+    client: reqwest::Client,
+) -> anyhow::Result<PendingGithub> {
+    let email = "github-with-local-factor@example.invalid";
+    let owner = fixtures::DbFixtures::create_user_with_email_password(
+        &db,
+        email,
+        PASSWORD,
+        Some("githubfactor"),
+    )
+    .await?;
+    SeaOrmIdentityRepository::new(db.clone())
+        .ensure_platform_identity(owner.id(), base)
+        .await?;
+    let profile = resources::github_arthur();
+    fixtures::DbFixtures::provider_token()
+        .arthur_github(owner.id())
+        .provider_user_id(profile.id.clone())
+        .commit(db.clone())
+        .await?;
+    let (seed, activation_step, backup) = enroll_local_factor(db, owner.model()).await?;
+    let idp = IdpConnectFixtures::service().await;
+    idp.reset().await;
+    idp.mock_authorize_browser_github().await;
+    idp.mock_complete_success("github", resources::success_tokens(), profile)
+        .await;
+
+    let mut browser = BrowserSession::new(client, base)?;
+    let state = start(&mut browser, "/status").await?;
+    let callback = browser
+        .github_callback(&[("state", &state), ("code", "fixture-code")])?
+        .send()
+        .await?;
+    pending_callback(&callback)?;
+    let response = browser
+        .signed(Method::POST, "complete")
+        .await?
+        .json(&json!({}))
+        .send()
+        .await?;
+    check_status(
+        &response,
+        StatusCode::ACCEPTED,
+        "B07 require an IAM authenticator code",
+    )?;
+    no_store(&response)?;
+    no_authenticated_cookie(&response)?;
+    browser.remember_cookies(&response)?;
+    ensure!(
+        safe_json(response).await? == json!({"state": "mfa_required", "method": "totp"}),
+        "B07 does not grant authority before verifying the local factor"
+    );
+    let denied = browser.request(Method::GET, "account").send().await?;
+    error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+    Ok(PendingGithub {
+        browser,
+        owner: owner.id(),
+        seed,
+        activation_step,
+        backup,
+        idp,
+    })
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> {
@@ -663,59 +738,14 @@ async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> 
     fixture_cleanup::run(
         &fixture,
         Box::pin(async {
-            let db = fixture.db();
-            let email = "github-with-local-factor@example.invalid";
-            let owner = fixtures::DbFixtures::create_user_with_email_password(
-                &db,
-                email,
-                PASSWORD,
-                Some("githubfactor"),
-            )
-            .await?;
-            SeaOrmIdentityRepository::new(db.clone())
-                .ensure_platform_identity(owner.id(), &base)
-                .await?;
-            let profile = resources::github_arthur();
-            fixtures::DbFixtures::provider_token()
-                .arthur_github(owner.id())
-                .provider_user_id(profile.id.clone())
-                .commit(db.clone())
-                .await?;
-            let (seed, activation_step) = enroll_local_factor(db.clone(), owner.model()).await?;
-            let idp = IdpConnectFixtures::service().await;
-            idp.reset().await;
-            idp.mock_authorize_browser_github().await;
-            idp.mock_complete_success("github", resources::success_tokens(), profile)
-                .await;
-
-            let mut browser = BrowserSession::new(client, &base)?;
-            let state = start(&mut browser, "/status").await?;
-            let callback = browser
-                .github_callback(&[("state", &state), ("code", "fixture-code")])?
-                .send()
-                .await?;
-            pending_callback(&callback)?;
-            let response = browser
-                .signed(Method::POST, "complete")
-                .await?
-                .json(&json!({}))
-                .send()
-                .await?;
-            check_status(
-                &response,
-                StatusCode::ACCEPTED,
-                "B07 require an IAM authenticator code",
-            )?;
-            no_store(&response)?;
-            no_authenticated_cookie(&response)?;
-            browser.remember_cookies(&response)?;
-            ensure!(
-                safe_json(response).await? == json!({"state": "mfa_required", "method": "totp"}),
-                "B07 does not grant authority before verifying the local factor"
-            );
-            let denied = browser.request(Method::GET, "account").send().await?;
-            error(denied, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
-
+            let PendingGithub {
+                mut browser,
+                owner,
+                seed,
+                activation_step,
+                idp,
+                ..
+            } = Box::pin(github_factor(fixture.db(), &base, client)).await?;
             let step = totp_app_oracle::usable_step(Some(activation_step)).await?;
             let response = browser
                 .signed(Method::POST, "mfa")
@@ -727,7 +757,7 @@ async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> 
             browser.remember_cookies(&response)?;
             let body = safe_json(response).await?;
             ensure!(
-                body["user"]["id"] == owner.id().to_string(),
+                body["user"]["id"] == owner.to_string(),
                 "B07 retains the bound account"
             );
             assert_bound_account(&mut browser, &body["user"], true).await?;
@@ -739,4 +769,85 @@ async fn b07_linked_github_requires_enrolled_local_totp() -> anyhow::Result<()> 
         }),
     )
     .await
+}
+
+async fn recover_after_provider(browser: &mut BrowserSession, backup: &str) -> anyhow::Result<()> {
+    let start = browser
+        .signed(Method::POST, "mfa")
+        .await?
+        .json(&json!({"action":"recover","recovery_code":backup}))
+        .send()
+        .await?;
+    check_status(&start, StatusCode::CREATED, "provider recovery setup")?;
+    no_authenticated_cookie(&start)?;
+    let setup = safe_json(start).await?;
+    let seed =
+        totp_app_oracle::seed_from_uri(setup["otpauth_uri"].as_str().context("missing setup")?)?;
+    let step = totp_app_oracle::usable_step(None).await?;
+    let result = browser
+        .signed(Method::POST, "mfa")
+        .await?
+        .json(
+            &json!({"action":"confirm","enrollment_id":setup["enrollment_id"],
+                     "code":totp_app_oracle::code(&seed,step)}),
+        )
+        .send()
+        .await?;
+    check_status(&result, StatusCode::OK, "provider recovery confirmation")?;
+    no_authenticated_cookie(&result)?;
+    no_store(&result)?;
+    ensure!(safe_json(result).await?["recovery_code"]
+        .as_str()
+        .is_some_and(|s| s.len() == 43 && s != backup));
+    Ok(())
+}
+
+async fn provider_recovery_recipient(profile_proof: bool) -> anyhow::Result<()> {
+    let (fixture, base, client) = Box::pin(browser_tls::setup_test_server_browser_tls()).await?;
+    fixture_cleanup::run(&fixture, Box::pin(async {
+        let db = fixture.db();
+        let PendingGithub { mut browser, owner, backup, idp, .. } =
+            Box::pin(github_factor(db.clone(), &base, client)).await?;
+        // The linked provider remains available when the primary is not verified.
+        db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            "UPDATE user_emails SET is_verified=false WHERE user_id=$1", [owner.into()])).await?;
+        let target = "profile-proven@example.invalid";
+        fixtures::DbFixtures::user_email().user_id(owner).email(target)
+            .id(uuid::Uuid::from_u128(1)).with_primary(false).with_verified(false)
+            .commit(db.clone()).await?;
+        if profile_proof {
+            db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+                "INSERT INTO profile_email_verifications
+                 (address_id,user_id,email,token_digest,issued_at,expires_at,confirmed_at)
+                 SELECT id,user_id,email,$3,now(),now()+interval '1 day',now()
+                 FROM user_emails WHERE user_id=$1 AND email=$2",
+                [owner.into(),target.into(),vec![1_u8;32].into()])).await?;
+            fixtures::DbFixtures::user_email().user_id(owner).email("verified-alias@example.invalid")
+                .id(uuid::Uuid::from_u128(2)).with_primary(false).with_verified(true)
+                .commit(db.clone()).await?;
+        }
+        Box::pin(recover_after_provider(&mut browser, &backup)).await?;
+        let row = db.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+            "SELECT count(*) AS notices, count(*) FILTER (WHERE payload_json->>'email'=$2) AS intended,
+             (SELECT count(*) FROM iam_browser_states WHERE user_id=$1 AND kind='session') AS sessions
+             FROM rustycog_outbox_events WHERE aggregate_id=$1 AND event_type='authenticator_changed'",
+            [owner.into(),target.into()])).await?.context("provider recovery state")?;
+        assert_eq!(row.try_get::<i64>("","notices")?, i64::from(profile_proof));
+        assert_eq!(row.try_get::<i64>("","intended")?, i64::from(profile_proof));
+        assert_eq!(row.try_get::<i64>("","sessions")?, 0);
+        ensure!(idp.endpoint_counts().await == [1,1,0,0,0]);
+        Ok(())
+    })).await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn provider_recovery_notifies_the_first_verified_secondary() -> anyhow::Result<()> {
+    Box::pin(provider_recovery_recipient(true)).await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn provider_recovery_without_verified_recipient_creates_no_mail() -> anyhow::Result<()> {
+    Box::pin(provider_recovery_recipient(false)).await
 }

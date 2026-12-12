@@ -12,6 +12,7 @@ pub enum BrowserOperation {
     Password,
     Account,
     Mfa,
+    Authenticator,
     Renew,
     Logout,
     GithubStart,
@@ -33,6 +34,7 @@ impl BrowserOperation {
             Self::Password => "password",
             Self::Account => "account",
             Self::Mfa => "mfa",
+            Self::Authenticator => "authenticator",
             Self::Renew => "renew",
             Self::Logout => "logout",
             Self::GithubStart => "github_start",
@@ -76,6 +78,7 @@ impl BrowserOperation {
         !matches!(
             self,
             Self::Account
+                | Self::Authenticator
                 | Self::Renew
                 | Self::Logout
                 | Self::GithubLinkStart
@@ -179,6 +182,22 @@ pub enum BrowserSignupProviderResult {
 pub enum BrowserFactorAttempt {
     Password(PreparedPasswordAuthentication),
     Github,
+}
+
+/// No credential, setup material or recovery code is printable.
+pub enum AuthenticatorAction {
+    Request,
+    Begin { request_id: Uuid },
+    Recover { recovery_code: String },
+    Confirm { enrollment_id: Uuid, code: String },
+    Cancel { enrollment_id: Uuid },
+}
+
+pub enum AuthenticatorResult {
+    Requested(Uuid),
+    Prepared(super::totp::TotpEnrollment),
+    Confirmed(String),
+    Cancelled,
 }
 
 #[async_trait]
@@ -308,6 +327,17 @@ pub trait BrowserSessionStore: Send + Sync {
 
     /// Final ordered fence after the real account command, before returning data.
     async fn admit_account(&self, grant: &BrowserGrant) -> Result<(), BrowserSessionError>;
+
+    /// Only successful sign-in finalization may consume a pending account notice.
+    async fn finish_sign_in(&self, grant: &BrowserGrant) -> Result<bool, BrowserSessionError>;
+
+    async fn change_authenticator(
+        &self,
+        operation: BrowserOperation,
+        reference: &str,
+        proof: &str,
+        action: AuthenticatorAction,
+    ) -> Result<AuthenticatorResult, BrowserSessionError>;
 
     async fn pending_factor(
         &self,

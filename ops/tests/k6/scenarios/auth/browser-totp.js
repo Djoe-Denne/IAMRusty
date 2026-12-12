@@ -79,12 +79,82 @@ function rejectedConfirmation(response, expected, code) {
     && header(response, 'Set-Cookie') === undefined;
 }
 
+function backup(response) {
+  const body = json(response);
+  return response.status === 200 && noStore(response) && tokenless(response)
+    && header(response, 'Set-Cookie') === undefined && Object.keys(body).join(',') === 'recovery_code'
+    && /^[A-Za-z0-9_-]{43}$/.test(body.recovery_code) ? body.recovery_code : null;
+}
+
+async function replaceApp(current, earlier, owner, requestId, previousCode) {
+  const setup = provisioning(await current.authenticator(
+    { action: 'begin', request_id: requestId }, 'prepare-replacement'));
+  record(contract, 'replacement-prepared-after-sign-in', Boolean(setup), true);
+  record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')), true);
+  const result = await current.authenticator({
+    action: 'confirm', enrollment_id: setup.id, code: codeAt(setup.secret, Math.floor(Date.now() / 30000)),
+  }, 'confirm-replacement');
+  const next = backup(result);
+  record(contract, 'replacement-confirmed', Boolean(next) && next !== previousCode, true);
+  record(contract, 'reauthenticated-session-retained',
+    identity(await current.account('retained-account'), account), true);
+  record(contract, 'other-session-ended', edgeRefused(earlier.accountChallenge('earlier-closed')), true);
+  return { backup: next, app: setup };
+}
+
+async function recoverApp(current, replacement) {
+  const recoveryCode = replacement.backup;
+  const pending = await browserSession(origin);
+  const password = await pending.password(account, 'recovery-sign-in');
+  record(contract, 'replacement-remains-protected', password.status === 202
+    && json(password)?.state === 'mfa_required' && !pending.sessionCookie(), true);
+  const setup = provisioning(await pending.recovery(
+    { action: 'recover', recovery_code: recoveryCode }, 'prepare-lost-app'));
+  record(contract, 'recovery-prepared-without-session', Boolean(setup) && !pending.sessionCookie(), true);
+  const step = Math.floor(Date.now() / 30000);
+  const result = await pending.recovery({
+    action: 'confirm', enrollment_id: setup.id, code: codeAt(setup.secret, step),
+  }, 'confirm-lost-app');
+  const next = backup(result);
+  record(contract, 'recovery-rotates-backup', Boolean(next) && next !== recoveryCode, true);
+  record(contract, 'recovery-sessionless', !pending.sessionCookie()
+    && edgeRefused(pending.accountChallenge('no-implicit-sign-in')), true);
+  record(contract, 'recovery-ends-previous-session',
+    edgeRefused(current.accountChallenge('previous-closed')), true);
+  const browser = await browserSession(origin);
+  const first = await browser.password(account, 'normal-sign-in');
+  record(contract, 'recovered-account-requires-new-app', first.status === 202
+    && json(first)?.state === 'mfa_required' && !browser.sessionCookie(), true);
+  // Confirmation consumed this app step. Wait for the next real one.
+  const pause = ((step + 1) * 30000 + 1000 - Date.now()) / 1000;
+  if (pause > 0) sleep(pause);
+  let fresh = Math.floor(Date.now() / 30000);
+  if (codeAt(replacement.app.secret, fresh) === codeAt(setup.secret, fresh)) {
+    sleep(((fresh + 1) * 30000 + 1000 - Date.now()) / 1000);
+    fresh = Math.floor(Date.now() / 30000);
+  }
+  const old = codeAt(replacement.app.secret, fresh);
+  const currentCode = codeAt(setup.secret, fresh);
+  const retired = await browser.mfa(old, 'retired-app');
+  record(contract, 'retired-app-refused', old !== currentCode && retired.status === 400
+    && json(retired)?.error?.code === 'invalid_code' && !browser.sessionCookie(), true);
+  const accepted = await browser.mfa(currentCode, 'new-app');
+  record(contract, 'new-app-sign-in', identity(accepted, account, true) && Boolean(browser.sessionCookie()), true);
+  record(contract, 'protected-sign-in-omits-recommendation', json(accepted).recommend_totp === undefined, true);
+  record(contract, 'recovered-account-read', identity(await browser.account('recovered-account'), account), true);
+  return browser;
+}
+
 export default async function () {
   contract.start();
   const owner = await browserSession(origin);
   record(contract, 'password-only-session', identity(await owner.password(account, 'owner-password'),
     account, true) && Boolean(owner.sessionCookie()), true);
   record(contract, 'owner-account-before', identity(await owner.account('owner-account-before'), account), true);
+  const earlier = await browserSession(origin);
+  record(contract, 'independent-earlier-session',
+    identity(await earlier.password(account, 'earlier-session'), account, true)
+      && Boolean(earlier.sessionCookie()) && earlier.sessionCookie() !== owner.sessionCookie(), true);
   record(contract, 'factor-initially-off',
     status(await owner.resource('GET', statusPath, undefined, 'initial-status'), false), true);
 
@@ -115,11 +185,16 @@ export default async function () {
   const confirm = await owner.resource('POST', `${enrollmentPath}/confirm`, {
     enrollment_id: active.id, current_password: account.password, code: activationCode,
   }, 'valid-confirmation');
-  record(contract, 'factor-activated', confirm.status === 204, true);
+  const initialBackup = backup(confirm);
+  record(contract, 'factor-activated', Boolean(initialBackup), true);
   record(contract, 'factor-status-on',
     status(await owner.resource('GET', statusPath, undefined, 'active-status'), true), true);
   record(contract, 'existing-session-survives-activation',
     identity(await owner.account('owner-account-after'), account), true);
+  const requested = await owner.authenticator({ action: 'request' }, 'request-replacement');
+  const requestId = json(requested)?.request_id;
+  record(contract, 'replacement-requested', requested.status === 201 && noStore(requested)
+    && typeof requestId === 'string' && !json(requested)?.otpauth_uri, true);
 
   const fresh = await browserSession(origin);
   const password = await fresh.password(account, 'factor-password');
@@ -163,16 +238,13 @@ export default async function () {
       && Boolean(fresh.sessionCookie()), true);
   record(contract, 'factor-session-admits-account',
     identity(await fresh.account('factor-account'), account));
-  const factorLogout = await fresh.logout('factor-cleanup');
+  const replacement = await replaceApp(fresh, earlier, owner, requestId, initialBackup);
+  const recovered = await recoverApp(fresh, replacement);
+  const factorLogout = await recovered.logout('factor-cleanup');
   logoutStatus.add(factorLogout.status);
   logoutMetadata.add(Number(noStore(factorLogout)) + 2 * Number(header(factorLogout, 'Set-Cookie') !== undefined));
   logoutDuration.add(Math.round(factorLogout.timings.duration));
   record(contract, 'factor-session-cleanup', logoutConfirmed(factorLogout));
-  record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')));
-  // These proof-bound logouts end the two sessions on the completed path.
-  // The admitted disposable profile still owns partial setup and hard cleanup.
-  // There is deliberately no DB edit, factor-removal API invention or teardown
-  // that claims cancellation can remove an already active factor.
   contract.finish();
 }
 

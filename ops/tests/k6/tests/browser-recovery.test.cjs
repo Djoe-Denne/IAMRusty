@@ -11,7 +11,7 @@ const source = fs.readFileSync(path.join(root, 'scenarios/auth/browser-recovery-
   .replace('export default async function ()', 'async function runCase()')
   .replace(/^export /gm, '');
 
-async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 503 } = {}) {
+async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 503, unsolicitedNotice = false } = {}) {
   const account = { id: 'id', email: 'account@example.invalid', password: 'Old-password' };
   const records = new Map();
   const submissions = [];
@@ -35,7 +35,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
     browserSession: async () => {
       const owner = ++sequence;
       return {
-        password: async () => reply(200, account),
+        password: async () => reply(200, resetReceived && unsolicitedNotice ? { ...account, recommend_totp: true } : account),
         sessionCookie: () => `session-${owner}`,
         account: async () => reply(200, account),
         prepare: async (operation, method, route, name) => ({ owner, name, preparedAt: now, validUntil: now + 60_000 }),
@@ -73,7 +73,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
 
 test('cutoff uses unused proofs and measures both bounds on the reset commit', { timeout: 15_000 }, async () => {
   const { records, submissions, resetStarted, resetReceived } = await exercise();
-  assert.equal(records.size, 12);
+  assert.equal(records.size, 13);
   assert.equal(submissions[0].start, resetReceived);
   assert.equal(submissions[1].start, resetStarted + 4_000);
   assert.equal(submissions[2].start, resetReceived + 5_000);
@@ -84,4 +84,5 @@ test('cutoff uses unused proofs and measures both bounds on the reset commit', {
   await assert.rejects(exercise({ cutoffStatus: 200 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ cutoffDelay: 1_001 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ outageStatus: 403 }), /unavailable-authority-refuses-without-identity/);
+  await assert.rejects(exercise({ unsolicitedNotice: true }), /reset-alone-omits-recommendation/);
 });

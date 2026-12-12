@@ -733,6 +733,12 @@ async fn roll_back_fixture_migrations(
             IF current_schema() IS DISTINCT FROM 'public' THEN
                 RAISE EXCEPTION 'expected the IAM fixture public schema';
             END IF;
+            IF to_regclass('public.iam_totp_recovery') IS NOT NULL THEN
+                DELETE FROM public.iam_authenticator_changes;
+                DELETE FROM public.iam_totp_recovery;
+                DELETE FROM public.iam_totp_notices;
+                DELETE FROM public.iam_browser_challenges WHERE operation='authenticator';
+            END IF;
             IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'auth_epoch')
             THEN

@@ -26,6 +26,8 @@ use iam_domain::service::auth_service::SignupRequest;
 // Begin only after the writer commit: three seconds of proof age plus one
 // second of Check delivery. HTTP separately enforces the eight-second response.
 const LOGOUT_CONFIRMATION_HORIZON: Duration = Duration::from_secs(4);
+// Factor rotation also covers the deployment's elapsed-time uncertainty.
+const FACTOR_CONFIRMATION_HORIZON: Duration = Duration::from_secs(5);
 
 pub enum BrowserCompletion {
     PendingFactor,
@@ -34,6 +36,7 @@ pub enum BrowserCompletion {
         user: Box<UserProfile>,
         return_to: String,
         remaining: u32,
+        recommend_totp: bool,
     },
 }
 
@@ -289,7 +292,7 @@ impl BrowserSessionUseCase {
             return Ok(BrowserCompletion::PendingFactor);
         };
         let user = Self::read_account(commands, user_id).await?;
-        writer_budget(self.store.admit_account(&admission)).await?;
+        let recommend_totp = writer_budget(self.store.finish_sign_in(&admission)).await?;
         let remaining = u32::try_from((expires_at - chrono::Utc::now()).num_seconds())
             .ok()
             .filter(|remaining| *remaining > 0)
@@ -302,7 +305,32 @@ impl BrowserSessionUseCase {
             user: Box::new(user),
             return_to,
             remaining,
+            recommend_totp,
         })
+    }
+
+    /// Stage or commit a change after verifying the corresponding browser authority.
+    ///
+    /// # Errors
+    /// Rejects invalid or expired proofs and unavailable writer state.
+    pub async fn change_authenticator(
+        &self,
+        operation: BrowserOperation,
+        reference: &str,
+        proof: &str,
+        action: iam_domain::port::browser_session::AuthenticatorAction,
+        replicated: bool,
+    ) -> Result<iam_domain::port::browser_session::AuthenticatorResult, BrowserSessionError> {
+        use iam_domain::port::browser_session::AuthenticatorResult;
+        let result = writer_budget(
+            self.store
+                .change_authenticator(operation, reference, proof, action),
+        )
+        .await?;
+        if replicated && matches!(result, AuthenticatorResult::Confirmed(_)) {
+            tokio::time::sleep(FACTOR_CONFIRMATION_HORIZON).await;
+        }
+        Ok(result)
     }
 
     /// Apply explicit renewal/logout, including the replicated logout horizon.

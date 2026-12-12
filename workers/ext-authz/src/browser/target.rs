@@ -18,6 +18,7 @@ pub(super) enum ChallengeRequest {
     Account,
     Renew,
     Logout,
+    Authenticator,
     GithubLinkStart,
     GithubLinkComplete,
     GithubLinkConfirm,
@@ -62,6 +63,7 @@ impl ChallengeRequest {
             ("account", None, None) => Ok(Self::Account),
             ("renew", None, None) => Ok(Self::Renew),
             ("logout", None, None) => Ok(Self::Logout),
+            ("authenticator", None, None) => Ok(Self::Authenticator),
             ("github_link_start", None, None) => Ok(Self::GithubLinkStart),
             ("github_link_complete", None, None) => Ok(Self::GithubLinkComplete),
             ("github_link_confirm", None, None) => Ok(Self::GithubLinkConfirm),
@@ -82,6 +84,11 @@ impl ChallengeRequest {
                 operation: "logout",
                 method: "POST",
                 path_and_query: "/iam/api/browser/logout",
+            },
+            Self::Authenticator => Target {
+                operation: "authenticator",
+                method: "POST",
+                path_and_query: "/iam/api/browser/authenticator",
             },
             Self::Request { method, target } => Target::api(method, target)?,
             Self::GithubLinkStart => Target::link(LINK_START).ok_or(DENIED)?,
@@ -236,6 +243,20 @@ mod tests {
             .unwrap_or_else(|_| panic!("the explicit staged Link START must remain allowed"));
         assert_eq!(target.operation, "github_link_start");
         assert_eq!(target.method, "POST");
+    }
+
+    #[test]
+    fn authenticator_challenge_selects_only_the_fixed_writer_operation() {
+        let request = ChallengeRequest::parse(br#"{"operation":"authenticator"}"#)
+            .expect("authenticated replacement challenge");
+        let target = request.target().expect("fixed replacement route");
+        assert_eq!(target.method, "POST");
+        assert_eq!(target.path_and_query, "/iam/api/browser/authenticator");
+        assert_eq!(target.operation, "authenticator");
+        assert!(ChallengeRequest::parse(
+            br#"{"operation":"authenticator","target":"/iam/api/me"}"#
+        )
+        .is_err());
     }
 
     #[test]

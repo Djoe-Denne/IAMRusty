@@ -153,7 +153,7 @@ data:
                               match:
                                 safe_regex:
                                   google_re2: {}
-                                  regex: '^/iam/api/browser/(renew|logout|github/link/(start|complete|confirm))$'
+                                  regex: '^/iam/api/browser/(renew|logout|authenticator|github/link/(start|complete|confirm))$'
                                 headers:
                                   - {name: ':method', string_match: {exact: POST}}
                               route: {cluster: iam}

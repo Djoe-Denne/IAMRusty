@@ -194,17 +194,22 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
-            if case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding",
-                              "auth-browser-recovery-cutoff"}:
+            profile = case["id"] in {"auth-profile-email-request", "auth-profile-email-confirm"}
+            if profile or case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding",
+                                         "auth-browser-recovery-cutoff"}:
                 fixture = directory / "account.json"
                 fixture.write_text(json.dumps({
                     "id": "00000000-0000-4000-8000-000000000001",
-                    "email": f"{RUN}-{case['id']}@example.invalid",
+                    "email": f"{RUN}-{'owner-omitted' if profile else case['id']}@example.invalid",
                     "password": "Synthetic-Inspect-Only-A9!",
                 }), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
                                  "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
+            if case["id"] == "auth-profile-email-confirm":
+                confirmation = directory / "profile-confirmation.json"
+                confirmation.write_text(json.dumps({"run_id": RUN, "token": "v" * 43}), encoding="utf-8")
+                fixture_args += ["-e", f"K6_PROFILE_CONFIRMATION_FILE={confirmation}"]
             if case["id"] == "auth-browser-recovery-cutoff":
                 recovery = directory / "recovery.json"
                 recovery.write_text(json.dumps({

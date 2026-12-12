@@ -8,6 +8,7 @@ import {
 } from "react-router";
 import { useUiAppearance } from "../../shared/ui/UiAppearanceProvider";
 import { SignInView, type SignInState } from "./SignInView";
+import { LostApp } from "./AuthenticatorChange";
 import {
   BrowserSignInError,
   browserAccount,
@@ -65,6 +66,7 @@ export function SignInPage() {
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string>();
   const [finalized, setFinalized] = useState(initial.finalized);
   const [attempt, setAttempt] = useState(0);
+  const [recovering, setRecovering] = useState(false);
   const active = useRef<AbortController | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -127,6 +129,9 @@ export function SignInPage() {
     }
   }
 
+  if (state.kind === "verification" && recovering) {
+    return <LostApp onBack={() => { setRecovering(false); }} />;
+  }
   return (
     <SignInView
       key={attempt}
@@ -137,6 +142,7 @@ export function SignInPage() {
       onCredentials={(credentials) => perform("password", { ...credentials, return_to: returnTo }, "password")}
       onGitHub={() => perform("github_start", { return_to: returnTo }, "github")}
       onVerification={(code) => perform("mfa", { code }, state.kind === "verification" ? state.source : "password")}
+      onRecoverApp={() => { setRecovering(true); }}
       onConfirmAccount={() => perform("account", {}, "password")}
       onRestart={() => {
         active.current?.abort();

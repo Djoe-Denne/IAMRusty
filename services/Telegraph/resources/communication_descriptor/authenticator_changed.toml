@@ -1,0 +1,4 @@
+[email]
+subject = "Your oodhive authenticator has changed"
+template = "authenticator_changed"
+mode = "html"

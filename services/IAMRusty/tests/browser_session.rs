@@ -42,7 +42,7 @@ const PASSWORD: &str = "BrowserFixture-Password1a!";
 async fn enroll_local_factor(
     writer: Arc<sea_orm::DatabaseConnection>,
     owner: &users::Model,
-) -> anyhow::Result<([u8; 20], u64)> {
+) -> anyhow::Result<([u8; 20], u64, String)> {
     // Arrange the real enrollment on the browser listener's writer and mounted
     // key. Authentication and factor consumption remain on the browser path.
     let (key_file, _files) = {
@@ -66,7 +66,7 @@ async fn enroll_local_factor(
     let enrollment = store.begin(owner.id).await?;
     let seed = seed_from_uri(&enrollment.otpauth_uri)?;
     let step = usable_step(None).await?;
-    store
+    let backup = store
         .confirm(
             owner.id,
             enrollment.id,
@@ -77,7 +77,7 @@ async fn enroll_local_factor(
             &code(&seed, step),
         )
         .await?;
-    Ok((seed, step))
+    Ok((seed, step, backup))
 }
 
 async fn assert_bound_account(
@@ -260,7 +260,7 @@ async fn b04_password_needs_the_local_factor_before_protected_access() -> anyhow
                 Some("browserfactor"),
             )
             .await?;
-            let (seed, activation_step) = enroll_local_factor(fixture.db(), owner.model()).await?;
+            let (seed, activation_step, _) = enroll_local_factor(fixture.db(), owner.model()).await?;
             events.clear_events();
             let mut browser = BrowserSession::new(client, &base)?;
             let pending = browser

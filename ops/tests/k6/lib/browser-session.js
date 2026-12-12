@@ -95,7 +95,7 @@ export async function browserSession(origin, fixtureSessionCookie) {
 
   function send(method, path, body, name, proof) {
     return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
-      jar, redirects: 0, timeout: path === '/iam/api/browser/logout' ? '15s' : '5s',
+      jar, redirects: 0, timeout: path === '/iam/api/browser/logout' || body?.action === 'confirm' ? '15s' : '5s',
       responseType: 'text', tags: { name },
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
@@ -153,6 +153,12 @@ export async function browserSession(origin, fixtureSessionCookie) {
     },
     mfa(code, name) {
       return operation('mfa', 'POST', '/iam/api/browser/mfa', { code }, name, true);
+    },
+    authenticator(body, name) {
+      return operation('authenticator', 'POST', '/iam/api/browser/authenticator', body, name);
+    },
+    recovery(body, name) {
+      return operation('mfa', 'POST', '/iam/api/browser/mfa', body, name, true);
     },
     account(name) {
       return operation('account', 'GET', '/iam/api/browser/account', undefined, name);

@@ -155,11 +155,8 @@ impl EmailAdapter {
 #[async_trait]
 impl EmailProvider for EmailAdapter {
     async fn send_email(&self, email: &EmailCommunication) -> Result<String, DomainError> {
-        let recipient_email = email.recipient.email.as_deref().unwrap_or_default();
         let message = self.build_message(email)?;
         info!(
-            to = recipient_email,
-            subject = email.subject,
             has_html = email.html_body.is_some(),
             "Sending email via SMTP"
         );
@@ -168,18 +165,12 @@ impl EmailProvider for EmailAdapter {
         match self.mailer.send(message).await {
             Ok(response) => {
                 let delivery_id = response.first_line().unwrap_or("unknown").to_string();
-                info!(
-                    delivery_id = %delivery_id,
-                    to = recipient_email,
-                    "Email sent successfully via SMTP"
-                );
+                info!("Email sent successfully via SMTP");
                 Ok(delivery_id)
             }
             Err(e) => {
                 error!(
-                    error = %e,
-                    to = recipient_email,
-                    subject = email.subject,
+                    temporary = e.is_transient(),
                     "Failed to send email via SMTP"
                 );
                 Err(DomainError::InfrastructureError(format!(

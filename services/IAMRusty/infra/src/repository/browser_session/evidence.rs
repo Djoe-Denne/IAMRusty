@@ -86,6 +86,7 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::GithubSignupConfirm
             | BrowserOperation::Complete
             | BrowserOperation::Account
+            | BrowserOperation::Authenticator
             | BrowserOperation::Renew
             | BrowserOperation::Logout => {
                 if public_jwk.is_some() {

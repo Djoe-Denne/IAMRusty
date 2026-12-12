@@ -1,6 +1,8 @@
 //! STORY-004: browser login, the account-owned enrollment HTTP routes, and
 //! one-time factor consumption against real PostgreSQL.
 
+#[path = "support/authenticator_change.rs"]
+mod authenticator_change;
 #[path = "support/browser_gateway.rs"]
 mod browser_gateway;
 #[path = "support/browser_session_client.rs"]
@@ -164,19 +166,7 @@ async fn totp_activation_gates_password_sessions_and_consumes_each_app_step_once
             let account = password_session(&client, &base, owner.id()).await?;
             let initial_count = session_count(&db, owner.id(), None).await?;
             assert_eq!(initial_count, 1, "one password-only control session");
-            let totp_key = common::listener_leases()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .find(|lease| Arc::ptr_eq(&lease.fixture_db, &db))
-                .and_then(|lease| lease.config.totp_key_file.clone())
-                .context("primary listener TOTP key path")?;
-            let (replica, replica_client) = Box::pin(browser_tls::setup_browser_tls_replica(
-                &fixture,
-                &base,
-                |config| config.totp_key_file = Some(totp_key),
-            ))
-            .await?;
+            let (replica, replica_client) = Box::pin(factor_replica(&fixture, &base)).await?;
             let (id, seed) = begin(&gateway, &account).await?;
             let (_, wrong_before) = password(&client, &base, EMAIL, WRONG_PASSWORD).await?;
             let wrong_before = error(
@@ -188,12 +178,7 @@ async fn totp_activation_gates_password_sessions_and_consumes_each_app_step_once
 
             let activation_step = usable_step(None).await?;
             let initial_code = code(&seed, activation_step);
-            assert_eq!(
-                confirm(&gateway, &account, id, PASSWORD, &initial_code)
-                    .await
-                    .status(),
-                StatusCode::NO_CONTENT
-            );
+            activate_with_backup(&gateway, &account, id, &initial_code).await?;
             check_factor_status(&gateway, &account, true).await?;
 
             let (_, wrong_after) = password(&client, &base, EMAIL, WRONG_PASSWORD).await?;
@@ -260,6 +245,38 @@ async fn totp_activation_gates_password_sessions_and_consumes_each_app_step_once
         }),
     )
     .await
+}
+
+async fn factor_replica(fixture: &TestFixture, base: &str) -> anyhow::Result<(String, Client)> {
+    let db = fixture.db();
+    let totp_key = common::listener_leases()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|lease| Arc::ptr_eq(&lease.fixture_db, &db))
+        .and_then(|lease| lease.config.totp_key_file.clone())
+        .context("primary listener TOTP key path")?;
+    browser_tls::setup_browser_tls_replica(fixture, base, |config| {
+        config.totp_key_file = Some(totp_key);
+    })
+    .await
+}
+
+async fn activate_with_backup(
+    gateway: &BrowserGateway,
+    account: &AdmittedAccount,
+    id: Uuid,
+    initial_code: &str,
+) -> anyhow::Result<String> {
+    let activated = confirm(gateway, account, id, PASSWORD, initial_code).await;
+    assert_eq!(activated.status(), StatusCode::OK);
+    assert_eq!(activated.headers()[header::CACHE_CONTROL], "no-store");
+    let activation = response_json(activated).await?;
+    let backup = activation["recovery_code"]
+        .as_str()
+        .filter(|v| v.len() == 43)
+        .context("activation must offer a single-use recovery code")?;
+    Ok(backup.to_owned())
 }
 
 async fn check_factor_status(

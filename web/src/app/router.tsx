@@ -1,11 +1,13 @@
 import { Button, Container, Stack, Typography } from "@mui/material";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createBrowserRouter, Link, Outlet, useLoaderData, useLocation, useNavigate } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
 import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
 import { TotpSettings } from "../features/sign-in/TotpSettings";
+import { AddressConfirmation, ProfileAddresses, useAddressLink } from "../features/sign-in/ProfileAddresses";
+import { ProtectionNotice } from "../features/sign-in/ProtectionNotice";
 import { browserChangePassword, passwordChangeError } from "../features/sign-in/browserClient";
 import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
 import { PublicProjectPage, publicProjectLoader } from "../features/public-project/PublicProjectPage";
@@ -69,6 +71,8 @@ function PublicProjectRouteFallback() {
 function AccountSettingsRoute() {
   const { appearance } = useUiAppearance();
   const navigate = useNavigate();
+  const { link, dismiss } = useAddressLink();
+  const [revision, refreshAddresses] = useState(0);
   const { state, retry, saveState, saveProfile, resetSave, logoutState, signOut } = useBrowserAccount();
 
   async function endSession() {
@@ -87,13 +91,22 @@ function AccountSettingsRoute() {
         onResetSave={resetSave}
         logoutState={logoutState}
         onSignOut={() => { void endSession(); }}
+        notice={<>
+          {state.account && <ProtectionNotice bindingKeyId={state.account.bindingKeyId} />}
+          {(state.kind === "signed-out" || state.kind === "verified") && (
+            <AddressConfirmation key={link.revision} token={link.token} account={state.account}
+              onVerified={() => { refreshAddresses(previous => previous + 1); }}
+              onDismiss={dismiss} />
+          )}
+        </>}
         signInMethods={state.kind === "verified" ? <>
+          <ProfileAddresses key={revision} bindingKeyId={state.account.bindingKeyId} />
           <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
           <PasswordChangeSettings showError={passwordChangeError}
             onChangePassword={(current, next, signal) =>
               browserChangePassword(state.account.bindingKeyId, current, next, signal)}
           />
-          <TotpSettings bindingKeyId={state.account.bindingKeyId} username={state.account.username} />
+          <TotpSettings bindingKeyId={state.account.bindingKeyId} username={state.account.username} owner={state.account.id} />
         </> : null}
       />
     </UiAppearanceSurface>
