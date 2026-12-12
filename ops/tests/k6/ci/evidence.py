@@ -15,6 +15,8 @@ SUMMARY_FIELDS = frozenset((
 ))
 SUMMARY_LIMIT = 65536
 IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+WORK_CONNECT_CASE = "work-connect-browser"
+WORK_CONNECT_CORRELATION = dict(outstanding=0, reservations=2)
 
 
 def strict_json(raw):
@@ -58,6 +60,7 @@ def load_catalog(path):
         result = {}
         special = {"auth-envoy-san-" + phase: "san" for phase in ("good", "bad", "restored")}
         special["auth-oauth-browser"] = "oauth"
+        special[WORK_CONNECT_CASE] = "work-connect"
         for record in document["cases"]:
             if (not isinstance(record, dict) or record.keys() != {
                     "id", "script", "phase", "lifecycle", "timeout_seconds", "requests", "checks"}):
@@ -68,7 +71,7 @@ def load_catalog(path):
                 raise EvidenceError("CATALOG_ID")
             lifecycle = special.get(case, "standard")
             if (record["lifecycle"] != lifecycle
-                    or record["phase"] != ("Chromium" if lifecycle == "oauth" else "HTTP")
+                    or record["phase"] != ("Chromium" if lifecycle in ("oauth", "work-connect") else "HTTP")
                     or not integer(record["timeout_seconds"]) or not 1 <= record["timeout_seconds"] <= 600
                     or not integer(record["requests"]) or record["requests"] > 65535):
                 raise EvidenceError("CATALOG_EXECUTION")
@@ -82,7 +85,8 @@ def load_catalog(path):
                     or not re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*/)*[a-z0-9][a-z0-9-]*\.js", script)):
                 raise EvidenceError("CATALOG_SCRIPT")
             if ((lifecycle == "san" and script != "auth/envoy-san.js")
-                    or (lifecycle == "oauth" and script != "auth/oauth-browser.js")):
+                    or (lifecycle == "oauth" and script != "auth/oauth-browser.js")
+                    or (lifecycle == "work-connect" and script != "pilots/work-connect.js")):
                 raise EvidenceError("CATALOG_SPECIAL_SCRIPT")
             target = path.parent / script
             if (not target.is_file() or target.is_symlink()
