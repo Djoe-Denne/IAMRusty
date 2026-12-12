@@ -1,0 +1,38 @@
+---
+id: STORY-025.01
+title: Integrate Active Directory and LDAP sign-in
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:51Z'
+labels:
+  - enterprise
+  - technical
+dependencies:
+  - STORY-024.02
+documentation:
+  - https://www.rfc-editor.org/info/rfc4511/
+  - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
+  - docs/adr/0407-contrat-authn-federee-vendor-neutral.md
+parent_task_id: STORY-025
+type: task
+ordinal: 59000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Use the approved connection boundary to support private-directory deployments without requiring a public directory or storing a copy of an employee's password.
+
+**Covers:** [STORY-025](story-025%20-%20Sign-in-with-my-Active-Directory-or-LDAP-account.md), E1–E3. **Relative effort:** L.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Depends on: [STORY-024.02](story-024.02%20-%20Manage-organization-connections-and-explicit-account-links.md)
+
+References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Directory identifiers](https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties) · [Federated sign-in](../../../../../../docs/adr/0407-contrat-authn-federee-vendor-neutral.md)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Qualify one AD and one LDAP profile using isolated fixtures. Demonstrate stable directory-scoped identifiers across rename and distinguish identical names in two authorities.
+- [ ] #2 E2 - Verify successful continuation and local factor checks, and confirm no session on refusal, disabled directory identity or provider unavailability.
+<!-- AC:END -->

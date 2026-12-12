@@ -1,0 +1,37 @@
+---
+id: STORY-030
+title: Assign organization and project access through explicit group rules
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:32Z'
+updated_date: '2026-12-12T16:00:14Z'
+labels:
+  - enterprise
+  - business
+dependencies: []
+references:
+  - >-
+    obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
+    Enterprise-sign-in-directory-access-and-organization-encryption.md
+documentation:
+  - docs/adr/0314-principal-authority-through-openfga.md
+ordinal: 51000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+As an organization administrator, I want to associate a synchronized group with specific rights that I am allowed to grant, so members get only the access I intended.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Technical work: [STORY-030.01](story-030.01%20-%20Attribute-effective-access-to-explicit-group-mappings.md)
+
+References: [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - A new group named Administrators grants nothing by its name. Without an explicit rule, group membership alone grants no rights.
+- [ ] #2 E2 - I can review the scope and effect of a rule before confirming it. A member of the mapped Research group receives only the specified access within this organization.
+- [ ] #3 E3 - Leaving a group or removing a rule withdraws only access justified by that source. An independent manual grant or a second matching rule remains effective unless the person is deactivated.
+<!-- AC:END -->

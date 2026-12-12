@@ -1,0 +1,39 @@
+---
+id: STORY-035
+title: Revoke or restore access to protected organization content
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:33Z'
+updated_date: '2026-12-12T16:00:16Z'
+labels:
+  - enterprise
+  - business
+dependencies: []
+references:
+  - >-
+    obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
+    Enterprise-sign-in-directory-access-and-organization-encryption.md
+documentation:
+  - docs/plans/story-022-security-max-qualification.md
+  - https://docs.cloud.google.com/kms/docs/ekm
+ordinal: 56000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+As an enterprise key administrator, I want withdrawal of KMS permission to stop new uses immediately and restoration to require a working authorization.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Technical work: [STORY-035.01](story-035.01%20-%20Enforce-immediate-KMS-withdrawal-and-verified-restoration.md)
+
+References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Every new protected read, write, search, backup restoration or AI operation needs current KMS authorization. Revocation, refusal or unavailability blocks new use without a grace period, even with cached material or an open session.
+- [ ] #2 E2 - A queued job must satisfy the same rule when it starts. No plaintext fallback, alternative platform key or unprotected copy is used. Already disclosed content cannot be recalled.
+- [ ] #3 E3 - Only the minimal administration and recovery information needed to diagnose and restore key access remains available. Other organizations and personal accounts remain usable.
+- [ ] #4 E4 - After access is restored and positively verified, authorized operations can resume. I can review the time, scope and outcome of connection, rotation, withdrawal and restoration events without seeing private content or key material.
+<!-- AC:END -->

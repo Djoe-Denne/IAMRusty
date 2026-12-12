@@ -1,0 +1,62 @@
+---
+id: STORY-023
+title: Enterprise sign-in, directory access and organization encryption
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:17Z'
+updated_date: '2026-12-12T16:00:11Z'
+labels:
+  - enterprise
+  - epic
+dependencies: []
+documentation:
+  - docs/adr/0305-account-identity-trust-domain.md
+  - docs/adr/0314-principal-authority-through-openfga.md
+  - docs/plans/story-022-security-max-qualification.md
+ordinal: 44000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+An organization can use its own identity systems, control access as its workforce changes and choose who controls encryption of its private content. A person can work with several organizations without one employer taking over the person's account. oodhive owns the sign-in journey and policy decisions. No third-party identity server is required as an additional platform dependency.
+
+Sign-in, provisioning, authorization and data encryption are separate decisions. The encryption choice concerns stored content and its derivatives, not identity signing or client-only encryption. The scope covers new organizations. Migration between encryption modes, directory write-back, account merging, provider-initiated SAML sign-in and global provider logout are separate work. Specific vendors, deployment topology and service boundaries remain open.
+
+## Business stories
+
+- [STORY-024 — Configure work sign-in for my organization](story-024%20-%20Configure-work-sign-in-for-my-organization.md)
+- [STORY-025 — Sign in with my Active Directory or LDAP account](story-025%20-%20Sign-in-with-my-Active-Directory-or-LDAP-account.md)
+- [STORY-026 — Sign in through my organization's SAML provider](story-026%20-%20Sign-in-through-my-organizations-SAML-provider.md)
+- [STORY-027 — Sign in through my organization's OpenID Connect provider](story-027%20-%20Sign-in-through-my-organizations-OpenID-Connect-provider.md)
+- [STORY-028 — Reuse my managed Windows session for work sign-in](story-028%20-%20Reuse-my-managed-Windows-session-for-work-sign-in.md)
+- [STORY-029 — Synchronize users, groups and memberships from my enterprise](story-029%20-%20Synchronize-users-groups-and-memberships-from-my-enterprise.md)
+- [STORY-030 — Assign organization and project access through explicit group rules](story-030%20-%20Assign-organization-and-project-access-through-explicit-group-rules.md)
+- [STORY-031 — Stop a departing employee's access to my organization](story-031%20-%20Stop-a-departing-employees-access-to-my-organization.md)
+- [STORY-032 — Choose who controls encryption when I create an organization](story-032%20-%20Choose-who-controls-encryption-when-I-create-an-organization.md)
+- [STORY-033 — Connect my enterprise's external KMS](story-033%20-%20Connect-my-enterprises-external-KMS.md)
+- [STORY-034 — Rotate an organization key without losing protected content](story-034%20-%20Rotate-an-organization-key-without-losing-protected-content.md)
+- [STORY-035 — Revoke or restore access to protected organization content](story-035%20-%20Revoke-or-restore-access-to-protected-organization-content.md)
+
+## Technical stories
+
+- [STORY-024.01 — Decide the enterprise sign-in boundary owned by oodhive](story-024.01%20-%20Decide-the-enterprise-sign-in-boundary-owned-by-oodhive.md)
+- [STORY-024.02 — Manage organization connections and explicit account links](story-024.02%20-%20Manage-organization-connections-and-explicit-account-links.md)
+- [STORY-025.01 — Integrate Active Directory and LDAP sign-in](story-025.01%20-%20Integrate-Active-Directory-and-LDAP-sign-in.md)
+- [STORY-026.01 — Integrate oodhive-initiated SAML 2.0 browser sign-in](story-026.01%20-%20Integrate-oodhive-initiated-SAML-2.0-browser-sign-in.md)
+- [STORY-027.01 — Bind enterprise OIDC sign-in to the organization connection](story-027.01%20-%20Bind-enterprise-OIDC-sign-in-to-the-organization-connection.md)
+- [STORY-028.01 — Support managed Windows SSO and its interactive fallback](story-028.01%20-%20Support-managed-Windows-SSO-and-its-interactive-fallback.md)
+- [STORY-029.01 — Define the source of truth for enterprise identities and memberships](story-029.01%20-%20Define-the-source-of-truth-for-enterprise-identities-and-memberships.md)
+- [STORY-029.02 — Reconcile read-only LDAP and AD directory snapshots](story-029.02%20-%20Reconcile-read-only-LDAP-and-AD-directory-snapshots.md)
+- [STORY-029.03 — Receive SCIM 2.0 user and group provisioning](story-029.03%20-%20Receive-SCIM-2.0-user-and-group-provisioning.md)
+- [STORY-030.01 — Attribute effective access to explicit group mappings](story-030.01%20-%20Attribute-effective-access-to-explicit-group-mappings.md)
+- [STORY-031.01 — Enforce organization deactivation across active sessions](story-031.01%20-%20Enforce-organization-deactivation-across-active-sessions.md)
+- [STORY-032.01 — Define organization encryption coverage and recovery boundaries](story-032.01%20-%20Define-organization-encryption-coverage-and-recovery-boundaries.md)
+- [STORY-032.02 — Apply the selected encryption mode during organization creation](story-032.02%20-%20Apply-the-selected-encryption-mode-during-organization-creation.md)
+- [STORY-033.01 — Qualify an organization-scoped external KMS connection](story-033.01%20-%20Qualify-an-organization-scoped-external-KMS-connection.md)
+- [STORY-032.03 — Protect stored content and derived data under the selected mode](story-032.03%20-%20Protect-stored-content-and-derived-data-under-the-selected-mode.md)
+- [STORY-034.01 — Rotate key versions and prove backup recovery](story-034.01%20-%20Rotate-key-versions-and-prove-backup-recovery.md)
+- [STORY-035.01 — Enforce immediate KMS withdrawal and verified restoration](story-035.01%20-%20Enforce-immediate-KMS-withdrawal-and-verified-restoration.md)
+
+References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
+<!-- SECTION:DESCRIPTION:END -->

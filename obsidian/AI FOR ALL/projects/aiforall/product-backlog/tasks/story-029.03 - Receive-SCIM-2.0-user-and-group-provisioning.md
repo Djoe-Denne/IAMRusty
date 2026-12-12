@@ -1,0 +1,37 @@
+---
+id: STORY-029.03
+title: Receive SCIM 2.0 user and group provisioning
+status: Accepted intent
+assignee: []
+created_date: '2026-12-12T15:59:53Z'
+labels:
+  - enterprise
+  - technical
+dependencies:
+  - STORY-029.01
+documentation:
+  - https://www.rfc-editor.org/rfc/rfc7643.html
+  - https://www.rfc-editor.org/rfc/rfc7644.html
+parent_task_id: STORY-029
+type: task
+ordinal: 65000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Define an interoperable SCIM service-provider profile for organization-scoped enterprise pushes, distinct from work sign-in.
+
+**Covers:** [STORY-029](story-029%20-%20Synchronize-users-groups-and-memberships-from-my-enterprise.md), E1–E4. **Relative effort:** L.
+
+- Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
+- Depends on: [STORY-029.01](story-029.01%20-%20Define-the-source-of-truth-for-enterprise-identities-and-memberships.md)
+
+References: [SCIM schema](https://www.rfc-editor.org/rfc/rfc7643.html) · [SCIM protocol](https://www.rfc-editor.org/rfc/rfc7644.html)
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 E1 - Document supported User and Group operations. Verify create, update, membership removal, deactivation and removal with an independent provisioning client.
+- [ ] #2 E2 - Prove equivalent final state after repeated or reordered deliveries, safe conflict reporting and isolation of organizations. No global account deletion or implicit association follows from a provisioning request.
+<!-- AC:END -->
