@@ -1,7 +1,8 @@
 # ADR-0317 — Use verified PostgreSQL replicas for bounded recovery revocation
 
 - Status: **Accepted**
-- Reality: **Unimplemented**
+- Reality: **Partial**. [Browser admission and the reset cutoff](../missions/20261212-story-003-recovery.md)
+  are implemented. Deployment and capacity gates still apply.
 - Date: 2026-11-27
 - Decider: product owner, 2026-11-27
 - Scope: STORY-003 v4 E3 and STORY-003.03.01

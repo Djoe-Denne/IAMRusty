@@ -120,7 +120,7 @@ Contrat secondaire test-side : [m6 proof hardening](../contracts/20261018-m6-pro
 | [0314](0314-principal-authority-through-openfga.md) | Preserve the principal's issuer in permission subjects, caches and OpenFGA projections; keep legacy platform compatibility only with provenance | Accepted / Partial |
 | [0315](0315-password-totp-writer-authority.md) | Bind password and TOTP decisions to writer authority | Proposed |
 | [0316](0316-password-recovery-session-liveness.md) | Revoke earlier platform access and renewal at password-recovery commit using authoritative account epochs | Accepted / Partial |
-| [0317](0317-bounded-replica-session-admission.md) | Use verified PostgreSQL replicas for bounded recovery revocation | Accepted / Unimplemented |
+| [0317](0317-bounded-replica-session-admission.md) | Use verified PostgreSQL replicas for bounded recovery revocation | Accepted / Partial |
 | [0318](0318-password-reset-delivery-coordination.md) | Coordinate password reset issuance and delivery on the IAM writer | Proposed |
 | [0319](0319-reserve-iam-session-fallback-capacity.md) | Reserve IAM connection capacity for session-liveness fallback | Proposed |
 | [0320](0320-password-sign-in-disablement.md) | Disable password sign-in after consecutive mismatches and restore it through verified recovery | Proposed |

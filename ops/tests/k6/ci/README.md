@@ -52,6 +52,14 @@ authoritative read is unavailable. The k6 scenario checks the five-second
 cutoff against independent sessions. The SAN case restores the good
 certificate even if the bad phase fails.
 
+`auth-browser-password-binding` also exercises the signed-in password change
+through the browser-only POST route. After an incorrect current password, it
+retries with the original password, reads the account in the same session,
+signs out and signs back in with the new password. The IAM integration test
+in `services/IAMRusty/tests/browser_recovery_race.rs` independently checks
+session counts and the absence of a reset email event. The k6 case exercises
+HTTP, not the rendered settings form.
+
 ### Same-session admission across services
 
 The campaign deploys standalone Hive, Telegraph, and Manifesto processes

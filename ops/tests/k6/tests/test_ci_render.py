@@ -205,9 +205,22 @@ class CiRenderTests(unittest.TestCase):
         self.assertEqual(challenge["route"]["cluster"], "browser_check")
         self.assertEqual(challenge["typed_per_filter_config"], exemption)
         browser_only = [route for route in routes if "oodhive.browser_authz" in route.get("typed_per_filter_config", {})]
-        self.assertEqual([route["match"]["headers"][0]["string_match"]["exact"] for route in browser_only],
-                         ["GET", "POST", "DELETE"])
-        for route in browser_only:
+        password_change = "/iam/api/auth/password/reset-authenticated"
+        resources = [
+            ("GET", "/iam/api/browser/account"),
+            ("POST", password_change),
+            ("POST", "/iam/api/me/totp/enrollment"),
+            ("DELETE", "/iam/api/me/totp/enrollment/00000000-0000-4000-8000-000000000001"),
+        ]
+        self.assertEqual(len(browser_only), len(resources))
+        for route, (method, path) in zip(browser_only, resources):
+            match = route["match"]
+            self.assertEqual(match["headers"], [{"name": ":method", "string_match": {"exact": method}}])
+            if path == password_change:
+                self.assertEqual(match["path"], path)
+            else:
+                self.assertRegex(path, match["safe_regex"]["regex"])
+            self.assertEqual(route["route"]["cluster"], "iam")
             overrides = route["typed_per_filter_config"]
             self.assertTrue(overrides["envoy.filters.http.ext_authz"]["disabled"])
             self.assertEqual(overrides["oodhive.browser_authz"]["check_settings"], {})

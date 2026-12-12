@@ -15,13 +15,15 @@ additional evidence. This is the current test scope, not a permanent rule.
   sustainable throughput, or availability under saturation. Define the
   workload and pass criteria separately when that evidence is needed.
 
-## STORY-003 E3 — Historical access-JWT qualification and fallback capacity
+## STORY-003 E3 — Browser admission and fallback capacity
 
 The historical `STORY-003.03` closure covers the access-JWT path.
 [ADR-0418](../adr/0418-retire-platform-user-bearer-authentication.md) retires
 that path. The current [browser qualification contract](../contracts/platform-user-auth-retirement.md)
-requires a separate functional witness under stalled replication. Shared
-fallback capacity under saturation remains separate from that functional proof.
+requires a separate functional witness under stalled replication. The
+[browser proof and evidence](../missions/20261212-story-003-recovery.md)
+explain the bound and the deployed two-session experiment. Shared fallback
+capacity under saturation remains separate from that functional proof.
 
 The [single-worker qualification](../missions/20261128-password-recovery-replica-qualification.md)
 observed the five-second cutoff on the tested paths. Its delayed-positive
@@ -31,8 +33,9 @@ also verified fallback on loss of the worker's PostgreSQL reader connection
 and recovery to replica-only admission on the historical route.
 
 The [reserved fallback path](../adr/0319-reserve-iam-session-fallback-capacity.md)
-is off by default. Its live operation and the aggregate load from two
-workers sharing one IAM process remain unqualified. Saturation may cause
+is off by default. The hosted browser case exercises the writer lookup
+with stalled replication. Aggregate load from two workers sharing one IAM
+process remains unqualified. Saturation may cause
 temporary unavailability when a fresh decision cannot be obtained; this is
 an acceptable failure mode, provided the protected request is not forwarded.
 There is no observed unauthorized admission from saturation. The

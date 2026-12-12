@@ -1,15 +1,16 @@
 ---
 id: STORY-003
 title: Recover account access by resetting the password
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-21T16:33:04Z'
-updated_date: '2026-12-11T08:00:52Z'
+updated_date: '2026-12-12T11:05:15Z'
 labels: []
 dependencies: []
 references:
   - https://github.com/Djoe-Denne/IAMRusty/pull/63
   - https://github.com/Djoe-Denne/IAMRusty/pull/104
+  - https://github.com/Djoe-Denne/IAMRusty/pull/125
 documentation:
   - docs/functional/identite.md
   - services/IAMRusty/qa/scenarii/16_password_reset_unauthenticated_success.md
@@ -20,6 +21,8 @@ documentation:
   - docs/adr/0417-browser-only-platform-user-access.md
   - docs/adr/0418-retire-platform-user-bearer-authentication.md
   - docs/contracts/platform-user-auth-retirement.md
+  - docs/missions/20261212-story-003-recovery.md
+  - services/IAMRusty/qa/scenarii/17_password_reset_authenticated_success.md
 ordinal: 3000
 ---
 
@@ -43,9 +46,9 @@ See the [identity handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/d
 <!-- AC:BEGIN -->
 - [x] #1 E1 - Anonymous requests for known and unknown addresses receive the same acknowledgement without disclosing account existence or revoking sessions or locking the account. Once the relay confirms a reset email, no new reset email is submitted for the same normalized address for 60 seconds across all sources. An event with an unknown outcome is never replayed; a fresh request may send after a fixed two-minute pause. Requests during that pause do not start another issuance cooldown. A late acceptance of the original ambiguous send can exceptionally put two relay acceptances less than one minute apart.
 - [x] #2 E2 - Given a valid reset link, successfully saving a new password confirms the reset without creating a session. The interface invites the person to sign in separately with the new password.
-- [ ] #3 E3 - From the reset commit, earlier browser sessions, including on other devices, cannot renew. At or after five seconds from that commit, those sessions cannot obtain new protected access on any supported browser path, including during replication failure. If admission cannot verify a sufficiently fresh decision, it fails temporarily. This does not wait for session expiry or another sign-in.
+- [x] #3 E3 - From the reset commit, earlier browser sessions, including on other devices, cannot renew. At or after five seconds from that commit, those sessions cannot obtain new protected access on any supported browser path, including during replication failure. If admission cannot verify a sufficiently fresh decision, it fails temporarily. This does not wait for session expiry or another sign-in.
 - [x] #4 E4 - An expired or already used link cannot reset the password. The interface offers a new reset request on that page without requiring sign-in.
-- [ ] #5 E5 - A signed-in person who knows their current password can enter it with a valid new password and change it directly. oodhive confirms the change without sending a reset email or opening a new session. An incorrect current password leaves the password unchanged.
+- [x] #5 E5 - A signed-in person who knows their current password can enter it with a valid new password and change it directly. oodhive confirms the change without sending a reset email or opening a new session. An incorrect current password leaves the password unchanged.
 - [x] #6 E6 - If consecutive failures disabled password sign-in, verified recovery binds a new password and restores that method without signing the person in. Waiting alone does not restore password sign-in.
 <!-- AC:END -->
 
@@ -64,3 +67,15 @@ The public platform-user access model is browser-only on desktop and mobile (ADR
 
 The earlier STORY-003.03 closure records access-JWT evidence. It does not qualify browser admission. The browser retirement contract requires immediate renewal refusal and a separate protected-access refusal after the five-second bound, with independent witnesses for a stalled subscriber, no upstream forwarding, and recovery of the admission path.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Done at merge of [PR #125](https://github.com/Djoe-Denne/IAMRusty/pull/125) for the supported browser product. The earlier open-item notes above describe the evidence available before this delivery. See the [proof and evidence](../../../../../../docs/missions/20261212-story-003-recovery.md).
+
+E3: recovery and renewal serialize on the same account. The checkpoint argument bounds an old admission even if replication stalls. The two-device cutoff and writer outage are observed through the HTTPS gateway; the separate logout case exercises shared four-service admission. Capacity under aggregate load remains a rollout check.
+
+E5: the signed-in journey covers rejection, retry, confirmation, continued use of the same session and separate sign-in with the replacement. IAM/PostgreSQL checks session count and the absence of a reset email event. Chromium verifies the rendered form with controlled HTTP responses; the hosted binding case exercises the deployed API.
+
+The [deployed PR qualification](https://github.com/Djoe-Denne/IAMRusty/actions/runs/48965170885) passed 179/179 checks at preview 44d04afc, including 12 recovery and 19 password-binding checks. The PR records the final revision gate.
+<!-- SECTION:FINAL_SUMMARY:END -->
