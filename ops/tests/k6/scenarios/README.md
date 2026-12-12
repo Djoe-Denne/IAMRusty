@@ -45,9 +45,10 @@ See the [scenario registration contract](../../../../docs/contracts/k6-scenario-
 
 ### WorkConnect protocol pilot
 
-`pilots/work-connect.js` is for an isolated, pre-provisioned Linux/WSL
-Chromium target only. It acts as a test relying party. It is not a hosted
-IAM scenario. Never point it at user accounts. Use a disposable gateway
+`work-connect-browser` runs `pilots/work-connect.js` as a test relying
+party in a separate Chromium container. The hosted parent provisions the
+target. A direct Linux/WSL run requires an already provisioned isolated
+target. Never point it at user accounts. Use a disposable endpoint
 with verified TLS on `https://127.0.0.1:<port>`, the `northwind` and
 `northwindsso` test connections, the synthetic `alex` LDAP entry and the
 static SimpleSAMLphp fixture from `services/WorkConnect/tests/fixtures`.
@@ -58,10 +59,11 @@ Set the normal run ID, origin, private summary path and campaign receipt.
 The receipt has `version: 1`, `profile: work-connect-disposable`, `run_id`
 and `origin`. `WORK_CONNECT_FIXTURE_FILE` points to a separate private
 JSON file with the same `run_id`, synthetic `password` and client secrets
-under their slugs. Run `k6 run ops/tests/k6/scenarios/pilots/work-connect.js`.
+under their slugs. Use the pinned Chromium executable and set
+`K6_EXPECTED_BROWSER_VERSION` to its pinned version. Run
+`k6 run ops/tests/k6/scenarios/pilots/work-connect.js`.
 Discard private files and the disposable target after the run. Never archive
 inputs, traces or browser URLs. The checks cover cancellation, LDAP and
-SAML return, discovery, signed evidence and subject separation. The hosted
-catalogue needs an actual enterprise IAM operation and fixture before the
-platform journey can be registered; its GitHub-only browser lifecycle
-does not supply this target.
+SAML return, discovery, signed evidence and subject separation. The
+platform journey still requires a separate enterprise IAM operation,
+explicit association, local factors and authorization checks.

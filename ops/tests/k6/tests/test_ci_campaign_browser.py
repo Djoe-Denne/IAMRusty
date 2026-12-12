@@ -1,4 +1,5 @@
-"""Docker OAuth launcher wiring, strict reception and ownership boundaries."""
+"""Isolated browser launcher wiring, strict reception and ownership boundaries."""
+from contextlib import ExitStack
 import copy
 import json
 import os
@@ -20,6 +21,8 @@ from test_ci_browser_container import configuration, seccomp_baseline
 
 RUN = "a" * 32
 CID = "b" * 64
+WORK = "work-connect-browser"
+WORK_CID = "d" * 64
 
 
 def fixture_sha(path):
@@ -41,6 +44,17 @@ def runtime(root):
 
 
 class ResultTests(unittest.TestCase):
+    def test_browser_qualifications_are_not_interchangeable(self):
+        oauth = json.dumps(result()).encode()
+        work = {**result(), "qualification": "WORK_CONNECT_BROWSER_EXECUTION"}
+        raw = json.dumps(work).encode()
+        self.assertEqual(c.accept_result(raw, RUN, 1001, case=WORK), work)
+        for case, payload in ((WORK, oauth), ("auth-oauth-browser", raw), ("unknown", raw),
+                              (WORK, json.dumps({**work, "witnesses": []}).encode()),
+                              (WORK, json.dumps({**work, "extra": "SENTINEL"}).encode())):
+            with self.subTest(case=case), self.assertRaises(b.Refused):
+                c.accept_result(payload, RUN, 1001, case=case)
+
     def test_actual_witness_and_strict_source_identity_required(self):
         self.assertEqual(c.accept_result(json.dumps(result()).encode(), RUN, 1001), result())
         for change in (dict(run_id="d" * 32), dict(qualification="NOT_E2E_SANDBOX_TRIAL"), dict(extra="SENTINEL"),
@@ -127,6 +141,7 @@ class LaunchTests(unittest.TestCase):
         for name in c.ADDITIONAL_FILES:
             self.assertTrue((CI.parent / name).is_file(), name)
         self.assertIn("scenarios/auth/oauth-browser.js", c.ADDITIONAL_FILES)
+        self.assertIn("scenarios/pilots/work-connect.js", c.ADDITIONAL_FILES)
         self.assertIn("lib/summary.js", c.ADDITIONAL_FILES)
         self.assertIn("lib/campaign-target.js", c.ADDITIONAL_FILES)
 
@@ -166,6 +181,7 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("usage:", child.stdout)
             self.assertTrue((context / "ops/tests/k6/lib/browser-oauth.js").is_file())
             self.assertTrue((context / "ops/tests/k6/lib/browser-key.js").is_file())
+            self.assertTrue((context / "ops/tests/k6/scenarios/pilots/work-connect.js").is_file())
 
     def test_container_executes_real_oauth_with_closed_environment_and_same_origins(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -184,10 +200,38 @@ class LaunchTests(unittest.TestCase):
             self.assertNotIn("browser-sandbox-probe.js", " ".join(args[0]))
             self.assertEqual(kwargs["env"]["K6_ORIGIN"], "https://127.0.0.1:18443")
             self.assertEqual(Path(kwargs["env"]["K6_CAMPAIGN_FILE"]).as_posix(), "/run/campaign-input/target.json")
+            self.assertNotIn("WORK_CONNECT_FIXTURE_FILE", kwargs["env"])
             self.assertNotIn("SENTINEL", json.dumps(kwargs["env"]))
             self.assertTrue(kwargs["browser"])
             stored = json.loads((output / "private/browser-result.json").read_text())
             self.assertEqual(c.accept_result(json.dumps(stored).encode(), RUN, 1001), stored)
+
+    def test_work_connect_child_uses_only_fixed_pilot_inputs_and_requires_renderer(self):
+        for observed in (True, False):
+            with self.subTest(observed=observed), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                (output / "private").mkdir()
+                child = Mock(code=0, cleanup=True, sandbox=observed, renderer_observed=observed,
+                             sandbox_proof=result()["witnesses"] if observed else [], stderr=b"")
+                child.execute.return_value = 0
+                pins = {name: dict(path="/opt/browser/" + name, version="pinned") for name in ("k6", "chromium")}
+                with patch.object(c, "hosted"), patch.object(c, "private_path"), patch.object(Path, "is_file", return_value=True), \
+                     patch.object(Path, "read_text", return_value=""), patch.object(c.browser_profile, "tools", return_value=pins), \
+                     patch.object(c.trial, "process_security", return_value=result()["process_security"]), \
+                     patch.object(c, "Child", return_value=child), patch.dict(os.environ, {"WORK_CONNECT_FIXTURE_FILE": "SENTINEL"}):
+                    self.assertEqual(c.in_container(output, RUN, case=WORK), 0 if observed else 1)
+                args, kwargs = child.execute.call_args
+                self.assertTrue(Path(args[0][-1]).as_posix().endswith("scenarios/pilots/work-connect.js"))
+                self.assertEqual(kwargs["timeout"], 140)
+                self.assertTrue(kwargs["browser"])
+                env = kwargs["env"]
+                self.assertEqual((env["K6_CASE_ID"], env["K6_RUN_ID"], env["K6_ORIGIN"]), (WORK, RUN, "https://127.0.0.1:18446"))
+                for key, name in (("K6_CAMPAIGN_FILE", "work-connect-target.json"),
+                                  ("WORK_CONNECT_FIXTURE_FILE", "work-connect-fixture.json")):
+                    self.assertEqual(Path(env[key]).as_posix(), "/run/campaign-input/" + name)
+                raw = (output / "private/work-connect-browser-result.json").read_bytes()
+                self.assertNotIn(b"SENTINEL", raw)
+                self.assertEqual(c.accept_result(raw, RUN, 1001, case=WORK)["sandbox"], observed)
 
     def test_campaign_invokes_docker_and_still_receives_all_26_checks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -242,6 +286,38 @@ class LaunchTests(unittest.TestCase):
             self.assertFalse(r.state["process_evidence"]["auth-oauth-browser"]["sandbox"])
             self.assertEqual(r.state["process_evidence"]["auth-oauth-browser"]["summary_status"], "missing")
 
+    def test_bridge_failure_cannot_inherit_a_successful_oauth_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "private/cases" / WORK
+            (output / "private").mkdir(parents=True)
+            (root / "public").mkdir()
+            r = runtime(root)
+            r.cli = Mock()
+            r.state["browser_container"]["result"] = result()
+            r.state.update(tools={role: dict(path="/unexecuted/" + role, sha256="hash", version="pinned")
+                                  for role in ("k6", "chromium")},
+                           completed_cases=["auth-oauth-browser"], process_evidence={})
+            observed = dict(result(), qualification="WORK_CONNECT_BROWSER_EXECUTION",
+                            exit=99, diagnostic="BROWSER_EXECUTION_FAILED")
+
+            def failure(runtime, path, *, case):
+                self.assertEqual((runtime, path, case), (r, output, WORK))
+                runtime.state["work_connect_browser"] = {
+                    "result": c.accept_result(json.dumps(observed).encode(), RUN, 1001, case=case)}
+                raise b.Refused("E2E_BROWSER_CONTAINER_FAILED")
+
+            with patch.object(campaign, "new_output", return_value=output), \
+                 patch.object(campaign, "sha", side_effect=fixture_sha), \
+                 patch.object(campaign.browser_profile, "trust"), patch.object(c, "execute", side_effect=failure), \
+                 self.assertRaisesRegex(b.Refused, "E2E_BROWSER_CONTAINER_FAILED"):
+                campaign.Campaign(r).scenario(WORK)
+            self.assertEqual(r.state["completed_cases"], ["auth-oauth-browser"])
+            self.assertEqual(r.state["process_evidence"][WORK]["exit"], 99)
+            self.assertTrue(r.state["process_evidence"][WORK]["cleanup"])
+            self.assertEqual(r.state["work_connect_browser"]["result"]["diagnostic"], "BROWSER_EXECUTION_FAILED")
+            self.assertFalse((root / "public/cases" / (WORK + ".json")).exists())
+
     def test_threshold_exit_keeps_partial_counts_without_publishing_success(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -283,6 +359,137 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(b.Refused):
             c.accept_result(json.dumps(value).encode(), RUN, 1001)
         self.assertLess(len(c.CONTAINER_OUTPUT + "/tmp/.org.chromium.Chromium.XXXXXX/SingletonSocket"), 108)
+
+
+class DualBrowserTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.r = runtime(root)
+        self.private = root / "private"
+        (self.private / "pki").mkdir(parents=True)
+        for name in ("pki/ca-bundle.crt", "options.json", "target.json", "work-connect-target.json", "work-connect-fixture.json"):
+            (self.private / name).write_bytes(b"SENTINEL" if "fixture" in name else b"{}")
+        self.oauth = self.private / "cases/auth-oauth-browser"
+        self.work = self.private / "cases" / WORK
+        for output in (self.oauth, self.work):
+            (output / "private").mkdir(parents=True)
+        profile = root / "seccomp.json"
+        self.profile = c.trial.derive_seccomp(seccomp_baseline())
+        profile.write_text(json.dumps(self.profile), encoding="utf-8")
+        self.r.state["browser_container"].update(profile=str(profile), profile_sha256=b.sha(profile))
+        stack.enter_context(patch.object(c, "ROOT", root))
+        stack.enter_context(patch.object(c, "hosted"))
+        stack.enter_context(patch.object(Path, "read_text", return_value="boot"))
+        stack.enter_context(patch.dict(os.environ, dict(GITHUB_ACTIONS="true", GITHUB_JOB="e2e", GITHUB_REF="refs/heads/master",
+                                                       GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1")))
+        self.live = {}
+        self.r.container_ids.side_effect = lambda: set(self.live)
+        self.r.inspect.side_effect = self.live.__getitem__
+        self.r.docker.side_effect = self.docker
+        self.privileged = False
+
+    def docker(self, args, **kwargs):
+        if args[0] == "create":
+            work = "--case" in args
+            identity, output = (WORK_CID, self.work) if work else (CID, self.oauth)
+            if work:
+                self.assertEqual(args[args.index("--case") + 1], WORK)
+            self.assertNotIn("SENTINEL", " ".join(args))
+            self.assertIn(self.r.state["browser_container"]["image_id"], args)
+            inputs = self.private / ("work-connect-browser-input" if work else "browser-input")
+            self.assertIn(f"type=bind,src={inputs},dst=/run/campaign-input,readonly", args)
+            self.assertIn(f"type=bind,src={output},dst=/run/case", args)
+            labels = dict(args[i+1].split("=", 1) for i, flag in enumerate(args) if flag == "--label")
+            prefix = "aiforall.dev/work-connect-browser-" if work else "aiforall.dev/oauth-browser-"
+            self.assertEqual(labels, {prefix + "campaign": RUN, prefix + "run": "123", prefix + "attempt": "1"})
+            value = configuration()
+            value["Config"]["Labels"] = labels
+            value["HostConfig"].update(NetworkMode="host", Privileged=self.privileged)
+            value["HostConfig"]["SecurityOpt"].append("seccomp=" + json.dumps(self.profile))
+            value.update(Id=identity, Image=self.r.state["browser_container"]["image_id"], State=dict(Running=False),
+                         Mounts=[dict(Type="bind", Source=str(output), Destination="/run/case", RW=True),
+                                 dict(Type="bind", Source=str(inputs), Destination="/run/campaign-input", RW=False)])
+            self.live[identity] = value
+            return identity.encode()
+        if args[0] == "wait":
+            work = args[1] == WORK_CID
+            path = self.work / "private/work-connect-browser-result.json" if work else self.oauth / "private/browser-result.json"
+            proof = result()
+            if work:
+                proof["qualification"] = "WORK_CONNECT_BROWSER_EXECUTION"
+            path.write_bytes(json.dumps(proof).encode())
+            return b"0"
+        if args[0] == "rm":
+            del self.live[args[1]]
+        return b""
+
+    def test_one_image_two_private_cases_and_no_replays(self):
+        self.assertEqual(c.execute(self.r, self.oauth), result())
+        work = c.execute(self.r, self.work, case=WORK)
+        self.assertEqual(work["qualification"], "WORK_CONNECT_BROWSER_EXECUTION")
+        self.assertEqual(self.r.state["browser_container"]["result"], result())
+        self.assertEqual(self.r.state["work_connect_browser"]["result"], work)
+        common = {"options.json", "ca-bundle.crt"}
+        self.assertEqual({p.name for p in (self.private / "browser-input").iterdir()}, common | {"target.json"})
+        inputs = self.private / "work-connect-browser-input"
+        self.assertEqual({p.name for p in inputs.iterdir()}, common | {"work-connect-target.json", "work-connect-fixture.json"})
+        self.assertEqual((inputs / "work-connect-fixture.json").read_bytes(), b"SENTINEL")
+        for case, output in (("auth-oauth-browser", self.oauth), (WORK, self.work), ("../unlisted.js", self.work)):
+            with self.subTest(case=case), self.assertRaises(b.Refused):
+                c.execute(self.r, output, case=case)
+        c.clean(self.r)
+        self.assertFalse(self.live)
+        rows = c.browser_receipts(self.r)
+        self.assertEqual([(row["owner"], row["id"]) for row in rows if row["event"] == "created"],
+                         [(c.OWNER, CID), ("k6-ci-work-connect-browser", WORK_CID)])
+        self.assertNotIn("SENTINEL", json.dumps([rows, self.r.state]))
+        self.assertEqual(sum(call.args[0][0] == "create" for call in self.r.docker.call_args_list), 2)
+
+    def test_pre_start_refusal_cleans_both_cases_and_preserves_attempts(self):
+        self.privileged = True
+        for case, output, key in ((WORK, self.work, "work_connect_browser"), ("auth-oauth-browser", self.oauth, "browser_container")):
+            with self.subTest(case=case):
+                with self.assertRaises(b.Refused):
+                    c.execute(self.r, output, case=case)
+                self.assertFalse(self.live)
+                self.assertEqual(self.r.state[key]["cleanup"], "PASS")
+                self.assertNotIn("result", self.r.state[key])
+                with self.assertRaises(b.Refused):
+                    c.execute(self.r, output, case=case)
+        self.assertNotIn("start", [call.args[0][0] for call in self.r.docker.call_args_list])
+
+    def test_missing_work_fixture_cannot_fall_back_to_oauth_or_retry(self):
+        fixture = self.private / "work-connect-fixture.json"
+        fixture.unlink()
+        with self.assertRaises(b.Refused):
+            c.execute(self.r, self.work, case=WORK)
+        fixture.write_bytes(b"SENTINEL")
+        with self.assertRaises(b.Refused):
+            c.execute(self.r, self.work, case=WORK)
+        self.assertNotIn("create", [call.args[0][0] for call in self.r.docker.call_args_list])
+        self.assertEqual(c.execute(self.r, self.oauth), result())
+
+    def test_receipt_rejects_foreign_owner_and_unpublishable_fields(self):
+        c.execute(self.r, self.work, case=WORK)
+        path = self.private / "work-connect-browser-docker-resources.jsonl"
+        rows = path.read_bytes().splitlines()
+        for change in (dict(owner=c.OWNER), dict(event="SENTINEL"), dict(extra="SENTINEL"), dict(timestamp="SENTINEL")):
+            path.write_bytes(json.dumps({**json.loads(rows[0]), **change}).encode() + b"\n")
+            with self.subTest(change=change), self.assertRaises(b.Refused):
+                c.browser_receipts(self.r)
+
+    def test_wrong_labels_block_only_foreign_container_cleanup(self):
+        with patch.object(c, "clean"):
+            c.execute(self.r, self.oauth)
+            c.execute(self.r, self.work, case=WORK)
+        labels = self.live[CID]["Config"]["Labels"]
+        labels.update(self.live[WORK_CID]["Config"]["Labels"])
+        with self.assertRaises(b.Refused):
+            c.clean(self.r)
+        self.assertEqual(set(self.live), {CID})
+        self.assertEqual(self.r.state["work_connect_browser"]["cleanup"], "PASS")
 
 
 class CleanupTests(unittest.TestCase):

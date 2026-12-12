@@ -1,4 +1,4 @@
-# Hosted Ubuntu k6 — health, browser OAuth, and TLS/SAN
+# Hosted Ubuntu k6 — health, browser OAuth, WorkConnect and TLS/SAN
 
 Le workflow `k6-e2e` exécute une pile autonome sur une VM Ubuntu jetable, en
 manuel ou automatiquement depuis la CI de base après les builds. Le
@@ -295,6 +295,18 @@ fixtures. They are built by the same producer and checked against the
 target inventory. Packaging does not start either process or qualify a
 browser journey. When changing this inventory, use the PR-head workflow
 described above: a harness with a different inventory cannot admit the bundle.
+
+The `work-connect-browser` phase creates an isolated PostgreSQL writer,
+OpenLDAP and SimpleSAMLphp peers and a standalone bridge. The browser
+reaches the bridge on `https://127.0.0.1:18446` and the SAML peer on
+`https://localhost:18447`. Distinct hosts keep their cookies separate.
+Both use fresh certificates rooted in the campaign CA. Only the bridge
+browser receives the run-scoped client and directory fixture inputs.
+Inspect the named checks, `correlation.json` (`work_connect`), the distinct
+`work_connect` receipt in `browser.json`, and cleanup. The expected two
+reservations are the signed SAML response and assertion IDs. No unconsumed
+authorization code or pending browser proof should remain. A successful
+bridge test does not qualify the IAM enterprise sign-in journey.
 
 The public report artifact `k6-e2e-report-<run>-<attempt>` contains the
 Allure site, status and badge JSON, and sanitized results. The GitHub job

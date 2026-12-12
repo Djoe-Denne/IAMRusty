@@ -1,7 +1,6 @@
 // Isolated bridge qualification. The test is the OIDC client, never a platform user.
 import { browser } from 'k6/browser';
-import { check } from 'k6';
-import { Counter } from 'k6/metrics';
+import { scenarioContract } from '../../lib/case-contract.js';
 import encoding from 'k6/encoding';
 import http from 'k6/http';
 
@@ -17,18 +16,17 @@ if (fixture.run_id !== target.run_id || !fixture.password
     || ![fixture.northwind, fixture.northwindsso].every((v) => /^[A-Za-z0-9_-]{32,128}$/.test(v))) {
   throw new Error('WORK_FIXTURE_INVALID');
 }
-const finished = new Counter('work_connect_finished');
+const contract = scenarioContract('work-connect-browser');
 export const options = {
-  scenarios: { bridge: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: '90s', options: { browser: { type: 'chromium' } } } },
-  thresholds: { checks: ['rate==1'], iterations: ['count==1'],
-    http_reqs: ['count==6'], work_connect_finished: ['count==1'] },
+  scenarios: { 'work-connect-browser': { executor: 'per-vu-iterations', vus: 1, iterations: 1,
+    maxDuration: '90s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
+  thresholds: contract.thresholds,
   systemTags: ['name', 'method', 'status', 'check', 'scenario', 'group'],
   maxRedirects: 0,
 };
 
 function expect(label, condition) {
-  if (!check(Boolean(condition), { [label]: (ok) => ok })) throw new Error('WORK_CHECK_FAILED');
+  if (!contract.check(Boolean(condition), { [label]: (ok) => ok })) throw new Error('WORK_CHECK_FAILED');
 }
 
 function random() {
@@ -111,19 +109,20 @@ async function journey(slug, cancel) {
 }
 
 export default async function () {
+  contract.start();
   try {
+    expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
+      && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     await journey('northwind', true);
     const directory = await journey('northwind', false);
     const assertion = await journey('northwindsso', false);
     expect('separate-authorities', directory !== assertion);
-    finished.add(1);
+    contract.finish();
   } catch {
     throw new Error('WORK_BROWSER_FAILED');
   }
 }
 
 export function handleSummary(data) {
-  const passed = data.metrics.work_connect_finished?.values.count === 1
-    && data.metrics.checks?.values.rate === 1 && data.metrics.http_reqs?.values.count === 6;
-  return { [__ENV.K6_SUMMARY_PATH]: JSON.stringify({ run_id: target.run_id, passed }) };
+  return contract.summary(data);
 }

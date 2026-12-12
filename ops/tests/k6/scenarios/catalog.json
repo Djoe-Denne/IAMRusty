@@ -341,6 +341,36 @@
         "reset-alone-omits-recommendation": "functional",
         "new-session-admits": "functional"
       }
+    },
+    {
+      "id": "work-connect-browser",
+      "script": "pilots/work-connect.js",
+      "phase": "Chromium",
+      "lifecycle": "work-connect",
+      "timeout_seconds": 140,
+      "requests": 6,
+      "checks": {
+        "browser-version": "functional",
+        "cancel-origin": "functional",
+        "cancel-return": "functional",
+        "cancel-no-code": "functional",
+        "directory-origin": "functional",
+        "northwind-return": "functional",
+        "northwind-code": "functional",
+        "northwind-discovery": "functional",
+        "northwind-exchange": "functional",
+        "northwind-public-key": "functional",
+        "northwind-signature": "functional",
+        "northwind-identity": "functional",
+        "northwindsso-return": "functional",
+        "northwindsso-code": "functional",
+        "northwindsso-discovery": "functional",
+        "northwindsso-exchange": "functional",
+        "northwindsso-public-key": "functional",
+        "northwindsso-signature": "functional",
+        "northwindsso-identity": "functional",
+        "separate-authorities": "functional"
+      }
     }
   ]
 }

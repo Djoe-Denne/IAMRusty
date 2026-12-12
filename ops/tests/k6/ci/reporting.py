@@ -18,7 +18,8 @@ HERE = Path(__file__).resolve().parent
 CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
                      browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,
                      browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
-                    link_email=evidence.LINK_EMAIL_CORRELATION)
+                     link_email=evidence.LINK_EMAIL_CORRELATION,
+                     work_connect=evidence.WORK_CONNECT_CORRELATION)
 K6_THRESHOLDS_FAILED = 99
 
 
@@ -86,6 +87,25 @@ def failure_details(case, process, run_id):
     return message, observed, complete
 
 
+def browser_passed(browser, run_id, *, case):
+    """Each browser case must supply its own run-bound sandbox and cleanup verdict."""
+    if not isinstance(browser, dict):
+        return False
+    try:
+        observed = browser["result"]
+        uid = observed["witnesses"][0]["uid"]
+        raw = json.dumps(observed).encode()
+        if case == evidence.WORK_CONNECT_CASE:
+            observed = accept_result(raw, run_id, uid, case=case)
+        else:
+            observed = accept_result(raw, run_id, uid)
+        return (type(browser.get("container_exit")) is int and browser["container_exit"] == 0
+                and browser.get("cleanup") == "PASS" and observed["exit"] == 0 and observed["cleanup"]
+                and observed["sandbox"] and observed["renderer_observed"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return False
+
+
 def project(source, destination, repository, job_run, attempt, harness_sha, target_sha, summary_path=None):
     require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is not None, "REPORT_REPOSITORY")
     require(all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (harness_sha, target_sha)), "REPORT_SOURCE_SHA")
@@ -114,18 +134,11 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
                 pass
     cleanup = read(source / "cleanup.json") or {}
     browser = read(source / "browser.json") or {}
-    browser_ok = False
-    try:
-        observed = browser.get("result", {})
-        # The observed ordinary UID must agree across all kernel witnesses.
-        uid = observed["witnesses"][0]["uid"]
-        observed = accept_result(json.dumps(observed).encode(), run_id, uid)
-        browser_ok = (type(browser.get("container_exit")) is int and browser["container_exit"] == 0 and browser.get("cleanup") == "PASS"
-                      and observed["exit"] == 0 and observed["cleanup"] and observed["sandbox"] and observed["renderer_observed"])
-    except (ValueError, KeyError, IndexError, TypeError):
-        pass
+    browser_ok = (browser_passed(browser, run_id, case="auth-oauth-browser")
+                  and browser_passed(browser.get("work_connect"), run_id, case=evidence.WORK_CONNECT_CASE))
     correlation = read(source / "correlation.json")
     correlation_ok = (correlation == CORRELATION
+                      and all(evidence.integer(value) for value in correlation["work_connect"].values())
                       and all(evidence.integer(value) for value in correlation["browser_logout"].values())
                       and all(evidence.integer(value) for value in correlation["link_email"].values()))
     all_cases_accepted = source_ok and len(accepted) == len(evidence.CASES)

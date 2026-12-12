@@ -1,7 +1,7 @@
 ---
 description: Independently reviews browser performance, memory retention, lifecycle, caches, React renders and interaction smoothness for high-risk Web changes.
 mode: subagent
-model: openai/gpt-6.3-astra#high
+model: openai/gpt-6.3-astra#medium
 permissions:
   - action: subagent
     resource: "*"

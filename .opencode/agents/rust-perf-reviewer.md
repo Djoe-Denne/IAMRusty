@@ -1,7 +1,7 @@
 ---
 description: Review Rust correctness, ownership, borrowing, allocations, concurrency, CPU, memory, and code size without modifying the reviewed change.
 mode: subagent
-model: openai/gpt-6.3-astra#high
+model: openai/gpt-6.3-astra#medium
 permissions:
   - action: "*"
     resource: "*"

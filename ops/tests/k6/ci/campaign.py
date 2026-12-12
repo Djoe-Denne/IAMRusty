@@ -297,7 +297,7 @@ class Campaign:
         writer = self.state["values"]["database"]
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
-            allowed += (writer + "_manifesto",)
+            allowed += (writer + "_manifesto", writer + "_work")
         require(database in allowed, "E2E_SQL_DATABASE")
         if record_stage:
             self.state["stage"] = "sql:" + database
@@ -552,7 +552,8 @@ class Campaign:
         self.r.save()
         output = new_output(str(cases / case))
         record = evidence.CATALOG[case]
-        is_browser = record["lifecycle"] == "oauth"
+        is_bridge = case == evidence.WORK_CONNECT_CASE
+        is_browser = is_bridge or record["lifecycle"] == "oauth"
         env = stimulus_environment(output, self.root, self.state, is_browser)
         if is_browser:
             browser_profile.trust(output / "home", self.root / "private/pki/ca.crt", "k6-" + self.state["run_id"], self.r.cli)
@@ -583,7 +584,10 @@ class Campaign:
                 write_json(fixture, browser_recovery)
                 env["K6_BROWSER_RECOVERY_FILE"] = str(fixture)
             if is_browser:
-                result = campaign_browser.execute(self.r, output)
+                if is_bridge:
+                    result = campaign_browser.execute(self.r, output, case=case)
+                else:
+                    result = campaign_browser.execute(self.r, output)
                 code = result["exit"]
                 child.code, child.cleanup = code, result["cleanup"]
                 child.sandbox, child.renderer_observed = result["sandbox"], result["renderer_observed"]
@@ -607,7 +611,8 @@ class Campaign:
             if is_browser:
                 # The launcher validates and saves evidence before propagating
                 # a nonzero container exit. Retain actual child cleanup facts.
-                observed = self.state.get("browser_container", {}).get("result")
+                browser_key = "work_connect_browser" if is_bridge else "browser_container"
+                observed = self.state.get(browser_key, {}).get("result")
                 if observed is not None:
                     child.code, child.cleanup = observed["exit"], observed["cleanup"]
                     child.sandbox, child.renderer_observed = observed["sandbox"], observed["renderer_observed"]
@@ -830,10 +835,43 @@ class Campaign:
                 san_good, san_bad, san_restored = self.run_san()
             elif record["lifecycle"] == "oauth":
                 correlation.update(self.run_oauth())
+            elif case == evidence.WORK_CONNECT_CASE:
+                correlation["work_connect"] = self.run_work_connect()
         require(self.state["completed_cases"] == list(evidence.CATALOG), "E2E_INCOMPLETE_CASES")
         require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
+
+    def run_work_connect(self):
+        """Qualify the bridge and its peers independently of IAM account issuance."""
+        from work_connect_bridge import create_bridge
+        from work_connect_peers import create_peers
+
+        run = self.state["run_id"]
+        database = self.state["values"]["database"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and database == "k6_" + run, "E2E_WORK_DB_SCOPE")
+        # A cookie is scoped by host, not port. Give the SAML peer its own host.
+        origin = "https://127.0.0.1:18446"
+        target = self.root / "private/work-connect-target.json"
+        fixture = self.root / "private/work-connect-fixture.json"
+        require(not any(path.exists() or path.is_symlink() for path in (target, fixture)), "E2E_WORK_REPLAY")
+        password = secrets.token_urlsafe(32)
+        clients = {slug: secrets.token_urlsafe(32) for slug in ("northwind", "northwindsso")}
+        peers = create_peers(self, bridge_origin=origin, saml_origin="https://localhost:18447", password=password)
+        create_bridge(self, bridge_origin=origin, peers=peers, clients=clients)
+        query = """SELECT json_build_object(
+            'outstanding', count(*) FILTER (WHERE payload IS NOT NULL),
+            'reservations', count(*) FILTER (WHERE payload IS NULL)) FROM work_connect_proofs"""
+        initial = strict_json(self.sql(query, database + "_work"))
+        require(initial == dict(outstanding=0, reservations=0)
+                and all(evidence.integer(v) for v in initial.values()), "E2E_WORK_DIRTY_WRITER")
+        write_json(target, dict(version=1, profile="work-connect-disposable", run_id=run, origin=origin))
+        write_json(fixture, dict(run_id=run, password=password, **clients))
+        self.scenario(evidence.WORK_CONNECT_CASE)
+        observed = strict_json(self.sql(query, database + "_work"))
+        require(observed == evidence.WORK_CONNECT_CORRELATION
+                and all(evidence.integer(v) for v in observed.values()), "E2E_WORK_DATABASE_EFFECTS")
+        return observed
 
     def profile_owner(self, account):
         run = self.state["run_id"]
@@ -1084,8 +1122,10 @@ def finish(campaign):
     state["cleanup"] = cleanup
     campaign.publish("cleanup.json", cleanup)
     browser_state = state.get("browser_container", {})
+    bridge_state = state.get("work_connect_browser", {})
     campaign.publish("browser.json", {"launcher": "docker-host-network-disposable-runner", "image_id": browser_state.get("image_id"),
         "profile": browser_state.get("profile_facts"), "policy": browser_state.get("policy"),
+        "work_connect": {key: bridge_state.get(key) for key in ("cleanup", "container_exit", "result")},
         "cleanup": browser_state.get("cleanup"), "container_exit": browser_state.get("container_exit"), "result": browser_state.get("result")})
     with (campaign.public / "browser-docker-resources.jsonl").open("w", encoding="utf-8") as target:
         for item in campaign_browser.browser_receipts(campaign.r):
