@@ -43,6 +43,12 @@ Before running the catalogue, the parent verifies that a checkpoint from
 the actual gateway probe reached the initialized subscriber. The bootstrap
 boolean in the public admission receipt is only evidence of that step.
 
+Issuing a session challenge and admitting the protected request can both
+require an IAM lookup. The browser helper spaces these calls by 50 ms across
+the virtual user's browsers to respect the shared 25 ms minimum. Scenarios
+that submit previously prepared proofs control their own deadlines. No
+request is retried.
+
 IAM runs with browser admission throughout the campaign. The signup scenario
 creates the run-owned password accounts through IAM's browser endpoints. The
 password recovery case uses the real confirmation flow; the parent reads the
@@ -292,8 +298,11 @@ The job summary and Allure show the available allowlisted counters and named
 check results. A failed check is `failed`; an observed pass from a failed phase
 is still `broken` because it does not prove that the phase passed. Partial
 observations are retained in the campaign artifact's `processes.json`, separate
-from passing phase summaries. Raw stdout/stderr, browser logs and OAuth data
-remain private.
+from passing phase summaries. If `existing-session-survives-activation` fails,
+`activation_account_status` reports the HTTP status of the account read when
+available (`0` means no HTTP response). A `200` still requires the expected
+account identity and response policy. Raw stdout/stderr, browser logs and
+OAuth data remain private.
 
 Le générateur Allure2.46.2 est acquis en répertoire temporaire, par URL/version,
 taille et SHA256 épinglés dans allure.lock.json, puis extraction sans liens ni

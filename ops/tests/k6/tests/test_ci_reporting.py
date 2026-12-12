@@ -81,6 +81,24 @@ def results(root):
 
 
 class ReportingTests(unittest.TestCase):
+    def test_only_a_failed_activation_read_can_report_its_bounded_http_status(self):
+        case = "auth-browser-totp"
+        check = "existing-session-survives-activation"
+        summary = dict(version=1, run_id=RUN, phase="HTTP", cases=[case], expected=1, started=1,
+                       completed=0, iterations=1, requests=28, checks={check: dict(passes=0, fails=1)})
+        process = dict(exit=99, cleanup=True, summary_status="captured", failed_summary=summary)
+        for status in (0, 200, 403, 503, True, 99, 600, "503", {"body": "private"}):
+            with self.subTest(status=status):
+                message, _, complete = r.failure_details(case, {**process, "activation_account_status": status}, RUN)
+                self.assertFalse(complete)
+                if type(status) is int and status in (0, 200, 403, 503):
+                    self.assertIn(f"activation_account_status={status}", message)
+                else:
+                    self.assertNotIn("activation_account_status", message)
+        summary["checks"] = {"factor-activated": dict(passes=0, fails=1)}
+        message, _, _ = r.failure_details(case, {**process, "activation_account_status": 503}, RUN)
+        self.assertNotIn("activation_account_status", message)
+
     def test_missing_completion_with_all_assertions_passing_is_incomplete(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

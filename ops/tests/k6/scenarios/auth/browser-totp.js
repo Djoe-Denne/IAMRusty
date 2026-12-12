@@ -12,6 +12,7 @@ const contract = scenarioContract(CASE);
 const { origin, account } = browserFixture(CASE);
 const statusPath = '/iam/api/me/totp';
 const enrollmentPath = `${statusPath}/enrollment`;
+const activationAccountStatus = new Gauge('totp_activation_account_status');
 const logoutStatus = new Gauge('totp_logout_status');
 const logoutMetadata = new Gauge('totp_logout_metadata');
 const logoutDuration = new Gauge('totp_logout_duration');
@@ -189,8 +190,9 @@ export default async function () {
   record(contract, 'factor-activated', Boolean(initialBackup), true);
   record(contract, 'factor-status-on',
     status(await owner.resource('GET', statusPath, undefined, 'active-status'), true), true);
-  record(contract, 'existing-session-survives-activation',
-    identity(await owner.account('owner-account-after'), account), true);
+  const afterActivation = await owner.account('owner-account-after');
+  activationAccountStatus.add(afterActivation.status);
+  record(contract, 'existing-session-survives-activation', identity(afterActivation, account), true);
   const requested = await owner.authenticator({ action: 'request' }, 'request-replacement');
   const requestId = json(requested)?.request_id;
   record(contract, 'replacement-requested', requested.status === 201 && noStore(requested)
@@ -250,6 +252,12 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  const accountStatus = data.metrics.totp_activation_account_status?.values?.value;
+  if (Number.isInteger(accountStatus)) {
+    summary[__ENV.K6_SUMMARY_PATH + '.activation-account.json'] = JSON.stringify({
+      case: CASE, run_id: __ENV.K6_RUN_ID, status: accountStatus,
+    });
+  }
   const status = data.metrics.totp_logout_status?.values?.value;
   const metadata = data.metrics.totp_logout_metadata?.values?.value;
   const durationMs = data.metrics.totp_logout_duration?.values?.value;

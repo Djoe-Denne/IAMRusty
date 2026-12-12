@@ -623,6 +623,12 @@ class Campaign:
                     if observed is not None:
                         process["san_response"] = observed
                 if case == "auth-browser-totp" and child.cleanup is True:
+                    checks = process.get("failed_summary", {}).get("checks", {})
+                    if checks.get("existing-session-survives-activation", {}).get("fails"):
+                        account = read_response_receipt(
+                            output / "private/summary.json.activation-account.json", self.state["run_id"], case, set())
+                        if account is not None:
+                            process["activation_account_status"] = account["status"]
                     observed = read_factor_logout_response(
                         output / "private/summary.json.factor-logout.json", self.state["run_id"], case)
                     if observed is not None:
