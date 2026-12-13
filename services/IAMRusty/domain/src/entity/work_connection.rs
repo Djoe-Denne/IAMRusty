@@ -355,7 +355,8 @@ impl Activation {
 }
 
 /// A fence for an in-flight sign-in, never an identity or access grant.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Admission {
     registration: Registration,
     revision: u64,
@@ -371,7 +372,8 @@ impl Admission {
 }
 
 /// The exact reference and active policy selected for one work sign-in.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntryAdmission {
     pub reference_id: Uuid,
     pub policy: Admission,

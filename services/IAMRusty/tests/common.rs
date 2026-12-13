@@ -740,7 +740,11 @@ async fn roll_back_fixture_migrations(
                          public.iam_work_connections;
              END IF;
              IF to_regclass('public.iam_work_signin_references') IS NOT NULL THEN
-                 TRUNCATE public.iam_work_signin_references;
+                 IF to_regclass('public.iam_browser_work_attempts') IS NOT NULL THEN
+                     DELETE FROM public.iam_browser_challenges WHERE operation='enterprise_start';
+                     DELETE FROM public.iam_browser_states WHERE work_bound;
+                 END IF;
+                 DELETE FROM public.iam_work_signin_references;
              END IF;
             IF to_regclass('public.iam_totp_recovery') IS NOT NULL THEN
                 DELETE FROM public.iam_authenticator_changes;

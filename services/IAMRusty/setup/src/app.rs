@@ -598,7 +598,7 @@ async fn build_iam_app<EP>(
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
-    let work_connections = WorkConnectionCatalogue::from_config(&config)?;
+    let work_connections = Arc::new(WorkConnectionCatalogue::from_config(&config)?);
     seed_isolated_signing_keys(&config, signing_keys)?;
     install_oauth_state_secret(&config)?;
     info!("Building IAM service...");
@@ -630,7 +630,7 @@ where
     let usecases = setup_iam_usecases(
         &db_pool,
         IamUsecasesDeps {
-            work_connections,
+            work_connections: work_connections.clone(),
             oauth_transaction_writer,
             totp_store: totp_store.clone(),
             repos,
@@ -654,6 +654,7 @@ where
         usecases.login_auth.clone(),
         usecases.registration.clone(),
         totp_store,
+        work_connections,
     )?;
     let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
         Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
@@ -695,6 +696,7 @@ fn setup_browser_http_security(
     login: Arc<dyn LoginUseCase>,
     registration: Arc<dyn RegistrationUseCase>,
     totp: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
+    work_connections: Arc<WorkConnectionCatalogue>,
 ) -> Result<IamHttpSecurityContext> {
     let (issuer, limiter, oauth) = identity;
     let profile = Arc::new(
@@ -709,7 +711,8 @@ fn setup_browser_http_security(
     )
     .map_err(anyhow::Error::msg)?;
     let store =
-        PostgresBrowserSessionStore::new(writer.clone(), issuer.as_str().to_owned(), origin, totp);
+        PostgresBrowserSessionStore::new(writer.clone(), issuer.as_str().to_owned(), origin, totp)
+            .with_work_connections(work_connections);
     let (store, edge) = configure_browser_edge(config, store)?;
     let store = Arc::new(store);
     let browser = iam_http_server::browser_session::BrowserHttpContext::new(
@@ -965,7 +968,7 @@ struct AuthRegistrationDeps<EP> {
 }
 
 struct IamUsecasesDeps<EP> {
-    work_connections: WorkConnectionCatalogue,
+    work_connections: Arc<WorkConnectionCatalogue>,
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     totp_store: Arc<dyn iam_domain::port::totp::TotpStore>,
     repos: IamRepos,

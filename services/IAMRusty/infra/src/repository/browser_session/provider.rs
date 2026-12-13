@@ -7,6 +7,7 @@ use super::{
 use crate::repository::totp::{active, consume_totp_step};
 use chrono::Utc;
 use iam_application::usecase::browser_session::map_factor_error;
+use iam_domain::entity::provider::Provider;
 use iam_domain::port::browser_session::{
     BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserProviderResult,
     BrowserSessionError,
@@ -49,13 +50,18 @@ impl PostgresBrowserSessionStore {
         &self,
         reference: &str,
         flow_hash: [u8; 32],
+        provider: Option<&Provider>,
     ) -> Result<(), BrowserSessionError> {
         if !valid_reference(reference) || decode_hash(&hash(reference)) != Some(flow_hash) {
             return Err(BrowserSessionError::FlowUnavailable);
         }
         let tx = self.transaction().await?;
-        let pending = self.state(&tx, &encode_hash(flow_hash), false).await?;
+        let pending = self
+            .state(&tx, &encode_hash(flow_hash), provider.is_some())
+            .await?;
         check_provider_pending(&pending)?;
+        self.check_callback_provider(&tx, &pending, provider)
+            .await?;
         tx.commit().await.map_err(unavailable)
     }
 
@@ -63,10 +69,12 @@ impl PostgresBrowserSessionStore {
         &self,
         flow_hash: [u8; 32],
         result: BrowserProviderResult,
+        provider: Option<&Provider>,
     ) -> Result<(), BrowserSessionError> {
         let tx = self.transaction().await?;
         let row = self.state(&tx, &encode_hash(flow_hash), true).await?;
         check_provider_pending(&row)?;
+        self.check_callback_provider(&tx, &row, provider).await?;
         let (kind, user_id, epoch, subject, error) = match result {
             BrowserProviderResult::Linked {
                 user_id,
@@ -106,6 +114,20 @@ impl PostgresBrowserSessionStore {
         tx.commit().await.map_err(unavailable)
     }
 
+    async fn check_callback_provider(
+        &self,
+        tx: &DatabaseTransaction,
+        state: &StateRow,
+        provider: Option<&Provider>,
+    ) -> Result<(), BrowserSessionError> {
+        if state.work_bound != provider.is_some()
+            || self.verified_work_provider(tx, state).await?.as_ref() != provider
+        {
+            return Err(BrowserSessionError::FlowUnavailable);
+        }
+        Ok(())
+    }
+
     pub(super) async fn finalize_provider_flow(
         &self,
         grant: &BrowserGrant,
@@ -125,7 +147,8 @@ impl PostgresBrowserSessionStore {
             .locked_state(&tx, &grant.reference_hash, BrowserOperation::Complete)
             .await?;
         let details = provider_result(&tx, &row.reference_hash).await?;
-        validate_linked_provider_account(&tx, &row, &user, &details, &self.issuer).await?;
+        self.validate_provider_account(&tx, &row, &user, &details)
+            .await?;
 
         if active(user_id)
             .one(&tx)
@@ -205,7 +228,8 @@ impl PostgresBrowserSessionStore {
         user: &users::Model,
     ) -> Result<(), BrowserSessionError> {
         let details = provider_result(tx, &row.reference_hash).await?;
-        validate_linked_provider_account(tx, row, user, &details, &self.issuer).await
+        self.validate_provider_account(tx, row, user, &details)
+            .await
     }
 
     async fn lock_provider_factor(
@@ -221,8 +245,28 @@ impl PostgresBrowserSessionStore {
             return Err(BrowserSessionError::FlowUnavailable);
         }
         let details = provider_result(tx, &row.reference_hash).await?;
-        validate_linked_provider_account(tx, &row, &user, &details, &self.issuer).await?;
+        self.validate_provider_account(tx, &row, &user, &details)
+            .await?;
         Ok((row, user, details))
+    }
+
+    async fn validate_provider_account(
+        &self,
+        tx: &DatabaseTransaction,
+        row: &StateRow,
+        user: &users::Model,
+        details: &ProviderResult,
+    ) -> Result<(), BrowserSessionError> {
+        let provider = self.verified_work_provider(tx, row).await?;
+        validate_linked_provider_account(
+            tx,
+            row,
+            user,
+            details,
+            &self.issuer,
+            provider.as_ref().map_or("github", Provider::as_str),
+        )
+        .await
     }
 }
 
@@ -280,6 +324,7 @@ async fn reject_completed_provider(
     let row = store
         .locked_state(&tx, &grant.reference_hash, BrowserOperation::Complete)
         .await?;
+    store.verified_work_provider(&tx, &row).await?;
     let details = provider_result(&tx, &row.reference_hash).await?;
     let error = match details.provider_error.as_deref() {
         Some("cancelled") => BrowserSessionError::ProviderCancelled,
@@ -298,6 +343,7 @@ async fn validate_linked_provider_account(
     user: &users::Model,
     details: &ProviderResult,
     issuer: &str,
+    provider: &str,
 ) -> Result<(), BrowserSessionError> {
     if row.user_id != Some(user.id)
         || row.auth_epoch.as_deref() != Some(user.auth_epoch.as_str())
@@ -312,13 +358,14 @@ async fn validate_linked_provider_account(
     let linked = tx
         .query_one_raw(statement(
             "SELECT p.id FROM provider_tokens p JOIN identities i ON i.user_id=p.user_id
-             WHERE p.user_id=$1 AND p.provider='github' AND p.provider_user_id=$2
+              WHERE p.user_id=$1 AND p.provider=$5 AND p.provider_user_id=$2
              AND i.issuer=$3 AND i.subject=$4 AND i.kind='platform' FOR UPDATE OF p, i",
             vec![
                 user.id.into(),
                 subject.into(),
                 issuer.into(),
                 user.id.to_string().into(),
+                provider.into(),
             ],
         ))
         .await

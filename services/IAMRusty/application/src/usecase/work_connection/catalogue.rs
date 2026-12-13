@@ -14,6 +14,7 @@ use super::{RegistrationChoice, WorkConnectionTarget};
 
 struct Slot {
     registration: Registration,
+    provider: Provider,
     protocol: WorkProtocol,
     default_version: u64,
     versions: BTreeMap<u64, [u8; 32]>,
@@ -28,6 +29,20 @@ pub struct WorkConnectionCatalogue {
 }
 
 impl WorkConnectionCatalogue {
+    /// Select the approved authority under the organization found by the writer.
+    ///
+    /// # Errors
+    /// Rejects an unregistered or foreign connection.
+    pub fn browser_slot(
+        &self,
+        organization: Uuid,
+        connection: Uuid,
+    ) -> Result<(ApprovedSlot<'_>, &Provider), Refusal> {
+        let approved = self.resolve(organization, WorkConnectionTarget::Connection(connection))?;
+        let provider = &self.slots[&approved.registration.registration_id].provider;
+        Ok((approved, provider))
+    }
+
     /// # Errors
     /// Rejects the entire catalogue on an incomplete or conflicting binding.
     pub fn from_config(config: &AppConfig) -> Result<Self, Refusal> {
@@ -158,6 +173,8 @@ impl Slot {
         };
         Ok(Self {
             registration,
+            provider: Provider::parse_slug(&entry.slug)
+                .map_err(|_| Refusal::InvalidConfiguration)?,
             protocol: entry.protocol,
             default_version: entry.default_version,
             versions,

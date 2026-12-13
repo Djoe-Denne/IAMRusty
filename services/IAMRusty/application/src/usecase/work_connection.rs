@@ -86,14 +86,14 @@ pub trait WorkConnectionUseCase: Send + Sync {
 }
 
 pub struct WorkConnectionUseCaseImpl {
-    catalogue: WorkConnectionCatalogue,
+    catalogue: Arc<WorkConnectionCatalogue>,
     writer: Arc<dyn WorkConnectionRepository>,
 }
 
 impl WorkConnectionUseCaseImpl {
     #[must_use]
     pub const fn new(
-        catalogue: WorkConnectionCatalogue,
+        catalogue: Arc<WorkConnectionCatalogue>,
         writer: Arc<dyn WorkConnectionRepository>,
     ) -> Self {
         Self { catalogue, writer }

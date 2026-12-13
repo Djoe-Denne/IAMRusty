@@ -303,7 +303,7 @@ impl WorkConnectionRepository for Writer {
 
 fn service(config: &AppConfig, writer: Arc<Writer>) -> GenericCommandService {
     let catalogue = WorkConnectionCatalogue::from_config(config).unwrap();
-    let use_case = Arc::new(WorkConnectionUseCaseImpl::new(catalogue, writer));
+    let use_case = Arc::new(WorkConnectionUseCaseImpl::new(Arc::new(catalogue), writer));
     let registry = CommandRegistryFactory::register_work_connections(
         CommandRegistryFactory::create_empty_builder(),
         use_case,

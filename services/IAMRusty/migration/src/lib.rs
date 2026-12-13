@@ -21,6 +21,7 @@ mod m20261210_000001_browser_project_return;
 mod m20261212_000001_account_protection;
 mod m20261212_000002_work_connections;
 mod m20261213_000001_work_signin_references;
+mod m20261213_000002_browser_work_admission;
 
 pub struct Migrator;
 
@@ -49,6 +50,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261212_000001_account_protection::Migration),
             Box::new(m20261212_000002_work_connections::Migration),
             Box::new(m20261213_000001_work_signin_references::Migration),
+            Box::new(m20261213_000002_browser_work_admission::Migration),
         ]
     }
 }

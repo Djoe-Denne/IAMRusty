@@ -5,6 +5,7 @@ mod writer_barrier;
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use iam_application::{
     command::work_connection::{
         apply_work_connection, get_work_connection, list_work_connections,
@@ -24,12 +25,22 @@ use iam_domain::{
         Administration, ApprovedSlot, EntryAdmission, Fact, Operation, Receipt, Refusal,
         Registration, TestOutcome,
     },
-    port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
+    port::{
+        browser_session::{
+            BrowserGrant, BrowserOperation, BrowserProviderResult, BrowserSessionError,
+            BrowserSessionStore, EnterpriseSelection,
+        },
+        repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
+    },
 };
-use iam_infra::repository::SeaOrmWorkConnectionRepository;
+use iam_infra::repository::{
+    browser_session::PostgresBrowserSessionStore, totp::SeaOrmTotpStore,
+    SeaOrmWorkConnectionRepository,
+};
 use rustycog::{command::GenericCommandService, permission::PrincipalRef};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use serial_test::serial;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const CREATE: Mutation<'static> = Mutation::Create { label: "Research" };
@@ -158,7 +169,7 @@ async fn reference_revocation_is_scoped_and_issue_replay_cannot_restore_it() {
     let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
     let catalogue = WorkConnectionCatalogue::from_config(&config).unwrap();
     let resolver = WorkConnectionUseCaseImpl::new(
-        catalogue,
+        Arc::new(catalogue),
         Arc::new(SeaOrmWorkConnectionRepository::new(fixture.db())),
     );
     let app = registry_app(config).await;
@@ -967,6 +978,105 @@ async fn writer_admission_rejects_revoked_reference_and_reenabled_generation() {
     assert!(!entry_admission_is_current(&db, slot, revoked).await);
     let current = capture_admission(&db, slot, [43; 32]).await;
     assert!(entry_admission_is_current(&db, slot, current).await);
+}
+
+fn fixture_jwk() -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let point = key.public_key_raw();
+    serde_json::json!({
+        "kty": "EC", "crv": "P-256",
+        "x": URL_SAFE_NO_PAD.encode(&point[1..33]),
+        "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
+    })
+    .to_string()
+}
+
+#[tokio::test]
+#[serial]
+async fn enterprise_browser_writer_refuses_callback_after_entry_revocation() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let target = configure_registry(&mut config);
+    config.work_connections[0].protocol = WorkProtocol::Ldap;
+    let origin = config.jwt.public_base_url.clone();
+    let issuer = config.jwt.platform_issuer();
+    let catalogue = Arc::new(WorkConnectionCatalogue::from_config(&config).unwrap());
+    let (slot, _) = catalogue
+        .browser_slot(target.organization_id, target.connection_id)
+        .unwrap();
+    let actor = PrincipalRef::new(issuer.clone(), Uuid::new_v4()).unwrap();
+    let auth = admin(&actor, slot.registration);
+    let created = writer
+        .apply(slot, auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    enable_fixture_connection(&db, &writer, slot, auth, created.audit.version).await;
+    let reference_id = Uuid::new_v4();
+    let digest = [91; 32];
+    let expires = chrono::Utc::now().timestamp() + 300;
+    assert!(writer
+        .issue_entry_reference(auth, target.organization_id, reference_id, digest, expires)
+        .await
+        .unwrap());
+    let totp = Arc::new(SeaOrmTotpStore::new(db.clone(), None).unwrap());
+    let store =
+        PostgresBrowserSessionStore::new(db, issuer, origin, totp).with_work_connections(catalogue);
+    let challenge = store
+        .challenge_for_auth(
+            BrowserOperation::EnterpriseStart,
+            None,
+            Some(&fixture_jwk()),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    let reference = challenge.flow_reference.unwrap();
+    // This writer test arranges the grant. It does not qualify the browser proof.
+    let grant = BrowserGrant {
+        reference_hash: format!("{:x}", Sha256::digest(reference.as_bytes())),
+        operation: BrowserOperation::EnterpriseStart,
+        user_id: None,
+    };
+    let started = store
+        .start_enterprise(
+            &grant,
+            EnterpriseSelection {
+                organization_id: target.organization_id,
+                connection_id: target.connection_id,
+                entry_digest: digest,
+            },
+            "/",
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.provider.as_str(), "research");
+    store
+        .check_enterprise_callback(&reference, started.flow_hash, &started.provider)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .check_github_callback(&reference, started.flow_hash)
+            .await,
+        Err(BrowserSessionError::FlowUnavailable)
+    ));
+    writer
+        .revoke_entry_reference(auth, target.organization_id, reference_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .record_enterprise_callback(
+                started.flow_hash,
+                &started.provider,
+                BrowserProviderResult::Cancelled
+            )
+            .await,
+        Err(BrowserSessionError::FlowUnavailable)
+    ));
 }
 
 #[tokio::test]

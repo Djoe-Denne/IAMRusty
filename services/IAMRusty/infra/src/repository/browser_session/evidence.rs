@@ -73,6 +73,7 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::GithubLinkConfirm => return Err(Error::InvalidRequest),
             BrowserOperation::Password
             | BrowserOperation::GithubStart
+            | BrowserOperation::EnterpriseStart
             | BrowserOperation::Signup
             | BrowserOperation::GithubSignupStart => {
                 let (row, reference) = self
