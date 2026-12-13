@@ -51,10 +51,9 @@ pub fn create_router(
     metrics: Arc<WorkConnectMetrics>,
 ) -> Router {
     let commands = state.command_service.clone();
-    let mut router = RouteBuilder::new(state).health_check().into_router();
-    router = router.merge(
-        Router::new()
-            .route("/metrics", get(metrics_endpoint))
+    let mut builder = RouteBuilder::new(state).health_check().route(
+        "/metrics",
+        get(metrics_endpoint)
             .layer(Extension(metrics))
             .layer(middleware::from_fn(private_response)),
     );
@@ -76,9 +75,9 @@ pub fn create_router(
                 cookie: format!("__Host-work-{slug}"),
                 form: include_str!("directory.html").replace("{{connection}}", &slug),
             }));
-        router = router.nest(&format!("/{slug}"), instance);
+        builder = builder.nest(&format!("/{slug}"), instance);
     }
-    router
+    builder.into_router()
 }
 
 /// Attach service readiness and the same externally visible paths as the monolith.

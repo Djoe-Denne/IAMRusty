@@ -1,12 +1,15 @@
 use super::{
-    create_router, directory_form, protect_response, same_origin, Exchange, Publication, Rejection,
+    create_prefixed_router, create_router, directory_form, protect_response, same_origin, Exchange,
+    Publication, Rejection,
 };
 use async_trait::async_trait;
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect},
+    Router,
 };
 use axum_test::TestServer;
+use readiness::ReadinessProbe;
 use rustycog::command::CommandError;
 use rustycog::{
     command::GenericCommandService,
@@ -202,7 +205,7 @@ impl Signer for Peer {
     }
 }
 
-fn server() -> TestServer {
+fn router() -> Router {
     let bridge = Bridge::new(
         Connection {
             organization: Uuid::from_u128(1),
@@ -224,7 +227,7 @@ fn server() -> TestServer {
         UserIdExtractor::from_inline_jwks(r#"{"keys":[]}"#, None).expect("static empty jwks"),
         Arc::new(InMemoryPermissionChecker::new()),
     );
-    TestServer::new(create_router(
+    create_router(
         state,
         vec![(
             "east".to_owned(),
@@ -235,8 +238,38 @@ fn server() -> TestServer {
         )],
         "https://login.example",
         metrics,
-    ))
-    .expect("test server")
+    )
+}
+
+fn server() -> TestServer {
+    TestServer::new(router()).expect("test server")
+}
+
+#[tokio::test]
+async fn protocol_and_metrics_routes_propagate_correlation_in_both_mounts() {
+    let standalone = create_prefixed_router(
+        router(),
+        Arc::new(ReadinessProbe::new("work-connect-service")),
+    );
+    for app in [
+        standalone,
+        Router::new().nest(super::SERVICE_PREFIX, router()),
+    ] {
+        let server = TestServer::new(app).expect("test server");
+        for endpoint in ["/metrics", "/east/.well-known/openid-configuration"] {
+            let path = format!("{}{endpoint}", super::SERVICE_PREFIX);
+            let response = server
+                .get(&path)
+                .add_header("x-correlation-id", "work-connect-http-test")
+                .await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers().get("x-correlation-id"),
+                Some(&HeaderValue::from_static("work-connect-http-test")),
+                "{path}"
+            );
+        }
+    }
 }
 
 fn authorize_path(state: &str, response_type: &str, redirect_uri: &str) -> String {
