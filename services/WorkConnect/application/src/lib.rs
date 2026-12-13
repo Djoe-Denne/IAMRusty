@@ -13,7 +13,7 @@ use url::Url;
 use work_connect_domain::{
     digest, is_digest,
     port::{repository::TransactionRepository, Authenticator, Evidence, Signer},
-    Authorization, Connection, Failure, Transaction,
+    valid_state, Authorization, Connection, Failure, Transaction,
 };
 
 /// One connection and its dedicated protocol clients.
@@ -158,7 +158,9 @@ impl Bridge {
     /// RFC 6749 §4.1.2.1 error redirect target for a parsed request whose exact
     /// registered client and callback already match. Precedence: response type,
     /// scope, then state/nonce/PKCE validity (RFC 7636 §4.4.1). `None` means the
-    /// caller must inform without redirecting. State is echoed only when valid.
+    /// caller must inform without redirecting. The exact received state is echoed
+    /// whenever present in the parsed request (RFC 6749 §4.1.2.1), including values
+    /// rejected at admission.
     fn authorize_rejection(&self, request: &Authorization) -> Option<Url> {
         if request.client_id != self.client.client_id
             || request.redirect_uri != self.client.redirect_uri
@@ -169,7 +171,7 @@ impl Bridge {
             "unsupported_response_type"
         } else if request.scope != "openid" {
             "invalid_scope"
-        } else if !state_ok(request)
+        } else if !valid_state(&request.state)
             || !is_digest(&request.nonce)
             || !is_digest(&request.code_challenge)
             || request.code_challenge_method != "S256"
@@ -179,11 +181,9 @@ impl Bridge {
             return None;
         };
         let mut target = Url::parse(&self.client.redirect_uri).ok()?;
-        if state_ok(request) {
-            target
-                .query_pairs_mut()
-                .append_pair("state", &request.state);
-        }
+        target
+            .query_pairs_mut()
+            .append_pair("state", &request.state);
         target.query_pairs_mut().append_pair("error", error);
         Some(target)
     }
@@ -280,13 +280,6 @@ impl Bridge {
             access_token,
         })
     }
-}
-
-/// Same validity rule as `Connection::accepts`; only a valid state may be echoed.
-fn state_ok(request: &Authorization) -> bool {
-    !request.state.is_empty()
-        && request.state.len() <= 512
-        && request.state.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn denied(mut target: Url) -> Url {

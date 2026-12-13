@@ -1,10 +1,33 @@
-use super::{directory_form, protect_response, same_origin, Exchange, Rejection};
+use super::{
+    create_router, directory_form, protect_response, same_origin, Exchange, Publication, Rejection,
+};
+use async_trait::async_trait;
 use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect},
 };
+use axum_test::TestServer;
 use rustycog::command::CommandError;
+use rustycog::{
+    command::GenericCommandService,
+    config::CommandConfig,
+    http::{AppState, UserIdExtractor},
+    permission::InMemoryPermissionChecker,
+};
 use serde_json::json;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+};
+use uuid::Uuid;
+use work_connect_application::{command::CommandRegistryFactory, Bridge};
+use work_connect_domain::{
+    digest,
+    port::{
+        repository::TransactionRepository, Authenticator, Evidence, Redirect as Upstream, Signer,
+    },
+    Connection, Failure, Transaction,
+};
 
 #[test]
 fn only_the_directory_form_keeps_the_origin_for_native_posts() {
@@ -120,4 +143,176 @@ fn only_failed_client_authentication_challenges_and_reasons_are_not_echoed() {
             assert!(challenge.is_none());
         }
     }
+}
+
+const CALLBACK: &str = "https://app.example.org/callback";
+const ENCODED_CALLBACK: &str = "https%3A%2F%2Fapp.example.org%2Fcallback";
+
+#[derive(Default)]
+struct Pending(Mutex<HashMap<String, Transaction>>);
+
+#[async_trait]
+impl TransactionRepository for Pending {
+    async fn insert(&self, key: &str, value: Transaction) -> Result<(), Failure> {
+        let previous = self
+            .0
+            .lock()
+            .map_err(|_| Failure::Unavailable)?
+            .insert(key.into(), value);
+        assert!(previous.is_none());
+        Ok(())
+    }
+
+    async fn take(&self, key: &str) -> Result<Transaction, Failure> {
+        self.0
+            .lock()
+            .map_err(|_| Failure::Unavailable)?
+            .remove(key)
+            .ok_or(Failure::Denied)
+    }
+}
+
+struct Peer;
+
+#[async_trait]
+impl Authenticator for Peer {
+    async fn start(&self) -> Result<Option<Upstream>, Failure> {
+        Ok(None)
+    }
+
+    async fn authenticate(&self, _: Option<String>, _: Evidence) -> Result<String, Failure> {
+        Err(Failure::Denied)
+    }
+}
+
+#[async_trait]
+impl Signer for Peer {
+    fn jwks(&self) -> &'static str {
+        "{}"
+    }
+
+    async fn sign(
+        &self,
+        _: &Connection,
+        subject: String,
+        _: String,
+        _: String,
+    ) -> Result<String, Failure> {
+        Ok(subject)
+    }
+}
+
+fn server() -> TestServer {
+    let bridge = Bridge::new(
+        Connection {
+            organization: Uuid::from_u128(1),
+            issuer: "https://login.example/east".into(),
+            client_id: "client".into(),
+            redirect_uri: CALLBACK.into(),
+        },
+        "synthetic",
+        Arc::new(Peer),
+        Arc::new(Pending::default()),
+        Arc::new(Peer),
+    );
+    let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
+        BTreeMap::from([("east".to_owned(), bridge)]),
+        &CommandConfig::default(),
+    );
+    let state = AppState::new(
+        Arc::new(GenericCommandService::new(Arc::new(registry))),
+        UserIdExtractor::from_inline_jwks(r#"{"keys":[]}"#, None).expect("static empty jwks"),
+        Arc::new(InMemoryPermissionChecker::new()),
+    );
+    TestServer::new(create_router(
+        state,
+        vec![(
+            "east".to_owned(),
+            Publication {
+                issuer: "https://login.example/east".into(),
+                jwks: "{}".into(),
+            },
+        )],
+        "https://login.example",
+        metrics,
+    ))
+    .expect("test server")
+}
+
+fn authorize_path(state: &str, response_type: &str, redirect_uri: &str) -> String {
+    format!(
+        "/east/authorize?client_id=client&redirect_uri={redirect_uri}&response_type={response_type}&scope=openid&state={state}&nonce={}&code_challenge={}&code_challenge_method=S256",
+        digest("nonce"),
+        digest("verifier")
+    )
+}
+
+#[tokio::test]
+async fn authorize_error_redirects_only_to_the_registered_callback() {
+    let server = server();
+    let response = server
+        .get(&authorize_path("opaque1", "token", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION]
+            .to_str()
+            .expect("location"),
+        "https://app.example.org/callback?state=opaque1&error=unsupported_response_type"
+    );
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    let response = server
+        .get(&authorize_path("", "code", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()[header::LOCATION]
+            .to_str()
+            .expect("location"),
+        "https://app.example.org/callback?state=&error=invalid_request"
+    );
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    let long_state = "a".repeat(600);
+    let response = server
+        .get(&authorize_path(&long_state, "code", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    let location = response.headers()[header::LOCATION]
+        .to_str()
+        .expect("location");
+    let parsed = url::Url::parse(location).expect("redirect url");
+    let fields: HashMap<_, _> = parsed.query_pairs().collect();
+    assert_eq!(fields["state"], long_state);
+    assert_eq!(fields["error"], "invalid_request");
+}
+
+#[tokio::test]
+async fn authorize_never_redirects_to_unvalidated_targets() {
+    let server = server();
+    let evil = authorize_path("opaque1", "code", "https%3A%2F%2Fevil.example%2Fcallback");
+    let response = server.get(&evil).await;
+    assert_eq!(response.status_code(), StatusCode::BAD_REQUEST);
+    assert!(response.headers().get(header::LOCATION).is_none());
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+    let body: serde_json::Value = response.json();
+    assert_eq!(body["error"], "invalid_request");
+
+    let absent_state = format!(
+        "/east/authorize?client_id=client&redirect_uri={ENCODED_CALLBACK}&response_type=code&scope=openid&nonce={}&code_challenge={}&code_challenge_method=S256",
+        digest("nonce"),
+        digest("verifier")
+    );
+    let response = server.get(&absent_state).await;
+    assert_eq!(response.status_code(), StatusCode::BAD_REQUEST);
+    assert!(response.headers().get(header::LOCATION).is_none());
+
+    let response = server
+        .get(&authorize_path("opaque1", "code", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    assert!(response.headers().get(header::SET_COOKIE).is_some());
+    assert!(response.text().contains("Work username"));
 }

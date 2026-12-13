@@ -6,6 +6,12 @@ authors.workspace = true
 license.workspace = true
 description = "WorkConnect HTTP endpoints"
 
+[dev-dependencies]
+async-trait.workspace = true
+axum-test.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
 [lints]
 workspace = true
 

@@ -72,8 +72,9 @@ impl Command for BeginAuthorizationCommand {
         Self::KEY
     }
     fn validate(&self) -> Result<(), CommandError> {
-        // The connection's own policy validates the registered callback and PKCE.
-        if self.instance.is_empty() || self.request.state.is_empty() {
+        // The connection's own policy validates the callback, state and PKCE in the
+        // handler; an empty state is classified there as an authorization error.
+        if self.instance.is_empty() {
             return Err(invalid_request());
         }
         Ok(())

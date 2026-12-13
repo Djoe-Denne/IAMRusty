@@ -64,9 +64,7 @@ impl Connection {
             && request.redirect_uri == self.redirect_uri
             && request.response_type == "code"
             && request.scope == "openid"
-            && !request.state.is_empty()
-            && request.state.len() <= 512
-            && request.state.bytes().all(|b| b.is_ascii_graphic())
+            && valid_state(&request.state)
             && is_digest(&request.nonce)
             && is_digest(&request.code_challenge)
             && request.code_challenge_method == "S256"
@@ -103,6 +101,15 @@ impl Authorization {
 #[must_use]
 pub fn digest(value: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes()))
+}
+
+/// State admitted to start a login: non-empty visible ASCII, at most 512 bytes.
+///
+/// This is the local admission policy only. A present state rejected here is
+/// still echoed exactly in the OAuth error redirect (RFC 6749 §4.1.2.1).
+#[must_use]
+pub fn valid_state(state: &str) -> bool {
+    !state.is_empty() && state.len() <= 512 && state.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// Canonical unpadded 256-bit value.

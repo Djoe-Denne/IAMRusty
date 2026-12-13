@@ -399,10 +399,11 @@ async fn invalid_authorize_values_redirect_only_to_the_registered_callback() {
     match a.begin(invalid_state).await {
         Err(BeginFailure::Redirect(url)) => {
             let fields: HashMap<_, _> = url.query_pairs().collect();
-            assert_eq!(fields.len(), 1, "{url}");
+            assert_eq!(fields.len(), 2, "{url}");
+            assert_eq!(fields["state"], "", "{url}");
             assert_eq!(fields["error"], "invalid_request", "{url}");
         }
-        _other => panic!("expected stateless redirect"),
+        _other => panic!("expected redirect with exact empty state"),
     }
     for invalid in [
         Authorization {
@@ -458,5 +459,62 @@ async fn command_metrics_aggregate_real_registry_outcomes() -> Result<(), Comman
     ));
     assert!(!rendered.contains("wrong-secret-sentinel"));
     assert!(!rendered.contains("\"east\""));
+    Ok(())
+}
+
+#[tokio::test]
+async fn authorize_rejections_redirect_through_the_command_service() -> Result<(), CommandError> {
+    let (registry, _metrics) = service(BTreeMap::from([(
+        "east".to_owned(),
+        bridge(Arc::default(), 1),
+    )]));
+    let execute = |request: Authorization| {
+        let registry = &registry;
+        async move {
+            registry
+                .execute_once(
+                    BeginAuthorizationCommand::new("east".into(), request),
+                    CommandContext::new(),
+                )
+                .await
+        }
+    };
+    let token_request = Authorization {
+        response_type: "token".into(),
+        ..request()
+    };
+    assert!(matches!(
+        execute(token_request).await,
+        Ok(BeginOutcome::Redirect(ref url))
+            if url.as_str() == "https://app.example.org/callback?state=opaque%3D1%26extra&error=unsupported_response_type"
+    ));
+    let mut empty_state = request();
+    empty_state.state = String::new();
+    assert!(matches!(
+        execute(empty_state).await,
+        Ok(BeginOutcome::Redirect(ref url))
+            if url.as_str() == "https://app.example.org/callback?state=&error=invalid_request"
+    ));
+    for state in ["a".repeat(600), "a b".to_owned()] {
+        let mut rejected = request();
+        rejected.state.clone_from(&state);
+        match execute(rejected).await {
+            Ok(BeginOutcome::Redirect(url)) => {
+                let fields: HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(fields.len(), 2, "{url}");
+                assert_eq!(fields["state"], state, "{url}");
+                assert_eq!(fields["error"], "invalid_request", "{url}");
+            }
+            _other => panic!("present invalid state must redirect with exact state"),
+        }
+    }
+    let evil = Authorization {
+        redirect_uri: "https://evil.example/callback".into(),
+        ..request()
+    };
+    assert!(matches!(
+        execute(evil).await,
+        Err(CommandError::Validation { .. })
+    ));
     Ok(())
 }

@@ -1,4 +1,4 @@
-use super::{digest, Authorization, Connection, Uuid};
+use super::{digest, valid_state, Authorization, Connection, Uuid};
 
 fn connection() -> Connection {
     Connection {
@@ -65,4 +65,14 @@ fn verifier_matches_rfc_7636_appendix_b_only() {
         ..attempt
     }
     .matches_verifier("short"));
+}
+
+#[test]
+fn state_admission_bounds_visible_ascii() {
+    assert!(valid_state("opaque=1&extra"));
+    assert!(valid_state(&"a".repeat(512)));
+    assert!(!valid_state(""));
+    assert!(!valid_state(&"a".repeat(513)));
+    assert!(!valid_state("a b"));
+    assert!(!valid_state("é"));
 }

@@ -11236,13 +11236,17 @@ dependencies = [
 name = "work-connect-http"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.8.9",
+ "axum-test 17.3.0",
  "base64 0.22.1",
  "readiness",
  "rustycog-framework",
  "serde",
  "serde_json",
+ "tokio",
  "url",
+ "uuid",
  "work-connect-application",
  "work-connect-domain",
 ]
