@@ -1,7 +1,7 @@
 ---
 description: Correctness fonctionnelle — bugs logiques/comportementaux, contrats observables (API/événements/config), cohérence doc impactée. Read-only. N'invalide pas style, perf Rust, architecture, sécu (DEFER_TO).
 mode: subagent
-model: openai/gpt-6.3-astra#medium
+model: meta/muse-ember-1.1#max
 permissions:
   - action: "*"
     resource: "*"
