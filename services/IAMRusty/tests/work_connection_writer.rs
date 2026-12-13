@@ -310,6 +310,17 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
         serde_json::to_value(choices).unwrap(),
         serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
     );
+    let (status, response) =
+        discover_over_browser_http(&app, &entry, "https://platform.example").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        response["connections"],
+        serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
+    );
+    let (status, rejected) =
+        discover_over_browser_http(&app, &entry, "https://foreign.example").await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    assert!(rejected.get("connections").is_none());
     assert!(matches!(
         manage_work_entry_reference(
             &commands,
@@ -329,6 +340,42 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
         .await
         .unwrap()
         .is_empty());
+}
+
+// The in-process TLS marker exercises router and origin admission; it is not
+// evidence of the deployed TLS or gateway configuration.
+async fn discover_over_browser_http(
+    app: &iam_setup::app::IAMRustyApp,
+    entry: &str,
+    origin: &str,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use axum::{
+        body::{to_bytes, Body},
+        extract::ConnectInfo,
+        http::{header, Request},
+    };
+    use tower::ServiceExt as _;
+
+    let mut request = Request::post("/api/browser/enterprise/connections")
+        .header(header::ORIGIN, origin)
+        .header("sec-fetch-site", "same-origin")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::json!({"entry": entry}).to_string()))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            4242,
+        ))));
+    let response = iam_http_server::browser_session::for_tls_listener(app.router())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 #[tokio::test]

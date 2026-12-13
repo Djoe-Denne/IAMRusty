@@ -10,11 +10,12 @@ use crate::{
 };
 use axum::{
     body::Bytes,
-    extract::Request,
+    extract::{Request, State},
     http::{request::Parts, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
     Extension, Json,
 };
+use iam_application::command::work_connection::discover_work_entry_connections;
 use iam_configuration::{IdpConfig, IdpRedirectFlow};
 use iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction;
 use rustycog::http::AppState;
@@ -26,6 +27,24 @@ use std::sync::Arc;
 #[serde(deny_unknown_fields)]
 struct StartBody {
     return_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoverEnterpriseBody {
+    entry: String,
+}
+
+pub(super) async fn discover_enterprise(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let (_, bytes) = browser_body(request).await?;
+    let body: DiscoverEnterpriseBody = object_body(&bytes)?;
+    let connections = discover_work_entry_connections(&state.command_service, body.entry)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(Json(json!({"connections": connections})).into_response())
 }
 
 pub(super) async fn start(

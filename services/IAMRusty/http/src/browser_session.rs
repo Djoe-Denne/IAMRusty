@@ -188,6 +188,15 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
     {
         router = router.route("/api/browser/account", any(dispatch));
     }
+    if context
+        .as_ref()
+        .is_some_and(|browser| browser.enterprise_sign_in())
+    {
+        router = router.route(
+            "/api/browser/enterprise/connections",
+            any(provider::discover_enterprise),
+        );
+    }
     router
         .with_state(state)
         .layer(Extension(context.clone()))

@@ -20,6 +20,7 @@ pub struct BrowserHttpContext {
     pub(super) limiter: Arc<AuthRateLimiter>,
     origin: String,
     replicated_account: bool,
+    enterprise_sign_in: bool,
     pub(super) slots: Semaphore,
     attempts: Mutex<HashMap<IpAddr, (Instant, u16)>>,
 }
@@ -43,6 +44,7 @@ impl BrowserHttpContext {
             limiter,
             origin,
             replicated_account: false,
+            enterprise_sign_in: false,
             slots: Semaphore::new(32),
             attempts: Mutex::new(HashMap::new()),
         })
@@ -57,6 +59,16 @@ impl BrowserHttpContext {
 
     pub(crate) const fn replicated_account(&self) -> bool {
         self.replicated_account
+    }
+
+    #[must_use]
+    pub const fn with_enterprise_sign_in(mut self, enabled: bool) -> Self {
+        self.enterprise_sign_in = enabled;
+        self
+    }
+
+    pub(super) const fn enterprise_sign_in(&self) -> bool {
+        self.enterprise_sign_in
     }
 
     /// Normalize an explicit HTTP(S) origin without trusting request headers.
@@ -109,7 +121,10 @@ impl BrowserHttpContext {
         {
             return Err(invalid_request());
         }
-        if request.uri().path().ends_with("/challenge") && request.method() == "POST" {
+        if request.method() == "POST"
+            && (request.uri().path().ends_with("/challenge")
+                || request.uri().path().ends_with("/enterprise/connections"))
+        {
             self.charge(self.source(request)?)?;
         }
         Ok(())

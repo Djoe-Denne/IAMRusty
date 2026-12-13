@@ -728,7 +728,8 @@ fn setup_browser_http_security(
         &config.jwt.public_base_url,
         limiter.clone(),
     )
-    .map_err(anyhow::Error::msg)?;
+    .map_err(anyhow::Error::msg)?
+    .with_enterprise_sign_in(!config.work_connections.is_empty());
     let browser = if edge {
         browser.with_replicated_account()
     } else {
