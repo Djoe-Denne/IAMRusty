@@ -355,6 +355,8 @@
         "cancel-click": "functional",
         "cancel-post": "functional",
         "cancel-redirect": "functional",
+        "cancel-redirect-target": "functional",
+        "cancel-callback-response": "functional",
         "cancel-return": "functional",
         "cancel-no-code": "functional",
         "directory-origin": "functional",

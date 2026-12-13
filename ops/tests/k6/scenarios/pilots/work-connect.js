@@ -54,30 +54,49 @@ async function verify(token, issuer, slug, nonce, keys) {
   return claims.sub;
 }
 
-async function submitDirectory(page, issuer, returned, cancel) {
+async function waitForReturn(page, callback) {
+  await page.waitForFunction((expected) => location.origin + location.pathname === expected
+    && document.title === 'WorkConnect pilot return', { timeout: 15000 }, callback);
+}
+
+async function submitDirectory(page, issuer, callback, cancel) {
   let postCount = 0;
   let postStatus;
+  let redirectMatches = false;
+  let callbackResponses = 0;
+  const locationReads = [];
   if (cancel) {
     page.on('response', (response) => {
       if (response.url() === `${issuer}/ldap` && response.request().method() === 'POST') {
         postCount += 1;
         postStatus = response.status();
+        locationReads.push(response.headerValue('location').then((location) => {
+          redirectMatches = typeof location === 'string' && location.startsWith(`${callback}?`);
+        }));
+      }
+      if (response.url().startsWith(`${callback}?`) && response.request().method() === 'GET'
+          && response.status() === 200) {
+        callbackResponses += 1;
       }
     });
   }
 
-  const [navigation, click] = await Promise.allSettled([
-    page.waitForURL(returned, { timeout: 15000 }),
-    page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click({ timeout: 15000 }),
-  ]);
-  if (cancel && !contract.check({ click, postCount, postStatus }, {
-    'cancel-click': (result) => result.click.status === 'fulfilled',
+  const clicked = await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`)
+    .click({ timeout: 15000 }).then(() => true, () => false);
+  // Observe the rendered callback even if the redirect completed during
+  // the click. Never navigate to the callback from the test itself.
+  const landed = clicked && await waitForReturn(page, callback).then(() => true, () => false);
+  await Promise.allSettled(locationReads);
+  if (cancel && !contract.check({ clicked, postCount, postStatus, redirectMatches, callbackResponses }, {
+    'cancel-click': (result) => result.clicked,
     'cancel-post': (result) => result.postCount === 1,
     'cancel-redirect': (result) => result.postStatus === 303,
+    'cancel-redirect-target': (result) => result.redirectMatches,
+    'cancel-callback-response': (result) => result.callbackResponses === 1,
   })) {
     throw new Error('WORK_CANCEL_SUBMISSION_FAILED');
   }
-  if (navigation.status !== 'fulfilled' || click.status !== 'fulfilled') {
+  if (!landed) {
     throw new Error('WORK_DIRECTORY_RETURN_FAILED');
   }
 }
@@ -93,7 +112,6 @@ async function journey(slug, cancel) {
     const query = `client_id=${slug}&response_type=code&scope=openid&state=${state}&nonce=${nonce}`
       + `&redirect_uri=${encodeURIComponent(callback)}&code_challenge=${challenge}&code_challenge_method=S256`;
     const entry = await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
-    const returned = new RegExp(`/fixture/${slug}/callback\\?`);
     if (slug === 'northwind') {
       expect(cancel ? 'cancel-origin' : 'directory-origin',
         entry?.status() === 200 && page.url().startsWith(`${issuer}/authorize?`));
@@ -101,9 +119,9 @@ async function journey(slug, cancel) {
         await page.locator('#user').fill('alex');
         await page.locator('#password').fill(fixture.password);
       }
-      await submitDirectory(page, issuer, returned, cancel);
+      await submitDirectory(page, issuer, callback, cancel);
     } else {
-      await page.waitForURL(returned, { timeout: 15000 });
+      await waitForReturn(page, callback);
     }
     const result = await page.evaluate(() => ({
       endpoint: location.origin + location.pathname,
