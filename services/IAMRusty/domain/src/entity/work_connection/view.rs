@@ -62,7 +62,7 @@ pub struct ConnectionDetail {
 }
 
 impl Policy {
-    fn state_view(&self) -> ConnectionState {
+    const fn state_view(&self) -> ConnectionState {
         match self.state {
             State::Inactive => ConnectionState::Inactive,
             State::Enabled(_) => ConnectionState::Enabled,
@@ -71,7 +71,7 @@ impl Policy {
         }
     }
 
-    fn test_status(&self, now: i64) -> TestStatus {
+    const fn test_status(&self, now: i64) -> TestStatus {
         match self.evidence {
             Evidence::Untested => TestStatus::Untested,
             Evidence::Failed => TestStatus::Failed,
