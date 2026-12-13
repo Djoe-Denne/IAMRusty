@@ -6,6 +6,7 @@ pub mod resend_verification_email;
 pub mod token;
 pub mod user;
 pub mod verify_email;
+pub mod work_connection;
 
 // Re-export everything from rustycog-command
 pub use rustycog::command::*;

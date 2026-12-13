@@ -1,0 +1,955 @@
+//! Real IAM PostgreSQL writer, without a listener or a provider.
+mod common;
+#[path = "support/writer_barrier.rs"]
+mod writer_barrier;
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use iam_application::{
+    command::work_connection::{
+        apply_work_connection, get_work_connection, list_work_connections, work_connection_receipt,
+        WorkConnectionChange,
+    },
+    usecase::work_connection::{WorkConnectionFact, WorkConnectionTarget},
+};
+use iam_configuration::{
+    AppConfig, IdpConnectorConfig, WorkConnectionConfig, WorkConnectionVersion, WorkProtocol,
+};
+use iam_domain::{
+    entity::work_connection::{
+        view::{ConnectionState, TestStatus, HISTORY_LIMIT},
+        Administration, ApprovedSlot, Fact, Operation, Receipt, Refusal, Registration, TestOutcome,
+    },
+    port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
+};
+use iam_infra::repository::SeaOrmWorkConnectionRepository;
+use rustycog::{command::GenericCommandService, permission::PrincipalRef};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
+use serial_test::serial;
+use uuid::Uuid;
+
+const CREATE: Mutation<'static> = Mutation::Create { label: "Research" };
+const DRAFT: Mutation<'static> = Mutation::Draft {
+    label: "Operations",
+    configuration_version: 2,
+};
+
+fn registration(seed: u8) -> Registration {
+    Registration {
+        organization_id: Uuid::new_v4(),
+        connection_id: Uuid::new_v4(),
+        registration_id: Uuid::new_v4(),
+        authority_id: Uuid::new_v4(),
+        authority_fingerprint: [seed; 32],
+        issuer_fingerprint: [seed + 1; 32],
+        slug_fingerprint: [seed + 2; 32],
+    }
+}
+
+fn operation(version: Option<u64>) -> Operation {
+    Operation {
+        id: Uuid::new_v4(),
+        correlation_id: Uuid::new_v4(),
+        expected_version: version,
+    }
+}
+
+const fn admin(principal: &PrincipalRef, registration: Registration) -> Administration<'_> {
+    Administration::Current {
+        organization_id: registration.organization_id,
+        principal,
+    }
+}
+
+async fn database() -> common::TestFixture {
+    common::prepare_primary_fixture().await.unwrap();
+    Box::pin(common::TestFixture::new(Arc::new(
+        common::IAMRustyTestDescriptor,
+    )))
+    .await
+    .expect("migrated IAM PostgreSQL fixture")
+}
+
+fn refused(result: &Result<Receipt, WriteError>, expected: Refusal) {
+    assert_eq!(result.as_ref().err(), Some(&WriteError::Refused(expected)));
+}
+
+async fn history(db: &DatabaseConnection, connection: Uuid) -> Vec<serde_json::Value> {
+    db.query_all_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT audit::text AS fact FROM iam_work_connection_audit
+         WHERE connection_id=$1 ORDER BY version",
+        [connection.into()],
+    ))
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| serde_json::from_str(&row.try_get::<String>("", "fact").unwrap()).unwrap())
+    .collect()
+}
+
+fn configure_registry(config: &mut AppConfig) -> Registration {
+    let origin = "https://platform.example";
+    config.jwt.public_base_url = origin.into();
+    config.jwt.issuer = config.jwt.platform_issuer();
+    config.jwt.jwks_url = Some(format!("{origin}/iam/.well-known/jwks.json"));
+    config.auth.jwt.platform_issuer = Some(config.jwt.issuer.clone());
+    config.auth.jwt.jwks_url.clone_from(&config.jwt.jwks_url);
+    for connector in &mut config.idp.connectors {
+        for uri in &mut connector.redirect_uris {
+            *uri = format!("{origin}{}", url::Url::parse(uri).unwrap().path());
+        }
+    }
+    config.idp.connectors.push(IdpConnectorConfig {
+        id: "research".into(),
+        base_url: "https://connect.example/oauth-connect/research".into(),
+        hmac_secret: "test-only-fixture".into(),
+        pkce_supported: true,
+        redirect_uris: ["callback", "signup-callback", "test-callback"]
+            .map(|path| format!("{origin}/iam/api/auth/research/{path}"))
+            .into(),
+    });
+    let target = registration(10);
+    config.work_connections = vec![WorkConnectionConfig {
+        organization_id: target.organization_id,
+        registration_id: target.registration_id,
+        connection_id: target.connection_id,
+        authority_id: target.authority_id,
+        slug: "research".into(),
+        protocol: WorkProtocol::Oidc,
+        issuer: "https://issuer.example/research".into(),
+        namespace: "directory-a".into(),
+        client_id: "iam-research".into(),
+        default_version: 1,
+        versions: [1_u8, 2]
+            .map(|n| WorkConnectionVersion {
+                version: u64::from(n),
+                approved_fingerprint: [n; 32],
+                deployed_fingerprint: [n; 32],
+            })
+            .into(),
+    }];
+    target
+}
+
+async fn registry_app(config: AppConfig) -> iam_setup::app::IAMRustyApp {
+    Box::pin(iam_setup::app::build_app_state_with_event_publisher(
+        config,
+        common::mock_publisher(Arc::new(common::MockEventPublisher::new())),
+        readiness::ComponentStatus::Injected,
+        None,
+    ))
+    .await
+    .expect("compose the complete IAM command registry on the fixture writer")
+}
+
+#[tokio::test]
+#[serial]
+async fn full_registry_recovers_only_the_exact_committed_draft_after_material_retirement() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_registry(&mut config);
+    let org = target.organization_id;
+    let registration = WorkConnectionTarget::Registration(target.registration_id);
+    let connection = WorkConnectionTarget::Connection(target.connection_id);
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let authorized = || Administration::Current {
+        organization_id: target.organization_id,
+        principal: &actor,
+    };
+    let draft = |label: &str| WorkConnectionChange::Draft {
+        label: label.to_owned(),
+        configuration_version: 2,
+    };
+    let op = operation(Some(1));
+    let original = {
+        let app = registry_app(config.clone()).await;
+        let commands = app.state().command_service;
+        let create = WorkConnectionChange::Create {
+            label: "Initial".into(),
+        };
+        apply_work_connection(
+            &commands,
+            authorized(),
+            org,
+            registration,
+            operation(None),
+            create,
+        )
+        .await
+        .unwrap();
+        apply_work_connection(
+            &commands,
+            authorized(),
+            org,
+            connection,
+            op,
+            draft("Replacement"),
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(original.fact, WorkConnectionFact::Drafted);
+    assert_eq!(original.version, 2);
+    config.work_connections[0]
+        .versions
+        .retain(|v| v.version == 1);
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let retry = Operation {
+        correlation_id: Uuid::new_v4(),
+        ..op
+    };
+    let replay =
+        |auth, label| apply_work_connection(&commands, auth, org, connection, retry, draft(label));
+    assert_eq!(
+        replay(Administration::Denied, "Replacement")
+            .await
+            .unwrap_err()
+            .code(),
+        "work_connection_forbidden"
+    );
+    assert_eq!(replay(authorized(), "Replacement").await.unwrap(), original);
+    assert_eq!(
+        replay(authorized(), "Changed").await.unwrap_err().code(),
+        "work_connection_conflict"
+    );
+    assert_eq!(
+        work_connection_receipt(&commands, authorized(), org, op.id)
+            .await
+            .unwrap(),
+        original
+    );
+    let fresh = operation(Some(2));
+    let result = apply_work_connection(
+        &commands,
+        authorized(),
+        org,
+        connection,
+        fresh,
+        draft("New"),
+    )
+    .await;
+    assert_eq!(result.unwrap_err().code(), "work_connection_invalid");
+    assert_eq!(
+        work_connection_receipt(&commands, authorized(), org, fresh.id)
+            .await
+            .unwrap_err()
+            .code(),
+        "work_connection_not_found"
+    );
+    assert_eq!(history(&fixture.db(), target.connection_id).await.len(), 2);
+}
+
+fn add_slot(config: &mut AppConfig, slug: &str, registration: Registration) {
+    let mut connector = config.idp.connector("research").unwrap().clone();
+    connector.id = slug.to_owned();
+    connector.base_url = connector.base_url.replace("research", slug);
+    for callback in &mut connector.redirect_uris {
+        *callback = callback.replace("research", slug);
+    }
+    config.idp.connectors.push(connector);
+    config.work_connections.push(WorkConnectionConfig {
+        organization_id: registration.organization_id,
+        registration_id: registration.registration_id,
+        connection_id: registration.connection_id,
+        authority_id: registration.authority_id,
+        slug: slug.to_owned(),
+        issuer: format!("https://issuer.example/{slug}"),
+        ..config.work_connections[0].clone()
+    });
+}
+
+fn assert_redacted(value: &impl serde::Serialize) {
+    let encoded = serde_json::to_string(value).unwrap();
+    for forbidden in [
+        "actor",
+        "authority",
+        "fingerprint",
+        "issuer",
+        "material",
+        "policy",
+        "correlation_id",
+        "client_id",
+        "namespace",
+        "https://",
+        "directory-a",
+        "iam-research",
+        "test-only-fixture",
+        "request",
+        "evidence",
+    ] {
+        assert!(
+            !encoded.contains(forbidden),
+            "unexpected field: {forbidden}"
+        );
+    }
+}
+
+async fn assert_scoped_recovery(
+    commands: &GenericCommandService,
+    actor: &PrincipalRef,
+    local: Registration,
+    foreign: Registration,
+    outcome: iam_application::usecase::work_connection::Committed,
+) {
+    let org = local.organization_id;
+    let crossed = PrincipalRef::new("https://other.example", actor.subject).unwrap();
+    let other = PrincipalRef::new(actor.issuer.clone(), Uuid::new_v4()).unwrap();
+    let read = |permission, organization| {
+        work_connection_receipt(commands, permission, organization, outcome.operation_id)
+    };
+    assert_eq!(read(admin(actor, local), org).await.unwrap(), outcome);
+    for unauthorized in [admin(&crossed, local), admin(&other, local)] {
+        assert_eq!(
+            read(unauthorized, org).await.unwrap_err().code(),
+            "work_connection_not_found"
+        );
+    }
+    let other_org = read(admin(actor, foreign), foreign.organization_id).await;
+    assert_eq!(other_org.unwrap_err().code(), "work_connection_not_found");
+    assert_eq!(
+        read(Administration::Denied, org).await.unwrap_err().code(),
+        "work_connection_forbidden"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn scoped_registry_lists_choices_and_recovers_only_the_actors_operation_after_revoke() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let first = configure_registry(&mut config);
+    let org = first.organization_id;
+    let second = Registration {
+        organization_id: org,
+        ..registration(20)
+    };
+    let foreign = registration(30);
+    add_slot(&mut config, "science", second);
+    add_slot(&mut config, "foreign", foreign);
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let auth = admin(&actor, first);
+    let list = || list_work_connections(&commands, auth, org);
+    let initial = list().await.unwrap();
+    let mut ids = [first.registration_id, second.registration_id];
+    ids.sort_unstable();
+    assert_eq!(
+        initial
+            .registrations
+            .iter()
+            .map(|r| r.registration_id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert!(initial.connections.is_empty());
+    assert_eq!(initial.registrations[0].configuration_versions, [1, 2]);
+    assert_redacted(&initial);
+    let create = |id| {
+        apply_work_connection(
+            &commands,
+            auth,
+            org,
+            WorkConnectionTarget::Registration(id),
+            operation(None),
+            WorkConnectionChange::Create {
+                label: "Research".into(),
+            },
+        )
+    };
+    assert_eq!(
+        create(foreign.registration_id).await.unwrap_err().code(),
+        "work_connection_not_found"
+    );
+    let created = create(second.registration_id).await.unwrap();
+    assert_eq!(created.connection_id, second.connection_id);
+    let partial = list().await.unwrap();
+    assert_eq!(partial.registrations.len(), 1);
+    assert_eq!(
+        partial.registrations[0].registration_id,
+        first.registration_id
+    );
+    assert_eq!(partial.connections[0].connection_id, second.connection_id);
+    create(first.registration_id).await.unwrap();
+    let connection = WorkConnectionTarget::Connection(second.connection_id);
+    let revoked = apply_work_connection(
+        &commands,
+        auth,
+        org,
+        connection,
+        operation(Some(1)),
+        WorkConnectionChange::Revoke,
+    )
+    .await
+    .unwrap();
+    let after = list().await.unwrap();
+    assert!(after.registrations.is_empty());
+    assert_eq!(after.connections.len(), 2);
+    assert!(after.connections[0].connection_id < after.connections[1].connection_id);
+    let detail = get_work_connection(&commands, auth, org, second.connection_id)
+        .await
+        .unwrap();
+    assert_eq!(detail.connection.state, ConnectionState::Revoked);
+    assert_eq!(detail.connection.active_revision, None);
+    assert_eq!(detail.history.len(), 2);
+    assert_redacted(&detail);
+    assert_redacted(&revoked);
+    for outcome in [created, revoked] {
+        assert_scoped_recovery(&commands, &actor, first, foreign, outcome).await;
+    }
+    let b = admin(&actor, foreign);
+    let only_b = list_work_connections(&commands, b, foreign.organization_id)
+        .await
+        .unwrap();
+    assert!(only_b.connections.is_empty());
+    assert_eq!(
+        only_b.registrations[0].registration_id,
+        foreign.registration_id
+    );
+    let hidden =
+        get_work_connection(&commands, b, foreign.organization_id, first.connection_id).await;
+    assert_eq!(hidden.unwrap_err().code(), "work_connection_not_found");
+}
+
+#[tokio::test]
+#[serial]
+async fn detail_bounds_history_and_never_exposes_pending_test_material() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_registry(&mut config);
+    let org = target.organization_id;
+    let principal = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let auth = admin(&principal, target);
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let get = || get_work_connection(&commands, auth, org, target.connection_id);
+    assert_eq!(get().await.unwrap_err().code(), "work_connection_not_found");
+    let create = WorkConnectionChange::Create {
+        label: "Research".into(),
+    };
+    let registration = WorkConnectionTarget::Registration(target.registration_id);
+    apply_work_connection(&commands, auth, org, registration, operation(None), create)
+        .await
+        .unwrap();
+    let connection = WorkConnectionTarget::Connection(target.connection_id);
+    let change = |version, input| {
+        apply_work_connection(
+            &commands,
+            auth,
+            org,
+            connection,
+            operation(Some(version)),
+            input,
+        )
+    };
+    let last = u64::try_from(HISTORY_LIMIT).unwrap() + 2;
+    for version in 1..last {
+        let draft = WorkConnectionChange::Draft {
+            label: format!("Revision {}", version + 1),
+            configuration_version: 2,
+        };
+        change(version, draft).await.unwrap();
+    }
+    let started = change(last, WorkConnectionChange::Test { revision: last })
+        .await
+        .unwrap();
+    let WorkConnectionFact::TestStarted { test_id, .. } = started.fact else {
+        panic!("missing Test reference")
+    };
+    let detail = get().await.unwrap();
+    assert_eq!(detail.connection.version, last + 1);
+    assert_eq!(detail.connection.revision, last);
+    assert_eq!(detail.connection.label, format!("Revision {last}"));
+    assert_eq!(detail.connection.test_status, TestStatus::Pending);
+    assert_eq!(detail.history.len(), HISTORY_LIMIT);
+    let versions: Vec<_> = detail.history.iter().map(|entry| entry.version).collect();
+    assert_eq!(versions, (4..=last + 1).collect::<Vec<_>>());
+    assert_redacted(&detail);
+    let serialized = serde_json::to_string(&detail).unwrap();
+    assert!(!serialized.contains(test_id.to_string().as_str()));
+    assert_eq!(
+        work_connection_receipt(&commands, auth, org, started.operation_id)
+            .await
+            .unwrap(),
+        started
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn different_registrations_cannot_both_claim_an_absent_connection() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let first = SeaOrmWorkConnectionRepository::new(db.clone());
+    let second = SeaOrmWorkConnectionRepository::new(Arc::new(
+        writer_barrier::independent_writer(&db).await,
+    ));
+    let principal = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32])]);
+    let left = ApprovedSlot {
+        registration: registration(60),
+        default_version: 1,
+        versions: &versions,
+    };
+    let id = left.registration.connection_id;
+    let right = ApprovedSlot {
+        registration: Registration {
+            connection_id: id,
+            organization_id: left.registration.organization_id,
+            ..registration(65)
+        },
+        ..left
+    };
+    let observer = writer_barrier::independent_writer(&db).await;
+    let lock = observer.begin().await.unwrap();
+    let holder: i32 = lock
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_backend_pid() AS pid,
+             pg_advisory_xact_lock(hashtext('iam.work.connection'),hashtext($1::uuid::text))",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "pid")
+        .unwrap();
+    let release = async {
+        writer_barrier::wait_for_blocked(&observer, holder, 2).await;
+        lock.commit().await.unwrap();
+    };
+    let (a, b, ()) = tokio::join!(
+        first.apply(
+            left,
+            admin(&principal, left.registration),
+            operation(None),
+            CREATE
+        ),
+        second.apply(
+            right,
+            admin(&principal, right.registration),
+            operation(None),
+            CREATE
+        ),
+        release
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(WriteError::Refused(Refusal::WrongRegistration)))
+            | (Err(WriteError::Refused(Refusal::WrongRegistration)), Ok(_))
+    ));
+    assert_eq!(history(&db, id).await.len(), 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn replicas_serialize_creation_replay_and_competing_cas_writes() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let first = SeaOrmWorkConnectionRepository::new(db.clone());
+    let other = SeaOrmWorkConnectionRepository::new(Arc::new(
+        writer_barrier::independent_writer(&db).await,
+    ));
+    let principal = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32]), (2, [2; 32])]);
+    let slot = ApprovedSlot {
+        registration: registration(10),
+        default_version: 1,
+        versions: &versions,
+    };
+    let auth = admin(&principal, slot.registration);
+    let create = operation(None);
+    let (a, b) = tokio::join!(
+        first.apply(slot, auth, create, CREATE),
+        other.apply(slot, auth, create, CREATE)
+    );
+    let created = a.unwrap().audit;
+    assert_eq!(b.unwrap().audit, created);
+    assert_eq!(created.version, 1);
+    let id = slot.registration.connection_id;
+    let observer = writer_barrier::independent_writer(&db).await;
+    let lock = observer.begin().await.unwrap();
+    let holder: i32 = lock
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_backend_pid() AS pid FROM iam_work_connections
+             WHERE connection_id=$1 FOR UPDATE",
+            [id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "pid")
+        .unwrap();
+    let release = async {
+        writer_barrier::wait_for_blocked(&observer, holder, 2).await;
+        lock.commit().await.unwrap();
+    };
+    let (left, right, ()) = tokio::join!(
+        first.apply(slot, auth, operation(Some(1)), DRAFT),
+        other.apply(slot, auth, operation(Some(1)), DRAFT),
+        release
+    );
+    let (winner, loser) = if left.is_ok() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    assert_eq!(winner.unwrap().audit.version, 2);
+    refused(&loser, Refusal::StaleVersion);
+    let retry = Operation {
+        correlation_id: Uuid::new_v4(),
+        ..create
+    };
+    assert_eq!(
+        other.apply(slot, auth, retry, CREATE).await.unwrap().audit,
+        created
+    );
+    refused(
+        &first
+            .apply(slot, auth, create, Mutation::Create { label: "Other" })
+            .await,
+        Refusal::OperationConflict,
+    );
+    let audit = history(&db, id).await;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[1]["revision"], 2);
+    let text = serde_json::to_string(&audit).unwrap();
+    let subject = principal.subject.to_string();
+    for private in [
+        "Research",
+        "Operations",
+        "platform.example",
+        subject.as_str(),
+    ] {
+        assert!(!text.contains(private));
+    }
+}
+
+const fn collisions(original: Registration, other: Registration) -> [Registration; 6] {
+    [
+        Registration {
+            registration_id: original.registration_id,
+            ..other
+        },
+        Registration {
+            authority_id: original.authority_id,
+            ..other
+        },
+        Registration {
+            connection_id: original.connection_id,
+            ..other
+        },
+        Registration {
+            authority_fingerprint: original.authority_fingerprint,
+            ..other
+        },
+        Registration {
+            slug_fingerprint: original.slug_fingerprint,
+            ..other
+        },
+        Registration {
+            issuer_fingerprint: original.issuer_fingerprint,
+            ..other
+        },
+    ]
+}
+
+#[tokio::test]
+#[serial]
+async fn revocation_preserves_reservations_and_receipts_remain_actor_scoped() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let principal = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32])]);
+    let original = registration(20);
+    let slot = ApprovedSlot {
+        registration: original,
+        default_version: 1,
+        versions: &versions,
+    };
+    let auth = admin(&principal, original);
+    let create = operation(None);
+    let created = writer.apply(slot, auth, create, CREATE).await.unwrap();
+    writer
+        .apply(slot, auth, operation(Some(1)), Mutation::Revoke)
+        .await
+        .unwrap();
+    let recovered = writer
+        .receipt(original, auth, create.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.audit, created.audit);
+    let stranger = PrincipalRef::new("https://other.example", principal.subject).unwrap();
+    let foreign = registration(30);
+    for denied in [
+        Administration::Denied,
+        admin(&principal, foreign),
+        admin(&stranger, original),
+    ] {
+        assert!(writer.receipt(original, denied, create.id).await.is_err());
+    }
+    refused(
+        &writer
+            .apply(
+                slot,
+                auth,
+                operation(Some(2)),
+                Mutation::Test { revision: 1 },
+            )
+            .await,
+        Refusal::Revoked,
+    );
+    for registration in collisions(original, foreign) {
+        let changed = ApprovedSlot {
+            registration,
+            ..slot
+        };
+        let authorized = admin(&principal, registration);
+        refused(
+            &writer
+                .apply(changed, authorized, operation(None), CREATE)
+                .await,
+            Refusal::WrongRegistration,
+        );
+    }
+    let other = ApprovedSlot {
+        registration: foreign,
+        ..slot
+    };
+    let other_auth = admin(&principal, foreign);
+    refused(
+        &writer.apply(other, other_auth, create, CREATE).await,
+        Refusal::OperationConflict,
+    );
+    writer
+        .apply(other, other_auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    assert!(writer
+        .receipt(foreign, other_auth, create.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(history(&db, original.connection_id).await.len(), 2);
+    assert_eq!(history(&db, foreign.connection_id).await.len(), 1);
+}
+
+// Arrange the private IAM exchange result directly. This proves writer
+// consumption only, not a browser round trip or provider verification.
+async fn stage_result(db: &DatabaseConnection, test: Uuid, passed: bool) {
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO iam_work_connection_test_results(test_id, passed) VALUES ($1,$2)",
+        [test.into(), passed.into()],
+    ))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn failed_append_rolls_back_reservation_and_never_rebinds_material() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let principal = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let registration = registration(50);
+    let auth = admin(&principal, registration);
+    let versions = BTreeMap::from([(1, [1; 32]), (u64::MAX, [3; 32])]);
+    let slot = ApprovedSlot {
+        registration,
+        default_version: 1,
+        versions: &versions,
+    };
+    let create = operation(None);
+    // The operator version passes domain admission but exceeds PostgreSQL
+    // BIGINT when pinning material, after the reservation insert.
+    let oversized = ApprovedSlot {
+        default_version: u64::MAX,
+        ..slot
+    };
+    refused(
+        &writer.apply(oversized, auth, create, CREATE).await,
+        Refusal::Exhausted,
+    );
+    assert!(writer
+        .receipt(registration, auth, create.id)
+        .await
+        .unwrap()
+        .is_none());
+    writer.apply(slot, auth, create, CREATE).await.unwrap();
+    let replacement = BTreeMap::from([(1, [9; 32])]);
+    let drifted = ApprovedSlot {
+        versions: &replacement,
+        ..slot
+    };
+    let draft = Mutation::Draft {
+        label: "New label",
+        configuration_version: 1,
+    };
+    let op = operation(Some(1));
+    refused(
+        &writer.apply(drifted, auth, op, draft).await,
+        Refusal::InvalidConfiguration,
+    );
+    assert!(writer
+        .receipt(registration, auth, op.id)
+        .await
+        .unwrap()
+        .is_none());
+    let accepted = writer.apply(slot, auth, op, draft).await.unwrap();
+    assert_eq!(accepted.audit.version, 2);
+    let tamper = db
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE iam_work_connection_history SET activated=true WHERE operation_id=$1",
+            [op.id.into()],
+        ))
+        .await;
+    assert!(tamper.is_err());
+    assert_eq!(history(&db, registration.connection_id).await.len(), 2);
+}
+
+#[tokio::test]
+#[serial]
+async fn inconsistent_latest_snapshot_fails_closed_without_a_new_version() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let principal = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32]), (2, [2; 32])]);
+    let slot = ApprovedSlot {
+        registration: registration(70),
+        default_version: 1,
+        versions: &versions,
+    };
+    let auth = admin(&principal, slot.registration);
+    writer
+        .apply(slot, auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    // Append a malformed fixture row without disabling journal immutability.
+    let id = slot.registration.connection_id;
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO iam_work_connection_history
+         (connection_id, version, revision, operation_id, activated, policy, receipt, checksum)
+         SELECT connection_id, 2, revision, $2, false, policy, receipt, $3
+         FROM iam_work_connection_history WHERE connection_id=$1 AND version=1",
+        [id.into(), Uuid::new_v4().into(), vec![0_u8; 32].into()],
+    ))
+    .await
+    .unwrap();
+    let result = writer.apply(slot, auth, operation(Some(2)), DRAFT).await;
+    assert_eq!(result.err(), Some(WriteError::Unavailable));
+    let approved = BTreeMap::from([(id, slot.registration)]);
+    let list = writer.list(auth, &approved).await;
+    assert_eq!(list.err(), Some(WriteError::Unavailable));
+    let detail = writer.get(auth, slot.registration).await;
+    assert_eq!(detail.err(), Some(WriteError::Unavailable));
+    assert_eq!(history(&db, id).await.len(), 2);
+}
+
+#[tokio::test]
+#[serial]
+async fn finish_needs_stored_evidence_and_rollback_uses_only_the_activated_revision() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let principal = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32]), (2, [2; 32])]);
+    let slot = ApprovedSlot {
+        registration: registration(40),
+        default_version: 1,
+        versions: &versions,
+    };
+    let auth = admin(&principal, slot.registration);
+    let apply = |version, action| writer.apply(slot, auth, operation(Some(version)), action);
+    writer
+        .apply(slot, auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    let start = operation(Some(1));
+    let test = Mutation::Test { revision: 1 };
+    let started = writer.apply(slot, auth, start, test).await.unwrap();
+    let Fact::TestStarted { test_id, .. } = started.audit.fact else {
+        panic!("missing Test ID")
+    };
+    assert_eq!(
+        writer.apply(slot, auth, start, test).await.unwrap().audit,
+        started.audit
+    );
+    let finish = Mutation::Finish { test_id };
+    refused(&apply(2, finish).await, Refusal::InvalidTest);
+    stage_result(&db, test_id, true).await;
+    let other = PrincipalRef::new("https://other.example", principal.subject).unwrap();
+    refused(
+        &writer
+            .apply(
+                slot,
+                admin(&other, slot.registration),
+                operation(Some(2)),
+                finish,
+            )
+            .await,
+        Refusal::InvalidTest,
+    );
+    let finish_op = operation(Some(2));
+    let verified = writer.apply(slot, auth, finish_op, finish).await.unwrap();
+    assert_eq!(verified.audit.fact, Fact::TestFinished(TestOutcome::Passed));
+    refused(&apply(3, finish).await, Refusal::InvalidTest);
+    let enabled = apply(3, Mutation::Enable { revision: 1 }).await.unwrap();
+    assert_eq!(enabled.audit.generation, 1);
+    let replay = writer.apply(slot, auth, finish_op, finish).await.unwrap();
+    assert_eq!(replay.audit, verified.audit);
+    assert_eq!(history(&db, slot.registration.connection_id).await.len(), 4);
+    apply(4, DRAFT).await.unwrap();
+    let second = apply(5, Mutation::Test { revision: 2 }).await.unwrap();
+    let Fact::TestStarted { test_id, .. } = second.audit.fact else {
+        panic!("missing replacement Test ID")
+    };
+    refused(
+        &apply(6, Mutation::Finish { test_id }).await,
+        Refusal::InvalidTest,
+    );
+    assert_eq!(history(&db, slot.registration.connection_id).await.len(), 6);
+    stage_result(&db, test_id, false).await;
+    let failed = apply(6, Mutation::Finish { test_id }).await.unwrap();
+    assert_eq!(failed.audit.fact, Fact::TestFinished(TestOutcome::Failed));
+    assert_eq!(failed.audit.previous_active_revision, Some(1));
+    let detail = writer.get(auth, slot.registration).await.unwrap().unwrap();
+    assert_eq!(detail.connection.active_revision, Some(1));
+    assert_eq!(detail.connection.revision, 2);
+    assert_eq!(detail.connection.state, ConnectionState::Enabled);
+    assert_eq!(detail.connection.test_status, TestStatus::Failed);
+    refused(
+        &apply(7, Mutation::Enable { revision: 2 }).await,
+        Refusal::NotVerified,
+    );
+    apply(7, DRAFT).await.unwrap();
+    refused(
+        &apply(8, Mutation::Rollback { revision: 2 }).await,
+        Refusal::WrongRevision,
+    );
+    let rollback = apply(8, Mutation::Rollback { revision: 1 }).await.unwrap();
+    assert_eq!(rollback.audit.revision, 4);
+    assert_eq!(rollback.audit.generation, 1);
+    refused(
+        &apply(9, Mutation::Enable { revision: 4 }).await,
+        Refusal::NotVerified,
+    );
+    let suspended = apply(9, Mutation::Suspend).await.unwrap();
+    assert_eq!(suspended.audit.generation, 2);
+    assert_eq!(
+        history(&db, slot.registration.connection_id).await.len(),
+        10
+    );
+}
