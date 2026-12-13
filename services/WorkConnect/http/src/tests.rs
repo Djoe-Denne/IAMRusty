@@ -272,6 +272,28 @@ async fn protocol_and_metrics_routes_propagate_correlation_in_both_mounts() {
     }
 }
 
+#[tokio::test]
+async fn token_body_limit_rejects_oversized_form_before_parsing() {
+    let server = server();
+    let fields = "grant_type=authorization_code&redirect_uri=https%3A%2F%2Fapp.example.org%2Fcallback&code_verifier=proof&code=";
+    for (size, status, error) in [
+        (8192, StatusCode::UNAUTHORIZED, "invalid_client"),
+        (8193, StatusCode::BAD_REQUEST, "invalid_request"),
+    ] {
+        let body = format!("{fields}{}", "x".repeat(size - fields.len()));
+        let response = server
+            .post("/east/token")
+            .content_type("application/x-www-form-urlencoded")
+            .bytes(axum::body::Bytes::from(body))
+            .await;
+        assert_eq!(response.status_code(), status, "body length {size}");
+        assert_eq!(
+            response.json::<serde_json::Value>(),
+            json!({ "error": error })
+        );
+    }
+}
+
 fn authorize_path(state: &str, response_type: &str, redirect_uri: &str) -> String {
     format!(
         "/east/authorize?client_id=client&redirect_uri={redirect_uri}&response_type={response_type}&scope=openid&state={state}&nonce={}&code_challenge={}&code_challenge_method=S256",
