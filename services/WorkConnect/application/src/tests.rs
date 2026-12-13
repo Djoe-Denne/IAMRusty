@@ -261,8 +261,18 @@ fn command_diagnostics_exclude_proofs_credentials_and_client_secrets() {
     }
 }
 
+fn erased_begin_failure(error: &BeginFailure) -> Failure {
+    match error {
+        BeginFailure::Unavailable => Failure::Unavailable,
+        BeginFailure::Denied | BeginFailure::Redirect(_) => Failure::Denied,
+    }
+}
+
 async fn code(client: &Bridge, user: &str) -> Result<String, Failure> {
-    let start = client.begin(request()).await?;
+    let start = client
+        .begin(request())
+        .await
+        .map_err(|error| erased_begin_failure(&error))?;
     let url = client.finish(&start.handle, Some(proof(user))).await?;
     assert!(client
         .finish(&start.handle, Some(proof(user)))
@@ -310,7 +320,10 @@ async fn only_the_bound_client_can_obtain_one_result_even_with_shared_storage(
 #[tokio::test]
 async fn mismatched_proof_and_reused_verifier_never_issue_tokens() -> Result<(), Failure> {
     let a = bridge(Arc::default(), 1);
-    let start = a.begin(request()).await?;
+    let start = a
+        .begin(request())
+        .await
+        .map_err(|error| erased_begin_failure(&error))?;
     assert!(a
         .finish(&start.handle, Some(Evidence::Assertion(String::new())))
         .await
@@ -332,7 +345,10 @@ async fn refusal_and_cancel_return_only_state_and_error() -> Result<(), Failure>
         None,
         Some(Evidence::Directory("alex".into(), "refused".into())),
     ] {
-        let start = a.begin(request()).await?;
+        let start = a
+            .begin(request())
+            .await
+            .map_err(|error| erased_begin_failure(&error))?;
         let response = a.finish(&start.handle, proof).await?;
         assert_eq!(
             response.as_str(),
@@ -515,6 +531,58 @@ async fn authorize_rejections_redirect_through_the_command_service() -> Result<(
     assert!(matches!(
         execute(evil).await,
         Err(CommandError::Validation { .. })
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn authorize_error_precedence_is_method_then_scope_then_malformed() -> Result<(), CommandError>
+{
+    let (registry, _metrics) = service(BTreeMap::from([(
+        "east".to_owned(),
+        bridge(Arc::default(), 1),
+    )]));
+    let execute = |request: Authorization| {
+        let registry = &registry;
+        async move {
+            registry
+                .execute_once(
+                    BeginAuthorizationCommand::new("east".into(), request),
+                    CommandContext::new(),
+                )
+                .await
+        }
+    };
+    let all_wrong = Authorization {
+        response_type: "token".into(),
+        scope: "openid admin".into(),
+        code_challenge_method: "plain".into(),
+        ..request()
+    };
+    assert!(matches!(
+        execute(all_wrong).await,
+        Ok(BeginOutcome::Redirect(ref url))
+            if url.as_str() == "https://app.example.org/callback?state=opaque%3D1%26extra&error=unsupported_response_type"
+    ));
+    let scope_and_pkce_wrong = Authorization {
+        scope: "openid admin".into(),
+        code_challenge_method: "plain".into(),
+        ..request()
+    };
+    assert!(matches!(
+        execute(scope_and_pkce_wrong).await,
+        Ok(BeginOutcome::Redirect(ref url))
+            if url.as_str() == "https://app.example.org/callback?state=opaque%3D1%26extra&error=invalid_scope"
+    ));
+    let malformed_only = Authorization {
+        nonce: "bad".into(),
+        code_challenge_method: "plain".into(),
+        ..request()
+    };
+    assert!(matches!(
+        execute(malformed_only).await,
+        Ok(BeginOutcome::Redirect(ref url))
+            if url.as_str() == "https://app.example.org/callback?state=opaque%3D1%26extra&error=invalid_request"
     ));
     Ok(())
 }

@@ -26,7 +26,10 @@ client authentication over TLS. Publish no role, membership or account events.
   `openid`, state, nonce and S256 PKCE. Reject invalid requests locally: a parsed
   request rejected for the registered client and callback returns the OAuth error
   redirect carrying the exact received state, and an invalid client or callback is
-  never redirected to. Store
+  never redirected to. When several values are invalid at once,
+  `unsupported_response_type` takes precedence over `invalid_scope`, which takes
+  precedence over `invalid_request` for malformed state, nonce or PKCE values;
+  the specification defines each code but no order for simultaneous failures. Store
   short-lived, browser-bound correlation before displaying a directory form
   or starting SP-initiated SAML. The browser never supplies the return target
   again. Cancellation returns `access_denied` and the original state.

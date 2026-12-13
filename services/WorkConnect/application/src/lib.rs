@@ -67,15 +67,6 @@ impl From<Failure> for BeginFailure {
     }
 }
 
-impl From<BeginFailure> for Failure {
-    fn from(error: BeginFailure) -> Self {
-        match error {
-            BeginFailure::Unavailable => Self::Unavailable,
-            BeginFailure::Denied | BeginFailure::Redirect(_) => Self::Denied,
-        }
-    }
-}
-
 /// Evidence for the registered relying party only.
 pub struct Tokens {
     /// Signed identity evidence.
@@ -156,8 +147,10 @@ impl Bridge {
     }
 
     /// RFC 6749 §4.1.2.1 error redirect target for a parsed request whose exact
-    /// registered client and callback already match. Precedence: response type,
-    /// scope, then state/nonce/PKCE validity (RFC 7636 §4.4.1). `None` means the
+    /// registered client and callback already match. Simultaneous-failure precedence
+    /// is an implementation choice (the specification defines each code but no
+    /// order): method-level response type first, then scope, then malformed
+    /// state/nonce/PKCE values. `None` means the
     /// caller must inform without redirecting. The exact received state is echoed
     /// whenever present in the parsed request (RFC 6749 §4.1.2.1), including values
     /// rejected at admission.
