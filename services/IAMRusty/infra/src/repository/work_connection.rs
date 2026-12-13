@@ -15,7 +15,9 @@ use iam_domain::{
         Administration, ApprovedSlot, Change, Operation, Policy, Receipt, Refusal, Registration,
         TestOutcome, TestReport, WriterSnapshot, MAX_TEST_SECONDS,
     },
-    port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
+    port::repository::work_connection::{
+        Mutation, VisibleWorkConnection, WorkConnectionRepository, WriteError,
+    },
 };
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
@@ -265,6 +267,15 @@ impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
         digest: [u8; 32],
     ) -> Result<Option<Uuid>, WriteError> {
         self.resolve_reference(digest).await
+    }
+
+    async fn visible_entry_connections(
+        &self,
+        organization: Uuid,
+        digest: [u8; 32],
+        slots: &[ApprovedSlot<'_>],
+    ) -> Result<Vec<VisibleWorkConnection>, WriteError> {
+        self.entry_choices(organization, digest, slots).await
     }
 
     async fn list(

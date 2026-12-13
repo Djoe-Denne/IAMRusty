@@ -20,8 +20,8 @@ use rustycog::{
 use uuid::Uuid;
 
 use crate::usecase::work_connection::{
-    Committed, EntryReferenceChange, EntryReferenceResult, WorkConnectionList,
-    WorkConnectionTarget, WorkConnectionUseCase,
+    Committed, EntryReferenceChange, EntryReferenceResult, VisibleWorkConnection,
+    WorkConnectionList, WorkConnectionTarget, WorkConnectionUseCase,
 };
 
 /// Owned command data. The writer supplies the Test id, deadline, result
@@ -161,6 +161,57 @@ pub async fn manage_work_entry_reference(
     service.execute_once(command, CommandContext::new()).await
 }
 
+pub(super) struct DiscoverEntryConnections {
+    request_id: Uuid,
+    entry: String,
+}
+
+impl DiscoverEntryConnections {
+    pub(super) const KEY: &str = "discover_work_entry_connections";
+}
+
+impl fmt::Debug for DiscoverEntryConnections {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscoverEntryConnections")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Command for DiscoverEntryConnections {
+    type Result = Vec<VisibleWorkConnection>;
+
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+
+    fn command_id(&self) -> Uuid {
+        self.request_id
+    }
+
+    fn validate(&self) -> Result<(), CommandError> {
+        Ok(())
+    }
+}
+
+/// Discover the currently eligible choices for an opaque organization reference.
+///
+/// # Errors
+/// Returns a dispatch or writer failure. An invalid reference returns no choices.
+pub async fn discover_work_entry_connections(
+    service: &GenericCommandService,
+    entry: String,
+) -> Result<Vec<VisibleWorkConnection>, CommandError> {
+    service
+        .execute_once(
+            DiscoverEntryConnections {
+                request_id: Uuid::new_v4(),
+                entry,
+            },
+            CommandContext::new(),
+        )
+        .await
+}
+
 pub(super) struct ApplyWorkConnection {
     scope: AuthorizedOrganization,
     target: WorkConnectionTarget,
@@ -272,6 +323,19 @@ pub async fn work_connection_receipt(
 }
 
 pub(super) struct WorkConnectionHandler(pub Arc<dyn WorkConnectionUseCase>);
+
+#[async_trait]
+impl CommandHandler<DiscoverEntryConnections> for WorkConnectionHandler {
+    async fn handle(
+        &self,
+        command: DiscoverEntryConnections,
+    ) -> Result<Vec<VisibleWorkConnection>, CommandError> {
+        self.0
+            .discover_entry_connections(&command.entry)
+            .await
+            .map_err(command_error)
+    }
+}
 
 #[async_trait]
 impl CommandHandler<ManageEntryReference> for WorkConnectionHandler {

@@ -206,6 +206,16 @@ struct Writer {
 
 #[async_trait]
 impl WorkConnectionRepository for Writer {
+    async fn visible_entry_connections(
+        &self,
+        _organization: Uuid,
+        _digest: [u8; 32],
+        _slots: &[ApprovedSlot<'_>],
+    ) -> Result<Vec<iam_domain::port::repository::work_connection::VisibleWorkConnection>, WriteError>
+    {
+        Err(WriteError::Unavailable)
+    }
+
     async fn issue_entry_reference(
         &self,
         _authorization: Administration<'_>,

@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub use catalogue::WorkConnectionCatalogue;
+pub use iam_domain::port::repository::work_connection::VisibleWorkConnection;
 pub use views::{Committed, RegistrationChoice, WorkConnectionFact, WorkConnectionList};
 
 /// Creation selects an operator registration. Later operations name only
@@ -59,6 +60,11 @@ pub trait WorkConnectionUseCase: Send + Sync {
         entry: &str,
     ) -> Result<Option<Uuid>, WriteError>;
 
+    async fn discover_entry_connections(
+        &self,
+        entry: &str,
+    ) -> Result<Vec<VisibleWorkConnection>, WriteError>;
+
     async fn list(
         &self,
         authorization: Administration<'_>,
@@ -88,6 +94,17 @@ pub trait WorkConnectionUseCase: Send + Sync {
 pub struct WorkConnectionUseCaseImpl {
     catalogue: Arc<WorkConnectionCatalogue>,
     writer: Arc<dyn WorkConnectionRepository>,
+}
+
+fn entry_digest(entry: &str) -> Option<[u8; 32]> {
+    if entry.len() != 43
+        || !URL_SAFE_NO_PAD
+            .decode(entry)
+            .is_ok_and(|bytes| bytes.len() == 32)
+    {
+        return None;
+    }
+    Some(Sha256::digest(entry.as_bytes()).into())
 }
 
 impl WorkConnectionUseCaseImpl {
@@ -213,15 +230,34 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
         &self,
         entry: &str,
     ) -> Result<Option<Uuid>, WriteError> {
-        if entry.len() != 43
-            || !URL_SAFE_NO_PAD
-                .decode(entry)
-                .is_ok_and(|bytes| bytes.len() == 32)
-        {
+        let Some(digest) = entry_digest(entry) else {
             return Ok(None);
-        }
+        };
+        self.writer.organization_for_entry_reference(digest).await
+    }
+
+    async fn discover_entry_connections(
+        &self,
+        entry: &str,
+    ) -> Result<Vec<VisibleWorkConnection>, WriteError> {
+        let Some(digest) = entry_digest(entry) else {
+            return Ok(Vec::new());
+        };
+        let Some(organization) = self.writer.organization_for_entry_reference(digest).await? else {
+            return Ok(Vec::new());
+        };
+        let Some(approved) = self.catalogue.approved(organization) else {
+            return Ok(Vec::new());
+        };
+        let slots = approved
+            .keys()
+            .map(|&connection| {
+                self.catalogue
+                    .resolve(organization, WorkConnectionTarget::Connection(connection))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         self.writer
-            .organization_for_entry_reference(Sha256::digest(entry.as_bytes()).into())
+            .visible_entry_connections(organization, digest, &slots)
             .await
     }
 

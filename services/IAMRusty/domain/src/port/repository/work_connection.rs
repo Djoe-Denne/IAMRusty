@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::entity::work_connection::{
@@ -45,6 +46,13 @@ pub enum WriteError {
     Unavailable,
 }
 
+/// The only catalogue information returned to a sign-in reference holder.
+#[derive(Serialize)]
+pub struct VisibleWorkConnection {
+    pub connection_id: Uuid,
+    pub label: String,
+}
+
 #[async_trait]
 pub trait WorkConnectionRepository: Send + Sync {
     /// Store only the digest. An identical issue replay reports that the
@@ -72,6 +80,15 @@ pub trait WorkConnectionRepository: Send + Sync {
         &self,
         digest: [u8; 32],
     ) -> Result<Option<Uuid>, WriteError>;
+
+    /// Return current eligible labels for the reference's approved slots.
+    /// Slots must be in connection ID order.
+    async fn visible_entry_connections(
+        &self,
+        organization: Uuid,
+        digest: [u8; 32],
+        slots: &[ApprovedSlot<'_>],
+    ) -> Result<Vec<VisibleWorkConnection>, WriteError>;
 
     /// Current heads for approved connection IDs in the administrator's organization.
     async fn list(

@@ -12,8 +12,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use iam_application::{
     command::work_connection::{
-        apply_work_connection, get_work_connection, list_work_connections,
-        manage_work_entry_reference, work_connection_receipt, WorkConnectionChange,
+        apply_work_connection, discover_work_entry_connections, get_work_connection,
+        list_work_connections, manage_work_entry_reference, work_connection_receipt,
+        WorkConnectionChange,
     },
     usecase::work_connection::{
         EntryReferenceChange, EntryReferenceResult, WorkConnectionCatalogue, WorkConnectionFact,
@@ -251,6 +252,83 @@ async fn reference_revocation_is_scoped_and_issue_replay_cannot_restore_it() {
             .unwrap(),
         Some(other.organization_id)
     );
+}
+
+#[tokio::test]
+#[serial]
+async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_registry(&mut config);
+    let other = registration(53);
+    add_slot(&mut config, "finance", other);
+    add_slot(
+        &mut config,
+        "inactive",
+        Registration {
+            organization_id: target.organization_id,
+            ..registration(54)
+        },
+    );
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let catalogue = WorkConnectionCatalogue::from_config(&config).unwrap();
+    for registration in [target, other] {
+        let (slot, _) = catalogue
+            .browser_slot(registration.organization_id, registration.connection_id)
+            .unwrap();
+        let auth = admin(&actor, slot.registration);
+        let created = writer
+            .apply(slot, auth, operation(None), CREATE)
+            .await
+            .unwrap();
+        enable_fixture_connection(&db, &writer, slot, auth, created.audit.version).await;
+    }
+
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let reference = Uuid::new_v4();
+    let org = target.organization_id;
+    let issue = manage_work_entry_reference(
+        &commands,
+        admin(&actor, target),
+        org,
+        reference,
+        EntryReferenceChange::Issue {
+            expires_at: chrono::Utc::now().timestamp() + 300,
+        },
+    );
+    let EntryReferenceResult::Issued(entry) = issue.await.unwrap() else {
+        panic!("expected a newly issued reference");
+    };
+    let choices = discover_work_entry_connections(&commands, entry.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(choices).unwrap(),
+        serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
+    );
+    assert!(matches!(
+        manage_work_entry_reference(
+            &commands,
+            admin(&actor, target),
+            org,
+            reference,
+            EntryReferenceChange::Revoke
+        )
+        .await,
+        Ok(EntryReferenceResult::Revoked)
+    ));
+    assert!(discover_work_entry_connections(&commands, entry)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(discover_work_entry_connections(&commands, "invalid".into())
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
