@@ -54,51 +54,50 @@ async function verify(token, issuer, slug, nonce, keys) {
   return claims.sub;
 }
 
-async function waitForReturn(page, callback) {
-  await page.waitForFunction((expected) => location.origin + location.pathname === expected
-    && document.title === 'WorkConnect pilot return', { timeout: 15000 }, callback);
-}
-
-async function submitDirectory(page, issuer, callback, cancel) {
-  let postCount = 0;
-  let postStatus;
-  let redirectMatches = false;
-  let callbackResponses = 0;
+function observeReturn(page, issuer, callback, cancel) {
+  const observed = {
+    postCount: 0, postStatus: null, redirectMatches: false, callbackResponses: 0,
+  };
   const locationReads = [];
-  if (cancel) {
+  const returned = new Promise((resolve) => {
     page.on('response', (response) => {
-      if (response.url() === `${issuer}/ldap` && response.request().method() === 'POST') {
-        postCount += 1;
-        postStatus = response.status();
+      const url = response.url();
+      const request = response.request();
+      if (cancel && url === `${issuer}/ldap` && request.method() === 'POST') {
+        observed.postCount += 1;
+        observed.postStatus = response.status();
         locationReads.push(response.headerValue('location').then((location) => {
-          redirectMatches = typeof location === 'string' && location.startsWith(`${callback}?`);
+          observed.redirectMatches = typeof location === 'string' && location.startsWith(`${callback}?`);
         }));
       }
-      if (response.url().startsWith(`${callback}?`) && response.request().method() === 'GET'
+      if (url.startsWith(`${callback}?`) && request.method() === 'GET' && request.isNavigationRequest()
           && response.status() === 200) {
-        callbackResponses += 1;
+        observed.callbackResponses += 1;
+        resolve(url);
       }
     });
-  }
+  });
+  return { returned, observed, locationReads };
+}
 
-  const clicked = await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`)
-    .click({ timeout: 15000 }).then(() => true, () => false);
-  // Observe the rendered callback even if the redirect completed during
-  // the click. Never navigate to the callback from the test itself.
-  const landed = clicked && await waitForReturn(page, callback).then(() => true, () => false);
-  await Promise.allSettled(locationReads);
-  if (cancel && !contract.check({ clicked, postCount, postStatus, redirectMatches, callbackResponses }, {
-    'cancel-click': (result) => result.clicked,
-    'cancel-post': (result) => result.postCount === 1,
-    'cancel-redirect': (result) => result.postStatus === 303,
-    'cancel-redirect-target': (result) => result.redirectMatches,
-    'cancel-callback-response': (result) => result.callbackResponses === 1,
-  })) {
-    throw new Error('WORK_CANCEL_SUBMISSION_FAILED');
+async function waitForReturn(returned) {
+  let timer;
+  try {
+    return await Promise.race([
+      returned,
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 15000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-  if (!landed) {
-    throw new Error('WORK_DIRECTORY_RETURN_FAILED');
-  }
+}
+
+function returnFields(url, callback) {
+  return url.slice(callback.length + 1).split('&').map((pair) => {
+    const separator = pair.indexOf('=');
+    if (separator < 1) throw new Error('WORK_RETURN_FIELDS_INVALID');
+    return [decodeURIComponent(pair.slice(0, separator)), decodeURIComponent(pair.slice(separator + 1))];
+  });
 }
 
 async function journey(slug, cancel) {
@@ -107,11 +106,15 @@ async function journey(slug, cancel) {
     const page = await context.newPage();
     const issuer = `${target.origin}/work-connect/${slug}`;
     const callback = `${target.origin}/fixture/${slug}/callback`;
+    // Observe Chromium's own navigation. The callback page deliberately
+    // has a restrictive CSP and is never scripted by this scenario.
+    const observation = observeReturn(page, issuer, callback, cancel);
     const nonce = random(), state = random(), verifier = random();
     const challenge = encoding.b64encode(await crypto.subtle.digest('SHA-256', asciiBytes(verifier)), 'rawurl');
     const query = `client_id=${slug}&response_type=code&scope=openid&state=${state}&nonce=${nonce}`
       + `&redirect_uri=${encodeURIComponent(callback)}&code_challenge=${challenge}&code_challenge_method=S256`;
     const entry = await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
+    let clicked = true;
     if (slug === 'northwind') {
       expect(cancel ? 'cancel-origin' : 'directory-origin',
         entry?.status() === 200 && page.url().startsWith(`${issuer}/authorize?`));
@@ -119,17 +122,26 @@ async function journey(slug, cancel) {
         await page.locator('#user').fill('alex');
         await page.locator('#password').fill(fixture.password);
       }
-      await submitDirectory(page, issuer, callback, cancel);
-    } else {
-      await waitForReturn(page, callback);
+      clicked = await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`)
+        .click({ timeout: 15000 }).then(() => true, () => false);
     }
-    const result = await page.evaluate(() => ({
-      endpoint: location.origin + location.pathname,
-      fields: Array.from(new URLSearchParams(location.search).entries()),
-    }));
-    const fields = Object.fromEntries(result.fields);
-    expect(cancel ? 'cancel-return' : `${slug}-return`, result.endpoint === callback
-      && fields.state === state && result.fields.length === 2);
+    const returned = clicked && await waitForReturn(observation.returned);
+    if (cancel) {
+      await Promise.allSettled(observation.locationReads);
+      if (!contract.check({ clicked, ...observation.observed }, {
+        'cancel-click': (result) => result.clicked,
+        'cancel-post': (result) => result.postCount === 1,
+        'cancel-redirect': (result) => result.postStatus === 303,
+        'cancel-redirect-target': (result) => result.redirectMatches,
+        'cancel-callback-response': (result) => result.callbackResponses === 1,
+      })) {
+        throw new Error('WORK_CANCEL_SUBMISSION_FAILED');
+      }
+    }
+    if (!returned) throw new Error('WORK_BROWSER_RETURN_FAILED');
+    const pairs = returnFields(returned, callback);
+    const fields = Object.fromEntries(pairs);
+    expect(cancel ? 'cancel-return' : `${slug}-return`, fields.state === state && pairs.length === 2);
     if (cancel) {
       expect('cancel-no-code', fields.error === 'access_denied' && !fields.code);
       return null;
