@@ -352,6 +352,9 @@
       "checks": {
         "browser-version": "functional",
         "cancel-origin": "functional",
+        "cancel-click": "functional",
+        "cancel-post": "functional",
+        "cancel-redirect": "functional",
         "cancel-return": "functional",
         "cancel-no-code": "functional",
         "directory-origin": "functional",

@@ -54,6 +54,34 @@ async function verify(token, issuer, slug, nonce, keys) {
   return claims.sub;
 }
 
+async function submitDirectory(page, issuer, returned, cancel) {
+  let postCount = 0;
+  let postStatus;
+  if (cancel) {
+    page.on('response', (response) => {
+      if (response.url() === `${issuer}/ldap` && response.request().method() === 'POST') {
+        postCount += 1;
+        postStatus = response.status();
+      }
+    });
+  }
+
+  const [navigation, click] = await Promise.allSettled([
+    page.waitForURL(returned, { timeout: 15000 }),
+    page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click({ timeout: 15000 }),
+  ]);
+  if (cancel && !contract.check({ click, postCount, postStatus }, {
+    'cancel-click': (result) => result.click.status === 'fulfilled',
+    'cancel-post': (result) => result.postCount === 1,
+    'cancel-redirect': (result) => result.postStatus === 303,
+  })) {
+    throw new Error('WORK_CANCEL_SUBMISSION_FAILED');
+  }
+  if (navigation.status !== 'fulfilled' || click.status !== 'fulfilled') {
+    throw new Error('WORK_DIRECTORY_RETURN_FAILED');
+  }
+}
+
 async function journey(slug, cancel) {
   const context = await browser.newContext();
   try {
@@ -64,16 +92,16 @@ async function journey(slug, cancel) {
     const challenge = encoding.b64encode(await crypto.subtle.digest('SHA-256', asciiBytes(verifier)), 'rawurl');
     const query = `client_id=${slug}&response_type=code&scope=openid&state=${state}&nonce=${nonce}`
       + `&redirect_uri=${encodeURIComponent(callback)}&code_challenge=${challenge}&code_challenge_method=S256`;
-    await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
+    const entry = await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
     const returned = new RegExp(`/fixture/${slug}/callback\\?`);
     if (slug === 'northwind') {
-      expect(cancel ? 'cancel-origin' : 'directory-origin', page.url().startsWith(`${issuer}/authorize?`));
+      expect(cancel ? 'cancel-origin' : 'directory-origin',
+        entry?.status() === 200 && page.url().startsWith(`${issuer}/authorize?`));
       if (!cancel) {
         await page.locator('#user').fill('alex');
         await page.locator('#password').fill(fixture.password);
       }
-      await Promise.all([page.waitForURL(returned, { timeout: 15000 }),
-        page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click()]);
+      await submitDirectory(page, issuer, returned, cancel);
     } else {
       await page.waitForURL(returned, { timeout: 15000 });
     }
