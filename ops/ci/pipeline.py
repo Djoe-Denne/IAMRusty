@@ -207,6 +207,18 @@ def changed_paths(base, head, root=ROOT):
     return [p.decode("utf-8", errors="strict") for p in result.stdout.split(b"\0") if p]
 
 
+def merge_base(base, head, root=ROOT):
+    if not SHA.fullmatch(base or "") or not SHA.fullmatch(head or ""):
+        raise ValueError("Change selection requires two exact commit SHAs")
+    result = subprocess.run(
+        ["git", "merge-base", base, head], cwd=root, capture_output=True, check=True,
+    )
+    merged = result.stdout.decode("utf-8", errors="strict").strip()
+    if not SHA.fullmatch(merged):
+        raise ValueError("No merge base for change selection")
+    return merged
+
+
 def enabled_features(package, group):
     result = set(package.get("features", {}).get("default", []))
     for feature in FEATURES.get(group, []):
@@ -685,7 +697,7 @@ def main(argv=None):
     validate_inventory(data)
     if args.command == "select":
         try:
-            paths = changed_paths(args.base, args.head) if args.selective and args.event == "pull_request" else []
+            paths = changed_paths(merge_base(args.base, args.head), args.head) if args.selective and args.event == "pull_request" else []
             selected = selected_groups(paths, data, event=args.event) if args.selective else set(GROUPS)
         except (ValueError, subprocess.CalledProcessError, UnicodeError):
             # Missing/shallow history or ambiguous input can only increase work.

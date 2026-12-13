@@ -9,7 +9,7 @@ CI outcome so wait time does not look like agent time.
 
 ```text
 Wave: <identity>; approved scope: <story revisions / examples>; base: <SHA>
-Ownership: <lot, root session ID, verified agent=build and openai/gpt-6.3-astra#medium, absolute worktree, branch, shared surfaces>
+Ownership: <lot, root session ID, verified agent=build and meta/muse-ember-1.1#max, absolute worktree, branch, shared surfaces>
 Admission: <independent | sequenced after ... | blocked because ...>
 Wake-up: <lot/phase, prompt ID and cutoff or exact revision/run, background job ID, log, deadline, next action>
 Contract: <observable evidence, exclusions, migrations and integration order>
@@ -36,11 +36,11 @@ structurally. Perform these steps only for work packages authorized to start.
 1. Prepare the lot's worktree and record its exact branch and base. Prefer the
    existing verified Build session when resuming. Before any new dispatch,
    confirm that `build` is a primary profile (`GET /api/agent/build`) and
-   that the OpenAI `gpt-6.3-astra` model and its `medium` variant are enabled
+   that the Meta `muse-ember-1.1` model and its `max` variant are enabled
    in the native model catalogue (`GET /api/model`). If unavailable or
    quota-limited, report the blocker; never select a fallback on your own.
 2. Create a top-level session with `POST /api/session`. Supply the explicit
-   Build agent, OpenAI model with effort, and absolute worktree directory.
+   Build agent, Meta model with effort, and absolute worktree directory.
    **Do not omit `model`; omit `parentID`.** The native API uses a separate
    provider ID and unqualified model ID. OpenCode uses the parent's location
    for child creation, and that topology is wrong even if a child is
@@ -50,7 +50,7 @@ structurally. Perform these steps only for work packages authorized to start.
    {
      "title": "Build | STORY-021 | Sentinel Sync test pilot",
      "agent": "build",
-     "model": {"providerID": "openai", "id": "gpt-6.3-astra", "variant": "medium"},
+     "model": {"providerID": "meta", "id": "muse-ember-1.1", "variant": "max"},
      "location": {"directory": "C:/absolute/repository/.worktrees/s021"}
    }
    ```
@@ -178,9 +178,9 @@ qualification while the local slot is unavailable.
   `parentID`, or a different worktree. Reject it before sending a prompt, keep
   any existing work, and report the mismatch rather than starting a substitute.
 - **Missing or wrong model:** A new Build inherits `opencode-go`, or
-  reports GPT-6.3 Astra at `high` or without a variant. Do not dispatch.
+  reports Muse Ember 1.1 without the `max` variant. Do not dispatch.
   Restore the exact selection on a verified idle owner and read it back.
-  If the OpenAI connection cannot serve it, stop and report the blocker.
+  If the Meta connection cannot serve it, stop and report the blocker.
 - **No notification path:** The client cannot deliver shell completion to the
   coordinator. Do not send a worker prompt or claim a monitored launch.
 - **Fast, slow, and failed:** One Build finishes before its waiter starts,

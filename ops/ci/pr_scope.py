@@ -20,15 +20,58 @@ def git(root, *args):
     ).stdout
 
 
-def pr_paths(base, head, tested, root=ROOT):
-    """Bind the selection and line ranges to the actual GitHub PR merge tree."""
+def _is_ancestor(root, ancestor, descendant):
+    """True only when git proves ancestry; missing objects are not ancestry."""
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=root, capture_output=True,
+    )
+    return result.returncode == 0
+
+
+def _merge_actual_base(base, head, tested, root=ROOT):
+    """Resolve and prove the effective first parent of the tested merge.
+
+    GitHub recomputes the tentative merge from the current base-branch tip, while
+    the workflow event carries the base SHA declared for the PR. When the base
+    branch advances after that declaration, the first parent therefore differs
+    from `base`. Accept only a first parent that descends from the declared base
+    (and does not already contain the head), and prove the tested tree is exactly
+    the merge of its two parents. Anything else remains an explicit rejection.
+    """
     if not all(SHA.fullmatch(sha) for sha in (base, head, tested)):
         raise ValueError("PR scope requires exact base, head and tested SHAs")
     checkout = git(root, "rev-parse", "HEAD").decode("ascii").strip()
     parents = git(root, "rev-list", "--parents", "-n", "1", tested).decode("ascii").split()
-    if checkout != tested or parents != [tested, base, head]:
+    if checkout != tested or len(parents) != 3 or parents[2] != head:
         raise ValueError("PR checkout does not match its declared merge parents")
-    return changed_paths(base, tested, root)
+    actual_base = parents[1]
+    if actual_base != base and not _is_ancestor(root, base, actual_base):
+        raise ValueError("PR checkout does not match its declared merge parents")
+    if _is_ancestor(root, head, actual_base):
+        raise ValueError("PR checkout does not match its declared merge parents")
+    try:
+        merged_tree = git(
+            root, "merge-tree", "--write-tree", actual_base, head,
+        ).decode("ascii").splitlines()[0].strip()
+    except (subprocess.CalledProcessError, UnicodeDecodeError, IndexError):
+        raise ValueError("PR checkout does not match its declared merge parents") from None
+    tested_tree = git(root, "rev-parse", f"{tested}^{{tree}}").decode("ascii").strip()
+    if merged_tree != tested_tree:
+        raise ValueError("PR checkout does not match its declared merge parents")
+    return actual_base
+
+
+def pr_paths(base, head, tested, root=ROOT):
+    """Bind the selection and line ranges to the actual GitHub PR merge tree.
+
+    The scope is computed against the effective first parent, not the declared
+    base: a declared-base diff is neither a superset nor a subset of the merged
+    PR contribution once the base branch has moved (a file the PR reverts to its
+    declared-base value is invisible in the declared diff). The declared base
+    remains the provenance anchor checked by `_merge_actual_base`.
+    """
+    return changed_paths(_merge_actual_base(base, head, tested, root), tested, root)
 
 
 def docs_only(paths, base, tested, root=ROOT):
@@ -259,8 +302,9 @@ def main():
     root = ROOT.resolve()
     if args.mode == "docs-only":
         try:
-            paths = pr_paths(args.base, args.head, args.tested, root)
-            selected = docs_only(paths, args.base, args.tested, root)
+            actual_base = _merge_actual_base(args.base, args.head, args.tested, root)
+            paths = changed_paths(actual_base, args.tested, root)
+            selected = docs_only(paths, actual_base, args.tested, root)
         except (ValueError, UnicodeError, subprocess.CalledProcessError):
             selected = False
         if selected:
@@ -270,20 +314,24 @@ def main():
             write_outputs(docs_only=False)
         return
 
+    actual_base = args.base
     try:
-        paths = pr_paths(args.base, args.head, args.tested, root) if args.event == "pull_request" else None
+        if args.event == "pull_request":
+            actual_base = _merge_actual_base(args.base, args.head, args.tested, root)
+            paths = changed_paths(actual_base, args.tested, root)
     except (ValueError, UnicodeError, subprocess.CalledProcessError):
         if args.mode != "plan":
             summary("PR quality not measured: could not verify the checkout and PR merge parents.")
             return
         paths = None
+        actual_base = args.base
     if args.mode == "plan":
         from pipeline import metadata, validate_inventory
 
         data = metadata(root)
         validate_inventory(data, root)
         try:
-            selected = service_scope(paths, args.base, args.tested, data, root) \
+            selected = service_scope(paths, actual_base, args.tested, data, root) \
                 if args.execute_services and args.event == "pull_request" else execution_scope("full")
         except (UnicodeError, subprocess.CalledProcessError):
             selected = execution_scope("full")
@@ -292,7 +340,7 @@ def main():
         write_outputs(selection=selected)
         return
 
-    ranges = changed_rust_ranges(args.base, args.tested, paths, root)
+    ranges = changed_rust_ranges(actual_base, args.tested, paths, root)
     same_tree = git(root, "rev-parse", f"{args.head}^{{tree}}") == git(
         root, "rev-parse", f"{args.tested}^{{tree}}"
     )

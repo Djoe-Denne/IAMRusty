@@ -1,7 +1,7 @@
 ---
 description: Facilitates oodhive UX and visual direction workshops, maintains approved design decisions, and independently reviews rendered user journeys.
 mode: all
-model: openai/gpt-6.3-astra#medium
+model: meta/muse-ember-1.1#max
 permissions:
   - action: shell
     resource: "*"
