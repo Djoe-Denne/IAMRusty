@@ -16,7 +16,7 @@ implementation, agent dispatch, infrastructure actions, or destructive cleanup.
 The primary session coordinates the wave and its monitoring. Every authorized
 lot, including an architecture spike, has one **independent OpenCode Build
 session** (`agent: "build"`, no `parentID`) at its own worktree. Use the
-OpenAI connection with `gpt-6.3-astra`, variant `medium`, explicitly for
+Meta connection with `muse-ember-1.1`, variant `max`, explicitly for
 every new Build and verify it before dispatch or resume. A lot's goal does
 not select its agent profile or model. The
 [native session procedure](runbook.md#independent-build-sessions) shows

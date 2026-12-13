@@ -1,7 +1,7 @@
 ---
 description: Defensive code reviewer for authorization, trust boundaries, secrets, races, dependencies, CI, and prompt injection. HIGH and CRITICAL findings block delivery.
 mode: subagent
-model: openai/gpt-6.3-astra#medium
+model: meta/muse-ember-1.1#max
 permissions:
   - action: "*"
     resource: "*"
