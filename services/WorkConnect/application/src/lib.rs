@@ -32,6 +32,48 @@ pub struct Begin {
     pub location: Option<String>,
 }
 
+/// Authorization-start rejection, closed over protocol meaning.
+///
+/// `Redirect` carries the registered callback with OAuth error parameters
+/// (RFC 6749 §4.1.2.1). It is built only for the exact registered
+/// client/callback pair; every other rejection is `Denied` and must not redirect.
+#[derive(Debug)]
+pub enum BeginFailure {
+    /// Invalid request that must not redirect to an unvalidated target.
+    Denied,
+    /// Redirect to the registered callback with `error` (and valid `state`).
+    Redirect(Url),
+    /// Bounded dependency or local resource unavailable.
+    Unavailable,
+}
+
+/// Opening an authorization either starts a browser transaction or ends in a
+/// protocol error redirect to the registered callback.
+pub enum BeginOutcome {
+    /// Browser transaction started.
+    Started(Begin),
+    /// Error redirect to the registered callback.
+    Redirect(Url),
+}
+
+impl From<Failure> for BeginFailure {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Unavailable => Self::Unavailable,
+            Failure::Denied | Failure::InvalidClient => Self::Denied,
+        }
+    }
+}
+
+impl From<BeginFailure> for Failure {
+    fn from(error: BeginFailure) -> Self {
+        match error {
+            BeginFailure::Unavailable => Self::Unavailable,
+            BeginFailure::Denied | BeginFailure::Redirect(_) => Self::Denied,
+        }
+    }
+}
+
 /// Evidence for the registered relying party only.
 pub struct Tokens {
     /// Signed identity evidence.
@@ -83,14 +125,20 @@ impl Bridge {
 
     /// # Errors
     /// Refuse invalid requests before contacting a provider or writing state.
-    async fn begin(&self, request: Authorization) -> Result<Begin, Failure> {
+    /// A request rejected only after its exact registered client and callback
+    /// match yields the RFC 6749 §4.1.2.1 error redirect instead.
+    async fn begin(&self, request: Authorization) -> Result<Begin, BeginFailure> {
         if !self.client.accepts(&request) {
-            return Err(Failure::Denied);
+            return self
+                .authorize_rejection(&request)
+                .map_or(Err(BeginFailure::Denied), |url| {
+                    Err(BeginFailure::Redirect(url))
+                });
         }
         let _slot = self
             .capacity
             .try_acquire()
-            .map_err(|_| Failure::Unavailable)?;
+            .map_err(|_| BeginFailure::Unavailable)?;
         let handle = random()?;
         let (location, saml) = match self.upstream.start().await? {
             None => (None, None),
@@ -103,6 +151,39 @@ impl Bridge {
             )
             .await?;
         Ok(Begin { handle, location })
+    }
+
+    /// RFC 6749 §4.1.2.1 error redirect target for a parsed request whose exact
+    /// registered client and callback already match. Precedence: response type,
+    /// scope, then state/nonce/PKCE validity (RFC 7636 §4.4.1). `None` means the
+    /// caller must inform without redirecting. State is echoed only when valid.
+    fn authorize_rejection(&self, request: &Authorization) -> Option<Url> {
+        if request.client_id != self.client.client_id
+            || request.redirect_uri != self.client.redirect_uri
+        {
+            return None;
+        }
+        let error = if request.response_type != "code" {
+            "unsupported_response_type"
+        } else if request.scope != "openid" {
+            "invalid_scope"
+        } else if !state_ok(request)
+            || !is_digest(&request.nonce)
+            || !is_digest(&request.code_challenge)
+            || request.code_challenge_method != "S256"
+        {
+            "invalid_request"
+        } else {
+            return None;
+        };
+        let mut target = Url::parse(&self.client.redirect_uri).ok()?;
+        if state_ok(request) {
+            target
+                .query_pairs_mut()
+                .append_pair("state", &request.state);
+        }
+        target.query_pairs_mut().append_pair("error", error);
+        Some(target)
     }
 
     /// Consume the browser correlation before any external authentication.
@@ -197,6 +278,13 @@ impl Bridge {
             access_token,
         })
     }
+}
+
+/// Same validity rule as `Connection::accepts`; only a valid state may be echoed.
+fn state_ok(request: &Authorization) -> bool {
+    !request.state.is_empty()
+        && request.state.len() <= 512
+        && request.state.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn denied(mut target: Url) -> Url {

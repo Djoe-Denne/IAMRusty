@@ -20,6 +20,7 @@ use std::sync::{Arc, LazyLock};
 use work_connect_application::command::{
     BeginAuthorizationCommand, CompleteAuthenticationCommand, RedeemAuthorizationCodeCommand,
 };
+use work_connect_application::BeginOutcome;
 use work_connect_domain::{port::Evidence, Authorization, Failure};
 
 /// Shared standalone and monolith prefix.
@@ -135,10 +136,14 @@ async fn authorize(
 ) -> Result<Response, Rejection> {
     let Query(request) = query.map_err(|_| Failure::Denied)?;
     let command = BeginAuthorizationCommand::new(state.slug.clone(), request);
-    let start = state
+    let outcome = state
         .commands
         .execute_once(command, CommandContext::new())
         .await?;
+    let start = match outcome {
+        BeginOutcome::Started(start) => start,
+        BeginOutcome::Redirect(url) => return Ok(Redirect::to(url.as_str()).into_response()),
+    };
     let (page, same_site) = start.location.map_or_else(
         || (directory_form(state.form.clone()), "Strict"),
         |location| (Redirect::to(&location).into_response(), "None"),

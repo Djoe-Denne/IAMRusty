@@ -1,6 +1,6 @@
 use super::{
-    digest, Arc, Authenticator, Authorization, Bridge, Connection, Evidence, Failure, Signer,
-    Transaction, TransactionRepository,
+    digest, Arc, Authenticator, Authorization, BeginFailure, BeginOutcome, Bridge, Connection,
+    Evidence, Failure, Signer, Transaction, TransactionRepository,
 };
 use crate::command::{
     BeginAuthorizationCommand, CommandRegistryFactory, CompleteAuthenticationCommand,
@@ -145,7 +145,11 @@ async fn unavailable_provider_is_not_replayed_or_reclassified_as_denial() -> Res
     connection.upstream = peer.clone();
     let registry = service(BTreeMap::from([("east".to_owned(), connection)]));
     let start = BeginAuthorizationCommand::new("east".into(), request());
-    let pending = registry.execute_once(start, CommandContext::new()).await?;
+    let BeginOutcome::Started(pending) =
+        registry.execute_once(start, CommandContext::new()).await?
+    else {
+        panic!("valid begin must start a transaction");
+    };
     let complete = || {
         CompleteAuthenticationCommand::new(
             "east".into(),
@@ -178,7 +182,11 @@ async fn registered_connection_cannot_consume_another_connections_code() -> Resu
         ("west".into(), bridge(shared, 2)),
     ]));
     let start = BeginAuthorizationCommand::new("east".into(), request());
-    let transaction = registry.execute_once(start, CommandContext::new()).await?;
+    let BeginOutcome::Started(transaction) =
+        registry.execute_once(start, CommandContext::new()).await?
+    else {
+        panic!("valid begin must start a transaction");
+    };
     let finish =
         CompleteAuthenticationCommand::new("east".into(), transaction.handle, Some(proof("alex")));
     let callback = registry.execute_once(finish, CommandContext::new()).await?;
@@ -329,4 +337,83 @@ async fn refusal_and_cancel_return_only_state_and_error() -> Result<(), Failure>
         );
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn invalid_authorize_values_redirect_only_to_the_registered_callback() {
+    let a = bridge(Arc::default(), 1);
+    let cases = [
+        (
+            Authorization {
+                response_type: "token".into(),
+                ..request()
+            },
+            "unsupported_response_type",
+        ),
+        (
+            Authorization {
+                scope: "openid profile".into(),
+                ..request()
+            },
+            "invalid_scope",
+        ),
+        (
+            Authorization {
+                code_challenge_method: "plain".into(),
+                ..request()
+            },
+            "invalid_request",
+        ),
+        (
+            Authorization {
+                code_challenge: "short".into(),
+                ..request()
+            },
+            "invalid_request",
+        ),
+        (
+            Authorization {
+                nonce: "short".into(),
+                ..request()
+            },
+            "invalid_request",
+        ),
+    ];
+    for (invalid, expected) in cases {
+        match a.begin(invalid).await {
+            Err(BeginFailure::Redirect(url)) => {
+                let fields: HashMap<_, _> = url.query_pairs().collect();
+                assert_eq!(fields.len(), 2, "{url}");
+                assert_eq!(fields["error"], expected, "{url}");
+                assert_eq!(fields["state"], "opaque=1&extra", "{url}");
+                assert!(url.as_str().starts_with(&format!("{CALLBACK}?")), "{url}");
+            }
+            _other => panic!("expected redirect for {expected}"),
+        }
+    }
+    let mut invalid_state = request();
+    invalid_state.state = String::new();
+    match a.begin(invalid_state).await {
+        Err(BeginFailure::Redirect(url)) => {
+            let fields: HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(fields.len(), 1, "{url}");
+            assert_eq!(fields["error"], "invalid_request", "{url}");
+        }
+        _other => panic!("expected stateless redirect"),
+    }
+    for invalid in [
+        Authorization {
+            redirect_uri: "https://evil.example/callback".into(),
+            ..request()
+        },
+        Authorization {
+            client_id: "other-client".into(),
+            ..request()
+        },
+    ] {
+        assert!(
+            matches!(a.begin(invalid).await, Err(BeginFailure::Denied)),
+            "unvalidated client or callback must never redirect"
+        );
+    }
 }

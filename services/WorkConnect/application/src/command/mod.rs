@@ -4,7 +4,7 @@ mod factory;
 
 pub use factory::CommandRegistryFactory;
 
-use crate::{Begin, Bridge, Tokens};
+use crate::{BeginFailure, BeginOutcome, Bridge, Tokens};
 use async_trait::async_trait;
 use rustycog::command::{Command, CommandError, CommandErrorMapper, CommandHandler};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -64,7 +64,7 @@ impl fmt::Debug for BeginAuthorizationCommand {
 }
 
 impl Command for BeginAuthorizationCommand {
-    type Result = Begin;
+    type Result = BeginOutcome;
     fn command_id(&self) -> Uuid {
         self.id
     }
@@ -84,13 +84,20 @@ struct BeginAuthorizationCommandHandler(Connections);
 
 #[async_trait]
 impl CommandHandler<BeginAuthorizationCommand> for BeginAuthorizationCommandHandler {
-    async fn handle(&self, command: BeginAuthorizationCommand) -> Result<Begin, CommandError> {
-        self.0
-            .get(&command.instance)
-            .ok_or_else(invalid_request)?
-            .begin(command.request)
-            .await
-            .map_err(map_failure)
+    async fn handle(
+        &self,
+        command: BeginAuthorizationCommand,
+    ) -> Result<BeginOutcome, CommandError> {
+        let bridge = self.0.get(&command.instance).ok_or_else(invalid_request)?;
+        match bridge.begin(command.request).await {
+            Ok(start) => Ok(BeginOutcome::Started(start)),
+            Err(BeginFailure::Redirect(url)) => Ok(BeginOutcome::Redirect(url)),
+            Err(BeginFailure::Denied) => Err(invalid_request()),
+            Err(BeginFailure::Unavailable) => Err(CommandError::infrastructure(
+                "work_connect_unavailable",
+                "Service unavailable",
+            )),
+        }
     }
 }
 
