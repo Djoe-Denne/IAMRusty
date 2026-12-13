@@ -1,8 +1,12 @@
-//! One-shot commands for browser correlation, upstream proof and code redemption.
+//! One-shot commands for the sign-in bridge and independent provisioning writer.
 
 mod factory;
+mod provisioning;
 
 pub use factory::CommandRegistryFactory;
+pub use provisioning::{
+    ApplyProvisioningCommand, ClaimSourceCommand, DrainNextCommand, StageSnapshotCommand,
+};
 
 use crate::{Begin, Bridge, Tokens};
 use async_trait::async_trait;
@@ -14,9 +18,9 @@ use work_connect_domain::{is_digest, port::Evidence, Authorization, Failure};
 
 type Connections = Arc<BTreeMap<String, Bridge>>;
 
-struct BridgeErrorMapper;
+struct WorkConnectErrorMapper;
 
-impl CommandErrorMapper for BridgeErrorMapper {
+impl CommandErrorMapper for WorkConnectErrorMapper {
     fn map_error(&self, error: Box<dyn std::error::Error + Send + Sync>) -> CommandError {
         if matches!(error.downcast_ref::<Failure>(), Some(Failure::Denied)) {
             invalid_request()
@@ -31,7 +35,7 @@ fn invalid_request() -> CommandError {
 }
 
 fn map_failure(error: Failure) -> CommandError {
-    BridgeErrorMapper.map_error(Box::new(error))
+    WorkConnectErrorMapper.map_error(Box::new(error))
 }
 
 /// Open a short-lived browser transaction for the selected connection.

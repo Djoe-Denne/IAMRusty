@@ -137,6 +137,7 @@ impl AppBuilder {
             .collect();
         let commands = Arc::new(CommandRegistryFactory::create_work_connect_registry(
             entries.into_iter().collect(),
+            store,
             &config.command,
         ));
         let state = AppState::new(

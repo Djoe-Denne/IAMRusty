@@ -1,3 +1,5 @@
+mod provisioning;
+
 use super::{
     digest, Arc, Authenticator, Authorization, Bridge, Connection, Evidence, Failure, Signer,
     Transaction, TransactionRepository,
@@ -116,9 +118,17 @@ fn proof(user: &str) -> Evidence {
 }
 
 fn service(connections: BTreeMap<String, Bridge>) -> GenericCommandService {
+    registry(connections, Arc::new(provisioning::Writer::default()))
+}
+
+fn registry(
+    connections: BTreeMap<String, Bridge>,
+    writer: Arc<dyn work_connect_domain::port::repository::ProvisioningRepository>,
+) -> GenericCommandService {
     let mut config = CommandConfig::default();
     config.retry.max_attempts = 3;
-    let registry = CommandRegistryFactory::create_work_connect_registry(connections, &config);
+    let registry =
+        CommandRegistryFactory::create_work_connect_registry(connections, writer, &config);
     GenericCommandService::new(Arc::new(registry))
 }
 
