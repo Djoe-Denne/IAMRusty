@@ -55,7 +55,8 @@ pub fn create_router(
     router = router.merge(
         Router::new()
             .route("/metrics", get(metrics_endpoint))
-            .layer(Extension(metrics)),
+            .layer(Extension(metrics))
+            .layer(middleware::from_fn(private_response)),
     );
     for (slug, publication) in entries {
         let instance = Router::new()

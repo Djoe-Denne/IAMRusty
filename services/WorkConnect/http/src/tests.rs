@@ -316,3 +316,70 @@ async fn authorize_never_redirects_to_unvalidated_targets() {
     assert!(response.headers().get(header::SET_COOKIE).is_some());
     assert!(response.text().contains("Work username"));
 }
+
+#[tokio::test]
+async fn metrics_scrape_reflects_executed_commands_without_cache_or_secrets() {
+    let server = server();
+    let valid = server
+        .get(&authorize_path("opaque1", "code", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(valid.status_code(), StatusCode::OK);
+    let rejected = server
+        .get(&authorize_path("opaque1", "token", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(rejected.status_code(), StatusCode::SEE_OTHER);
+    let token = server
+        .post("/east/token")
+        .add_header(header::AUTHORIZATION, "Basic Y2xpZW50Ondyb25n")
+        .content_type("application/x-www-form-urlencoded")
+        .bytes(axum::body::Bytes::from(
+            "grant_type=authorization_code&code=abc&redirect_uri=https%3A%2F%2Fapp.example.org%2Fcallback&code_verifier=xyz",
+        ))
+        .await;
+    assert_eq!(token.status_code(), StatusCode::UNAUTHORIZED);
+    let scrape = server.get("/metrics").await;
+    assert_eq!(scrape.status_code(), StatusCode::OK);
+    assert_eq!(
+        scrape.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .expect("content type"),
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    let body = scrape.text();
+    assert!(
+        body.contains("work_connect_commands_total{command_type=\"begin_authorization\",outcome=\"success\"} 2\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("work_connect_commands_total{command_type=\"redeem_authorization_code\",outcome=\"failure\"} 1\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("work_connect_command_duration_milliseconds_count{command_type=\"begin_authorization\"} 2\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("work_connect_command_duration_milliseconds_count{command_type=\"redeem_authorization_code\"} 1\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "work_connect_command_duration_milliseconds_sum{command_type=\"begin_authorization\"}"
+        ),
+        "{body}"
+    );
+    assert!(
+        !body.contains("opaque1") && !body.contains("synthetic") && !body.contains("wrong"),
+        "{body}"
+    );
+    assert_eq!(
+        scrape.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .expect("cache-control"),
+        "no-store"
+    );
+    assert_eq!(
+        scrape.headers()[header::PRAGMA].to_str().expect("pragma"),
+        "no-cache"
+    );
+}
