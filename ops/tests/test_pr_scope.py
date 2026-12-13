@@ -287,6 +287,81 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "merge parents"):
             scope.pr_paths(head, base, tested, self.root)
 
+    def moved_base_merge(self):
+        self.git("init", "-b", "master")
+        (self.root / "base.rs").write_text("base\n", encoding="utf-8")
+        (self.root / "topic.rs").write_text("topic\n", encoding="utf-8")
+        base = self.commit("declared base")
+        self.git("switch", "-c", "topic")
+        (self.root / "topic.rs").write_text("topic changed\n", encoding="utf-8")
+        head = self.commit("topic change")
+        self.git("switch", "master")
+        (self.root / "base.rs").write_text("base advanced\n", encoding="utf-8")
+        moved = self.commit("base advances after the PR was opened")
+        self.git("merge", "--no-ff", "--no-edit", head)
+        tested = self.git("rev-parse", "HEAD")
+        return base, head, moved, tested
+
+    def test_pr_paths_accepts_a_moved_base_branch(self):
+        base, head, moved, tested = self.moved_base_merge()
+        self.assertEqual(
+            self.git("rev-list", "--parents", "-n", "1", tested).split(),
+            [tested, moved, head],
+        )
+        paths = scope.pr_paths(base, head, tested, self.root)
+        self.assertCountEqual(paths, ["base.rs", "topic.rs"])
+        self.git("switch", "--detach", moved)
+        with self.assertRaisesRegex(ValueError, "merge parents"):
+            scope.pr_paths(base, head, tested, self.root)
+        self.git("switch", "--orphan", "unrelated")
+        self.git("read-tree", "--empty")
+        for name in ("base.rs", "topic.rs"):
+            (self.root / name).unlink(missing_ok=True)
+        (self.root / "foreign.rs").write_text("foreign\n", encoding="utf-8")
+        self.commit("unrelated root")
+        self.git("merge", "--allow-unrelated-histories", "--no-ff", "--no-edit", head)
+        forged = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(ValueError, "merge parents"):
+            scope.pr_paths(base, head, forged, self.root)
+
+    def test_pr_paths_rejects_head_already_contained_in_moved_base(self):
+        self.git("init", "-b", "master")
+        (self.root / "topic.rs").write_text("topic\n", encoding="utf-8")
+        base = self.commit("declared base")
+        self.git("switch", "-c", "topic")
+        (self.root / "topic.rs").write_text("topic changed\n", encoding="utf-8")
+        head = self.commit("topic change")
+        self.git("switch", "master")
+        self.git("merge", "--no-ff", "--no-edit", head)
+        moved = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", f"{moved}^{{tree}}")
+        forged = self.git("commit-tree", tree, "-p", moved, "-p", head, "-m", "already merged")
+        self.git("switch", "--detach", forged)
+        with self.assertRaisesRegex(ValueError, "merge parents"):
+            scope.pr_paths(base, head, forged, self.root)
+
+    def test_pr_paths_in_shallow_checkout_needs_fetched_histories(self):
+        base, head, moved, tested = self.moved_base_merge()
+        clone = self.root / "clone"
+        subprocess.run(
+            ["git", "clone", "--depth", "2", "--branch", "master",
+             self.root.as_uri(), str(clone)],
+            check=True, capture_output=True, text=True,
+        )
+
+        def clone_git(*args):
+            return subprocess.check_output(
+                ["git", *args], cwd=clone, text=True,
+            ).strip()
+
+        self.assertEqual(clone_git("rev-parse", "HEAD"), tested)
+        with self.assertRaisesRegex(ValueError, "merge parents"):
+            scope.pr_paths(base, head, tested, clone)
+        clone_git("fetch", "--unshallow", "origin")
+        self.assertCountEqual(
+            scope.pr_paths(base, head, tested, clone), ["base.rs", "topic.rs"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

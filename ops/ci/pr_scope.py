@@ -20,13 +20,44 @@ def git(root, *args):
     ).stdout
 
 
+def _is_ancestor(root, ancestor, descendant):
+    """True only when git proves ancestry; missing objects are not ancestry."""
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=root, capture_output=True,
+    )
+    return result.returncode == 0
+
+
 def pr_paths(base, head, tested, root=ROOT):
-    """Bind the selection and line ranges to the actual GitHub PR merge tree."""
+    """Bind the selection and line ranges to the actual GitHub PR merge tree.
+
+    GitHub recomputes the tentative merge from the current base-branch tip, while
+    the workflow event carries the base SHA declared for the PR. When the base
+    branch advances after that declaration, the first parent therefore differs
+    from `base`. Accept only a first parent that descends from the declared base
+    (and does not already contain the head), and prove the tested tree is exactly
+    the merge of its two parents. Anything else remains an explicit rejection.
+    """
     if not all(SHA.fullmatch(sha) for sha in (base, head, tested)):
         raise ValueError("PR scope requires exact base, head and tested SHAs")
     checkout = git(root, "rev-parse", "HEAD").decode("ascii").strip()
     parents = git(root, "rev-list", "--parents", "-n", "1", tested).decode("ascii").split()
-    if checkout != tested or parents != [tested, base, head]:
+    if checkout != tested or len(parents) != 3 or parents[2] != head:
+        raise ValueError("PR checkout does not match its declared merge parents")
+    actual_base = parents[1]
+    if actual_base != base and not _is_ancestor(root, base, actual_base):
+        raise ValueError("PR checkout does not match its declared merge parents")
+    if _is_ancestor(root, head, actual_base):
+        raise ValueError("PR checkout does not match its declared merge parents")
+    try:
+        merged_tree = git(
+            root, "merge-tree", "--write-tree", actual_base, head,
+        ).decode("ascii").splitlines()[0].strip()
+    except (subprocess.CalledProcessError, UnicodeDecodeError, IndexError):
+        raise ValueError("PR checkout does not match its declared merge parents") from None
+    tested_tree = git(root, "rev-parse", f"{tested}^{{tree}}").decode("ascii").strip()
+    if merged_tree != tested_tree:
         raise ValueError("PR checkout does not match its declared merge parents")
     return changed_paths(base, tested, root)
 
