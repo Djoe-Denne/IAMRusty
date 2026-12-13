@@ -6,7 +6,7 @@ use axum::{
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
-    Form, Json, Router,
+    Extension, Form, Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use readiness::{attach_ready, ReadinessProbe};
@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock};
 use work_connect_application::command::{
     BeginAuthorizationCommand, CompleteAuthenticationCommand, RedeemAuthorizationCodeCommand,
 };
-use work_connect_application::BeginOutcome;
+use work_connect_application::{BeginOutcome, WorkConnectMetrics};
 use work_connect_domain::{port::Evidence, Authorization, Failure};
 
 /// Shared standalone and monolith prefix.
@@ -44,9 +44,19 @@ struct Endpoints {
 }
 
 /// Create only the explicitly registered instance routes.
-pub fn create_router(state: AppState, entries: Vec<(String, Publication)>, origin: &str) -> Router {
+pub fn create_router(
+    state: AppState,
+    entries: Vec<(String, Publication)>,
+    origin: &str,
+    metrics: Arc<WorkConnectMetrics>,
+) -> Router {
     let commands = state.command_service.clone();
     let mut router = RouteBuilder::new(state).health_check().into_router();
+    router = router.merge(
+        Router::new()
+            .route("/metrics", get(metrics_endpoint))
+            .layer(Extension(metrics)),
+    );
     for (slug, publication) in entries {
         let instance = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -109,6 +119,18 @@ static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
 });
 
 type Endpoint = State<Arc<Endpoints>>;
+
+/// Aggregate command counters only: no connection, request or identity data.
+async fn metrics_endpoint(Extension(metrics): Extension<Arc<WorkConnectMetrics>>) -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        metrics.render(),
+    )
+        .into_response()
+}
 
 async fn discovery(State(state): Endpoint) -> Response {
     let issuer = &state.publication.issuer;

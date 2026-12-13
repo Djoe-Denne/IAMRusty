@@ -2,6 +2,8 @@
 
 pub mod command;
 
+pub use command::WorkConnectMetrics;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::OsRng, RngCore};
 use std::{sync::Arc, time::Duration};

@@ -70,6 +70,35 @@ and callback have been admitted and verified. Do not alias a connection to
 `github`. IAM alone may link identities and issue browser sessions; Hive and
 OpenFGA determine effective access.
 
+## Metrics
+
+`GET /work-connect/metrics` (standalone and embedded, same router) returns Prometheus text
+exposition of in-process aggregates fed by the framework command-metrics collector. The
+collector delegates to the framework logging collector unchanged, then aggregates only:
+
+- `work_connect_commands_total{command_type, outcome}` — completed commands by type
+  (`begin_authorization`, `complete_authentication`, `redeem_authorization_code`) and
+  `outcome="success"|"failure"`.
+- `work_connect_command_duration_milliseconds_sum{command_type}` and
+  `work_connect_command_duration_milliseconds_count{command_type}`.
+
+Cardinality is bounded by construction: at most six counter series and three duration
+series. Labels carry no connection slug, user, session, client or request data, and error
+detail is never rendered. Known framework limits: validation failures are not recorded
+(the registry validates before recording), failure samples carry no error taxonomy
+(`error_type` is a constant on the one-shot path), and there is no per-connection
+dimension — per-connection isolation needs a framework extension and remains separate work.
+The endpoint is unauthenticated like the health probe; expose it only on trusted operator
+networks. The deployed gateway does not route it today.
+
+No alert is configured: this repository ships no Prometheus or Alertmanager for services
+and no SLO for WorkConnect is documented. The following are **unvalidated proposals** for
+the operator who adopts scraping, not active alert rules: page on a sustained high failure
+ratio of `redeem_authorization_code` (for example ratio above 5% over 5 minutes with a
+minimum sample count), ticket on sustained `complete_authentication` failures, and ticket
+when all command counts stop advancing while readiness passes. Any threshold must be
+rebased on observed traffic before adoption.
+
 ## Rotation, outage and rollback
 
 Only one current verification key is published per connection. Schedule a

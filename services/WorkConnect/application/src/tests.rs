@@ -4,7 +4,7 @@ use super::{
 };
 use crate::command::{
     BeginAuthorizationCommand, CommandRegistryFactory, CompleteAuthenticationCommand,
-    RedeemAuthorizationCodeCommand,
+    RedeemAuthorizationCodeCommand, WorkConnectMetrics,
 };
 use async_trait::async_trait;
 use rustycog::{
@@ -115,11 +115,14 @@ fn proof(user: &str) -> Evidence {
     Evidence::Directory(user.into(), "valid".into())
 }
 
-fn service(connections: BTreeMap<String, Bridge>) -> GenericCommandService {
+fn service(
+    connections: BTreeMap<String, Bridge>,
+) -> (GenericCommandService, Arc<WorkConnectMetrics>) {
     let mut config = CommandConfig::default();
     config.retry.max_attempts = 3;
-    let registry = CommandRegistryFactory::create_work_connect_registry(connections, &config);
-    GenericCommandService::new(Arc::new(registry))
+    let (registry, metrics) =
+        CommandRegistryFactory::create_work_connect_registry(connections, &config);
+    (GenericCommandService::new(Arc::new(registry)), metrics)
 }
 
 #[derive(Default)]
@@ -143,7 +146,7 @@ async fn unavailable_provider_is_not_replayed_or_reclassified_as_denial() -> Res
     let mut connection = bridge(Arc::default(), 1);
     let peer = Arc::new(FailingProvider::default());
     connection.upstream = peer.clone();
-    let registry = service(BTreeMap::from([("east".to_owned(), connection)]));
+    let (registry, _metrics) = service(BTreeMap::from([("east".to_owned(), connection)]));
     let start = BeginAuthorizationCommand::new("east".into(), request());
     let BeginOutcome::Started(pending) =
         registry.execute_once(start, CommandContext::new()).await?
@@ -177,7 +180,7 @@ async fn unavailable_provider_is_not_replayed_or_reclassified_as_denial() -> Res
 async fn registered_connection_cannot_consume_another_connections_code() -> Result<(), CommandError>
 {
     let shared = Arc::new(Pending::default());
-    let registry = service(BTreeMap::from([
+    let (registry, _metrics) = service(BTreeMap::from([
         ("east".into(), bridge(shared.clone(), 1)),
         ("west".into(), bridge(shared, 2)),
     ]));
@@ -416,4 +419,44 @@ async fn invalid_authorize_values_redirect_only_to_the_registered_callback() {
             "unvalidated client or callback must never redirect"
         );
     }
+}
+
+#[tokio::test]
+async fn command_metrics_aggregate_real_registry_outcomes() -> Result<(), CommandError> {
+    let (registry, metrics) = service(BTreeMap::from([(
+        "east".to_owned(),
+        bridge(Arc::default(), 1),
+    )]));
+    let start = BeginAuthorizationCommand::new("east".into(), request());
+    let BeginOutcome::Started(_) = registry.execute_once(start, CommandContext::new()).await?
+    else {
+        panic!("valid begin must start a transaction");
+    };
+    let wrong_secret = RedeemAuthorizationCodeCommand::new(
+        "east".into(),
+        "client".into(),
+        "wrong-secret-sentinel".into(),
+        CALLBACK.into(),
+        digest("code"),
+        VERIFIER.into(),
+    );
+    assert!(matches!(
+        registry
+            .execute_once(wrong_secret, CommandContext::new())
+            .await,
+        Err(CommandError::Validation { .. })
+    ));
+    let rendered = metrics.render();
+    assert!(rendered.contains(
+        "work_connect_commands_total{command_type=\"begin_authorization\",outcome=\"success\"} 1\n"
+    ));
+    assert!(rendered.contains(
+        "work_connect_commands_total{command_type=\"redeem_authorization_code\",outcome=\"failure\"} 1\n"
+    ));
+    assert!(rendered.contains(
+        "work_connect_command_duration_milliseconds_count{command_type=\"redeem_authorization_code\"} 1\n"
+    ));
+    assert!(!rendered.contains("wrong-secret-sentinel"));
+    assert!(!rendered.contains("\"east\""));
+    Ok(())
 }

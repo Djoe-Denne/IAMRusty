@@ -2,7 +2,7 @@
 
 mod factory;
 
-pub use factory::CommandRegistryFactory;
+pub use factory::{CommandRegistryFactory, WorkConnectMetrics};
 
 use crate::{BeginFailure, BeginOutcome, Bridge, Tokens};
 use async_trait::async_trait;

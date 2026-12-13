@@ -135,17 +135,18 @@ impl AppBuilder {
                 )
             })
             .collect();
-        let commands = Arc::new(CommandRegistryFactory::create_work_connect_registry(
+        let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
             entries.into_iter().collect(),
             &config.command,
-        ));
+        );
+        let commands = Arc::new(registry);
         let state = AppState::new(
             Arc::new(GenericCommandService::new(commands)),
             UserIdExtractor::from_inline_jwks(r#"{"keys":[]}"#, None).map_err(|_| failed())?,
             Arc::new(InMemoryPermissionChecker::new()),
         );
         Ok(Application {
-            router: create_router(state, publications, &config.origin),
+            router: create_router(state, publications, &config.origin, metrics),
             probe,
             server: config.server,
         })
