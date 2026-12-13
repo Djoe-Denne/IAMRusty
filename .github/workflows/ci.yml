@@ -717,7 +717,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          # Full history: merge-parent resolution proves ancestry and merge
+          # trees, which a shallow checkout cannot supply.
+          fetch-depth: 0
           submodules: true
           persist-credentials: false
       - name: Check out the exact PR base for Clippy comparison

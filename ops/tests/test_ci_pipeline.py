@@ -107,6 +107,44 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue({"telegraph", "sentinel-sync", "monolith"}.issubset(groups))
         self.assertNotIn("readiness", groups)
 
+    def test_selective_selection_includes_files_reverted_to_declared_base(self):
+        repo = self.root / "select-repo"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "core.autocrlf=false", "-c", "user.name=CI Test",
+                 "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false", *args],
+                cwd=repo, text=True,
+            ).strip()
+
+        def commit(message):
+            git("add", "--all")
+            git("commit", "-m", message)
+            return git("rev-parse", "HEAD")
+
+        reverted = repo / "services/Telegraph/telegraph-service/src/reverted.rs"
+        other = repo / "services/Hive/hive-service/src/other.rs"
+        reverted.parent.mkdir(parents=True)
+        other.parent.mkdir(parents=True)
+        git("init", "-b", "master")
+        reverted.write_text("0\n", encoding="utf-8")
+        other.write_text("a\n", encoding="utf-8")
+        base = commit("declared base")
+        git("switch", "-c", "topic")
+        git("switch", "master")
+        reverted.write_text("1\n", encoding="utf-8")
+        advanced_once = commit("base advances once")
+        git("switch", "topic")
+        git("merge", "--no-ff", "--no-edit", advanced_once)
+        reverted.write_text("0\n", encoding="utf-8")
+        other.write_text("topic\n", encoding="utf-8")
+        head = commit("topic reverts the file to its declared-base value")
+        paths = p.changed_paths(p.merge_base(base, head, root=repo), head, root=repo)
+        groups = p.selected_groups(paths, self.data, event="pull_request", root=self.root)
+        self.assertIn("telegraph", groups)
+        self.assertIn("hive", groups)
+
     def test_cargo_reverse_dependency_is_included(self):
         producer = next(x for x in self.data["packages"] if x["name"] == "hive-domain")
         consumer = next(x for x in self.data["packages"] if x["name"] == "iam-domain")
