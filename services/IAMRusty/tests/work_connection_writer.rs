@@ -1,5 +1,9 @@
 //! Real IAM PostgreSQL writer, without a listener or a provider.
 mod common;
+#[path = "fixtures/mod.rs"]
+mod fixtures;
+#[path = "support/totp_app_oracle.rs"]
+mod totp_app_oracle;
 #[path = "support/writer_barrier.rs"]
 mod writer_barrier;
 
@@ -20,6 +24,7 @@ use iam_configuration::{
     AppConfig, IdpConnectorConfig, WorkConnectionConfig, WorkConnectionVersion, WorkProtocol,
 };
 use iam_domain::{
+    entity::identity::Identity,
     entity::work_connection::{
         view::{ConnectionState, TestStatus, HISTORY_LIMIT},
         Administration, ApprovedSlot, EntryAdmission, Fact, Operation, Receipt, Refusal,
@@ -27,15 +32,19 @@ use iam_domain::{
     },
     port::{
         browser_session::{
-            BrowserGrant, BrowserOperation, BrowserProviderResult, BrowserSessionError,
-            BrowserSessionStore, EnterpriseSelection,
+            BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserProviderResult,
+            BrowserSessionError, BrowserSessionStore, EnterpriseSelection, EnterpriseStart,
         },
-        repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
+        repository::{
+            work_connection::{Mutation, WorkConnectionRepository, WriteError},
+            IdentityRepository,
+        },
+        totp::TotpStore as _,
     },
 };
 use iam_infra::repository::{
-    browser_session::PostgresBrowserSessionStore, totp::SeaOrmTotpStore,
-    SeaOrmWorkConnectionRepository,
+    browser_session::PostgresBrowserSessionStore, identity_repository::SeaOrmIdentityRepository,
+    totp::SeaOrmTotpStore, SeaOrmWorkConnectionRepository,
 };
 use rustycog::{command::GenericCommandService, permission::PrincipalRef};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
@@ -991,6 +1000,34 @@ fn fixture_jwk() -> String {
     .to_string()
 }
 
+async fn start_enterprise_attempt(
+    store: &PostgresBrowserSessionStore,
+    selection: EnterpriseSelection,
+) -> (String, BrowserGrant, EnterpriseStart) {
+    let challenge = store
+        .challenge_for_auth(
+            BrowserOperation::EnterpriseStart,
+            None,
+            Some(&fixture_jwk()),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    let reference = challenge.flow_reference.unwrap();
+    // This writer test arranges the grant. It does not qualify the browser proof.
+    let grant = BrowserGrant {
+        reference_hash: format!("{:x}", Sha256::digest(reference.as_bytes())),
+        operation: BrowserOperation::EnterpriseStart,
+        user_id: None,
+    };
+    let started = store
+        .start_enterprise(&grant, selection, "/")
+        .await
+        .unwrap();
+    (reference, grant, started)
+}
+
 #[tokio::test]
 #[serial]
 async fn enterprise_browser_writer_refuses_callback_after_entry_revocation() {
@@ -1023,35 +1060,15 @@ async fn enterprise_browser_writer_refuses_callback_after_entry_revocation() {
     let totp = Arc::new(SeaOrmTotpStore::new(db.clone(), None).unwrap());
     let store =
         PostgresBrowserSessionStore::new(db, issuer, origin, totp).with_work_connections(catalogue);
-    let challenge = store
-        .challenge_for_auth(
-            BrowserOperation::EnterpriseStart,
-            None,
-            Some(&fixture_jwk()),
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-    let reference = challenge.flow_reference.unwrap();
-    // This writer test arranges the grant. It does not qualify the browser proof.
-    let grant = BrowserGrant {
-        reference_hash: format!("{:x}", Sha256::digest(reference.as_bytes())),
-        operation: BrowserOperation::EnterpriseStart,
-        user_id: None,
-    };
-    let started = store
-        .start_enterprise(
-            &grant,
-            EnterpriseSelection {
-                organization_id: target.organization_id,
-                connection_id: target.connection_id,
-                entry_digest: digest,
-            },
-            "/",
-        )
-        .await
-        .unwrap();
+    let (reference, _, started) = start_enterprise_attempt(
+        &store,
+        EnterpriseSelection {
+            organization_id: target.organization_id,
+            connection_id: target.connection_id,
+            entry_digest: digest,
+        },
+    )
+    .await;
     assert_eq!(started.provider.as_str(), "research");
     store
         .check_enterprise_callback(&reference, started.flow_hash, &started.provider)
@@ -1077,6 +1094,213 @@ async fn enterprise_browser_writer_refuses_callback_after_entry_revocation() {
             .await,
         Err(BrowserSessionError::FlowUnavailable)
     ));
+}
+
+struct EnterpriseFactorOwner {
+    account: Uuid,
+    epoch: u64,
+    seed: [u8; 20],
+    enrolled_step: u64,
+}
+
+const WORK_SUBJECT: &str = "synthetic-work-subject";
+
+async fn enroll_enterprise_factor(
+    db: &Arc<DatabaseConnection>,
+    store: &SeaOrmTotpStore,
+    issuer: &str,
+) -> EnterpriseFactorOwner {
+    let user = fixtures::DbFixtures::create_user_with_email_password(
+        db,
+        "work-factor@example.invalid",
+        "Fixture-WorkFactor-42!",
+        Some("work-factor"),
+    )
+    .await
+    .unwrap();
+    let account = user.id();
+    SeaOrmIdentityRepository::new(db.clone())
+        .create(&Identity::platform(account, issuer))
+        .await
+        .unwrap();
+    fixtures::DbFixtures::provider_token()
+        .user_id(account)
+        .provider("research")
+        .provider_user_id(WORK_SUBJECT)
+        .access_token("synthetic-work-access-token")
+        .commit(db.clone())
+        .await
+        .unwrap();
+    let enrollment = store.begin(account).await.unwrap();
+    let seed = totp_app_oracle::seed_from_uri(&enrollment.otpauth_uri).unwrap();
+    let enrolled_step = totp_app_oracle::usable_step(None).await.unwrap();
+    store
+        .confirm(
+            account,
+            enrollment.id,
+            user.model().password_hash.as_deref().unwrap(),
+            &totp_app_oracle::code(&seed, enrolled_step),
+        )
+        .await
+        .unwrap();
+    EnterpriseFactorOwner {
+        account,
+        epoch: user.model().auth_epoch.parse().unwrap(),
+        seed,
+        enrolled_step,
+    }
+}
+
+async fn await_enterprise_factor(
+    store: &PostgresBrowserSessionStore,
+    selection: EnterpriseSelection,
+    owner: &EnterpriseFactorOwner,
+) -> BrowserGrant {
+    let (reference, grant, started) = start_enterprise_attempt(store, selection).await;
+    store
+        .check_enterprise_callback(&reference, started.flow_hash, &started.provider)
+        .await
+        .unwrap();
+    store
+        .record_enterprise_callback(
+            started.flow_hash,
+            &started.provider,
+            BrowserProviderResult::Linked {
+                user_id: owner.account,
+                auth_epoch: owner.epoch,
+                subject: WORK_SUBJECT.into(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut complete = BrowserGrant {
+        reference_hash: grant.reference_hash,
+        operation: BrowserOperation::Complete,
+        user_id: Some(owner.account),
+    };
+    assert!(matches!(
+        store.finish_github(&complete).await,
+        Ok(BrowserPasswordOutcome::PendingFactor)
+    ));
+    complete.operation = BrowserOperation::Mfa;
+    complete
+}
+
+async fn factor_and_session_state(db: &DatabaseConnection, account: Uuid) -> (i64, i32, i64) {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT last_used_step, login_attempts,
+                (SELECT COUNT(*) FROM iam_browser_states WHERE user_id = $1 AND kind = 'session') AS sessions
+             FROM totp_credentials WHERE user_id = $1",
+            [account.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    (
+        row.try_get("", "last_used_step").unwrap(),
+        row.try_get("", "login_attempts").unwrap(),
+        row.try_get("", "sessions").unwrap(),
+    )
+}
+
+async fn hold_factor_debit(
+    db: &DatabaseConnection,
+    account: Uuid,
+) -> (sea_orm::DatabaseTransaction, i32) {
+    let tx = db.begin().await.unwrap();
+    let pid = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_backend_pid() AS pid FROM totp_credentials WHERE user_id = $1 FOR UPDATE",
+            [account.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "pid")
+        .unwrap();
+    (tx, pid)
+}
+
+#[tokio::test]
+#[serial]
+async fn revocation_between_factor_debit_and_session_commit_blocks_enterprise_login() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let target = configure_registry(&mut config);
+    config.work_connections[0].protocol = WorkProtocol::Ldap;
+    let issuer = config.jwt.platform_issuer();
+    let catalogue = Arc::new(WorkConnectionCatalogue::from_config(&config).unwrap());
+    let org = target.organization_id;
+    let (slot, _) = catalogue.browser_slot(org, target.connection_id).unwrap();
+    let actor = PrincipalRef::new(issuer.clone(), Uuid::new_v4()).unwrap();
+    let auth = admin(&actor, slot.registration);
+    let created = writer
+        .apply(slot, auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    enable_fixture_connection(&db, &writer, slot, auth, created.audit.version).await;
+    let directory = tempfile::tempdir().unwrap();
+    let key = common::create_fixture_totp_key(&directory).unwrap();
+    let totp = Arc::new(SeaOrmTotpStore::new(db.clone(), Some(&key)).unwrap());
+    let owner = enroll_enterprise_factor(&db, &totp, &issuer).await;
+    let store =
+        PostgresBrowserSessionStore::new(db.clone(), issuer, config.jwt.public_base_url, totp)
+            .with_work_connections(catalogue);
+    let revoke_id = Uuid::new_v4();
+    let expires_at = chrono::Utc::now().timestamp() + 300;
+    for (reference, digest) in [(revoke_id, [71; 32]), (Uuid::new_v4(), [72; 32])] {
+        assert!(writer
+            .issue_entry_reference(auth, org, reference, digest, expires_at)
+            .await
+            .unwrap());
+    }
+    let select = |entry_digest| EnterpriseSelection {
+        organization_id: org,
+        connection_id: target.connection_id,
+        entry_digest,
+    };
+    let revoked = await_enterprise_factor(&store, select([71; 32]), &owner).await;
+    let control = await_enterprise_factor(&store, select([72; 32]), &owner).await;
+    let before = factor_and_session_state(&db, owner.account).await;
+    let step = totp_app_oracle::usable_step(Some(owner.enrolled_step))
+        .await
+        .unwrap();
+    let code = totp_app_oracle::code(&owner.seed, step);
+
+    let observer = writer_barrier::independent_writer(&db).await;
+    let (held, pid) = hold_factor_debit(&observer, owner.account).await;
+    let revoke = async {
+        writer_barrier::wait_for_blocked(&observer, pid, 1).await;
+        writer
+            .revoke_entry_reference(auth, org, revoke_id)
+            .await
+            .unwrap();
+    };
+    let release = async {
+        // The MFA writer has locked the reference and is waiting to debit
+        // the factor. Revocation queues ahead of the final session writer.
+        writer_barrier::wait_for_blocked(&observer, pid, 2).await;
+        held.commit().await.unwrap();
+    };
+    let (denied, (), ()) =
+        tokio::join!(store.finish_github_factor(&revoked, &code), revoke, release);
+    assert!(matches!(denied, Err(BrowserSessionError::FlowUnavailable)));
+    assert_eq!(
+        factor_and_session_state(&db, owner.account).await,
+        (before.0, before.1 + 1, before.2)
+    );
+    assert!(matches!(
+        store.finish_github_factor(&control, &code).await,
+        Ok(BrowserPasswordOutcome::Authenticated { user_id, .. }) if user_id == owner.account
+    ));
+    let after = factor_and_session_state(&db, owner.account).await;
+    assert_eq!(after.0, i64::try_from(step).unwrap());
+    assert_eq!(after.2, before.2 + 1);
 }
 
 #[tokio::test]
