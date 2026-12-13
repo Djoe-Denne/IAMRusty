@@ -1,7 +1,7 @@
 // Isolated bridge qualification. The test is the OIDC client, never a platform user.
 import { browser } from 'k6/browser';
 import { scenarioContract } from '../../lib/case-contract.js';
-import { asciiBytes } from '../../lib/browser-key.js';
+import { asciiBytes, rsaPublicSpki } from '../../lib/browser-key.js';
 import encoding from 'k6/encoding';
 import http from 'k6/http';
 
@@ -40,9 +40,11 @@ async function verify(token, issuer, slug, nonce, keys) {
   const header = decode(parts[0]);
   const key = keys.find((candidate) => candidate.kid === header.kid);
   expect(`${slug}-public-key`, parts.length === 3 && header.alg === 'RS256'
-    && key && key.kty === 'RSA' && !key.d);
+    && key && key.kty === 'RSA' && !key.d
+    && (key.alg === undefined || key.alg === 'RS256')
+    && (key.use === undefined || key.use === 'sig'));
   const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-  const publicKey = await crypto.subtle.importKey('jwk', key, algorithm, false, ['verify']);
+  const publicKey = await crypto.subtle.importKey('spki', rsaPublicSpki(key), algorithm, false, ['verify']);
   const valid = await crypto.subtle.verify(algorithm, publicKey,
     encoding.b64decode(parts[2], 'rawurl'), asciiBytes(`${parts[0]}.${parts[1]}`));
   expect(`${slug}-signature`, valid);

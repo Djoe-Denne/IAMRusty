@@ -279,6 +279,36 @@ export default async function () {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("WORK_PKCE_VERIFIED", result.stderr)
 
+    def test_work_connect_rs256_accepts_real_signatures_but_not_altered_messages(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            script = directory / "rs256.js"
+            helper = json.dumps((HERE / "lib/browser-key.js").as_uri())
+            script.write_text(f"import {{ asciiBytes, rsaPublicSpki }} from {helper};\n" + """
+import { check } from 'k6';
+export const options = { vus: 1, iterations: 1, thresholds: { checks: ['rate==1'] } };
+export default async function () {
+  const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const keys = await crypto.subtle.generateKey({
+    ...algorithm, modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]),
+  }, true, ['sign', 'verify']);
+  const publicJwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+  const publicKey = await crypto.subtle.importKey('spki', rsaPublicSpki(publicJwk), algorithm, false, ['verify']);
+  const message = asciiBytes('protected.payload');
+  const signature = await crypto.subtle.sign(algorithm, keys.privateKey, message);
+  const accepted = await crypto.subtle.verify(algorithm, publicKey, signature, message);
+  const altered = await crypto.subtle.verify(algorithm, publicKey, signature, asciiBytes('protected.altered'));
+  if (check({ accepted, altered }, {
+    'valid RS256 signature': v => v.accepted,
+    'altered input rejected': v => !v.altered,
+  })) console.log('WORK_RS256_VERIFIED');
+}
+""", encoding="utf-8")
+            result = self.invoke(directory, ["run", "--quiet", "--no-usage-report", "--address",
+                                             "127.0.0.1:0", str(script)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("WORK_RS256_VERIFIED", result.stderr)
+
     def test_browser_public_coordinates_keep_their_leading_zero_in_k6(self):
         # Public-only uncompressed P-256 points with a leading zero in X and Y respectively.
         with tempfile.TemporaryDirectory() as scratch:
