@@ -21,7 +21,8 @@ use iam_configuration::{
 use iam_domain::{
     entity::work_connection::{
         view::{ConnectionState, TestStatus, HISTORY_LIMIT},
-        Administration, ApprovedSlot, Fact, Operation, Receipt, Refusal, Registration, TestOutcome,
+        Administration, ApprovedSlot, EntryAdmission, Fact, Operation, Receipt, Refusal,
+        Registration, TestOutcome,
     },
     port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
 };
@@ -841,6 +842,131 @@ async fn stage_result(db: &DatabaseConnection, test: Uuid, passed: bool) {
     ))
     .await
     .unwrap();
+}
+
+async fn enable_fixture_connection(
+    db: &DatabaseConnection,
+    writer: &SeaOrmWorkConnectionRepository,
+    slot: ApprovedSlot<'_>,
+    auth: Administration<'_>,
+    version: u64,
+) -> u64 {
+    let started = writer
+        .apply(
+            slot,
+            auth,
+            operation(Some(version)),
+            Mutation::Test { revision: 1 },
+        )
+        .await
+        .unwrap();
+    let Fact::TestStarted { test_id, .. } = started.audit.fact else {
+        panic!("missing test ID");
+    };
+    stage_result(db, test_id, true).await;
+    let finished = writer
+        .apply(
+            slot,
+            auth,
+            operation(Some(started.audit.version)),
+            Mutation::Finish { test_id },
+        )
+        .await
+        .unwrap();
+    writer
+        .apply(
+            slot,
+            auth,
+            operation(Some(finished.audit.version)),
+            Mutation::Enable { revision: 1 },
+        )
+        .await
+        .unwrap()
+        .audit
+        .version
+}
+
+async fn capture_admission(
+    db: &DatabaseConnection,
+    slot: ApprovedSlot<'_>,
+    digest: [u8; 32],
+) -> EntryAdmission {
+    let tx = db.begin().await.unwrap();
+    let capture = SeaOrmWorkConnectionRepository::capture_entry_admission(&tx, slot, digest)
+        .await
+        .unwrap()
+        .expect("active reference and policy");
+    tx.commit().await.unwrap();
+    capture
+}
+
+async fn entry_admission_is_current(
+    db: &DatabaseConnection,
+    slot: ApprovedSlot<'_>,
+    capture: EntryAdmission,
+) -> bool {
+    let tx = db.begin().await.unwrap();
+    let current = SeaOrmWorkConnectionRepository::check_entry_admission(&tx, slot, capture)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    current
+}
+
+#[tokio::test]
+#[serial]
+async fn writer_admission_rejects_revoked_reference_and_reenabled_generation() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let actor = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32])]);
+    let slot = ApprovedSlot {
+        registration: registration(82),
+        default_version: 1,
+        versions: &versions,
+    };
+    let auth = admin(&actor, slot.registration);
+    let org = slot.registration.organization_id;
+    let created = writer
+        .apply(slot, auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    let enabled_version =
+        enable_fixture_connection(&db, &writer, slot, auth, created.audit.version).await;
+    let expires_at = chrono::Utc::now().timestamp() + 300;
+    for digest in [[42; 32], [43; 32]] {
+        assert!(writer
+            .issue_entry_reference(auth, org, Uuid::new_v4(), digest, expires_at)
+            .await
+            .unwrap());
+    }
+
+    let revoked = capture_admission(&db, slot, [42; 32]).await;
+    let suspended = capture_admission(&db, slot, [43; 32]).await;
+    assert!(entry_admission_is_current(&db, slot, revoked).await);
+    writer
+        .revoke_entry_reference(auth, org, revoked.reference_id)
+        .await
+        .unwrap();
+    assert!(!entry_admission_is_current(&db, slot, revoked).await);
+    assert!(entry_admission_is_current(&db, slot, suspended).await);
+
+    let paused = writer
+        .apply(
+            slot,
+            auth,
+            operation(Some(enabled_version)),
+            Mutation::Suspend,
+        )
+        .await
+        .unwrap();
+    assert!(!entry_admission_is_current(&db, slot, suspended).await);
+    enable_fixture_connection(&db, &writer, slot, auth, paused.audit.version).await;
+    assert!(!entry_admission_is_current(&db, slot, suspended).await);
+    assert!(!entry_admission_is_current(&db, slot, revoked).await);
+    let current = capture_admission(&db, slot, [43; 32]).await;
+    assert!(entry_admission_is_current(&db, slot, current).await);
 }
 
 #[tokio::test]

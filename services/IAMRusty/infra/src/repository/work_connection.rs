@@ -1,6 +1,7 @@
 //! The administrative writer never performs network authorization or a
 //! provider exchange. All evidence, time and history reads follow the locks.
 
+mod admission;
 mod entry_reference;
 mod history;
 mod reads;
@@ -24,6 +25,8 @@ use uuid::Uuid;
 
 use history::Lookup;
 
+const CONNECTION_LOCK: &str = "iam.work.connection";
+
 pub struct SeaOrmWorkConnectionRepository {
     writer: Arc<DatabaseConnection>,
 }
@@ -34,6 +37,21 @@ fn storage(_: DbErr) -> WriteError {
 
 fn number(value: u64) -> Result<i64, WriteError> {
     i64::try_from(value).map_err(|_| Refusal::Exhausted.into())
+}
+
+async fn lock_scope(
+    tx: &DatabaseTransaction,
+    namespace: &str,
+    resource: Uuid,
+) -> Result<(), WriteError> {
+    tx.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2::uuid::text))",
+        [namespace.into(), resource.into()],
+    ))
+    .await
+    .map_err(storage)?;
+    Ok(())
 }
 
 impl SeaOrmWorkConnectionRepository {
@@ -56,15 +74,9 @@ impl SeaOrmWorkConnectionRepository {
         for (namespace, id) in [
             ("iam.work.operation", operation),
             ("iam.work.registration", registration.registration_id),
-            ("iam.work.connection", registration.connection_id),
+            (CONNECTION_LOCK, registration.connection_id),
         ] {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2::uuid::text))",
-                [namespace.into(), id.into()],
-            ))
-            .await
-            .map_err(storage)?;
+            lock_scope(&tx, namespace, id).await?;
         }
         let row = tx
             .query_one_raw(Statement::from_sql_and_values(

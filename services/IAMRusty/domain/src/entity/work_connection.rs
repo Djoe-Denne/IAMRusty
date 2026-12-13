@@ -363,6 +363,20 @@ pub struct Admission {
     material: Fingerprint,
 }
 
+impl Admission {
+    #[must_use]
+    pub const fn registration(self) -> Registration {
+        self.registration
+    }
+}
+
+/// The exact reference and active policy selected for one work sign-in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct EntryAdmission {
+    pub reference_id: Uuid,
+    pub policy: Admission,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 enum State {
     Inactive,
