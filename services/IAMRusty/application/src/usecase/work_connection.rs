@@ -7,6 +7,7 @@ mod views;
 use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use iam_domain::{
     entity::work_connection::{
         validate_label, view::ConnectionDetail, Administration, ApprovedSlot, Operation, Receipt,
@@ -14,6 +15,8 @@ use iam_domain::{
     },
     port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
 };
+use rand::{rngs::OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub use catalogue::WorkConnectionCatalogue;
@@ -27,8 +30,35 @@ pub enum WorkConnectionTarget {
     Connection(Uuid),
 }
 
+/// A work sign-in selector is separate from a provider connection.
+#[derive(Clone, Copy)]
+pub enum EntryReferenceChange {
+    Issue { expires_at: i64 },
+    Revoke,
+}
+
+/// The plaintext is returned only to the issuing call. It must not be logged.
+#[must_use]
+pub enum EntryReferenceResult {
+    Issued(String),
+    AlreadyIssued,
+    Revoked,
+}
+
 #[async_trait]
 pub trait WorkConnectionUseCase: Send + Sync {
+    async fn manage_entry_reference(
+        &self,
+        authorization: Administration<'_>,
+        reference: Uuid,
+        change: EntryReferenceChange,
+    ) -> Result<EntryReferenceResult, WriteError>;
+
+    async fn organization_for_entry_reference(
+        &self,
+        entry: &str,
+    ) -> Result<Option<Uuid>, WriteError>;
+
     async fn list(
         &self,
         authorization: Administration<'_>,
@@ -139,6 +169,62 @@ fn checked_audit(
 
 #[async_trait]
 impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
+    async fn manage_entry_reference(
+        &self,
+        authorization: Administration<'_>,
+        reference: Uuid,
+        change: EntryReferenceChange,
+    ) -> Result<EntryReferenceResult, WriteError> {
+        let organization = authorization.organization_id()?;
+        match change {
+            EntryReferenceChange::Issue { expires_at } => {
+                let mut random = [0_u8; 32];
+                OsRng
+                    .try_fill_bytes(&mut random)
+                    .map_err(|_| WriteError::Unavailable)?;
+                let entry = URL_SAFE_NO_PAD.encode(random);
+                let digest = Sha256::digest(entry.as_bytes()).into();
+                let created = self
+                    .writer
+                    .issue_entry_reference(
+                        authorization,
+                        organization,
+                        reference,
+                        digest,
+                        expires_at,
+                    )
+                    .await?;
+                Ok(if created {
+                    EntryReferenceResult::Issued(entry)
+                } else {
+                    EntryReferenceResult::AlreadyIssued
+                })
+            }
+            EntryReferenceChange::Revoke => {
+                self.writer
+                    .revoke_entry_reference(authorization, organization, reference)
+                    .await?;
+                Ok(EntryReferenceResult::Revoked)
+            }
+        }
+    }
+
+    async fn organization_for_entry_reference(
+        &self,
+        entry: &str,
+    ) -> Result<Option<Uuid>, WriteError> {
+        if entry.len() != 43
+            || !URL_SAFE_NO_PAD
+                .decode(entry)
+                .is_ok_and(|bytes| bytes.len() == 32)
+        {
+            return Ok(None);
+        }
+        self.writer
+            .organization_for_entry_reference(Sha256::digest(entry.as_bytes()).into())
+            .await
+    }
+
     async fn list(
         &self,
         authorization: Administration<'_>,

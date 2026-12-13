@@ -1,6 +1,7 @@
 //! The administrative writer never performs network authorization or a
 //! provider exchange. All evidence, time and history reads follow the locks.
 
+mod entry_reference;
 mod history;
 mod reads;
 
@@ -224,6 +225,36 @@ async fn decide(
 
 #[async_trait]
 impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
+    async fn issue_entry_reference(
+        &self,
+        authorization: Administration<'_>,
+        organization: Uuid,
+        reference: Uuid,
+        digest: [u8; 32],
+        expires_at: i64,
+    ) -> Result<bool, WriteError> {
+        let actor = authorization.organization_actor(organization)?;
+        self.create_reference(organization, reference, digest, expires_at, actor)
+            .await
+    }
+
+    async fn revoke_entry_reference(
+        &self,
+        authorization: Administration<'_>,
+        organization: Uuid,
+        reference: Uuid,
+    ) -> Result<(), WriteError> {
+        let actor = authorization.organization_actor(organization)?;
+        self.revoke_reference(organization, reference, actor).await
+    }
+
+    async fn organization_for_entry_reference(
+        &self,
+        digest: [u8; 32],
+    ) -> Result<Option<Uuid>, WriteError> {
+        self.resolve_reference(digest).await
+    }
+
     async fn list(
         &self,
         authorization: Administration<'_>,

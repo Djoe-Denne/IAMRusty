@@ -206,6 +206,33 @@ struct Writer {
 
 #[async_trait]
 impl WorkConnectionRepository for Writer {
+    async fn issue_entry_reference(
+        &self,
+        _authorization: Administration<'_>,
+        _organization: Uuid,
+        _reference: Uuid,
+        _digest: [u8; 32],
+        _expires_at: i64,
+    ) -> Result<bool, WriteError> {
+        Err(WriteError::Unavailable)
+    }
+
+    async fn revoke_entry_reference(
+        &self,
+        _authorization: Administration<'_>,
+        _organization: Uuid,
+        _reference: Uuid,
+    ) -> Result<(), WriteError> {
+        Err(WriteError::Unavailable)
+    }
+
+    async fn organization_for_entry_reference(
+        &self,
+        _digest: [u8; 32],
+    ) -> Result<Option<Uuid>, WriteError> {
+        Err(WriteError::Unavailable)
+    }
+
     async fn list(
         &self,
         _authorization: Administration<'_>,

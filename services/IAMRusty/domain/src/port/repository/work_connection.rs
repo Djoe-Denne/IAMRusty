@@ -47,6 +47,32 @@ pub enum WriteError {
 
 #[async_trait]
 pub trait WorkConnectionRepository: Send + Sync {
+    /// Store only the digest. An identical issue replay reports that the
+    /// reference already exists and never replaces or restores it.
+    async fn issue_entry_reference(
+        &self,
+        authorization: Administration<'_>,
+        organization: Uuid,
+        reference: Uuid,
+        digest: [u8; 32],
+        expires_at: i64,
+    ) -> Result<bool, WriteError>;
+
+    /// Revoke only a reference belonging to the administrator's organization.
+    async fn revoke_entry_reference(
+        &self,
+        authorization: Administration<'_>,
+        organization: Uuid,
+        reference: Uuid,
+    ) -> Result<(), WriteError>;
+
+    /// Resolve the public selector. Unknown, expired and revoked references
+    /// have the same outcome and confer no authority.
+    async fn organization_for_entry_reference(
+        &self,
+        digest: [u8; 32],
+    ) -> Result<Option<Uuid>, WriteError>;
+
     /// Current heads for approved connection IDs in the administrator's organization.
     async fn list(
         &self,

@@ -20,7 +20,8 @@ use rustycog::{
 use uuid::Uuid;
 
 use crate::usecase::work_connection::{
-    Committed, WorkConnectionList, WorkConnectionTarget, WorkConnectionUseCase,
+    Committed, EntryReferenceChange, EntryReferenceResult, WorkConnectionList,
+    WorkConnectionTarget, WorkConnectionUseCase,
 };
 
 /// Owned command data. The writer supplies the Test id, deadline, result
@@ -105,6 +106,59 @@ impl AuthorizedOrganization {
             principal: &self.principal,
         }
     }
+}
+
+pub(super) struct ManageEntryReference {
+    scope: AuthorizedOrganization,
+    reference: Uuid,
+    change: EntryReferenceChange,
+}
+
+impl ManageEntryReference {
+    pub(super) const KEY: &str = "manage_work_entry_reference";
+}
+
+impl fmt::Debug for ManageEntryReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManageEntryReference")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Command for ManageEntryReference {
+    type Result = EntryReferenceResult;
+
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+
+    fn command_id(&self) -> Uuid {
+        self.reference
+    }
+
+    fn validate(&self) -> Result<(), CommandError> {
+        if self.reference.is_nil() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+/// # Errors
+/// Rejects missing current organization authority, invalid requests and writer failures.
+pub async fn manage_work_entry_reference(
+    service: &GenericCommandService,
+    authorization: Administration<'_>,
+    organization: Uuid,
+    reference: Uuid,
+    change: EntryReferenceChange,
+) -> Result<EntryReferenceResult, CommandError> {
+    let command = ManageEntryReference {
+        scope: AuthorizedOrganization::new(authorization, organization)?,
+        reference,
+        change,
+    };
+    service.execute_once(command, CommandContext::new()).await
 }
 
 pub(super) struct ApplyWorkConnection {
@@ -218,6 +272,23 @@ pub async fn work_connection_receipt(
 }
 
 pub(super) struct WorkConnectionHandler(pub Arc<dyn WorkConnectionUseCase>);
+
+#[async_trait]
+impl CommandHandler<ManageEntryReference> for WorkConnectionHandler {
+    async fn handle(
+        &self,
+        command: ManageEntryReference,
+    ) -> Result<EntryReferenceResult, CommandError> {
+        self.0
+            .manage_entry_reference(
+                command.scope.authorization(),
+                command.reference,
+                command.change,
+            )
+            .await
+            .map_err(command_error)
+    }
+}
 
 #[async_trait]
 impl CommandHandler<ApplyWorkConnection> for WorkConnectionHandler {
@@ -401,6 +472,10 @@ fn command_error(error: WriteError) -> CommandError {
         WriteError::Refused(Refusal::WrongRegistration) => {
             CommandError::business("work_connection_not_found", "Connection not found")
         }
+        WriteError::Refused(Refusal::EntryReferenceNotFound) => CommandError::business(
+            "work_entry_reference_not_found",
+            "Sign-in reference not found",
+        ),
         WriteError::Refused(reason) => {
             CommandError::business("work_connection_conflict", reason.to_string())
         }

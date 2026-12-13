@@ -7,10 +7,13 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use iam_application::{
     command::work_connection::{
-        apply_work_connection, get_work_connection, list_work_connections, work_connection_receipt,
-        WorkConnectionChange,
+        apply_work_connection, get_work_connection, list_work_connections,
+        manage_work_entry_reference, work_connection_receipt, WorkConnectionChange,
     },
-    usecase::work_connection::{WorkConnectionFact, WorkConnectionTarget},
+    usecase::work_connection::{
+        EntryReferenceChange, EntryReferenceResult, WorkConnectionCatalogue, WorkConnectionFact,
+        WorkConnectionTarget, WorkConnectionUseCase, WorkConnectionUseCaseImpl,
+    },
 };
 use iam_configuration::{
     AppConfig, IdpConnectorConfig, WorkConnectionConfig, WorkConnectionVersion, WorkProtocol,
@@ -141,6 +144,92 @@ async fn registry_app(config: AppConfig) -> iam_setup::app::IAMRustyApp {
     ))
     .await
     .expect("compose the complete IAM command registry on the fixture writer")
+}
+
+#[tokio::test]
+#[serial]
+async fn reference_revocation_is_scoped_and_issue_replay_cannot_restore_it() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_registry(&mut config);
+    let other = registration(17);
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let catalogue = WorkConnectionCatalogue::from_config(&config).unwrap();
+    let resolver = WorkConnectionUseCaseImpl::new(
+        catalogue,
+        Arc::new(SeaOrmWorkConnectionRepository::new(fixture.db())),
+    );
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let reference = Uuid::new_v4();
+    let expires_at = chrono::Utc::now().timestamp() + 300;
+    let issue = |registration: Registration| {
+        manage_work_entry_reference(
+            &commands,
+            admin(&actor, registration),
+            registration.organization_id,
+            reference,
+            EntryReferenceChange::Issue { expires_at },
+        )
+    };
+    let revoke = |registration: Registration| {
+        manage_work_entry_reference(
+            &commands,
+            admin(&actor, registration),
+            registration.organization_id,
+            reference,
+            EntryReferenceChange::Revoke,
+        )
+    };
+
+    let EntryReferenceResult::Issued(entry) = issue(target).await.unwrap() else {
+        panic!("a first issue must return the entry exactly once");
+    };
+    assert_eq!(
+        resolver
+            .organization_for_entry_reference(&entry)
+            .await
+            .unwrap(),
+        Some(target.organization_id)
+    );
+    assert!(revoke(other).await.is_err());
+    assert_eq!(
+        resolver
+            .organization_for_entry_reference(&entry)
+            .await
+            .unwrap(),
+        Some(target.organization_id)
+    );
+    let EntryReferenceResult::Issued(other_entry) = issue(other).await.unwrap() else {
+        panic!("another organization must be able to use the same reference ID");
+    };
+    assert!(matches!(
+        revoke(target).await,
+        Ok(EntryReferenceResult::Revoked)
+    ));
+    assert!(matches!(
+        revoke(target).await,
+        Ok(EntryReferenceResult::Revoked)
+    ));
+    assert!(matches!(
+        issue(target).await,
+        Ok(EntryReferenceResult::AlreadyIssued)
+    ));
+    assert_eq!(
+        resolver
+            .organization_for_entry_reference(&entry)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        resolver
+            .organization_for_entry_reference(&other_entry)
+            .await
+            .unwrap(),
+        Some(other.organization_id)
+    );
 }
 
 #[tokio::test]

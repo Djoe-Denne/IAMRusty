@@ -76,6 +76,11 @@ authority or uncertain commit. Never report an uncertain change as successful.
 Hive verifies current organization administration authority before issuing or
 revoking an organization sign-in reference. IAM owns the reference, stores
 only its digest, and serializes revocation with admission on its writer.
+Return the opaque reference only on initial issuance. An identical retry
+acknowledges the prior issue without returning the secret or restoring a
+revoked reference. The retry is scoped to the issuing organization and actor;
+the reference ID is not a global selector. An administrator can issue a new
+reference if the response was lost.
 The reference selects the organization; it confers no identity or permissions.
 IAM binds the resolved reference, connection and admission generation at
 START. It rechecks them before recording the callback, on finalization and

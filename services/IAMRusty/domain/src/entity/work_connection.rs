@@ -86,6 +86,12 @@ impl Administration<'_> {
     /// # Errors
     /// Rejects missing authority, invalid principals and foreign organizations.
     pub fn actor(self, registration: Registration) -> Result<Fingerprint, Refusal> {
+        self.organization_actor(registration.organization_id)
+    }
+
+    /// # Errors
+    /// Rejects missing authority, invalid principals and foreign organizations.
+    pub fn organization_actor(self, organization: Uuid) -> Result<Fingerprint, Refusal> {
         let Self::Current {
             organization_id,
             principal,
@@ -93,7 +99,7 @@ impl Administration<'_> {
         else {
             return Err(Refusal::Unauthorized);
         };
-        if self.organization_id()? != registration.organization_id {
+        if self.organization_id()? != organization {
             return Err(Refusal::Unauthorized);
         }
         // The fixed-width subject suffix preserves the exact issuer boundary.
@@ -272,6 +278,8 @@ pub enum Refusal {
     Unauthorized,
     #[error("connection registration mismatch")]
     WrongRegistration,
+    #[error("work sign-in reference unavailable")]
+    EntryReferenceNotFound,
     #[error("invalid connection configuration")]
     InvalidConfiguration,
     #[error("invalid or conflicting operation")]

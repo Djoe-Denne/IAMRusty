@@ -23,8 +23,8 @@ use super::{
         VerifyEmailCommandHandler,
     },
     work_connection::{
-        ApplyWorkConnection, GetWorkConnection, ListWorkConnections, ReadWorkConnectionReceipt,
-        WorkConnectionErrorMapper, WorkConnectionHandler,
+        ApplyWorkConnection, GetWorkConnection, ListWorkConnections, ManageEntryReference,
+        ReadWorkConnectionReceipt, WorkConnectionErrorMapper, WorkConnectionHandler,
     },
 };
 use crate::usecase::{
@@ -78,6 +78,11 @@ impl CommandRegistryFactory {
         let handler = Arc::new(WorkConnectionHandler(use_case));
         let mapper = Arc::new(WorkConnectionErrorMapper);
         builder
+            .register::<ManageEntryReference, _>(
+                ManageEntryReference::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
             .register::<ApplyWorkConnection, _>(
                 ApplyWorkConnection::KEY.to_owned(),
                 handler.clone(),
