@@ -309,7 +309,7 @@ class EvidenceTests(unittest.TestCase):
             [tested, moved, head],
         )
         paths = scope.pr_paths(base, head, tested, self.root)
-        self.assertCountEqual(paths, ["base.rs", "topic.rs"])
+        self.assertCountEqual(paths, ["topic.rs"])
         self.git("switch", "--detach", moved)
         with self.assertRaisesRegex(ValueError, "merge parents"):
             scope.pr_paths(base, head, tested, self.root)
@@ -340,6 +340,41 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "merge parents"):
             scope.pr_paths(base, head, forged, self.root)
 
+    def test_pr_paths_scope_is_relative_to_the_effective_base(self):
+        self.git("init", "-b", "master")
+        (self.root / "reverted.rs").write_text("0\n", encoding="utf-8")
+        (self.root / "other.rs").write_text("a\n", encoding="utf-8")
+        base = self.commit("declared base")
+        self.git("switch", "-c", "topic")
+        self.git("switch", "master")
+        (self.root / "reverted.rs").write_text("1\n", encoding="utf-8")
+        advanced_once = self.commit("base advances once")
+        self.git("switch", "topic")
+        self.git("merge", "--no-ff", "--no-edit", advanced_once)
+        (self.root / "reverted.rs").write_text("0\n", encoding="utf-8")
+        (self.root / "other.rs").write_text("topic\n", encoding="utf-8")
+        head = self.commit("topic reverts the file to its declared-base value")
+        self.git("switch", "master")
+        (self.root / "base2.rs").write_text("b2\n", encoding="utf-8")
+        moved = self.commit("base advances again without touching the file")
+        self.assertEqual(
+            self.git("rev-list", "--parents", "-n", "1", moved).split()[0], moved,
+        )
+        self.git("merge", "--no-ff", "--no-edit", head)
+        tested = self.git("rev-parse", "HEAD")
+        self.assertEqual(
+            self.git("rev-list", "--parents", "-n", "1", tested).split(),
+            [tested, moved, head],
+        )
+        # Relative to the declared base the reverted file looks untouched, but
+        # relative to the effective first parent the PR does change it. The
+        # scope must therefore be computed from the effective base: it neither
+        # omits reverted.rs nor includes base-only base2.rs.
+        self.assertCountEqual(
+            scope.pr_paths(base, head, tested, self.root),
+            ["other.rs", "reverted.rs"],
+        )
+
     def test_pr_paths_in_shallow_checkout_needs_fetched_histories(self):
         base, head, moved, tested = self.moved_base_merge()
         clone = self.root / "clone"
@@ -358,9 +393,7 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "merge parents"):
             scope.pr_paths(base, head, tested, clone)
         clone_git("fetch", "--unshallow", "origin")
-        self.assertCountEqual(
-            scope.pr_paths(base, head, tested, clone), ["base.rs", "topic.rs"]
-        )
+        self.assertCountEqual(scope.pr_paths(base, head, tested, clone), ["topic.rs"])
 
 
 if __name__ == "__main__":
