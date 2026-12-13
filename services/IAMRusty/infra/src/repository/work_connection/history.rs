@@ -38,7 +38,7 @@ const fn started(fact: Fact) -> Option<Uuid> {
     }
 }
 
-fn decode(row: &QueryResult, registration: Registration) -> Result<Entry, WriteError> {
+pub(super) fn decode(row: &QueryResult, registration: Registration) -> Result<Entry, WriteError> {
     if row.try_get::<Uuid>("", "connection_id").map_err(storage)? != registration.connection_id {
         return Err(Refusal::OperationConflict.into());
     }

@@ -10,25 +10,30 @@ use iam_domain::entity::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::WorkConnectionTarget;
+use super::{RegistrationChoice, WorkConnectionTarget};
 
 struct Slot {
     registration: Registration,
+    protocol: WorkProtocol,
     default_version: u64,
     versions: BTreeMap<u64, [u8; 32]>,
 }
 
 /// Built once, before serving. Only fixed identities and material digests
 /// survive validation; a command cannot select an endpoint or reload a client.
-pub struct WorkConnectionCatalogue(HashMap<Uuid, Slot>);
+#[derive(Default)]
+pub struct WorkConnectionCatalogue {
+    slots: BTreeMap<Uuid, Slot>,
+    by_organization: HashMap<Uuid, BTreeMap<Uuid, Registration>>,
+}
 
 impl WorkConnectionCatalogue {
     /// # Errors
     /// Rejects the entire catalogue on an incomplete or conflicting binding.
     pub fn from_config(config: &AppConfig) -> Result<Self, Refusal> {
-        let mut slots = HashMap::new();
+        let mut catalogue = Self::default();
         if config.work_connections.is_empty() {
-            return Ok(Self(slots));
+            return Ok(catalogue);
         }
         config
             .idp
@@ -48,30 +53,76 @@ impl WorkConnectionCatalogue {
                 || !authorities.insert(entry.authority_id)
                 || !slugs.insert(&entry.slug)
                 || !issuers.insert(&entry.issuer)
-                || slots.contains_key(&entry.registration_id)
+                || catalogue.slots.contains_key(&entry.registration_id)
             {
                 return Err(Refusal::WrongRegistration);
             }
-            slots.insert(entry.registration_id, Slot::new(entry)?);
+            let slot = Slot::new(entry)?;
+            catalogue
+                .by_organization
+                .entry(entry.organization_id)
+                .or_default()
+                .insert(entry.connection_id, slot.registration);
+            catalogue.slots.insert(entry.registration_id, slot);
         }
-        Ok(Self(slots))
+        Ok(catalogue)
+    }
+
+    pub(super) fn approved(&self, organization: Uuid) -> Option<&BTreeMap<Uuid, Registration>> {
+        self.by_organization.get(&organization)
+    }
+
+    pub(super) fn choices(
+        &self,
+        approved: &BTreeMap<Uuid, Registration>,
+        claimed: &HashSet<Uuid>,
+    ) -> Vec<RegistrationChoice> {
+        let mut choices: Vec<_> = approved
+            .values()
+            .filter(|r| !claimed.contains(&r.connection_id))
+            .map(|r| {
+                let slot = &self.slots[&r.registration_id];
+                RegistrationChoice {
+                    registration_id: r.registration_id,
+                    protocol: slot.protocol,
+                    default_version: slot.default_version,
+                    configuration_versions: slot.versions.keys().copied().collect(),
+                }
+            })
+            .collect();
+        choices.sort_unstable_by_key(|r| r.registration_id);
+        choices
     }
 
     pub(super) fn resolve(
         &self,
+        organization: Uuid,
         target: WorkConnectionTarget,
     ) -> Result<ApprovedSlot<'_>, Refusal> {
+        let registration_id = match target {
+            WorkConnectionTarget::Registration(id) => id,
+            WorkConnectionTarget::Connection(id) => {
+                self.approved(organization)
+                    .and_then(|index| index.get(&id))
+                    .ok_or(Refusal::WrongRegistration)?
+                    .registration_id
+            }
+        };
         let slot = self
-            .0
-            .get(&target.registration_id)
+            .slots
+            .get(&registration_id)
             .ok_or(Refusal::WrongRegistration)?;
-        if slot.registration.organization_id != target.organization_id
-            || slot.registration.connection_id != target.connection_id
+        let registration = slot.registration;
+        if registration.organization_id != organization
+            || self
+                .approved(organization)
+                .and_then(|index| index.get(&registration.connection_id))
+                != Some(&registration)
         {
             return Err(Refusal::WrongRegistration);
         }
         Ok(ApprovedSlot {
-            registration: slot.registration,
+            registration,
             default_version: slot.default_version,
             versions: &slot.versions,
         })
@@ -107,6 +158,7 @@ impl Slot {
         };
         Ok(Self {
             registration,
+            protocol: entry.protocol,
             default_version: entry.default_version,
             versions,
         })

@@ -7,21 +7,23 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use iam_application::{
     command::work_connection::{
-        apply_work_connection, work_connection_receipt, WorkConnectionChange,
+        apply_work_connection, get_work_connection, list_work_connections, work_connection_receipt,
+        WorkConnectionChange,
     },
-    usecase::work_connection::WorkConnectionTarget,
+    usecase::work_connection::{WorkConnectionFact, WorkConnectionTarget},
 };
 use iam_configuration::{
     AppConfig, IdpConnectorConfig, WorkConnectionConfig, WorkConnectionVersion, WorkProtocol,
 };
 use iam_domain::{
     entity::work_connection::{
+        view::{ConnectionState, TestStatus, HISTORY_LIMIT},
         Administration, ApprovedSlot, Fact, Operation, Receipt, Refusal, Registration, TestOutcome,
     },
     port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
 };
 use iam_infra::repository::SeaOrmWorkConnectionRepository;
-use rustycog::permission::PrincipalRef;
+use rustycog::{command::GenericCommandService, permission::PrincipalRef};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use serial_test::serial;
 use uuid::Uuid;
@@ -86,7 +88,7 @@ async fn history(db: &DatabaseConnection, connection: Uuid) -> Vec<serde_json::V
     .collect()
 }
 
-fn configure_registry(config: &mut AppConfig) -> WorkConnectionTarget {
+fn configure_registry(config: &mut AppConfig) -> Registration {
     let origin = "https://platform.example";
     config.jwt.public_base_url = origin.into();
     config.jwt.issuer = config.jwt.platform_issuer();
@@ -107,16 +109,12 @@ fn configure_registry(config: &mut AppConfig) -> WorkConnectionTarget {
             .map(|path| format!("{origin}/iam/api/auth/research/{path}"))
             .into(),
     });
-    let target = WorkConnectionTarget {
-        organization_id: Uuid::new_v4(),
-        registration_id: Uuid::new_v4(),
-        connection_id: Uuid::new_v4(),
-    };
+    let target = registration(10);
     config.work_connections = vec![WorkConnectionConfig {
         organization_id: target.organization_id,
         registration_id: target.registration_id,
         connection_id: target.connection_id,
-        authority_id: Uuid::new_v4(),
+        authority_id: target.authority_id,
         slug: "research".into(),
         protocol: WorkProtocol::Oidc,
         issuer: "https://issuer.example/research".into(),
@@ -152,6 +150,9 @@ async fn full_registry_recovers_only_the_exact_committed_draft_after_material_re
     let mut config = common::fixture_config(&fixture).unwrap();
     let _keys = common::create_fixture_pem_files(&mut config).unwrap();
     let target = configure_registry(&mut config);
+    let org = target.organization_id;
+    let registration = WorkConnectionTarget::Registration(target.registration_id);
+    let connection = WorkConnectionTarget::Connection(target.connection_id);
     let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
     let authorized = || Administration::Current {
         organization_id: target.organization_id,
@@ -168,14 +169,28 @@ async fn full_registry_recovers_only_the_exact_committed_draft_after_material_re
         let create = WorkConnectionChange::Create {
             label: "Initial".into(),
         };
-        apply_work_connection(&commands, authorized(), target, operation(None), create)
-            .await
-            .unwrap();
-        apply_work_connection(&commands, authorized(), target, op, draft("Replacement"))
-            .await
-            .unwrap()
+        apply_work_connection(
+            &commands,
+            authorized(),
+            org,
+            registration,
+            operation(None),
+            create,
+        )
+        .await
+        .unwrap();
+        apply_work_connection(
+            &commands,
+            authorized(),
+            org,
+            connection,
+            op,
+            draft("Replacement"),
+        )
+        .await
+        .unwrap()
     };
-    assert_eq!(original.fact, Fact::Drafted);
+    assert_eq!(original.fact, WorkConnectionFact::Drafted);
     assert_eq!(original.version, 2);
     config.work_connections[0]
         .versions
@@ -186,7 +201,8 @@ async fn full_registry_recovers_only_the_exact_committed_draft_after_material_re
         correlation_id: Uuid::new_v4(),
         ..op
     };
-    let replay = |auth, label| apply_work_connection(&commands, auth, target, retry, draft(label));
+    let replay =
+        |auth, label| apply_work_connection(&commands, auth, org, connection, retry, draft(label));
     assert_eq!(
         replay(Administration::Denied, "Replacement")
             .await
@@ -200,21 +216,268 @@ async fn full_registry_recovers_only_the_exact_committed_draft_after_material_re
         "work_connection_conflict"
     );
     assert_eq!(
-        work_connection_receipt(&commands, authorized(), target, op.id)
+        work_connection_receipt(&commands, authorized(), org, op.id)
             .await
             .unwrap(),
-        Some(original)
+        original
     );
     let fresh = operation(Some(2));
-    let result = apply_work_connection(&commands, authorized(), target, fresh, draft("New")).await;
+    let result = apply_work_connection(
+        &commands,
+        authorized(),
+        org,
+        connection,
+        fresh,
+        draft("New"),
+    )
+    .await;
     assert_eq!(result.unwrap_err().code(), "work_connection_invalid");
-    assert!(
-        work_connection_receipt(&commands, authorized(), target, fresh.id)
+    assert_eq!(
+        work_connection_receipt(&commands, authorized(), org, fresh.id)
             .await
-            .unwrap()
-            .is_none()
+            .unwrap_err()
+            .code(),
+        "work_connection_not_found"
     );
     assert_eq!(history(&fixture.db(), target.connection_id).await.len(), 2);
+}
+
+fn add_slot(config: &mut AppConfig, slug: &str, registration: Registration) {
+    let mut connector = config.idp.connector("research").unwrap().clone();
+    connector.id = slug.to_owned();
+    connector.base_url = connector.base_url.replace("research", slug);
+    for callback in &mut connector.redirect_uris {
+        *callback = callback.replace("research", slug);
+    }
+    config.idp.connectors.push(connector);
+    config.work_connections.push(WorkConnectionConfig {
+        organization_id: registration.organization_id,
+        registration_id: registration.registration_id,
+        connection_id: registration.connection_id,
+        authority_id: registration.authority_id,
+        slug: slug.to_owned(),
+        issuer: format!("https://issuer.example/{slug}"),
+        ..config.work_connections[0].clone()
+    });
+}
+
+fn assert_redacted(value: &impl serde::Serialize) {
+    let encoded = serde_json::to_string(value).unwrap();
+    for forbidden in [
+        "actor",
+        "authority",
+        "fingerprint",
+        "issuer",
+        "material",
+        "policy",
+        "correlation_id",
+        "client_id",
+        "namespace",
+        "https://",
+        "directory-a",
+        "iam-research",
+        "test-only-fixture",
+        "request",
+        "evidence",
+    ] {
+        assert!(
+            !encoded.contains(forbidden),
+            "unexpected field: {forbidden}"
+        );
+    }
+}
+
+async fn assert_scoped_recovery(
+    commands: &GenericCommandService,
+    actor: &PrincipalRef,
+    local: Registration,
+    foreign: Registration,
+    outcome: iam_application::usecase::work_connection::Committed,
+) {
+    let org = local.organization_id;
+    let crossed = PrincipalRef::new("https://other.example", actor.subject).unwrap();
+    let other = PrincipalRef::new(actor.issuer.clone(), Uuid::new_v4()).unwrap();
+    let read = |permission, organization| {
+        work_connection_receipt(commands, permission, organization, outcome.operation_id)
+    };
+    assert_eq!(read(admin(actor, local), org).await.unwrap(), outcome);
+    for unauthorized in [admin(&crossed, local), admin(&other, local)] {
+        assert_eq!(
+            read(unauthorized, org).await.unwrap_err().code(),
+            "work_connection_not_found"
+        );
+    }
+    let other_org = read(admin(actor, foreign), foreign.organization_id).await;
+    assert_eq!(other_org.unwrap_err().code(), "work_connection_not_found");
+    assert_eq!(
+        read(Administration::Denied, org).await.unwrap_err().code(),
+        "work_connection_forbidden"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn scoped_registry_lists_choices_and_recovers_only_the_actors_operation_after_revoke() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let first = configure_registry(&mut config);
+    let org = first.organization_id;
+    let second = Registration {
+        organization_id: org,
+        ..registration(20)
+    };
+    let foreign = registration(30);
+    add_slot(&mut config, "science", second);
+    add_slot(&mut config, "foreign", foreign);
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let auth = admin(&actor, first);
+    let list = || list_work_connections(&commands, auth, org);
+    let initial = list().await.unwrap();
+    let mut ids = [first.registration_id, second.registration_id];
+    ids.sort_unstable();
+    assert_eq!(
+        initial
+            .registrations
+            .iter()
+            .map(|r| r.registration_id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert!(initial.connections.is_empty());
+    assert_eq!(initial.registrations[0].configuration_versions, [1, 2]);
+    assert_redacted(&initial);
+    let create = |id| {
+        apply_work_connection(
+            &commands,
+            auth,
+            org,
+            WorkConnectionTarget::Registration(id),
+            operation(None),
+            WorkConnectionChange::Create {
+                label: "Research".into(),
+            },
+        )
+    };
+    assert_eq!(
+        create(foreign.registration_id).await.unwrap_err().code(),
+        "work_connection_not_found"
+    );
+    let created = create(second.registration_id).await.unwrap();
+    assert_eq!(created.connection_id, second.connection_id);
+    let partial = list().await.unwrap();
+    assert_eq!(partial.registrations.len(), 1);
+    assert_eq!(
+        partial.registrations[0].registration_id,
+        first.registration_id
+    );
+    assert_eq!(partial.connections[0].connection_id, second.connection_id);
+    create(first.registration_id).await.unwrap();
+    let connection = WorkConnectionTarget::Connection(second.connection_id);
+    let revoked = apply_work_connection(
+        &commands,
+        auth,
+        org,
+        connection,
+        operation(Some(1)),
+        WorkConnectionChange::Revoke,
+    )
+    .await
+    .unwrap();
+    let after = list().await.unwrap();
+    assert!(after.registrations.is_empty());
+    assert_eq!(after.connections.len(), 2);
+    assert!(after.connections[0].connection_id < after.connections[1].connection_id);
+    let detail = get_work_connection(&commands, auth, org, second.connection_id)
+        .await
+        .unwrap();
+    assert_eq!(detail.connection.state, ConnectionState::Revoked);
+    assert_eq!(detail.connection.active_revision, None);
+    assert_eq!(detail.history.len(), 2);
+    assert_redacted(&detail);
+    assert_redacted(&revoked);
+    for outcome in [created, revoked] {
+        assert_scoped_recovery(&commands, &actor, first, foreign, outcome).await;
+    }
+    let b = admin(&actor, foreign);
+    let only_b = list_work_connections(&commands, b, foreign.organization_id)
+        .await
+        .unwrap();
+    assert!(only_b.connections.is_empty());
+    assert_eq!(
+        only_b.registrations[0].registration_id,
+        foreign.registration_id
+    );
+    let hidden =
+        get_work_connection(&commands, b, foreign.organization_id, first.connection_id).await;
+    assert_eq!(hidden.unwrap_err().code(), "work_connection_not_found");
+}
+
+#[tokio::test]
+#[serial]
+async fn detail_bounds_history_and_never_exposes_pending_test_material() {
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_registry(&mut config);
+    let org = target.organization_id;
+    let principal = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let auth = admin(&principal, target);
+    let app = registry_app(config).await;
+    let commands = app.state().command_service;
+    let get = || get_work_connection(&commands, auth, org, target.connection_id);
+    assert_eq!(get().await.unwrap_err().code(), "work_connection_not_found");
+    let create = WorkConnectionChange::Create {
+        label: "Research".into(),
+    };
+    let registration = WorkConnectionTarget::Registration(target.registration_id);
+    apply_work_connection(&commands, auth, org, registration, operation(None), create)
+        .await
+        .unwrap();
+    let connection = WorkConnectionTarget::Connection(target.connection_id);
+    let change = |version, input| {
+        apply_work_connection(
+            &commands,
+            auth,
+            org,
+            connection,
+            operation(Some(version)),
+            input,
+        )
+    };
+    let last = u64::try_from(HISTORY_LIMIT).unwrap() + 2;
+    for version in 1..last {
+        let draft = WorkConnectionChange::Draft {
+            label: format!("Revision {}", version + 1),
+            configuration_version: 2,
+        };
+        change(version, draft).await.unwrap();
+    }
+    let started = change(last, WorkConnectionChange::Test { revision: last })
+        .await
+        .unwrap();
+    let WorkConnectionFact::TestStarted { test_id, .. } = started.fact else {
+        panic!("missing Test reference")
+    };
+    let detail = get().await.unwrap();
+    assert_eq!(detail.connection.version, last + 1);
+    assert_eq!(detail.connection.revision, last);
+    assert_eq!(detail.connection.label, format!("Revision {last}"));
+    assert_eq!(detail.connection.test_status, TestStatus::Pending);
+    assert_eq!(detail.history.len(), HISTORY_LIMIT);
+    let versions: Vec<_> = detail.history.iter().map(|entry| entry.version).collect();
+    assert_eq!(versions, (4..=last + 1).collect::<Vec<_>>());
+    assert_redacted(&detail);
+    let serialized = serde_json::to_string(&detail).unwrap();
+    assert!(!serialized.contains(test_id.to_string().as_str()));
+    assert_eq!(
+        work_connection_receipt(&commands, auth, org, started.operation_id)
+            .await
+            .unwrap(),
+        started
+    );
 }
 
 #[tokio::test]
@@ -587,6 +850,11 @@ async fn inconsistent_latest_snapshot_fails_closed_without_a_new_version() {
     .unwrap();
     let result = writer.apply(slot, auth, operation(Some(2)), DRAFT).await;
     assert_eq!(result.err(), Some(WriteError::Unavailable));
+    let approved = BTreeMap::from([(id, slot.registration)]);
+    let list = writer.list(auth, &approved).await;
+    assert_eq!(list.err(), Some(WriteError::Unavailable));
+    let detail = writer.get(auth, slot.registration).await;
+    assert_eq!(detail.err(), Some(WriteError::Unavailable));
     assert_eq!(history(&db, id).await.len(), 2);
 }
 
@@ -657,6 +925,11 @@ async fn finish_needs_stored_evidence_and_rollback_uses_only_the_activated_revis
     let failed = apply(6, Mutation::Finish { test_id }).await.unwrap();
     assert_eq!(failed.audit.fact, Fact::TestFinished(TestOutcome::Failed));
     assert_eq!(failed.audit.previous_active_revision, Some(1));
+    let detail = writer.get(auth, slot.registration).await.unwrap().unwrap();
+    assert_eq!(detail.connection.active_revision, Some(1));
+    assert_eq!(detail.connection.revision, 2);
+    assert_eq!(detail.connection.state, ConnectionState::Enabled);
+    assert_eq!(detail.connection.test_status, TestStatus::Failed);
     refused(
         &apply(7, Mutation::Enable { revision: 2 }).await,
         Refusal::NotVerified,

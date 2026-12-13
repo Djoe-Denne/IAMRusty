@@ -23,8 +23,8 @@ use super::{
         VerifyEmailCommandHandler,
     },
     work_connection::{
-        ApplyWorkConnection, ReadWorkConnectionReceipt, WorkConnectionErrorMapper,
-        WorkConnectionHandler,
+        ApplyWorkConnection, GetWorkConnection, ListWorkConnections, ReadWorkConnectionReceipt,
+        WorkConnectionErrorMapper, WorkConnectionHandler,
     },
 };
 use crate::usecase::{
@@ -85,9 +85,15 @@ impl CommandRegistryFactory {
             )
             .register::<ReadWorkConnectionReceipt, _>(
                 ReadWorkConnectionReceipt::KEY.to_owned(),
-                handler,
-                mapper,
+                handler.clone(),
+                mapper.clone(),
             )
+            .register::<ListWorkConnections, _>(
+                ListWorkConnections::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<GetWorkConnection, _>(GetWorkConnection::KEY.to_owned(), handler, mapper)
     }
 
     fn register_provider_commands(

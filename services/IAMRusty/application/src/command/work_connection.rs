@@ -1,13 +1,13 @@
 //! Private, one-shot administration commands.
 //!
-//! Only an authenticated Hive adapter may supply the fresh administration decision. Neither command
+//! Only an authenticated Hive adapter may supply the fresh administration decision. No command
 //! accepts a serialized principal, catalogue entry or provider outcome.
 
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
 use iam_domain::{
-    entity::work_connection::{Administration, Audit, Operation, Refusal},
+    entity::work_connection::{view::ConnectionDetail, Administration, Operation, Refusal},
     port::repository::work_connection::{Mutation, WriteError},
 };
 use rustycog::{
@@ -19,7 +19,9 @@ use rustycog::{
 };
 use uuid::Uuid;
 
-use crate::usecase::work_connection::{WorkConnectionTarget, WorkConnectionUseCase};
+use crate::usecase::work_connection::{
+    Committed, WorkConnectionList, WorkConnectionTarget, WorkConnectionUseCase,
+};
 
 /// Owned command data. The writer supplies the Test id, deadline, result
 /// and historical activation; none can be credited from a caller's assertion.
@@ -74,16 +76,13 @@ impl WorkConnectionChange {
     }
 }
 
-struct AuthorizedTarget {
+struct AuthorizedOrganization {
     principal: PrincipalRef,
-    target: WorkConnectionTarget,
+    organization_id: Uuid,
 }
 
-impl AuthorizedTarget {
-    fn new(
-        authorization: Administration<'_>,
-        target: WorkConnectionTarget,
-    ) -> Result<Self, CommandError> {
+impl AuthorizedOrganization {
+    fn new(authorization: Administration<'_>, requested: Uuid) -> Result<Self, CommandError> {
         let Administration::Current {
             organization_id,
             principal,
@@ -91,39 +90,26 @@ impl AuthorizedTarget {
         else {
             return Err(forbidden());
         };
-        if organization_id.is_nil()
-            || organization_id != target.organization_id
-            || principal.validate().is_err()
-            || principal.subject.is_nil()
-        {
+        if authorization.organization_id().map_err(|_| forbidden())? != requested {
             return Err(forbidden());
         }
         Ok(Self {
             principal: principal.clone(),
-            target,
+            organization_id,
         })
     }
 
     const fn authorization(&self) -> Administration<'_> {
         Administration::Current {
-            organization_id: self.target.organization_id,
+            organization_id: self.organization_id,
             principal: &self.principal,
         }
-    }
-
-    fn validate(&self, operation_id: Uuid) -> Result<(), CommandError> {
-        if self.target.registration_id.is_nil()
-            || self.target.connection_id.is_nil()
-            || operation_id.is_nil()
-        {
-            return Err(invalid());
-        }
-        Ok(())
     }
 }
 
 pub(super) struct ApplyWorkConnection {
-    scope: AuthorizedTarget,
+    scope: AuthorizedOrganization,
+    target: WorkConnectionTarget,
     operation: Operation,
     change: WorkConnectionChange,
 }
@@ -140,7 +126,7 @@ impl fmt::Debug for ApplyWorkConnection {
 }
 
 impl Command for ApplyWorkConnection {
-    type Result = Audit;
+    type Result = Committed;
 
     fn command_type(&self) -> &'static str {
         Self::KEY
@@ -151,15 +137,17 @@ impl Command for ApplyWorkConnection {
     }
 
     fn validate(&self) -> Result<(), CommandError> {
-        if self.operation.correlation_id.is_nil() {
+        let (WorkConnectionTarget::Registration(id) | WorkConnectionTarget::Connection(id)) =
+            self.target;
+        if self.operation.correlation_id.is_nil() || self.operation.id.is_nil() || id.is_nil() {
             return Err(invalid());
         }
-        self.scope.validate(self.operation.id)
+        Ok(())
     }
 }
 
 pub(super) struct ReadWorkConnectionReceipt {
-    scope: AuthorizedTarget,
+    scope: AuthorizedOrganization,
     operation_id: Uuid,
 }
 
@@ -175,7 +163,7 @@ impl fmt::Debug for ReadWorkConnectionReceipt {
 }
 
 impl Command for ReadWorkConnectionReceipt {
-    type Result = Option<Audit>;
+    type Result = Committed;
 
     fn command_type(&self) -> &'static str {
         Self::KEY
@@ -186,7 +174,10 @@ impl Command for ReadWorkConnectionReceipt {
     }
 
     fn validate(&self) -> Result<(), CommandError> {
-        self.scope.validate(self.operation_id)
+        if self.operation_id.is_nil() {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
 
@@ -196,12 +187,14 @@ impl Command for ReadWorkConnectionReceipt {
 pub async fn apply_work_connection(
     service: &GenericCommandService,
     authorization: Administration<'_>,
+    organization_id: Uuid,
     target: WorkConnectionTarget,
     operation: Operation,
     change: WorkConnectionChange,
-) -> Result<Audit, CommandError> {
+) -> Result<Committed, CommandError> {
     let command = ApplyWorkConnection {
-        scope: AuthorizedTarget::new(authorization, target)?,
+        scope: AuthorizedOrganization::new(authorization, organization_id)?,
+        target,
         operation,
         change,
     };
@@ -214,11 +207,11 @@ pub async fn apply_work_connection(
 pub async fn work_connection_receipt(
     service: &GenericCommandService,
     authorization: Administration<'_>,
-    target: WorkConnectionTarget,
+    organization_id: Uuid,
     operation_id: Uuid,
-) -> Result<Option<Audit>, CommandError> {
+) -> Result<Committed, CommandError> {
     let command = ReadWorkConnectionReceipt {
-        scope: AuthorizedTarget::new(authorization, target)?,
+        scope: AuthorizedOrganization::new(authorization, organization_id)?,
         operation_id,
     };
     service.execute_once(command, CommandContext::new()).await
@@ -228,11 +221,11 @@ pub(super) struct WorkConnectionHandler(pub Arc<dyn WorkConnectionUseCase>);
 
 #[async_trait]
 impl CommandHandler<ApplyWorkConnection> for WorkConnectionHandler {
-    async fn handle(&self, command: ApplyWorkConnection) -> Result<Audit, CommandError> {
+    async fn handle(&self, command: ApplyWorkConnection) -> Result<Committed, CommandError> {
         self.0
             .apply(
                 command.scope.authorization(),
-                command.scope.target,
+                command.target,
                 command.operation,
                 command.change.mutation(),
             )
@@ -243,19 +236,132 @@ impl CommandHandler<ApplyWorkConnection> for WorkConnectionHandler {
 
 #[async_trait]
 impl CommandHandler<ReadWorkConnectionReceipt> for WorkConnectionHandler {
-    async fn handle(
-        &self,
-        command: ReadWorkConnectionReceipt,
-    ) -> Result<Option<Audit>, CommandError> {
+    async fn handle(&self, command: ReadWorkConnectionReceipt) -> Result<Committed, CommandError> {
         self.0
-            .receipt(
-                command.scope.authorization(),
-                command.scope.target,
-                command.operation_id,
-            )
+            .receipt(command.scope.authorization(), command.operation_id)
             .await
             .map_err(command_error)
     }
+}
+
+pub(super) struct ListWorkConnections {
+    scope: AuthorizedOrganization,
+    id: Uuid,
+}
+
+impl ListWorkConnections {
+    pub(super) const KEY: &str = "list_work_connections";
+}
+
+impl fmt::Debug for ListWorkConnections {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ListWorkConnections")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Command for ListWorkConnections {
+    type Result = WorkConnectionList;
+
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+
+    fn command_id(&self) -> Uuid {
+        self.id
+    }
+
+    fn validate(&self) -> Result<(), CommandError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CommandHandler<ListWorkConnections> for WorkConnectionHandler {
+    async fn handle(
+        &self,
+        command: ListWorkConnections,
+    ) -> Result<WorkConnectionList, CommandError> {
+        self.0
+            .list(command.scope.authorization())
+            .await
+            .map_err(command_error)
+    }
+}
+
+/// # Errors
+/// Rejects missing or foreign administration and unavailable writer snapshots.
+pub async fn list_work_connections(
+    service: &GenericCommandService,
+    authorization: Administration<'_>,
+    organization_id: Uuid,
+) -> Result<WorkConnectionList, CommandError> {
+    let command = ListWorkConnections {
+        scope: AuthorizedOrganization::new(authorization, organization_id)?,
+        id: Uuid::new_v4(),
+    };
+    service.execute_once(command, CommandContext::new()).await
+}
+
+pub(super) struct GetWorkConnection {
+    scope: AuthorizedOrganization,
+    id: Uuid,
+    connection_id: Uuid,
+}
+
+impl GetWorkConnection {
+    pub(super) const KEY: &str = "get_work_connection";
+}
+
+impl fmt::Debug for GetWorkConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GetWorkConnection").finish_non_exhaustive()
+    }
+}
+
+impl Command for GetWorkConnection {
+    type Result = ConnectionDetail;
+
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+
+    fn command_id(&self) -> Uuid {
+        self.id
+    }
+
+    fn validate(&self) -> Result<(), CommandError> {
+        if self.connection_id.is_nil() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CommandHandler<GetWorkConnection> for WorkConnectionHandler {
+    async fn handle(&self, command: GetWorkConnection) -> Result<ConnectionDetail, CommandError> {
+        self.0
+            .get(command.scope.authorization(), command.connection_id)
+            .await
+            .map_err(command_error)
+    }
+}
+
+/// # Errors
+/// Rejects missing authority, invalid IDs and unregistered or absent connections.
+pub async fn get_work_connection(
+    service: &GenericCommandService,
+    authorization: Administration<'_>,
+    organization_id: Uuid,
+    connection_id: Uuid,
+) -> Result<ConnectionDetail, CommandError> {
+    let command = GetWorkConnection {
+        scope: AuthorizedOrganization::new(authorization, organization_id)?,
+        id: Uuid::new_v4(),
+        connection_id,
+    };
+    service.execute_once(command, CommandContext::new()).await
 }
 
 pub(super) struct WorkConnectionErrorMapper;

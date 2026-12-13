@@ -2,12 +2,14 @@
 //! provider exchange. All evidence, time and history reads follow the locks.
 
 mod history;
+mod reads;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use iam_domain::{
     entity::work_connection::{
+        view::{ConnectionDetail, ConnectionSummary},
         Administration, ApprovedSlot, Change, Operation, Policy, Receipt, Refusal, Registration,
         TestOutcome, TestReport, WriterSnapshot, MAX_TEST_SECONDS,
     },
@@ -222,6 +224,43 @@ async fn decide(
 
 #[async_trait]
 impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
+    async fn list(
+        &self,
+        authorization: Administration<'_>,
+        approved: &BTreeMap<Uuid, Registration>,
+    ) -> Result<Vec<ConnectionSummary>, WriteError> {
+        reads::list(&self.writer, authorization, approved).await
+    }
+
+    async fn get(
+        &self,
+        authorization: Administration<'_>,
+        registration: Registration,
+    ) -> Result<Option<ConnectionDetail>, WriteError> {
+        reads::get(&self.writer, authorization, registration).await
+    }
+
+    async fn connection_for_operation(
+        &self,
+        authorization: Administration<'_>,
+        operation_id: Uuid,
+    ) -> Result<Option<Uuid>, WriteError> {
+        let organization_id = authorization.organization_id()?;
+        let row = self
+            .writer
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT c.connection_id FROM iam_work_connection_history h
+                 JOIN iam_work_connections c USING (connection_id)
+                 WHERE c.organization_id=$1 AND h.operation_id=$2",
+                [organization_id.into(), operation_id.into()],
+            ))
+            .await
+            .map_err(storage)?;
+        row.map(|r| r.try_get("", "connection_id").map_err(storage))
+            .transpose()
+    }
+
     async fn apply(
         &self,
         slot: ApprovedSlot<'_>,

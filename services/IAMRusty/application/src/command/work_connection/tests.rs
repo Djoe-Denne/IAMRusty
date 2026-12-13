@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +8,8 @@ use iam_configuration::{
 };
 use iam_domain::{
     entity::work_connection::{
-        Administration, ApprovedSlot, Audit, Change, Fact, Operation, Receipt, Registration,
+        view::{ConnectionDetail, ConnectionSummary},
+        Administration, ApprovedSlot, Audit, Change, Operation, Receipt, Registration,
         WriterSnapshot,
     },
     port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
@@ -18,11 +20,15 @@ use rustycog::{
 };
 use uuid::Uuid;
 
-use super::{apply_work_connection, work_connection_receipt, WorkConnectionChange};
+use super::{
+    apply_work_connection, get_work_connection, list_work_connections, work_connection_receipt,
+    WorkConnectionChange,
+};
 use crate::{
     command::CommandRegistryFactory,
     usecase::work_connection::{
-        WorkConnectionCatalogue, WorkConnectionTarget, WorkConnectionUseCaseImpl,
+        WorkConnectionCatalogue, WorkConnectionFact, WorkConnectionTarget,
+        WorkConnectionUseCaseImpl,
     },
 };
 
@@ -60,9 +66,26 @@ fn config() -> AppConfig {
     config
 }
 
-fn target(config: &AppConfig) -> WorkConnectionTarget {
+#[derive(Clone, Copy)]
+struct Target {
+    organization_id: Uuid,
+    registration_id: Uuid,
+    connection_id: Uuid,
+}
+
+impl Target {
+    const fn registration(self) -> WorkConnectionTarget {
+        WorkConnectionTarget::Registration(self.registration_id)
+    }
+
+    const fn connection(self) -> WorkConnectionTarget {
+        WorkConnectionTarget::Connection(self.connection_id)
+    }
+}
+
+fn target(config: &AppConfig) -> Target {
     let entry = &config.work_connections[0];
-    WorkConnectionTarget {
+    Target {
         organization_id: entry.organization_id,
         registration_id: entry.registration_id,
         connection_id: entry.connection_id,
@@ -77,7 +100,7 @@ fn operation(expected_version: Option<u64>) -> Operation {
     }
 }
 
-fn admin(principal: &PrincipalRef, target: WorkConnectionTarget) -> Administration<'_> {
+const fn admin(principal: &PrincipalRef, target: Target) -> Administration<'_> {
     Administration::Current {
         organization_id: target.organization_id,
         principal,
@@ -183,6 +206,33 @@ struct Writer {
 
 #[async_trait]
 impl WorkConnectionRepository for Writer {
+    async fn list(
+        &self,
+        _authorization: Administration<'_>,
+        _approved: &BTreeMap<Uuid, Registration>,
+    ) -> Result<Vec<ConnectionSummary>, WriteError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+
+    async fn get(
+        &self,
+        _authorization: Administration<'_>,
+        _registration: Registration,
+    ) -> Result<Option<ConnectionDetail>, WriteError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }
+
+    async fn connection_for_operation(
+        &self,
+        _authorization: Administration<'_>,
+        _operation_id: Uuid,
+    ) -> Result<Option<Uuid>, WriteError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.registration.lock().unwrap().map(|r| r.connection_id))
+    }
+
     async fn apply(
         &self,
         slot: ApprovedSlot<'_>,
@@ -249,7 +299,8 @@ async fn selected(config: &AppConfig) -> Registration {
     apply_work_connection(
         &commands,
         admin(&principal, target),
-        target,
+        target.organization_id,
+        target.registration(),
         operation(None),
         create(),
     )
@@ -297,27 +348,30 @@ async fn registered_commands_preserve_actor_and_operation_and_never_retry_uncert
     let writer = Arc::new(Writer::default());
     let commands = service(&config, writer.clone());
     let op = operation(None);
-    let fact = apply_work_connection(&commands, auth, target, op, create())
+    let org = target.organization_id;
+    let fact = apply_work_connection(&commands, auth, org, target.registration(), op, create())
         .await
         .unwrap();
-    assert_eq!(fact.fact, Fact::Created);
+    assert_eq!(fact.fact, WorkConnectionFact::Created);
     assert_eq!(fact.operation_id, op.id);
-    assert_eq!(fact.correlation_id, op.correlation_id);
-    assert_eq!(fact.authority_id, config.work_connections[0].authority_id);
+    let stored = writer.recorded.lock().unwrap().unwrap().audit;
+    assert_eq!(stored.correlation_id, op.correlation_id);
+    assert_eq!(stored.authority_id, config.work_connections[0].authority_id);
     assert_eq!(
-        work_connection_receipt(&commands, auth, target, op.id)
+        work_connection_receipt(&commands, auth, org, op.id)
             .await
             .unwrap(),
-        Some(fact)
+        fact
     );
     let foreign = PrincipalRef::new("https://other.example", actor.subject).unwrap();
-    let result = work_connection_receipt(&commands, admin(&foreign, target), target, op.id).await;
+    let result = work_connection_receipt(&commands, admin(&foreign, target), org, op.id).await;
     assert_eq!(result.unwrap_err().code(), "work_connection_unavailable");
-    assert_eq!(writer.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(writer.reads.load(Ordering::SeqCst), 4);
     let error = apply_work_connection(
         &commands,
         auth,
-        target,
+        org,
+        target.connection(),
         operation(Some(1)),
         WorkConnectionChange::Test { revision: 1 },
     )
@@ -336,7 +390,8 @@ async fn each_mismatched_receipt_coordinate_withholds_the_audit() {
     let writer = Arc::new(Writer::default());
     let commands = service(&config, writer.clone());
     let op = operation(None);
-    let original = apply_work_connection(&commands, auth, target, op, create())
+    let org = target.organization_id;
+    let original = apply_work_connection(&commands, auth, org, target.registration(), op, create())
         .await
         .unwrap();
     let committed = writer.recorded.lock().unwrap().unwrap();
@@ -350,7 +405,7 @@ async fn each_mismatched_receipt_coordinate_withholds_the_audit() {
         let mut wrong = committed;
         corrupt(&mut wrong.audit);
         *writer.recorded.lock().unwrap() = Some(wrong);
-        let error = work_connection_receipt(&commands, auth, target, op.id)
+        let error = work_connection_receipt(&commands, auth, org, op.id)
             .await
             .unwrap_err();
         assert_eq!(error.code(), "work_connection_unavailable");
@@ -358,10 +413,10 @@ async fn each_mismatched_receipt_coordinate_withholds_the_audit() {
     }
     *writer.recorded.lock().unwrap() = Some(committed);
     assert_eq!(
-        work_connection_receipt(&commands, auth, target, op.id)
+        work_connection_receipt(&commands, auth, org, op.id)
             .await
             .unwrap(),
-        Some(original)
+        original
     );
     assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
 }
@@ -389,19 +444,17 @@ async fn disabled_denied_foreign_and_malformed_targets_never_reach_the_writer() 
     let writer = Arc::new(Writer::default());
     let disabled = service(&AppConfig::default(), writer.clone());
     let commands = service(&config, writer.clone());
-    let foreign = WorkConnectionTarget {
+    let foreign = Target {
         organization_id: Uuid::new_v4(),
         ..target
     };
-    let wrong = WorkConnectionTarget {
+    let unknown = Target {
         connection_id: Uuid::new_v4(),
-        ..target
-    };
-    let unknown = WorkConnectionTarget {
         registration_id: Uuid::new_v4(),
         ..target
     };
-    let malformed = WorkConnectionTarget {
+    let malformed = Target {
+        connection_id: Uuid::nil(),
         registration_id: Uuid::nil(),
         ..target
     };
@@ -415,22 +468,66 @@ async fn disabled_denied_foreign_and_malformed_targets_never_reach_the_writer() 
         (&commands, admin(&invalid_actor, target), target, forbidden),
         (&commands, auth, foreign, forbidden),
         (&commands, admin(&actor, foreign), foreign, missing),
-        (&commands, auth, wrong, missing),
         (&commands, auth, unknown, missing),
         (&commands, auth, malformed, "work_connection_invalid"),
     ] {
         let op = operation(None);
-        let write = apply_work_connection(service, permission, scope, op, create())
-            .await
-            .unwrap_err();
-        let read = work_connection_receipt(service, permission, scope, op.id)
+        let org = scope.organization_id;
+        let write =
+            apply_work_connection(service, permission, org, scope.registration(), op, create())
+                .await
+                .unwrap_err();
+        let read = get_work_connection(service, permission, org, scope.connection_id)
             .await
             .unwrap_err();
         assert_class(&write, expected);
         assert_class(&read, expected);
+        if expected == forbidden {
+            let list = list_work_connections(service, permission, org)
+                .await
+                .unwrap_err();
+            let receipt = work_connection_receipt(service, permission, org, op.id)
+                .await
+                .unwrap_err();
+            assert_class(&list, forbidden);
+            assert_class(&receipt, forbidden);
+        }
     }
     assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
     assert_eq!(writer.reads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn selector_kind_and_organization_are_bound_before_dispatch_to_storage() {
+    let config = config();
+    let target = target(&config);
+    let org = target.organization_id;
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let auth = admin(&actor, target);
+    let writer = Arc::new(Writer::default());
+    let commands = service(&config, writer.clone());
+    for (selector, op, change) in [
+        (target.connection(), operation(None), create()),
+        (
+            target.registration(),
+            operation(Some(1)),
+            WorkConnectionChange::Revoke,
+        ),
+    ] {
+        let error = apply_work_connection(&commands, auth, org, selector, op, change)
+            .await
+            .unwrap_err();
+        assert_class(&error, "work_connection_invalid");
+    }
+    let disabled = service(&AppConfig::default(), writer.clone());
+    let empty = list_work_connections(&disabled, auth, org).await.unwrap();
+    assert!(empty.connections.is_empty() && empty.registrations.is_empty());
+    let missing = work_connection_receipt(&disabled, auth, org, Uuid::new_v4())
+        .await
+        .unwrap_err();
+    assert_class(&missing, "work_connection_not_found");
+    assert_eq!(writer.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -459,9 +556,21 @@ async fn malformed_mutations_and_invalid_preconditions_fail_before_writer_access
         (None, blank, invalid),
         (Some(1), missing_test, conflict),
     ] {
-        let error = apply_work_connection(&commands, auth, target, operation(version), change)
-            .await
-            .unwrap_err();
+        let selector = if matches!(change, WorkConnectionChange::Create { .. }) {
+            target.registration()
+        } else {
+            target.connection()
+        };
+        let error = apply_work_connection(
+            &commands,
+            auth,
+            target.organization_id,
+            selector,
+            operation(version),
+            change,
+        )
+        .await
+        .unwrap_err();
         assert_class(&error, expected);
     }
     for op in [
@@ -474,12 +583,19 @@ async fn malformed_mutations_and_invalid_preconditions_fail_before_writer_access
             ..operation(None)
         },
     ] {
-        let error = apply_work_connection(&commands, auth, target, op, create())
-            .await
-            .unwrap_err();
+        let error = apply_work_connection(
+            &commands,
+            auth,
+            target.organization_id,
+            target.registration(),
+            op,
+            create(),
+        )
+        .await
+        .unwrap_err();
         assert_class(&error, invalid);
     }
-    let error = work_connection_receipt(&commands, auth, target, Uuid::nil())
+    let error = work_connection_receipt(&commands, auth, target.organization_id, Uuid::nil())
         .await
         .unwrap_err();
     assert_class(&error, invalid);

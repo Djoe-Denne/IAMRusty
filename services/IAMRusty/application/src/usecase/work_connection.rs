@@ -2,44 +2,57 @@
 //! inferred from tracing metadata. The repository owns the final locked checks.
 
 mod catalogue;
+mod views;
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
 use iam_domain::{
     entity::work_connection::{
-        validate_label, Administration, ApprovedSlot, Audit, Operation, Receipt, Refusal,
+        validate_label, view::ConnectionDetail, Administration, ApprovedSlot, Operation, Receipt,
+        Refusal,
     },
     port::repository::work_connection::{Mutation, WorkConnectionRepository, WriteError},
 };
 use uuid::Uuid;
 
 pub use catalogue::WorkConnectionCatalogue;
+pub use views::{Committed, RegistrationChoice, WorkConnectionFact, WorkConnectionList};
 
-/// Opaque server-side selection, checked against the immutable boot catalogue.
+/// Creation selects an operator registration. Later operations name only
+/// the durable connection. IAM resolves the other coordinate.
 #[derive(Clone, Copy)]
-pub struct WorkConnectionTarget {
-    pub organization_id: Uuid,
-    pub registration_id: Uuid,
-    pub connection_id: Uuid,
+pub enum WorkConnectionTarget {
+    Registration(Uuid),
+    Connection(Uuid),
 }
 
 #[async_trait]
 pub trait WorkConnectionUseCase: Send + Sync {
+    async fn list(
+        &self,
+        authorization: Administration<'_>,
+    ) -> Result<WorkConnectionList, WriteError>;
+
+    async fn get(
+        &self,
+        authorization: Administration<'_>,
+        connection_id: Uuid,
+    ) -> Result<ConnectionDetail, WriteError>;
+
     async fn apply(
         &self,
         authorization: Administration<'_>,
         target: WorkConnectionTarget,
         operation: Operation,
         mutation: Mutation<'_>,
-    ) -> Result<Audit, WriteError>;
+    ) -> Result<Committed, WriteError>;
 
     async fn receipt(
         &self,
         authorization: Administration<'_>,
-        target: WorkConnectionTarget,
         operation_id: Uuid,
-    ) -> Result<Option<Audit>, WriteError>;
+    ) -> Result<Committed, WriteError>;
 }
 
 pub struct WorkConnectionUseCaseImpl {
@@ -61,14 +74,8 @@ impl WorkConnectionUseCaseImpl {
         authorization: Administration<'_>,
         target: WorkConnectionTarget,
     ) -> Result<ApprovedSlot<'_>, Refusal> {
-        if !matches!(authorization, Administration::Current { organization_id, .. }
-            if organization_id == target.organization_id)
-        {
-            return Err(Refusal::Unauthorized);
-        }
-        let slot = self.catalogue.resolve(target)?;
-        authorization.actor(slot.registration)?;
-        Ok(slot)
+        self.catalogue
+            .resolve(authorization.organization_id()?, target)
     }
 }
 
@@ -77,7 +84,9 @@ fn validate_mutation(operation: Operation, mutation: Mutation<'_>) -> Result<(),
         return Err(Refusal::OperationConflict);
     }
     if matches!(mutation, Mutation::Create { .. }) != operation.expected_version.is_none()
-        || operation.expected_version == Some(0)
+        || operation
+            .expected_version
+            .is_some_and(|v| v == 0 || i64::try_from(v).is_err())
     {
         return Err(Refusal::StaleVersion);
     }
@@ -96,9 +105,13 @@ fn validate_mutation(operation: Operation, mutation: Mutation<'_>) -> Result<(),
             }
             Ok(())
         }
-        Mutation::Test { revision: 0 }
-        | Mutation::Enable { revision: 0 }
-        | Mutation::Rollback { revision: 0 } => Err(Refusal::WrongRevision),
+        Mutation::Test { revision }
+        | Mutation::Enable { revision }
+        | Mutation::Rollback { revision }
+            if revision == 0 || i64::try_from(revision).is_err() =>
+        {
+            Err(Refusal::WrongRevision)
+        }
         Mutation::Finish { test_id } if test_id.is_nil() => Err(Refusal::InvalidTest),
         _ => Ok(()),
     }
@@ -110,7 +123,7 @@ fn checked_audit(
     authorization: Administration<'_>,
     operation_id: Uuid,
     receipt: &Receipt,
-) -> Result<Audit, WriteError> {
+) -> Result<Committed, WriteError> {
     let registration = slot.registration;
     let audit = receipt.audit;
     if audit.organization_id != registration.organization_id
@@ -121,19 +134,71 @@ fn checked_audit(
     {
         return Err(WriteError::Unavailable);
     }
-    Ok(audit)
+    Ok(audit.into())
 }
 
 #[async_trait]
 impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
+    async fn list(
+        &self,
+        authorization: Administration<'_>,
+    ) -> Result<WorkConnectionList, WriteError> {
+        let organization = authorization.organization_id()?;
+        let Some(approved) = self.catalogue.approved(organization) else {
+            return Ok(WorkConnectionList::default());
+        };
+        let mut connections = self.writer.list(authorization, approved).await?;
+        let mut claimed = HashSet::new();
+        for connection in &connections {
+            let registration = approved.get(&connection.connection_id);
+            if registration.map(|r| r.registration_id) != Some(connection.registration_id)
+                || !claimed.insert(connection.connection_id)
+            {
+                return Err(WriteError::Unavailable);
+            }
+        }
+        connections.sort_unstable_by_key(|c| c.connection_id);
+        Ok(WorkConnectionList {
+            registrations: self.catalogue.choices(approved, &claimed),
+            connections,
+        })
+    }
+
+    async fn get(
+        &self,
+        authorization: Administration<'_>,
+        connection_id: Uuid,
+    ) -> Result<ConnectionDetail, WriteError> {
+        let slot = self.select(
+            authorization,
+            WorkConnectionTarget::Connection(connection_id),
+        )?;
+        let detail = self
+            .writer
+            .get(authorization, slot.registration)
+            .await?
+            .ok_or(Refusal::WrongRegistration)?;
+        if detail.connection.connection_id != connection_id
+            || detail.connection.registration_id != slot.registration.registration_id
+        {
+            return Err(WriteError::Unavailable);
+        }
+        Ok(detail)
+    }
+
     async fn apply(
         &self,
         authorization: Administration<'_>,
         target: WorkConnectionTarget,
         operation: Operation,
         mutation: Mutation<'_>,
-    ) -> Result<Audit, WriteError> {
+    ) -> Result<Committed, WriteError> {
         let slot = self.select(authorization, target)?;
+        if matches!(mutation, Mutation::Create { .. })
+            != matches!(target, WorkConnectionTarget::Registration(_))
+        {
+            return Err(Refusal::InvalidConfiguration.into());
+        }
         validate_mutation(operation, mutation)?;
         let receipt = self
             .writer
@@ -145,18 +210,33 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
     async fn receipt(
         &self,
         authorization: Administration<'_>,
-        target: WorkConnectionTarget,
         operation_id: Uuid,
-    ) -> Result<Option<Audit>, WriteError> {
-        let slot = self.select(authorization, target)?;
+    ) -> Result<Committed, WriteError> {
+        let organization = authorization.organization_id()?;
         if operation_id.is_nil() {
             return Err(Refusal::OperationConflict.into());
         }
-        self.writer
-            .receipt(slot.registration, authorization, operation_id)
+        if self.catalogue.approved(organization).is_none() {
+            return Err(Refusal::WrongRegistration.into());
+        }
+        let id = self
+            .writer
+            .connection_for_operation(authorization, operation_id)
             .await?
-            .as_ref()
-            .map(|receipt| checked_audit(slot, authorization, operation_id, receipt))
-            .transpose()
+            .ok_or(Refusal::WrongRegistration)?;
+        let slot = self.select(authorization, WorkConnectionTarget::Connection(id))?;
+        let receipt = self
+            .writer
+            .receipt(slot.registration, authorization, operation_id)
+            .await;
+        // After successful admin admission, an operation owned by another
+        // actor is indistinguishable from an absent or foreign operation.
+        match receipt {
+            Ok(Some(receipt)) => checked_audit(slot, authorization, operation_id, &receipt),
+            Ok(None) | Err(WriteError::Refused(Refusal::Unauthorized)) => {
+                Err(Refusal::WrongRegistration.into())
+            }
+            Err(error) => Err(error),
+        }
     }
 }

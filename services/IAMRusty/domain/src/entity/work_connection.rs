@@ -6,6 +6,8 @@
 //! and receipt together. A replay returns only the original receipt. Never hold
 //! these locks across provider I/O or treat a decision as a committed result.
 
+pub mod view;
+
 use std::collections::BTreeMap;
 
 use rustycog::permission::PrincipalRef;
@@ -66,6 +68,22 @@ pub enum Administration<'a> {
 
 impl Administration<'_> {
     /// # Errors
+    /// Rejects missing authority, invalid principals and unscoped decisions.
+    pub fn organization_id(self) -> Result<Uuid, Refusal> {
+        let Self::Current {
+            organization_id,
+            principal,
+        } = self
+        else {
+            return Err(Refusal::Unauthorized);
+        };
+        if organization_id.is_nil() || principal.validate().is_err() || principal.subject.is_nil() {
+            return Err(Refusal::Unauthorized);
+        }
+        Ok(organization_id)
+    }
+
+    /// # Errors
     /// Rejects missing authority, invalid principals and foreign organizations.
     pub fn actor(self, registration: Registration) -> Result<Fingerprint, Refusal> {
         let Self::Current {
@@ -75,11 +93,7 @@ impl Administration<'_> {
         else {
             return Err(Refusal::Unauthorized);
         };
-        if organization_id != registration.organization_id
-            || organization_id.is_nil()
-            || principal.validate().is_err()
-            || principal.subject.is_nil()
-        {
+        if self.organization_id()? != registration.organization_id {
             return Err(Refusal::Unauthorized);
         }
         // The fixed-width subject suffix preserves the exact issuer boundary.
