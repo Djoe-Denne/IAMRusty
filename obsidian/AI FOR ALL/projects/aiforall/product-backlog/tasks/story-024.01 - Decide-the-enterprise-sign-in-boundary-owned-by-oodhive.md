@@ -1,10 +1,10 @@
 ---
 id: STORY-024.01
 title: Decide the enterprise sign-in boundary owned by oodhive
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:50Z'
-updated_date: '2026-12-18T14:08:27Z'
+updated_date: '2026-12-18T16:28:19Z'
 labels:
   - enterprise
   - technical
@@ -78,4 +78,6 @@ At 7f04f28d, ADR 0419 compares direct adapters and WorkConnect. The user request
 E1: ADR 0419 traces IAM, OAuthConnect, WorkConnect and Hive ownership at 7f04f28d and distinguishes missing and unverified paths. Native protocols tests verified LDAP and SAML through the real OAuthConnect client, PostgreSQL single-use redemption and the separate Dex discovery/authorization control. E2: ADR 0419 compares both designs and records open choices; no matched cost benchmark. The additional service delivery remains in progress: gateway/IAM Chromium verification is blocked by the GitHub-only browser operation. The isolated pilot is not hosted proof.
 
 S01 / PR #132: the isolated WorkConnect pilot passed all 25 named checks against real OpenLDAP and SimpleSAMLphp in [hosted run 50282283408](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50282283408), repeated in [50287489496](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50287489496). This covers the bridge, not an IAM session. Backend k6 E2E: required. The platform gate is the separate auth-work-ldap case with the compiled Web bundle, local MFA and effective access. Neither pilot ratifies ADR 0419 or establishes direct OIDC or a cost comparison.
+
+S01 closeout - PR #132, 1df1c36b. The deployed verification supersedes the earlier pending status. [CI](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50329614474) passed on attempt 2. [Hosted k6](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50331972404) used the five saved builds from attempt 1 of the same revision and passed 16 scenarios and 301 named checks, including 25 for the bridge and 41 for the public LDAP journey. The real IAM callback, explicit Link, MFA, identity, return, Hive authorization and cleanup were verified. This closes the boundary decision and its S01 deployment gate. ADRs 0419 and 0421 remain Proposed; full SAML and direct OIDC journeys are separate stories.
 <!-- SECTION:NOTES:END -->
