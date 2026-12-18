@@ -312,26 +312,42 @@ async function activate(page, context) {
   return reference.value;
 }
 
-// A generic alert could also mean that discovery or the exchange failed.
-// Check the single IAM response without exporting its body or callback URL.
-function observeFailure(page, operation) {
-  const responses = [];
-  page.on('response', (response) => {
-    if (response.url() === `${origin}/iam/api/browser/${operation}` && response.request().method() === 'POST') {
-      responses.push(response);
+// Response headers and a rendered alert do not establish that the body is
+// available through Chromium. Read only the finished, matching POST.
+function observePost(page, urls, onlyStatus) {
+  const completed = [];
+  page.on('requestfinished', (request) => {
+    if (request.method() === 'POST' && urls.includes(request.url())) {
+      completed.push(request.response().catch(() => null));
     }
   });
-  return async (status, code) => {
-    // DOM and network events are independent observations. Wait for the
-    // event without resubmitting a challenge, proof or provider request.
+  return async () => {
     const deadline = Date.now() + 5000;
-    while (!responses.length && Date.now() < deadline) await delay(50);
-    const body = await responses[0]?.json().catch(() => null);
-    return {
-      single: responses.length === 1,
-      status: responses[0]?.status() === status,
-      reason: body?.error?.code === code && !body.registration_token,
-    };
+    let responses = [];
+    do {
+      const observed = await Promise.all(completed);
+      responses = onlyStatus ? observed.filter((r) => r?.status() === onlyStatus) : observed;
+      if (responses.length) break;
+      await delay(50);
+    } while (Date.now() < deadline);
+    const response = responses[0];
+    let body;
+    try {
+      const text = await response?.text();
+      if (text && text.length <= 16384) body = JSON.parse(text);
+    } catch { /* Missing or malformed evidence must fail the envelope check. */ }
+    return { single: responses.length === 1, status: response?.status(), body };
+  };
+}
+
+function observeFailure(page, operation) {
+  const read = observePost(page, [`${origin}/iam/api/browser/${operation}`]);
+  return async (status, code) => {
+    const result = await read();
+    const envelope = typeof result.body?.error?.code === 'string'
+      && !Object.prototype.hasOwnProperty.call(result.body, 'registration_token');
+    return { single: result.single, status: result.status === status, envelope,
+      reason: envelope && result.body.error.code === code };
   };
 }
 
@@ -352,6 +368,7 @@ async function refusal(entry, attempt, user = 'alex') {
       [`${attempt}-browser-return`]: () => returned,
       [`${attempt}-one-completion`]: (r) => r.single,
       [`${attempt}-iam-status`]: (r) => r.status,
+      [`${attempt}-iam-envelope`]: (r) => r.envelope,
       [`${attempt}-iam-reason`]: (r) => r.reason,
       [`${attempt}-no-session`]: () => anonymous,
     })) throw new Error('LDAP_REFUSAL_FAILED');
@@ -361,22 +378,19 @@ async function refusal(entry, attempt, user = 'alex') {
 async function outage(entry, factor) {
   const context = await browser.newContext();
   const page = await context.newPage();
-  const posts = [];
+  const read = observePost(page, [`${issuer}/ldap`]);
   let callbacks = 0;
   try {
     page.on('request', (req) => {
       if (req.url().startsWith(`${origin}/iam/api/auth/orion/callback`)) callbacks++;
     });
-    page.on('response', (res) => {
-      if (res.url() === `${issuer}/ldap` && res.request().method() === 'POST') posts.push(res);
-    });
     await page.goto(`${origin}/login?entry=${entry}`);
     await press(page, 'Annuaire Orion');
     await directory(page, 'login', 'sam');
     const failed = await ready(page, `${issuer}/ldap`, 'body');
-    const body = await posts[0]?.json().catch(() => null);
-    expect('outage-no-session', failed && posts.length === 1 && posts[0].status() === 503
-      && body?.error === 'temporarily_unavailable' && callbacks === 0 && await signedOut(context));
+    const post = await read();
+    expect('outage-no-session', failed && post.single && post.status === 503
+      && post.body?.error === 'temporarily_unavailable' && callbacks === 0 && await signedOut(context));
     // Keep the directory unavailable throughout the independent password
     // journey. Only the established password and a fresh local code may win.
     expect('outage-password-requires-factor', await passwordPage(page, true) && await signedOut(context));
@@ -583,15 +597,11 @@ async function concurrentLogin(page, context, login, factor) {
     expect('requested-page', await ready(page, settings, 'main h1'));
     const winner = (await context.cookies()).find((c) => c.name === '__Host-oodhive_session');
     expect('iam-account', Boolean(winner) && await account(page));
-    const conflicts = [];
-    other.on('response', (res) => {
-      if (res.status() === 409 && ['challenge', 'mfa'].some((op) =>
-        res.url() === `${origin}/iam/api/browser/${op}`)) conflicts.push(res);
-    });
+    const readConflict = observePost(other, ['challenge', 'mfa'].map((op) => `${origin}/iam/api/browser/${op}`), 409);
     await submitFactor(other, factor);
     const alert = await ready(other, mfa, 'main [role=alert]');
-    const conflict = await conflicts[0]?.json().catch(() => null);
-    expect('competing-login-refused', alert && conflicts.length === 1 && conflict?.error?.code === 'flow_unavailable');
+    const conflict = await readConflict();
+    expect('competing-login-refused', alert && conflict.single && conflict.body?.error?.code === 'flow_unavailable');
     const sessions = (await context.cookies()).filter((c) => c.name === '__Host-oodhive_session');
     expect('winning-session-preserved', sessions.length === 1 && sessions[0].value === winner.value && await account(page));
   } finally { await other.close(); }
