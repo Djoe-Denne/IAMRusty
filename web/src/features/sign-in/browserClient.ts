@@ -7,7 +7,8 @@ type SignInOperation = "password" | "github_start" | "enterprise_start" | "compl
 type SignupOperation = "signup" | "signup_complete";
 type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
-type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | "account" | "renew" | "logout" | "authenticator";
+type WorkLinkOperation = "enterprise_link_start" | "enterprise_link_complete" | "enterprise_link_confirm";
+type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | WorkLinkOperation | "account" | "renew" | "logout" | "authenticator";
 type RequestMethod = "GET" | "POST" | "PATCH" | "DELETE";
 export interface BrowserAccount {
   id: string;
@@ -46,6 +47,9 @@ const paths: Record<Operation, string> = {
   github_link_start: "/iam/api/browser/github/link/start",
   github_link_complete: "/iam/api/browser/github/link/complete",
   github_link_confirm: "/iam/api/browser/github/link/confirm",
+  enterprise_link_start: "/iam/api/browser/enterprise/link/start",
+  enterprise_link_complete: "/iam/api/browser/enterprise/link/complete",
+  enterprise_link_confirm: "/iam/api/browser/enterprise/link/confirm",
 };
 const returnRoutes = new Set(["/", "/status", "/status/", "/account/settings"]);
 const projectReturnRoute = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -297,7 +301,7 @@ async function boundOperation(
   guidedExisting = false,
 ): Promise<{ status: number; value: unknown; keyId: string }> {
   const established = operation === "account" || operation === "renew" || operation === "logout" || operation === "authenticator"
-    || operation.startsWith("github_link_");
+    || operation.startsWith("github_link_") || operation.startsWith("enterprise_link_");
   const waitsForRevocation = operation === "logout" || ((operation === "mfa" || operation === "authenticator")
     && body.action === "confirm");
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitsForRevocation ? 10_000 : 5_000)]);
@@ -449,6 +453,32 @@ export async function confirmGithubLink(signal: AbortSignal, keyId: string): Pro
   const result = await boundOperation("github_link_confirm", {}, signal, keyId);
   const data = object(result.value);
   if (result.status !== 200 || data.state !== "linked" || data.provider !== "github") return invalidResponse();
+}
+
+export async function startWorkLink(entry: string, connection: string, signal: AbortSignal, keyId: string) {
+  const result = await boundOperation("enterprise_link_start", { entry, connection_id: connection }, signal, keyId);
+  if (result.status !== 200) return invalidResponse();
+  return parseProviderUrl(result.value);
+}
+
+export async function previewWorkLink(signal: AbortSignal, keyId: string) {
+  const result = await boundOperation("enterprise_link_complete", {}, signal, keyId);
+  const data = object(result.value);
+  if (result.status !== 200 || data.state !== "link_confirmation_required"
+    || typeof data.attempt_id !== "string" || !uuid.test(data.attempt_id)
+    || typeof data.connection_id !== "string" || !uuid.test(data.connection_id)
+    || typeof data.label !== "string" || !data.label || data.label.length > 128) return invalidResponse();
+  return { attemptId: data.attempt_id, connection: data.connection_id, label: data.label };
+}
+
+export async function confirmWorkLink(
+  preview: Awaited<ReturnType<typeof previewWorkLink>>, signal: AbortSignal, keyId: string,
+) {
+  const result = await boundOperation("enterprise_link_confirm", { attempt_id: preview.attemptId }, signal, keyId);
+  const data = object(result.value);
+  if (result.status !== 200 || data.state !== "linked" || data.connection_id !== preview.connection) {
+    return invalidResponse();
+  }
 }
 
 /** Anonymous, generic feedback only; no account lookup or authentication. */

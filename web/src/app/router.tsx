@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createBrowserRouter, Link, Outlet, useLoaderData, useLocation, useNavigate } from "react-router";
 import { AccountEntry } from "../features/sign-in/AccountEntry";
 import { GithubLinkSettings } from "../features/sign-in/GithubLinkSettings";
+import { WorkLinkSettings } from "../features/sign-in/WorkLinkSettings";
 import { AccountSettingsView } from "../features/account-settings/AccountSettingsView";
 import { PasswordChangeSettings } from "../features/account-settings/PasswordChangeSettings";
 import { TotpSettings } from "../features/sign-in/TotpSettings";
@@ -102,6 +103,7 @@ function AccountSettingsRoute() {
         signInMethods={state.kind === "verified" ? <>
           <ProfileAddresses key={revision} bindingKeyId={state.account.bindingKeyId} />
           <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
+          <WorkLinkSettings bindingKeyId={state.account.bindingKeyId} />
           <PasswordChangeSettings showError={passwordChangeError}
             onChangePassword={(current, next, signal) =>
               browserChangePassword(state.account.bindingKeyId, current, next, signal)}
