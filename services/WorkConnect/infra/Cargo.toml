@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 work-connect-domain = { path = "../domain" }
 work-connect-configuration = { path = "../configuration" }
+argon2.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
@@ -25,6 +26,7 @@ sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 url.workspace = true
 uuid.workspace = true
+zeroize = "=1.8.2"
 
 [dev-dependencies]
 rand_10.workspace = true

@@ -1,4 +1,6 @@
-use super::{account_sid, check_response, filter, guid, password, Failure, Principal};
+use super::{
+    account_sid, check_response, filter, guid, password, Failure, Principal, ReaderChecks,
+};
 use ldap3::{
     asn1::{StructureTag, TagClass, PL},
     ResultEntry,
@@ -153,6 +155,23 @@ fn partial_search_referrals_and_unavailable_are_never_success() {
             Err(Failure::Unavailable)
         ));
     }
+}
+
+#[test]
+fn saturated_reader_preserves_peer_capacity_and_releases_both_slots() -> Result<(), Failure> {
+    let first = ReaderChecks::new();
+    let second = ReaderChecks::new();
+    let third = ReaderChecks::new();
+    let permit = first.acquire()?;
+    let _other = first.acquire()?;
+    assert!(matches!(first.acquire(), Err(Failure::Unavailable)));
+    let _peer = second.acquire()?;
+    let _another = second.acquire()?;
+    assert!(matches!(third.acquire(), Err(Failure::Unavailable)));
+    drop(permit);
+    drop(first.acquire()?);
+    drop(third.acquire()?);
+    Ok(())
 }
 
 #[test]

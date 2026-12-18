@@ -12,14 +12,15 @@ use rustycog::{
 use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use work_connect_application::{command::CommandRegistryFactory, Bridge};
-use work_connect_configuration::{Config, Provider};
+use work_connect_configuration::{Config, Instance, Provider};
 use work_connect_domain::{
     port::{Authenticator, Signer},
     Connection,
 };
 use work_connect_http::{create_prefixed_router, create_router, Publication, SERVICE_PREFIX};
 use work_connect_infra::{
-    repository::Store, ActiveDirectory, CpuBudget, Directory, Issuer, ServiceProvider,
+    repository::Store, ActiveDirectory, CpuBudget, Directory, Issuer, RegistrationSecrets,
+    ServiceProvider,
 };
 
 /// One composition root in both deployment modes.
@@ -48,30 +49,12 @@ fn boot_error(stage: &str) -> DomainError {
     }
 }
 
-fn reserve_secret(secrets: &mut HashSet<String>, digest: String) -> Result<(), DomainError> {
-    if secrets.insert(digest) {
-        Ok(())
-    } else {
-        Err(boot_error("connection registration"))
-    }
-}
-
-#[test]
-fn directory_and_client_credentials_share_one_non_disclosing_reuse_check() {
-    let mut secrets = HashSet::new();
-    let fingerprint = work_connect_domain::digest("synthetic reader");
-    assert!(reserve_secret(&mut secrets, fingerprint.clone()).is_ok());
-    let duplicate = reserve_secret(&mut secrets, fingerprint.clone()).expect_err("reuse");
-    assert!(!duplicate.to_string().contains(&fingerprint));
-    assert!(reserve_secret(&mut secrets, work_connect_domain::digest("other client")).is_ok());
-}
-
 fn authenticator(
     provider: Provider,
     issuer: &str,
     store: &Store,
     cpu: CpuBudget,
-    secrets: &mut HashSet<String>,
+    secrets: &mut RegistrationSecrets,
 ) -> Result<Arc<dyn Authenticator>, DomainError> {
     match provider {
         Provider::Ldap {
@@ -96,9 +79,9 @@ fn authenticator(
                 search_account_guid,
                 search_password_file,
                 cpu,
+                secrets,
             )
             .map_err(|_| boot_error("AD DS registration"))?;
-            reserve_secret(secrets, directory.search_secret_digest().to_owned())?;
             Ok(Arc::new(directory))
         }
         Provider::Saml {
@@ -141,39 +124,11 @@ impl AppBuilder {
             ReadinessProbe::new("work-connect-service")
                 .with_database(Arc::new(store.readiness_connection())),
         );
-        let mut keys = HashSet::new();
-        let mut secrets = HashSet::new();
-        let mut entries = Vec::new();
-        for item in config.connections {
-            let issuer = format!("{}{SERVICE_PREFIX}/{}", config.origin, item.slug);
-            let cpu = CpuBudget::default();
-            let signer = Issuer::new(&read(&item.signing_key_file)?, cpu.clone())
-                .map_err(|_| boot_error("issuer key"))?;
-            let raw = read(&item.client_secret_file)?;
-            let secret = raw.trim_end_matches(['\r', '\n']);
-            if !(32..=128).contains(&secret.len())
-                || !secret
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                || !keys.insert(signer.jwks().to_owned())
-            {
-                return Err(boot_error("connection registration"));
-            }
-            reserve_secret(&mut secrets, work_connect_domain::digest(secret))?;
-            let upstream = authenticator(item.provider, &issuer, &store, cpu, &mut secrets)?;
-            let client = Connection {
-                issuer,
-                organization: item.organization,
-                client_id: item.client_id,
-                redirect_uri: item.redirect_uri,
-                test_redirect_uri: item.test_redirect_uri,
-                signup_redirect_uri: item.signup_redirect_uri,
-            };
-            entries.push((
-                item.slug,
-                Bridge::new(client, secret, upstream, store.clone(), Arc::new(signer)),
-            ));
-        }
+        let origin = config.origin.clone();
+        let entries =
+            tokio::task::spawn_blocking(move || register(config.connections, &origin, &store))
+                .await
+                .map_err(|_| boot_error("connection registration"))??;
         let publications = entries
             .iter()
             .map(|(slug, bridge)| {
@@ -202,6 +157,52 @@ impl AppBuilder {
             server: config.server,
         })
     }
+}
+
+// Read and validate all credentials on one blocking worker. Drop the
+// catalogue reuse index before publishing any connection.
+fn register(
+    connections: Vec<Instance>,
+    origin: &str,
+    store: &Arc<Store>,
+) -> Result<Vec<(String, Bridge)>, DomainError> {
+    let mut keys = HashSet::new();
+    let mut secrets =
+        RegistrationSecrets::new().map_err(|_| boot_error("connection registration"))?;
+    let mut entries = Vec::with_capacity(connections.len());
+    for item in connections {
+        let issuer = format!("{origin}{SERVICE_PREFIX}/{}", item.slug);
+        let cpu = CpuBudget::default();
+        let signer = Issuer::new(&read(&item.signing_key_file)?, cpu.clone())
+            .map_err(|_| boot_error("issuer key"))?;
+        let raw = read(&item.client_secret_file)?;
+        let secret = raw.trim_end_matches(['\r', '\n']);
+        if !(32..=128).contains(&secret.len())
+            || !secret
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || !keys.insert(signer.jwks().to_owned())
+        {
+            return Err(boot_error("connection registration"));
+        }
+        secrets
+            .reserve(secret)
+            .map_err(|_| boot_error("connection registration"))?;
+        let upstream = authenticator(item.provider, &issuer, store, cpu, &mut secrets)?;
+        let client = Connection {
+            issuer,
+            organization: item.organization,
+            client_id: item.client_id,
+            redirect_uri: item.redirect_uri,
+            test_redirect_uri: item.test_redirect_uri,
+            signup_redirect_uri: item.signup_redirect_uri,
+        };
+        entries.push((
+            item.slug,
+            Bridge::new(client, secret, upstream, store.clone(), Arc::new(signer)),
+        ));
+    }
+    Ok(entries)
 }
 
 impl Application {

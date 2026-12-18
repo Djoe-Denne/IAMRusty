@@ -24,7 +24,9 @@ use work_connect_domain::{
     port::{repository::TransactionRepository, Authenticator, Evidence},
     Authorization, Failure, Transaction,
 };
-use work_connect_infra::{repository::Store, ActiveDirectory, CpuBudget, ServiceProvider};
+use work_connect_infra::{
+    repository::Store, ActiveDirectory, CpuBudget, RegistrationSecrets, ServiceProvider,
+};
 use work_connect_setup::AppBuilder;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -35,8 +37,9 @@ async fn ad_reader_rotation_requires_a_fresh_registration() -> Result<()> {
     let trust = fixtures::certificates(105)?;
     let ca = write(dir.path(), "directory-ca", &trust.ca)?;
     let reader = Uuid::new_v4();
-    let path = write(dir.path(), "reader", &Uuid::new_v4().simple().to_string())?;
-    let register = || {
+    let initial = Uuid::new_v4().simple().to_string();
+    let path = write(dir.path(), "reader", &initial)?;
+    let register = |secrets: &mut RegistrationSecrets| {
         ActiveDirectory::new(
             "ldaps://dc.example.invalid:636".into(),
             "OU=People,DC=example,DC=invalid".into(),
@@ -44,19 +47,36 @@ async fn ad_reader_rotation_requires_a_fresh_registration() -> Result<()> {
             reader,
             path.clone(),
             CpuBudget::default(),
+            secrets,
         )
     };
-    let first = register()?;
+    let mut catalogue = RegistrationSecrets::new()?;
+    catalogue.reserve(&initial)?;
+    ensure!(
+        register(&mut catalogue).is_err(),
+        "reader reused a client secret"
+    );
+    let mut catalogue = RegistrationSecrets::new()?;
+    let first = register(&mut catalogue)?;
+    ensure!(
+        catalogue.reserve(&initial).is_err(),
+        "client reused a reader password"
+    );
     ensure!(first.start().await?.is_none());
     fs::write(&path, " ")?;
-    ensure!(register().is_err(), "empty reader credential accepted");
+    ensure!(
+        register(&mut catalogue).is_err(),
+        "empty reader credential accepted"
+    );
     fs::write(&path, Uuid::new_v4().simple().to_string())?;
     ensure!(matches!(first.start().await, Err(Failure::Unavailable)));
-    let next = register()?;
+    let next = register(&mut RegistrationSecrets::new()?)?;
     ensure!(next.start().await?.is_none());
-    ensure!(first.search_secret_digest() != next.search_secret_digest());
     fs::write(&path, vec![b'x'; 4099])?;
-    ensure!(register().is_err(), "oversized reader credential accepted");
+    ensure!(
+        register(&mut catalogue).is_err(),
+        "oversized reader credential accepted"
+    );
     Ok(())
 }
 

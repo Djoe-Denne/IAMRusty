@@ -1,7 +1,7 @@
 //! Explicit AD DS profile. No simple-bind name fallback is trusted as identity.
 
 use super::{check_result, Directory};
-use crate::CpuBudget;
+use crate::{credentials::ReaderVerifier, CpuBudget, RegistrationSecrets};
 use async_trait::async_trait;
 use ldap3::{
     asn1::{StructureTag, TagClass, PL},
@@ -12,21 +12,47 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use uuid::Uuid;
 use work_connect_domain::{
-    digest,
     port::{Authenticator, Evidence, Redirect},
     Failure,
 };
+use zeroize::Zeroizing;
+
+// Bound memory-hard verification across all connections, including requests
+// whose caller timed out while the blocking worker was still running.
+static READER_CHECKS: Semaphore = Semaphore::const_new(4);
+
+struct ReaderChecks(Arc<Semaphore>);
+
+impl ReaderChecks {
+    fn new() -> Self {
+        // A single directory cannot occupy every verification slot.
+        Self(Arc::new(Semaphore::new(2)))
+    }
+
+    fn acquire(&self) -> Result<(OwnedSemaphorePermit, SemaphorePermit<'static>), Failure> {
+        let local = Arc::clone(&self.0)
+            .try_acquire_owned()
+            .map_err(|_| Failure::Unavailable)?;
+        let shared = READER_CHECKS
+            .try_acquire()
+            .map_err(|_| Failure::Unavailable)?;
+        Ok((local, shared))
+    }
+}
 
 /// A fixed domain controller, trust store, search scope and dedicated reader.
 pub struct ActiveDirectory {
     directory: Directory,
     reader: Uuid,
     password_file: PathBuf,
-    fingerprint: String,
+    verifier: Arc<ReaderVerifier>,
+    checks: ReaderChecks,
     cpu: CpuBudget,
 }
 
@@ -72,37 +98,36 @@ impl ActiveDirectory {
         reader: Uuid,
         password_file: PathBuf,
         cpu: CpuBudget,
+        secrets: &mut RegistrationSecrets,
     ) -> Result<Self, Failure> {
         if reader.is_nil() || people_dn.trim().is_empty() {
             return Err(Failure::Denied);
         }
         let ca = read_bounded(ca_file, 1024 * 1024)?;
+        let secret = Zeroizing::new(password(read_bounded(&password_file, 4098)?)?);
+        secrets.reserve(&secret)?;
         Ok(Self {
             directory: Directory::new(endpoint, people_dn, ca.as_bytes())?,
             reader,
-            fingerprint: digest(&password(read_bounded(&password_file, 4098)?)?),
+            verifier: Arc::new(ReaderVerifier::new(&secret)?),
+            checks: ReaderChecks::new(),
             password_file,
             cpu,
         })
     }
 
-    /// Used only by setup to reject credential reuse across registrations.
-    #[must_use]
-    pub fn search_secret_digest(&self) -> &str {
-        &self.fingerprint
-    }
-
-    async fn search_password(&self) -> Result<String, Failure> {
+    async fn search_password(&self) -> Result<Zeroizing<String>, Failure> {
+        let permits = self.checks.acquire()?;
         let path = self.password_file.clone();
-        let secret = self
-            .cpu
-            .run(move || password(read_bounded(&path, 4098)?))
-            .await?;
-        // Rotation requires republishing the validated catalogue, not a silent hot swap.
-        if digest(&secret) != self.fingerprint {
-            return Err(Failure::Unavailable);
-        }
-        Ok(secret)
+        let verifier = Arc::clone(&self.verifier);
+        self.cpu
+            .run(move || {
+                let _permits = permits;
+                let secret = Zeroizing::new(password(read_bounded(&path, 4098)?)?);
+                verifier.verify(&secret)?;
+                Ok(secret)
+            })
+            .await
     }
 
     async fn identify(

@@ -54,7 +54,11 @@ put it in TOML. Suspend admission and drain outstanding requests before
 rotating the reader password. Replace the file before resuming traffic
 to prevent repeated stale binds. Restart each instance to revalidate
 the catalogue, then run a new Test before enabling the connection.
-A changed file fails closed until restart.
+A changed file fails closed until restart. Each reader uses an independently
+salted, in-memory Argon2id verifier with the IAM password parameters. The
+separate startup-only reuse check derives Argon2id tags with a fresh salt
+per catalogue. Neither the verifier nor the tags are persisted or logged.
+LDAP still needs the operator-mounted password for its protected bind.
 
 One escaped equality search matches UPN or `sAMAccountName`. The bridge
 requires one enabled normal user, rejects referrals and incomplete results,
