@@ -52,6 +52,11 @@ local | cross-function | cross-file | cross-module | cross-crate
 HOT | WARM | COLD | UNKNOWN (hotness)
 ```
 
+For impact beyond the diff, load `aiforall-mcp-workflow` and use Rust Code
+MCP first to identify actual consumers and call paths. Use Serena to inspect
+the relevant bodies and implementations. Graph fan-out alone does not
+establish runtime frequency or allocation cost.
+
 Ne charge pas 50 fichiers pour une condition locale. Pour un changement d'ownership, d'API, de trait ou de type partagé : callers, consumers, implémentations avant de conclure. Ne juge pas une signature isolément si elle participe à un contrat transversal.
 
 Cibles HOT connues du repo : KV (`apparatus-reference-kv`, `services/Lazaret/infra/src/kv_postgres.rs`, `kv_redis.rs`), gateway invoke (`services/Lazaret/http/src/invoke.rs`, `services/Lazaret/application/src/invoke.rs`), outbox/transaction (`services/Manifesto/infra/src/transaction.rs`). COLD : migrations, setup, tests.

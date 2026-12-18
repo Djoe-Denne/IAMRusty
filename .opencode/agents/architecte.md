@@ -10,7 +10,9 @@ product intent to the primary session.
 
 - Start from the approved task, [accepted ADRs](../../docs/adr/README.md)
   and [contracts](../../docs/contracts/README.md). Check relevant code,
-  consumers and tests. Follow the MCP routing in `AGENTS.md`.
+  consumers and tests. For Rust, load `aiforall-mcp-workflow` and use Rust
+  Code MCP first to map existing boundaries and reuse options, even from a
+  known entry point. Cite the dependency that matters to the decision.
 - Before tests depend on a changed boundary, agree on externally observable
   behavior, including access, errors, state transitions and compatibility where
   applicable. Reuse an existing contract when it covers the change.
