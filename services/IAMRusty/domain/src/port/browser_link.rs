@@ -33,6 +33,14 @@ pub struct BrowserLinkStart {
     pub user_id: Uuid,
 }
 
+/// Private result of matching a previously authorized Test to the initiating
+/// session. The caller cannot select a provider, candidate or organization.
+pub struct WorkTestStart {
+    pub provider: Provider,
+    pub binding: [u8; 32],
+    pub expires_at: i64,
+}
+
 impl std::fmt::Debug for BrowserLinkStart {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("BrowserLinkStart([redacted])")
@@ -54,6 +62,24 @@ impl std::fmt::Debug for BrowserLinkPreview {
 /// Callback preparation requires the committed, explicitly staged Link context.
 #[async_trait]
 pub trait BrowserLinkStore: Send + Sync {
+    async fn start_work_test(
+        &self,
+        reference: &str,
+        proof: &str,
+        test_id: Uuid,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<WorkTestStart, BrowserLinkError>;
+
+    /// Validate before provider I/O and again under the same locks as the
+    /// immutable result insert. None is a read, never a successful exchange.
+    async fn work_test_callback(
+        &self,
+        reference: &str,
+        consumed: &ConsumedOAuthTransaction,
+        outcome: Option<crate::entity::work_connection::TestOutcome>,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(), BrowserLinkError>;
+
     /// Begin an explicit LDAP association from the proved current session.
     async fn start_work_link(
         &self,

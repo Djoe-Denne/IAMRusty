@@ -24,6 +24,8 @@ pub enum OAuthOperation {
     Link { user_id: Uuid },
     #[serde(rename = "relink")]
     Relink { user_id: Uuid },
+    #[serde(rename = "test")]
+    Test { test_id: Uuid },
 }
 
 impl OAuthOperation {
@@ -34,13 +36,14 @@ impl OAuthOperation {
             Self::Signup => "signup",
             Self::Link { .. } => "link",
             Self::Relink { .. } => "relink",
+            Self::Test { .. } => "test",
         }
     }
 
     #[must_use]
     pub const fn target_user_id(&self) -> Option<Uuid> {
         match self {
-            Self::Login | Self::Signup => None,
+            Self::Login | Self::Signup | Self::Test { .. } => None,
             Self::Link { user_id } | Self::Relink { user_id } => Some(*user_id),
         }
     }
@@ -319,10 +322,12 @@ impl OAuthTransaction {
         if input.expires_at <= now
             || input.expires_at > now.saturating_add(600)
             || input.redirect_uri.is_empty()
+            || matches!(input.operation, OAuthOperation::Test { test_id }
+                if test_id.is_nil() || input.browser_flow_hash.is_none() || !input.pkce_required)
             || (input.browser_flow_hash.is_some()
                 && !matches!(
                     input.operation,
-                    OAuthOperation::Login | OAuthOperation::Signup
+                    OAuthOperation::Login | OAuthOperation::Signup | OAuthOperation::Test { .. }
                 ))
         {
             return Err(OAuthTransactionError::InvalidTransaction);
@@ -370,10 +375,12 @@ impl OAuthTransaction {
         hash_equal
             && self.provider == input.provider
             && self.operation == input.operation
+            && !matches!(self.operation, OAuthOperation::Test { test_id }
+                if test_id.is_nil() || self.browser_flow_hash.is_none() || self.pkce_verifier.is_none())
             && (self.browser_flow_hash.is_none()
                 || matches!(
                     self.operation,
-                    OAuthOperation::Login | OAuthOperation::Signup
+                    OAuthOperation::Login | OAuthOperation::Signup | OAuthOperation::Test { .. }
                 ))
             && self.redirect_uri == input.redirect_uri
             && self.expires_at == input.expires_at

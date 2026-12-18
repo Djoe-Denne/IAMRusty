@@ -85,6 +85,9 @@ impl Signer {
                 ("github_link_complete", "github/link/complete")
             }
             BrowserOperation::GithubLinkConfirm => ("github_link_confirm", "github/link/confirm"),
+            BrowserOperation::EnterpriseTestStart => {
+                ("enterprise_test_start", "enterprise/test/start")
+            }
             BrowserOperation::EnterpriseLinkStart => {
                 ("enterprise_link_start", "enterprise/link/start")
             }

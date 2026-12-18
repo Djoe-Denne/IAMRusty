@@ -9,6 +9,7 @@ mod guard;
 pub(crate) mod link;
 pub(crate) mod provider;
 mod signup;
+pub(crate) mod work_test;
 
 use axum::{
     body::{to_bytes, Bytes},
@@ -203,6 +204,7 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
                 any(provider::start_enterprise),
             )
             .route("/api/browser/enterprise/link/start", any(link::start_work))
+            .route("/api/browser/enterprise/test/start", any(work_test::start))
             .route(
                 "/api/browser/enterprise/link/complete",
                 any(link::finish_work),

@@ -83,7 +83,9 @@ pub(crate) fn is_limited_path(path: &str) -> bool {
         || path
             .strip_prefix("/api/auth/")
             .and_then(|suffix| suffix.split_once('/'))
-            .is_some_and(|(_, action)| matches!(action, "callback" | "signup-callback"))
+            .is_some_and(|(_, action)| {
+                matches!(action, "callback" | "signup-callback" | "test-callback")
+            })
 }
 
 #[derive(Hash, PartialEq, Eq)]

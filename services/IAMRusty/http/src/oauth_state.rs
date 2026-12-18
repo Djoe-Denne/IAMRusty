@@ -196,7 +196,10 @@ impl OAuthState {
     pub const fn get_link_user_id(&self) -> Option<Uuid> {
         match &self.operation {
             OAuthOperation::Link { user_id } => Some(*user_id),
-            OAuthOperation::Login | OAuthOperation::Signup | OAuthOperation::Relink { .. } => None,
+            OAuthOperation::Login
+            | OAuthOperation::Signup
+            | OAuthOperation::Relink { .. }
+            | OAuthOperation::Test { .. } => None,
         }
     }
 }

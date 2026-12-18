@@ -67,7 +67,7 @@ fn unavailable(_: DbErr) -> BrowserSessionError {
     BrowserSessionError::Unavailable
 }
 
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
+pub(super) fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
@@ -206,7 +206,8 @@ impl PostgresBrowserSessionStore {
                 | BrowserOperation::GithubLinkConfirm
                 | BrowserOperation::EnterpriseLinkStart
                 | BrowserOperation::EnterpriseLinkComplete
-                | BrowserOperation::EnterpriseLinkConfirm,
+                | BrowserOperation::EnterpriseLinkConfirm
+                | BrowserOperation::EnterpriseTestStart,
                 "session",
             ) => Ok(()),
             _ if operation.uses_pending_reference() => Err(BrowserSessionError::FlowUnavailable),
@@ -255,9 +256,8 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::GithubLinkConfirm
             | BrowserOperation::EnterpriseLinkStart
             | BrowserOperation::EnterpriseLinkComplete
-            | BrowserOperation::EnterpriseLinkConfirm => {
-                self.lock_session(tx, reference_hash).await
-            }
+            | BrowserOperation::EnterpriseLinkConfirm
+            | BrowserOperation::EnterpriseTestStart => self.lock_session(tx, reference_hash).await,
             BrowserOperation::Mfa => self
                 .lock_factor(tx, reference_hash)
                 .await

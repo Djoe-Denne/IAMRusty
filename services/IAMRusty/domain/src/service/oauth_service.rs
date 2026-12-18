@@ -176,6 +176,23 @@ where
         self.authenticate(consumed, code).await
     }
 
+    /// Validate the provider exchange and discard all profile and token data.
+    ///
+    /// # Errors
+    /// Refuses other intents, missing browser evidence and failed verification.
+    pub async fn verify_work_test(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        code: &str,
+    ) -> Result<(), DomainError> {
+        if !matches!(consumed.operation(), OAuthOperation::Test { .. })
+            || consumed.browser_flow_hash().is_none()
+        {
+            return Err(DomainError::InvalidToken);
+        }
+        self.authenticate(consumed, code).await.map(drop)
+    }
+
     async fn authenticate(
         &self,
         consumed: &ConsumedOAuthTransaction,

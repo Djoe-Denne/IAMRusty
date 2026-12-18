@@ -181,7 +181,7 @@ async fn authorize(
     Ok((cookies, url))
 }
 
-async fn authorization_url(
+pub(super) async fn authorization_url(
     oauth: &OAuthRouteContext,
     provider: Provider,
     redirect: String,

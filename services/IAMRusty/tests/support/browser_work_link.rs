@@ -1,7 +1,8 @@
 //! IAM writer-only evidence: established browser proofs, explicit confirmation
 //! and the absence of a retained credential. No upstream network claim.
 use super::{
-    bind_selected_provider, link_authentication, seed_session_named, snapshot, Witness, ORIGIN,
+    bind_selected_provider, link_authentication, seed_session_named, snapshot, Session, Witness,
+    ORIGIN,
 };
 use anyhow::{ensure, Context as _};
 use iam_application::usecase::work_connection::WorkConnectionCatalogue;
@@ -9,14 +10,22 @@ use iam_configuration::{
     AppConfig, IdpConnectorConfig, WorkConnectionConfig, WorkConnectionVersion, WorkProtocol,
 };
 use iam_domain::{
-    entity::work_connection::{Administration, Fact, Operation},
+    entity::{
+        oauth_transaction::{
+            hash_oauth_bytes, BeginOAuthTransaction, ConsumeOAuthTransaction,
+            ConsumedOAuthTransaction, OAuthOperation, OAuthTransaction,
+        },
+        work_connection::{Administration, Fact, Operation, TestOutcome},
+    },
     port::{
         browser_link::{BrowserLinkError, BrowserLinkStore, WorkLinkStage},
         browser_session::{BrowserOperation, EnterpriseSelection},
         repository::work_connection::{Mutation, WorkConnectionRepository},
     },
 };
-use iam_infra::repository::SeaOrmWorkConnectionRepository;
+use iam_infra::repository::{
+    SeaOrmOAuthTransactionWriteRepository, SeaOrmWorkConnectionRepository,
+};
 use rustycog::permission::PrincipalRef;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use std::sync::Arc;
@@ -62,12 +71,13 @@ fn catalogue() -> anyhow::Result<(Arc<WorkConnectionCatalogue>, Uuid, Uuid)> {
 
 async fn configure(
     witness: &Witness,
+    admin: &Session,
     catalogue: &WorkConnectionCatalogue,
     org: Uuid,
     connection_id: Uuid,
 ) -> anyhow::Result<EnterpriseSelection> {
     let (slot, _) = catalogue.browser_slot(org, connection_id)?;
-    let principal = PrincipalRef::new(ORIGIN, Uuid::new_v4())
+    let principal = PrincipalRef::new(ORIGIN, admin.owner)
         .map_err(|_| anyhow::anyhow!("invalid test principal"))?;
     let authorization = Administration::Current {
         organization_id: org,
@@ -91,15 +101,12 @@ async fn configure(
     let Fact::TestStarted { test_id, .. } = test.audit.fact else {
         anyhow::bail!("missing Test ID")
     };
-    // The test arrangement only supplies a prior connection verification.
-    witness
-        .writer
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "INSERT INTO iam_work_connection_test_results(test_id, passed) VALUES ($1, true)",
-            [test_id.into()],
-        ))
-        .await?;
+    let before = snapshot(&witness.writer, admin.owner).await?;
+    Box::pin(verify_candidate(witness, admin, test_id)).await?;
+    ensure!(
+        snapshot(&witness.writer, admin.owner).await? == before,
+        "Test changed the account, its methods or its sessions"
+    );
     apply(Some(2), Mutation::Finish { test_id }).await?;
     apply(Some(3), Mutation::Enable { revision: 1 }).await?;
     let entry_digest = rand::random::<[u8; 32]>();
@@ -120,10 +127,97 @@ async fn configure(
     })
 }
 
+async fn verify_candidate(witness: &Witness, admin: &Session, test_id: Uuid) -> anyhow::Result<()> {
+    let other = seed_session_named(witness, false, "otheradmin").await?;
+    let policy = Some(witness.policy);
+    let proof = |session: &Session| {
+        witness.signer.proof(
+            &witness.key,
+            &session.reference,
+            0,
+            BrowserOperation::EnterpriseTestStart,
+        )
+    };
+    let denied = witness
+        .store
+        .start_work_test(&other.reference, &proof(&other), test_id, policy)
+        .await;
+    ensure!(matches!(denied, Err(BrowserLinkError::FlowUnavailable)));
+    let start = witness
+        .store
+        .start_work_test(&admin.reference, &proof(admin), test_id, policy)
+        .await?;
+    let repository = SeaOrmOAuthTransactionWriteRepository::new(witness.writer.clone());
+    let input = ConsumeOAuthTransaction {
+        nonce_hash: hash_oauth_bytes(Uuid::new_v4().as_bytes()),
+        state_hash: hash_oauth_bytes(Uuid::new_v4().as_bytes()),
+        browser_nonce_hash: hash_oauth_bytes(Uuid::new_v4().as_bytes()),
+        provider: start.provider,
+        operation: OAuthOperation::Test { test_id },
+        redirect_uri: format!("{ORIGIN}/iam/api/auth/research/test-callback"),
+        expires_at: start.expires_at,
+    };
+    OAuthTransaction::begin(
+        &repository,
+        BeginOAuthTransaction {
+            nonce_hash: input.nonce_hash,
+            state_hash: input.state_hash,
+            browser_nonce_hash: input.browser_nonce_hash,
+            browser_flow_hash: Some(start.binding),
+            provider: input.provider.clone(),
+            operation: input.operation.clone(),
+            redirect_uri: input.redirect_uri.clone(),
+            expires_at: input.expires_at,
+            pkce_required: true,
+        },
+    )
+    .await?;
+    let mut wrong = input.clone();
+    wrong.redirect_uri = format!("{ORIGIN}/iam/api/auth/research/callback");
+    ensure!(ConsumedOAuthTransaction::consume(&repository, wrong)
+        .await
+        .is_err());
+    let consumed = ConsumedOAuthTransaction::consume(&repository, input.clone()).await?;
+    ensure!(ConsumedOAuthTransaction::consume(&repository, input)
+        .await
+        .is_err());
+    let denied = witness
+        .store
+        .work_test_callback(&other.reference, &consumed, None, policy)
+        .await;
+    ensure!(matches!(denied, Err(BrowserLinkError::FlowUnavailable)));
+    witness
+        .store
+        .work_test_callback(&admin.reference, &consumed, None, policy)
+        .await?;
+    // Writer boundary only: supply a verified provider outcome, never a database result.
+    witness
+        .store
+        .work_test_callback(
+            &admin.reference,
+            &consumed,
+            Some(TestOutcome::Passed),
+            policy,
+        )
+        .await?;
+    let replay = witness
+        .store
+        .work_test_callback(
+            &admin.reference,
+            &consumed,
+            Some(TestOutcome::Failed),
+            policy,
+        )
+        .await;
+    ensure!(matches!(replay, Err(BrowserLinkError::FlowUnavailable)));
+    Ok(())
+}
+
 pub(super) async fn exercise(mut witness: Witness) -> anyhow::Result<()> {
     let (catalogue, org, connection_id) = catalogue()?;
-    let selection = configure(&witness, &catalogue, org, connection_id).await?;
-    witness.store = witness.store.with_work_connections(catalogue);
+    witness.store = witness.store.with_work_connections(catalogue.clone());
+    let admin = seed_session_named(&witness, false, "workadmin").await?;
+    let selection = configure(&witness, &admin, &catalogue, org, connection_id).await?;
     let session = seed_session_named(&witness, false, "enterprise").await?;
     let before = snapshot(&witness.writer, session.owner).await?;
     let proof = |op| {

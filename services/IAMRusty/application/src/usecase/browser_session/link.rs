@@ -13,6 +13,45 @@ use iam_domain::{
 
 impl BrowserSessionUseCase {
     /// # Errors
+    /// Requires the initiating administrator's current session and exact Test.
+    pub async fn start_work_test(
+        &self,
+        reference: &str,
+        proof: &str,
+        test_id: uuid::Uuid,
+    ) -> Result<iam_domain::port::browser_link::WorkTestStart, Error> {
+        self.link_writer()?
+            .start_work_test(reference, proof, test_id, self.link_recency)
+            .await
+    }
+
+    /// # Errors
+    /// Refuses stale or unrelated transactions, including a change during I/O.
+    /// Only the private provider exchange can yield a successful result.
+    pub async fn complete_work_test(
+        &self,
+        reference: &str,
+        consumed: &ConsumedOAuthTransaction,
+        oauth: &dyn crate::usecase::oauth::OAuthUseCase,
+        code: Option<&str>,
+    ) -> Result<(), Error> {
+        use iam_domain::entity::work_connection::TestOutcome;
+        let writer = self.link_writer()?;
+        writer
+            .work_test_callback(reference, consumed, None, self.link_recency)
+            .await?;
+        let outcome = match code.filter(|value| !value.trim().is_empty()) {
+            Some(value) if oauth.verify_work_test(consumed, value).await.is_ok() => {
+                TestOutcome::Passed
+            }
+            _ => TestOutcome::Failed,
+        };
+        writer
+            .work_test_callback(reference, consumed, Some(outcome), self.link_recency)
+            .await
+    }
+
+    /// # Errors
     /// Refuses unapproved connections, invalid references, or stale account proofs.
     pub async fn start_work_link(
         &self,

@@ -20,6 +20,7 @@ mod business;
 mod crypto;
 mod session;
 mod work;
+mod work_test;
 
 struct Context {
     tx: DatabaseTransaction,
@@ -45,6 +46,37 @@ const fn session_error(error: &BrowserSessionError) -> Error {
 
 #[async_trait]
 impl BrowserLinkStore for PostgresBrowserSessionStore {
+    async fn start_work_test(
+        &self,
+        reference: &str,
+        proof: &str,
+        test_id: Uuid,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<iam_domain::port::browser_link::WorkTestStart, Error> {
+        let context = self
+            .authorized_link_context(
+                BrowserOperation::EnterpriseTestStart,
+                reference,
+                proof,
+                policy,
+            )
+            .await?;
+        let start = self.pending_test(&context, test_id).await?;
+        self.commit_link_context(context).await?;
+        Ok(start)
+    }
+
+    async fn work_test_callback(
+        &self,
+        reference: &str,
+        consumed: &ConsumedOAuthTransaction,
+        outcome: Option<iam_domain::entity::work_connection::TestOutcome>,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(), Error> {
+        self.validate_or_record_test(reference, consumed, outcome, policy)
+            .await
+    }
+
     async fn start_work_link(
         &self,
         reference: &str,

@@ -40,7 +40,7 @@ pub use handlers::session_fallback::{SessionFallback, SessionFallbackLimits};
 pub use handlers::{
     auth::{
         check_username, internal_provider_token, jwks, oauth_callback, oauth_signup_callback,
-        resend_verification_email, revoke_provider_token, verify_email,
+        oauth_test_callback, resend_verification_email, revoke_provider_token, verify_email,
     },
     organization_signer::{
         configure_organization_signer, create_organization_managed_identity,
@@ -190,6 +190,10 @@ fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
             reset_password_unauthenticated,
         )
         .get("/api/auth/{provider_name}/callback", oauth_callback)
+        .get(
+            "/api/auth/{provider_name}/test-callback",
+            oauth_test_callback,
+        )
         .get(
             "/api/auth/{provider_name}/signup-callback",
             oauth_signup_callback,

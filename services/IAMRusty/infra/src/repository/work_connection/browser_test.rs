@@ -1,0 +1,55 @@
+use super::{
+    history, lock_scope, storage, writer_time, Lookup, Refusal, SeaOrmWorkConnectionRepository,
+    WriteError, CONNECTION_LOCK,
+};
+use crate::repository::browser_session::statement;
+use iam_application::usecase::work_connection::WorkConnectionCatalogue;
+use iam_domain::entity::{provider::Provider, work_connection::TestBinding};
+use rustycog::permission::PrincipalRef;
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use uuid::Uuid;
+
+impl SeaOrmWorkConnectionRepository {
+    pub(crate) async fn pending_browser_test(
+        tx: &DatabaseTransaction,
+        catalogue: &WorkConnectionCatalogue,
+        principal: &PrincipalRef,
+        test_id: Uuid,
+    ) -> Result<(TestBinding, Provider), WriteError> {
+        // The start record and the connection reservation are immutable.
+        let row = tx
+            .query_one_raw(statement(
+                "SELECT c.organization_id,c.connection_id FROM iam_work_connection_history h
+             JOIN iam_work_connections c USING(connection_id) WHERE h.test_id=$1",
+                vec![test_id.into()],
+            ))
+            .await
+            .map_err(storage)?
+            .ok_or(Refusal::InvalidTest)?;
+        let org = row.try_get("", "organization_id").map_err(storage)?;
+        let connection = row.try_get("", "connection_id").map_err(storage)?;
+        let (slot, provider) = catalogue.browser_slot(org, connection)?;
+        lock_scope(tx, CONNECTION_LOCK, connection).await?;
+        if tx
+            .query_one_raw(statement(
+                "SELECT 1 FROM iam_work_connection_test_results WHERE test_id=$1",
+                vec![test_id.into()],
+            ))
+            .await
+            .map_err(storage)?
+            .is_some()
+        {
+            return Err(Refusal::InvalidTest.into());
+        }
+        let current = history::load(tx, slot.registration, Lookup::Current)
+            .await?
+            .ok_or(Refusal::InvalidTest)?;
+        let binding = current.policy.browser_test_binding(
+            slot,
+            principal,
+            test_id,
+            writer_time(tx).await?,
+        )?;
+        Ok((binding, provider.clone()))
+    }
+}

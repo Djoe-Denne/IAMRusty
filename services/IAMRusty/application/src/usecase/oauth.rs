@@ -60,6 +60,14 @@ pub trait OAuthUseCase: Send + Sync {
     ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, OAuthError> {
         Err(OAuthTransactionError::Storage.into())
     }
+    async fn verify_work_test(
+        &self,
+        _consumed: &ConsumedOAuthTransaction,
+        _code: &str,
+    ) -> Result<(), OAuthError> {
+        Err(OAuthTransactionError::Storage.into())
+    }
+
     /// Generate OAuth authorization URL for login flow
     ///
     /// # Errors
@@ -220,6 +228,24 @@ where
     ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, OAuthError> {
         self.oauth
             .authenticate_browser_link(consumed, code)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn verify_work_test(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        code: &str,
+    ) -> Result<(), OAuthError> {
+        if !self
+            .work_catalogue
+            .as_ref()
+            .is_some_and(|c| c.ldap_provider(consumed.provider()))
+        {
+            return Err(OAuthTransactionError::InvalidTransaction.into());
+        }
+        self.oauth
+            .verify_work_test(consumed, code)
             .await
             .map_err(Into::into)
     }

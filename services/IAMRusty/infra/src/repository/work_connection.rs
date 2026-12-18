@@ -2,6 +2,7 @@
 //! provider exchange. All evidence, time and history reads follow the locks.
 
 mod admission;
+mod browser_test;
 mod entry_reference;
 mod history;
 mod reads;

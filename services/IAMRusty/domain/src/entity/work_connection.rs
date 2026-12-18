@@ -102,15 +102,19 @@ impl Administration<'_> {
         if self.organization_id()? != organization {
             return Err(Refusal::Unauthorized);
         }
-        // The fixed-width subject suffix preserves the exact issuer boundary.
-        Ok(Sha256::new()
-            .chain_update(b"iam/work-connection/actor/v1\0")
-            .chain_update(organization_id.as_bytes())
-            .chain_update(principal.issuer.as_bytes())
-            .chain_update(principal.subject.as_bytes())
-            .finalize()
-            .into())
+        Ok(actor_fingerprint(organization_id, principal))
     }
+}
+
+fn actor_fingerprint(organization_id: Uuid, principal: &PrincipalRef) -> Fingerprint {
+    // The fixed-width subject suffix preserves the exact issuer boundary.
+    Sha256::new()
+        .chain_update(b"iam/work-connection/actor/v1\0")
+        .chain_update(organization_id.as_bytes())
+        .chain_update(principal.issuer.as_bytes())
+        .chain_update(principal.subject.as_bytes())
+        .finalize()
+        .into()
 }
 
 #[derive(Clone, Copy)]
@@ -219,6 +223,36 @@ pub struct TestBinding {
     revision: u64,
     material: Fingerprint,
     expires_at: i64,
+}
+
+impl TestBinding {
+    /// Pin the exact pending revision and its verified initiator to a single
+    /// established session. Only this digest goes into the OAuth transaction.
+    #[must_use]
+    pub fn browser_digest(&self, reference_hash: &str, epoch: &str) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(b"iam/work-connection/browser-test/v1\0")
+            .chain_update(self.registration.organization_id.as_bytes())
+            .chain_update(self.registration.connection_id.as_bytes())
+            .chain_update(self.registration.registration_id.as_bytes())
+            .chain_update(self.registration.authority_id.as_bytes())
+            .chain_update(self.registration.authority_fingerprint)
+            .chain_update(self.actor)
+            .chain_update(self.test_id.as_bytes())
+            .chain_update(self.version.to_be_bytes())
+            .chain_update(self.revision.to_be_bytes())
+            .chain_update(self.material)
+            .chain_update(self.expires_at.to_be_bytes())
+            .chain_update(reference_hash.as_bytes())
+            .chain_update(epoch.as_bytes())
+            .finalize()
+            .into()
+    }
+
+    #[must_use]
+    pub const fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
 }
 
 pub struct TestReport {
@@ -546,6 +580,60 @@ pub struct WriterSnapshot<'a> {
     pub receipt: Option<&'a Receipt>,
 }
 
+impl Policy {
+    /// Match an existing administrator-initiated test. This grants no
+    /// administrative authority: Finish and Enable still require fresh checks.
+    ///
+    /// # Errors
+    /// Rejects a different initiator, registration, material, or stale candidate.
+    pub fn browser_test_binding(
+        &self,
+        slot: ApprovedSlot<'_>,
+        principal: &PrincipalRef,
+        test_id: Uuid,
+        now: i64,
+    ) -> Result<TestBinding, Refusal> {
+        if self.registration != slot.registration
+            || principal.validate().is_err()
+            || principal.subject.is_nil()
+        {
+            return Err(Refusal::InvalidTest);
+        }
+        let actor = actor_fingerprint(self.registration.organization_id, principal);
+        self.pending_binding(slot, actor, test_id, now)
+    }
+
+    fn pending_binding(
+        &self,
+        slot: ApprovedSlot<'_>,
+        actor: Fingerprint,
+        test_id: Uuid,
+        now: i64,
+    ) -> Result<TestBinding, Refusal> {
+        let Evidence::Pending {
+            test_id: pending,
+            actor: initiator,
+            expires_at,
+        } = self.evidence
+        else {
+            return Err(Refusal::InvalidTest);
+        };
+        if pending != test_id || initiator != actor || now >= expires_at {
+            return Err(Refusal::InvalidTest);
+        }
+        self.candidate.check_material(slot)?;
+        Ok(TestBinding {
+            registration: self.registration,
+            actor,
+            test_id,
+            version: self.version,
+            revision: self.revision(),
+            material: self.candidate.material,
+            expires_at,
+        })
+    }
+}
+
 impl WriterSnapshot<'_> {
     fn actor(&self) -> Result<Fingerprint, Refusal> {
         let registration = self.slot.registration;
@@ -570,27 +658,7 @@ impl WriterSnapshot<'_> {
     pub fn test_binding(&self, test_id: Uuid) -> Result<TestBinding, Refusal> {
         let actor = self.actor()?;
         let policy = self.current.ok_or(Refusal::InvalidTest)?;
-        let Evidence::Pending {
-            test_id: pending,
-            actor: initiator,
-            expires_at,
-        } = policy.evidence
-        else {
-            return Err(Refusal::InvalidTest);
-        };
-        if pending != test_id || initiator != actor || self.now >= expires_at {
-            return Err(Refusal::InvalidTest);
-        }
-        policy.candidate.check_material(self.slot)?;
-        Ok(TestBinding {
-            registration: policy.registration,
-            actor,
-            test_id,
-            version: policy.version,
-            revision: policy.revision(),
-            material: policy.candidate.material,
-            expires_at,
-        })
+        policy.pending_binding(self.slot, actor, test_id, self.now)
     }
 
     /// Decide a single authorized mutation or recover its original receipt.

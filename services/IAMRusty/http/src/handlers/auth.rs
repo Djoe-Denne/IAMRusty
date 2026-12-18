@@ -199,6 +199,45 @@ pub async fn oauth_callback(
     )
 }
 
+/// Consume only the dedicated signed Test intention, including provider errors.
+///
+/// # Errors
+/// Rejects invalid state, wrong redirect, provider mismatch or replay.
+pub async fn oauth_test_callback(
+    Extension(idp): Extension<Arc<IdpConfig>>,
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Path(provider_path): Path<ProviderPath>,
+    Valid(Query(query)): Valid<Query<OAuthCallbackQuery>>,
+    request: Request,
+) -> Result<Response, AuthError> {
+    let (request, _) = request.into_parts();
+    let operation = "test_callback";
+    let (provider, redirect) = resolve_provider_redirect(
+        &idp,
+        &provider_path.provider_name,
+        IdpRedirectFlow::Test,
+        operation,
+    )?;
+    let state = query
+        .state
+        .as_deref()
+        .ok_or_else(|| AuthError::oauth_missing_state(operation))?;
+    let consumed = oauth
+        .consume_callback(
+            state,
+            &request.headers,
+            provider,
+            redirect,
+            CallbackIntent::Test,
+        )
+        .await?;
+    Ok(
+        crate::browser_session::work_test::callback(&request, &oauth, &consumed, &query)
+            .await
+            .unwrap_or_else(IntoResponse::into_response),
+    )
+}
+
 /// Consume a Signup-only callback and return a browser-bound preparation.
 ///
 /// # Errors
