@@ -4,13 +4,15 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Find oodhive architecture, runtime, and testing notes, including evidence for IAM recovery, Web signup, and account settings.
+  Find oodhive architecture, runtime and testing notes, including enterprise LDAP sign-in, IAM recovery, Web signup and account settings.
 provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
-updated: 2026-12-10
+updated: 2026-12-18
 sources:
+  - projects/aiforall/references/session-workconnect-s01-20261218.md
+  - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-story-closeout-handoff-20261210.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
@@ -39,6 +41,8 @@ sources:
 
 Central entry point for this vault. Use the area indexes for full catalogs; use project hubs for service-scoped concepts, skills, and references.
 
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] — Who owns Test, Link, MFA, revocation and access decisions.
+- [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01 and PR #132]] — Hosted evidence, ten subagent contributions and diagnosis of the LDAP 503.
 - [[projects/aiforall/references/session-story-closeout-handoff-20261210]] — Five-story delivery handoff, published backlog reconciliation, and three independent IAM reviews.
 - [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] — PR #97 delivery, qualified journeys, and the two open criteria. ( #iam #testing #ci)
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery, password-recovery evidence, hosted CI recovery and rollout limits.

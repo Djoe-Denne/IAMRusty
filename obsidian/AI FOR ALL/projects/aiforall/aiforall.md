@@ -4,6 +4,8 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/concepts/enterprise-ldap-sign-in.md
+  - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
@@ -29,13 +31,13 @@ sources:
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
   - docs/adr/0007-closeout.md
 summary: >-
-  RustyCog services, runtime modes, and delivery evidence for IAM recovery, Web signup, and account settings.
+  RustyCog services, runtime modes and delivery evidence for enterprise LDAP sign-in, IAM recovery, Web signup and account settings.
 provenance:
   extracted: 0.91
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-12-08
+updated: 2026-12-18
 ---
 
 # oodhive
@@ -44,6 +46,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Key Ideas
 
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] separates directory identity from account association and access. WorkConnect handles the protocol, IAM owns the session and Hive checks effective authority with OpenFGA.
 - The workspace is a [[concepts/event-driven-microservice-platform]] with shared local infrastructure (Postgres, LocalStack, OpenFGA).
 - A top-level Docker Compose flow runs the services plus PostgreSQL, LocalStack, and OpenFGA.
 - Two runtime modes: standalone microservice binaries and the `oodhive-monolith` modular monolith under one HTTP listener.
@@ -94,6 +97,8 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 - [[projects/manifesto/decisions/index]] — vague 1 Apparatus (0002–0008 Implemented ; 0001 Partial ; 0009–0011 Proposed)
 
 ## Recent history
+
+- [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01]] — PR #132 delivered the first LDAP journey through the compiled Web application. The same session passed MFA and demonstrated both an allowed and a denied organization read.
 
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery from provider linking to password recovery, with 37 child agent contributions and separate runtime and CI evidence.
 

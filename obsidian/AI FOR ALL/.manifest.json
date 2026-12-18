@@ -1,13 +1,28 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1394,
-                  "total_pages":  322,
-                  "total_pages_scope": "tracked markdown excluding dot/underscore files and directories; includes navigation, log and managed stories; 2026-12-08 recount plus one scoped session note",
+                  "total_sources_ingested":  1395,
+                  "total_pages":  354,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-18 including two S01 pages.",
                   "last_commit_synced":  "2473baa7a54595931a4eff76a33431f56776db20"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261218_workconnect_s01": {
+                                          "at": "2026-12-18",
+                                          "source_commit": "c4916e8ab26fcc76d26f0a10a6a72669ebef0fa7",
+                                          "root_session": "ses_d9068c575ffe7JmwtVmmaU6vDr",
+                                          "boundary_message": "msg_289ff3acf001142PXG0gvNGrEx",
+                                          "sessions_captured": 11,
+                                          "direct_children": 10,
+                                          "further_descendants": 0,
+                                          "native_messages": 2266,
+                                          "visible_records": 169,
+                                          "distillation": "projects/aiforall/references/session-workconnect-s01-20261218.md",
+                                          "private_projections_published": false,
+                                          "raw_tool_logs_published": false,
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261210_story_closeout_handoff": {
                                           "at": "2026-12-10",
                                           "source_commit": "b8f2dc06b24e6dd54a142142e767e112b6d781aa",
@@ -194,6 +209,8 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/references/session-workconnect-s01-20261218.md",
+                                                             "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
                                                              "projects/aiforall/references/session-iac-k6-qa-20261112.md",
                                                              "projects/aiforall/skills/testing-k6-fixture-first.md",
                                                              "projects/aiforall/concepts/qa-proportionate-proof.md",
@@ -253,6 +270,26 @@
                                   }
                  },
     "sources":  {
+                    "projects/aiforall/references/session-workconnect-s01-20261218.md": {
+                        "ingested_at": "2026-12-18",
+                        "source_type": "opencode-session-distillation",
+                        "project": "aiforall",
+                        "sessions_captured": 11,
+                        "boundary_message": "msg_289ff3acf001142PXG0gvNGrEx",
+                        "size_bytes": 9146,
+                        "modified_at": "2026-12-18T16:40:02.049Z",
+                        "content_hash": "sha256:1e0c2a9d1348ab579834ebf6309bba736a2215a98982df6fd9c6cd658a161b49",
+                        "pages_created": [
+                            "projects/aiforall/references/session-workconnect-s01-20261218.md",
+                            "projects/aiforall/concepts/enterprise-ldap-sign-in.md"
+                        ],
+                        "pages_updated": [
+                            "projects/aiforall/aiforall.md",
+                            "projects/aiforall/skills/testing-k6-fixture-first.md",
+                            "index.md",
+                            "log.md"
+                        ]
+                    },
                     "projects/aiforall/references/session-story-closeout-handoff-20261210.md": {
                         "ingested_at": "2026-12-10",
                         "source_type": "opencode-session-distillation",
@@ -26820,5 +26857,5 @@
                                                                                                                                                                         ]
                                                                                                                                                   }
                 },
-    "last_updated":  "2026-11-29"
+    "last_updated":  "2026-12-18"
 }

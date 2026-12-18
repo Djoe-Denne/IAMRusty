@@ -4,28 +4,39 @@ title: >-
 category: skills
 tags: [testing, ops, security]
 sources:
+  - projects/aiforall/references/session-workconnect-s01-20261218.md
+  - docs/contracts/k6-scenario-registration.md
+  - ops/tests/k6/ci/README.md
   - .agents/skills/aiforall-k6/SKILL.md
   - .agents/skills/aiforall-k6/references/native-campaign.md
   - ops/tests/k6/native/README.md
   - docs/missions/20261112-k6-three-native-results.md
   - docs/history/iac-k6-qa-20261112/README.md
 summary: >-
-  Déclarer la slice de test, préparer des inputs privés par campagne, créer les données via les vraies API et corréler k6 au parent avant cleanup UID/OID.
+  Qualify a hosted k6 journey with real API fixtures, separate browser and writer evidence, and scoped cleanup. Diagnose missing projections and LDAP returns.
 provenance:
   extracted: 0.98
   inferred: 0.02
   ambiguous: 0.0
 created: 2026-11-12
-updated: 2026-11-12
+updated: 2026-12-18
 ---
 
 # k6 : IaC et fixtures d'abord
 
-La voie locale à trois scénarios est `ops/tests/k6/native/campaign.ps1`, pas
-`just k6-* iam` (12 cas stateless). Le skill agent `aiforall-k6` est la procédure
-exécutable à relire ; cette note conserve le modèle mental et ses limites.
-Voir [[projects/aiforall/concepts/k6-functional-linux]] et
-[[projects/aiforall/concepts/runtime-validation-separation]].
+Use the [hosted runbook](https://github.com/Djoe-Denne/IAMRusty/blob/c4916e8a/ops/tests/k6/ci/README.md) for a full campaign. The native Windows launcher described below was retired. A direct run on a prepared Linux target proves only the selected case.
+
+## Diagnose a hosted enterprise sign-in
+
+1. Bind the PR head, base and merge snapshot to one CI producer attempt. S01 required the IAMRusty, OAuthConnect, Ext Authz, Monolith and Web bundles. If the inventory differs from `master`, use the documented PR-branch dispatch. Keep the revision fixed through the freshness check.
+2. Before diagnosing a denied read, find the exact organization event on Hive's writer. Check `published`, then the matching completed Sentinel Sync receipt. A missing publication and an OpenFGA denial require different investigations. Prefer these observations to a fixed delay.
+3. Distinguish the pilot from the [[projects/aiforall/concepts/enterprise-ldap-sign-in|IAM journey]]. The pilot has a different issuer, callback and pod role. Check the directory form binding, native POST, Origin, HTTP status, returned code, IAM callback and settings landing independently. Keep raw credentials, headers, URLs and proofs out of reports.
+4. On failure, inspect the case in `processes.json`. A callback status of `0` means no response was observed. In S01 a directory `503` with an empty bridge proof store pointed upstream of IAM. Compare the OpenLDAP ingress selectors with the **actual** bridge pod labels. The fix admitted `work-connect` and `work-orion` only for that run, namespace and LDAPS port.
+5. Accept a case only with the declared check and request counts, its own browser receipt where applicable, writer correlation, restoration and cleanup. The [[projects/aiforall/references/session-workconnect-s01-20261218|S01 record]] shows why passing a bridge pilot or a simulated browser check is insufficient.
+
+## Historical Windows campaign (November 2026)
+
+The following sections describe that earlier three-scenario campaign and its evidence limits. See [[projects/aiforall/concepts/k6-functional-linux]] and [[projects/aiforall/concepts/runtime-validation-separation]] for the execution boundaries.
 
 ## Répartir les responsabilités
 
