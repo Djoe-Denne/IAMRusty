@@ -17,7 +17,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub(crate) struct HivePeer {
+pub struct HivePeer {
     pub san: String,
     pub token: String,
 }
@@ -37,7 +37,7 @@ struct Call {
     request: WorkRequest,
 }
 
-pub(crate) async fn dispatch(
+pub async fn dispatch(
     State(state): State<AppState>,
     Path(organization): Path<Uuid>,
     Extension(expected): Extension<Arc<HivePeer>>,

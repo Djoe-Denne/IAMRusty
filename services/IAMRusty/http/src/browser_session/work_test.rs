@@ -76,7 +76,7 @@ pub(super) async fn start(
     Ok((cookies, Json(json!({"authorization_url":url.as_str()}))).into_response())
 }
 
-pub(crate) async fn callback(
+pub async fn callback(
     request: &Parts,
     oauth: &OAuthRouteContext,
     consumed: &ConsumedOAuthTransaction,
