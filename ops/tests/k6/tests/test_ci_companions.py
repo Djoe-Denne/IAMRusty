@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "ops/tests/k6/ci"))
 import artifacts
 import campaign as c
+import inputs
 import recovery_mesh
 from binaries import Refused
 from pki import COMPANIONS, mesh_hostname
@@ -70,10 +71,10 @@ class CompanionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             campaign = Mock()
             campaign.root = Path(tmp)
-            campaign.state = {"name": "k6-" + "a" * 32, "run_id": "a" * 32, "cluster": "fixture",
+            values = inputs.fresh("a" * 32)
+            campaign.state = {"name": values["name"], "run_id": values["run_id"], "cluster": "fixture",
                               "images": {"roles": {"recovery": {"tag": "verified-recovery"}}},
-                              "values": {"database": "k6_" + "a" * 32, "database_password": "b" * 64,
-                                         "sqs_access_key": "d" * 64, "sqs_secret_key": "e" * 64}}
+                              "values": values}
             campaign.session_replica.internal_service_token = "c" * 64
             pki = campaign.root / "private/pki"
             pki.mkdir(parents=True)
@@ -133,6 +134,17 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(migration["env"][-1]["valueFrom"]["secretKeyRef"]["key"],
                                  service + "-database-url")
                 self.assertFalse(any("signing" in str(volume) for volume in spec["volumes"]))
+
+            recovery_mesh.create_projection(campaign)
+            worker = tomllib.loads(campaign.secret.call_args.args[1]["sentinel-sync.toml"])
+            iam = tomllib.loads(inputs.configuration(values)[0]["iam"])
+            # RustyCog does not infer a custom SQS endpoint from a cluster FQDN.
+            for service in (hive_config, worker, iam):
+                self.assertEqual(service["queue"].get("endpoint_url"),
+                                 "https://localstack.aiforall-local-full.svc.cluster.local:4566")
+            self.assertEqual(worker["queue"]["default_queues"],
+                             hive_config["queue"]["queues"]["organization_created"])
+            self.assertEqual(iam["queue"]["default_queues"], ["user-events"])
 
 
 if __name__ == "__main__":
