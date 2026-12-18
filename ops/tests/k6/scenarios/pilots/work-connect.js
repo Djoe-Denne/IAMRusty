@@ -104,8 +104,9 @@ function returnFields(url, callback) {
 
 async function journey(slug, cancel) {
   const context = await browser.newContext();
+  let page;
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
     const issuer = `${target.origin}/work-connect/${slug}`;
     const callback = `${target.origin}/fixture/${slug}/callback`;
     // Observe Chromium's own navigation. The callback page deliberately
@@ -161,7 +162,13 @@ async function journey(slug, cancel) {
     expect(`${slug}-exchange`, response.status === 200 && !response.json().refresh_token);
     return await verify(response.json().id_token, issuer, slug, nonce, keys);
   } finally {
-    await context.close();
+    // page.on() owns a k6 task queue. Close the page explicitly to drain
+    // its listeners before tearing down the isolated browser context.
+    try {
+      if (page) await page.close();
+    } finally {
+      await context.close();
+    }
   }
 }
 
