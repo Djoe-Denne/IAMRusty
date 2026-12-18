@@ -1,14 +1,19 @@
 import { generateProof } from "dpop";
-import { BindingUnavailable, browserBinding, forgetBrowserBinding, newBrowserBinding } from "./browserKey";
+import {
+  BindingUnavailable, browserBinding, clearWorkLogin, forgetBrowserBinding, newBrowserBinding,
+  selectedWorkLogin, selectWorkLogin,
+} from "./browserKey";
 import { invalidNewPasswordCodes } from "./passwordRecoveryClient";
 import type { SignInState } from "./SignInView";
 
 type SignInOperation = "password" | "github_start" | "enterprise_start" | "complete" | "mfa";
+export type SignInSource = Extract<SignInState, { kind: "verification" }>["source"];
 type SignupOperation = "signup" | "signup_complete";
 type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
+type WorkSignupOperation = "enterprise_signup_start" | "enterprise_signup_complete" | "enterprise_signup_confirm" | "enterprise_signup_cancel";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
 type WorkLinkOperation = "enterprise_link_start" | "enterprise_link_complete" | "enterprise_link_confirm" | "enterprise_link_cancel";
-type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | WorkLinkOperation | "account" | "renew" | "logout" | "authenticator";
+type Operation = SignInOperation | SignupOperation | GithubSignupOperation | WorkSignupOperation | GithubLinkOperation | WorkLinkOperation | "account" | "renew" | "logout" | "authenticator";
 type RequestMethod = "GET" | "POST" | "PATCH" | "DELETE";
 export interface BrowserAccount {
   id: string;
@@ -26,6 +31,7 @@ export type SignInResult =
   | { kind: "verification" }
   | { kind: "provider"; authorizationUrl: string };
 export interface WorkConnectionChoice {
+  signup_available?: boolean;
   connection_id: string;
   label: string;
 }
@@ -44,6 +50,10 @@ const paths: Record<Operation, string> = {
   github_signup_start: "/iam/api/browser/github/signup/start",
   github_signup_complete: "/iam/api/browser/github/signup/complete",
   github_signup_confirm: "/iam/api/browser/github/signup/confirm",
+  enterprise_signup_start: "/iam/api/browser/enterprise/signup/start",
+  enterprise_signup_complete: "/iam/api/browser/enterprise/signup/complete",
+  enterprise_signup_confirm: "/iam/api/browser/enterprise/signup/confirm",
+  enterprise_signup_cancel: "/iam/api/browser/enterprise/signup/cancel",
   github_link_start: "/iam/api/browser/github/link/start",
   github_link_complete: "/iam/api/browser/github/link/complete",
   github_link_confirm: "/iam/api/browser/github/link/confirm",
@@ -195,7 +205,9 @@ const totpErrorCodes = new Map<number, ReadonlySet<string>>([
   [503, new Set(["totp_unavailable"])],
 ]);
 
-async function requestJson(path: string, method: RequestMethod, body: unknown, signal: AbortSignal, proof?: string): Promise<{ status: number; value: unknown }> {
+async function requestJson(
+  path: string, method: RequestMethod, body: unknown, signal: AbortSignal, proof?: string, loginKey?: string,
+): Promise<{ status: number; value: unknown }> {
   signal.throwIfAborted();
   const response = await fetch(path, {
     method,
@@ -209,6 +221,7 @@ async function requestJson(path: string, method: RequestMethod, body: unknown, s
       Accept: "application/json",
       ...(method !== "GET" ? { "Content-Type": "application/json" } : {}),
       ...(proof ? { DPoP: proof } : {}),
+      ...(loginKey ? { "X-Oodhive-Login-Key": loginKey } : {}),
     },
     ...(method !== "GET" ? { body: JSON.stringify(body) } : {}),
     signal,
@@ -224,7 +237,7 @@ async function requestJson(path: string, method: RequestMethod, body: unknown, s
       return { status: response.status, value: undefined };
     }
   }
-  if ((path === paths.renew || path === paths.logout || path === paths.enterprise_link_cancel
+  if ((path === paths.renew || path === paths.logout || path === paths.enterprise_link_cancel || path === paths.enterprise_signup_cancel
     || (totpResource && method === "DELETE"))
     && response.status === 204) {
     return { status: 204, value: undefined };
@@ -258,7 +271,8 @@ async function requestJson(path: string, method: RequestMethod, body: unknown, s
     const allowed = resourceErrors ?? errorCodes;
     const pendingRegistration = path === paths.password && response.status === 409
       && (code === "registration_incomplete" || code === "email_not_verified");
-    const signupUsernameTaken = path === paths.signup_complete && response.status === 409 && code === "username_taken";
+    const signupUsernameTaken = (path === paths.signup_complete || path === paths.enterprise_signup_confirm)
+      && response.status === 409 && code === "username_taken";
     if (typeof code === "string" && (pendingRegistration || signupUsernameTaken || allowed.get(response.status)?.has(code))
       && typeof error.message === "string") {
       throw new BrowserSignInError(code);
@@ -307,25 +321,17 @@ async function boundOperation(
     && body.action === "confirm");
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitsForRevocation ? 10_000 : 5_000)]);
   const starting = operation === "password" || operation === "github_start" || operation === "enterprise_start" || operation === "signup"
-    || operation === "github_signup_start";
-  const created = starting ? await newBrowserBinding(deadline) : undefined;
-  try { deadline.throwIfAborted(); }
-  catch (error) {
-    // This is the last definitely-unsent boundary. Once requestJson is invoked,
-    // even a timeout/refusal is an uncertain transport outcome: retain the key.
-    if (created) {
-      try { await forgetBrowserBinding(created.keyId); } catch { /* Bounded TTL remains. */ }
-    }
-    throw error;
-  }
+    || operation === "github_signup_start" || operation === "enterprise_signup_start";
   const challengePath = established ? sessionChallengePath : "/iam/api/browser/challenge";
-  const challengeResponse = await requestJson(challengePath, "POST", {
-    operation,
-    ...(created ? { public_jwk: created.publicJwk } : {}),
-    ...(created && guidedExisting ? { guided_existing: true } : {}),
-  }, deadline);
+  const loginKey = operation === "complete" || operation === "mfa" ? expectedKeyId : undefined;
+  const bootstrap = () => requestChallenge(operation, challengePath, starting, guidedExisting, deadline, loginKey);
+  // Release the bootstrap lock before transmitting the password.
+  const { created, challengeResponse } = operation === "password"
+    ? await loginBootstrap(deadline, bootstrap)
+    : await bootstrap();
   if (challengeResponse.status !== 200) return invalidResponse();
   const challenge = parseChallenge(challengeResponse.value, established);
+  if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
   if (expectedKeyId !== undefined && expectedKeyId !== challenge.keyId) {
     throw new BrowserSignInError("session_changed");
   }
@@ -341,9 +347,33 @@ async function boundOperation(
   } catch {
     throw new BindingUnavailable();
   }
-  const result = await requestJson(paths[operation], method, body, deadline, proof);
+  if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
+  const result = await requestJson(paths[operation], method, body, deadline, proof,
+    operation === "enterprise_start" ? challenge.keyId : loginKey);
   deadline.throwIfAborted();
   return { ...result, keyId: binding.keyId };
+}
+
+async function requestChallenge(
+  operation: Operation, challengePath: string, starting: boolean, guidedExisting: boolean,
+  deadline: AbortSignal, loginKey?: string,
+) {
+  const created = starting ? await newBrowserBinding(deadline) : undefined;
+  try { deadline.throwIfAborted(); }
+  catch (error) {
+    // This is the last definitely-unsent boundary. Once requestJson is invoked,
+    // even a timeout/refusal is an uncertain transport outcome: retain the key.
+    if (created) {
+      try { await forgetBrowserBinding(created.keyId); } catch { /* Bounded TTL remains. */ }
+    }
+    throw error;
+  }
+  const challengeResponse = await requestJson(challengePath, "POST", {
+    operation,
+    ...(created ? { public_jwk: created.publicJwk } : {}),
+    ...(created && guidedExisting ? { guided_existing: true } : {}),
+  }, deadline, undefined, loginKey);
+  return { created, challengeResponse };
 }
 
 // A one-render hint, never a credential or an account decision. A new
@@ -357,20 +387,60 @@ export function consumeRecommendation(keyId: string) {
   if (hasRecommendation(keyId)) recommendation = undefined;
 }
 
+// Serialize initialization of the generation and provider cookies across all
+// login methods. Never hold this lock over a redirect, completion or MFA.
+function loginBootstrap<T>(signal: AbortSignal, start: () => Promise<T>) {
+  signal.throwIfAborted();
+  if (!("locks" in navigator)) throw new BindingUnavailable();
+  return navigator.locks.request("oodhive-enterprise-login-bootstrap", { signal }, start);
+}
+
+async function continueWorkLogin(
+  operation: "complete" | "mfa", body: Record<string, string>, signal: AbortSignal, pinnedKey?: string,
+) {
+  signal.throwIfAborted();
+  // Only the callback may select a key. Verification and recovery belong to
+  // the exact attempt that received the factor challenge, even after Back.
+  const keyId = operation === "complete" ? selectedWorkLogin() : pinnedKey;
+  if (!keyId || selectedWorkLogin() !== keyId) throw new BrowserSignInError("flow_unavailable");
+  try {
+    const result = await boundOperation(operation, body, signal, keyId);
+    if (selectedWorkLogin() !== keyId) throw new BrowserSignInError("flow_unavailable");
+    return result;
+  } catch (error) {
+    if (error instanceof BrowserSignInError
+      && ["flow_unavailable", "provider_cancelled", "provider_authentication_failed"].includes(error.code)) {
+      clearWorkLogin(keyId);
+    }
+    throw error;
+  }
+}
+
 export async function browserSignIn(
   operation: SignInOperation,
   body: Record<string, string>,
   signal: AbortSignal,
   guidedExisting = false,
+  source?: SignInSource,
+  pinnedWorkKey?: string,
 ): Promise<SignInResult> {
-  const result = await boundOperation(operation, body, signal, undefined, guidedExisting);
+  const request = () => boundOperation(operation, body, signal, undefined, guidedExisting);
+  const result = operation === "enterprise_start" || operation === "github_start"
+    ? await loginBootstrap(AbortSignal.any([signal, AbortSignal.timeout(10_000)]), request)
+    : source === "enterprise" && (operation === "complete" || operation === "mfa")
+      ? await continueWorkLogin(operation, body, signal, pinnedWorkKey)
+      : await request();
+  signal.throwIfAborted();
   if (operation === "github_start" || operation === "enterprise_start") {
     if (result.status !== 200) return invalidResponse();
-    return { kind: "provider", authorizationUrl: parseProviderUrl(result.value) };
+    const authorizationUrl = parseProviderUrl(result.value);
+    if (operation === "enterprise_start") selectWorkLogin(result.keyId);
+    return { kind: "provider", authorizationUrl };
   }
   const parsed = parseSignInResult(result.status, result.value);
   if (parsed.kind === "authenticated") {
     updateSessionHint(result.keyId, true);
+    if (source === "enterprise") clearWorkLogin(result.keyId);
     recommendation = object(result.value).recommend_totp === true ? result.keyId : undefined;
   }
   return parsed;
@@ -386,11 +456,11 @@ export async function browserWorkConnections(entry: string, signal: AbortSignal)
   if (!Array.isArray(connections)) return invalidResponse();
   const seen = new Set<string>();
   return connections.map((choice: unknown) => {
-    const { connection_id, label } = object(choice);
+    const { connection_id, label, signup_available } = object(choice);
     if (typeof connection_id !== "string" || !uuid.test(connection_id) || seen.has(connection_id)
       || typeof label !== "string" || label.length === 0 || label.length > 128) return invalidResponse();
     seen.add(connection_id);
-    return { connection_id, label };
+    return { connection_id, label, signup_available: signup_available === true };
   });
 }
 
@@ -417,18 +487,31 @@ export async function startGithubSignup(signal: AbortSignal): Promise<string> {
   return parseProviderUrl(result.value);
 }
 
-export async function readGithubSignup(signal: AbortSignal) {
-  const result = await boundOperation("github_signup_complete", {}, signal);
-  const data = object(result.value);
-  if (result.status !== 200 || data.state !== "signup_required"
-    || typeof data.username_suggestion !== "string"
-    || (data.email !== null && typeof data.email !== "string")
-    || data.email_required !== (data.email === null)) return invalidResponse();
-  return { username: data.username_suggestion, email: data.email, bindingKeyId: result.keyId };
+export async function startWorkSignup(entry: string, connection_id: string, returnTo: string, signal: AbortSignal) {
+  const result = await boundOperation("enterprise_signup_start", { entry, connection_id, return_to: returnTo }, signal);
+  if (result.status !== 200) return invalidResponse();
+  return { authorizationUrl: parseProviderUrl(result.value), bindingKeyId: result.keyId };
 }
 
-export async function confirmGithubSignup(body: Record<string, string>, signal: AbortSignal, keyId: string) {
-  const result = await boundOperation("github_signup_confirm", body, signal, keyId);
+export async function cancelWorkSignup(signal: AbortSignal, keyId: string) {
+  const result = await boundOperation("enterprise_signup_cancel", {}, signal, keyId);
+  if (result.status !== 204) return invalidResponse();
+}
+
+export async function readProviderSignup(signal: AbortSignal, workKeyId?: string) {
+  const result = workKeyId
+    ? await boundOperation("enterprise_signup_complete", {}, signal, workKeyId)
+    : await boundOperation("github_signup_complete", {}, signal);
+  const data = object(result.value);
+  const username = workKeyId && data.username_suggestion === null ? "" : data.username_suggestion;
+  if (result.status !== 200 || data.state !== "signup_required"
+    || typeof username !== "string" || (data.email !== null && typeof data.email !== "string")
+    || data.email_required !== (data.email === null)) return invalidResponse();
+  return { username, email: data.email, bindingKeyId: result.keyId };
+}
+
+export async function confirmProviderSignup(body: Record<string, string>, signal: AbortSignal, keyId: string, work: boolean) {
+  const result = await boundOperation(work ? "enterprise_signup_confirm" : "github_signup_confirm", body, signal, keyId);
   const parsed = parseSignInResult(result.status, result.value);
   if (parsed.kind !== "authenticated") return invalidResponse();
   updateSessionHint(result.keyId, true);
@@ -504,17 +587,13 @@ export async function browserAccount(signal: AbortSignal): Promise<VerifiedBrows
   return { id, username, email, avatar_url, github_linked, bindingKeyId: result.keyId };
 }
 
-async function boundResourceRequest(
-  keyId: string,
-  path: string,
-  method: RequestMethod,
-  body: unknown,
-  signal: AbortSignal,
-) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-  const response = await requestJson(sessionChallengePath, "POST", {
-    operation: "request", method, target: path,
-  }, deadline);
+const workTestPath = "/iam/api/browser/enterprise/test/start";
+
+async function resourceProof(keyId: string, path: string, method: RequestMethod, deadline: AbortSignal) {
+  const challengeBody = path === workTestPath
+    ? { operation: "enterprise_test_start" }
+    : { operation: "request", method, target: path };
+  const response = await requestJson(sessionChallengePath, "POST", challengeBody, deadline);
   if (response.status !== 200) return invalidResponse();
   const challenge = parseChallenge(response.value, true);
   if (challenge.keyId !== keyId) throw new BrowserSignInError("session_changed");
@@ -528,9 +607,56 @@ async function boundResourceRequest(
     throw new BindingUnavailable();
   }
   deadline.throwIfAborted();
+  return proof;
+}
+
+async function boundResourceRequest(
+  keyId: string,
+  path: string,
+  method: RequestMethod,
+  body: unknown,
+  signal: AbortSignal,
+) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const proof = await resourceProof(keyId, path, method, deadline);
   const result = await requestJson(path, method, body, deadline, proof);
   deadline.throwIfAborted();
   return result;
+}
+
+export async function browserWorkTest(keyId: string, testId: string, signal: AbortSignal) {
+  const result = await boundResourceRequest(keyId, workTestPath, "POST", { test_id: testId }, signal);
+  if (result.status !== 200) return invalidResponse();
+  return parseProviderUrl(result.value);
+}
+
+// Hive uses strong validators and can return empty error responses before JSON dispatch.
+export async function browserWorkRequest(keyId: string, path: string, signal: AbortSignal,
+  change?: { id: string; version: number; body: Record<string, string | number> }) {
+  if (!/^\/hive\/api\/organizations\/[a-f0-9-]{36}\/work-connections(?:\/[a-z0-9-]+)*$/.test(path)) {
+    return invalidResponse();
+  }
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  const method = change ? "POST" : "GET";
+  const proof = await resourceProof(keyId, path, method, deadline);
+  const response = await fetch(path, {
+    method, signal: deadline, mode: "same-origin", credentials: "same-origin",
+    referrerPolicy: "strict-origin", cache: "no-store", redirect: "error",
+    headers: {
+      Accept: "application/json", DPoP: proof,
+      ...(change ? { "Idempotency-Key": change.id, "Content-Type": "application/json" } : {}),
+      ...(change?.version ? { "If-Match": `"${String(change.version)}"` } : {}),
+    },
+    ...(change ? { body: JSON.stringify(change.body) } : {}),
+  });
+  let value: unknown;
+  if (response.ok) {
+    if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")
+      || !/\bno-store\b/i.test(response.headers.get("cache-control") ?? "")) return invalidResponse();
+    value = JSON.parse(await boundedResponseText(response)) as unknown;
+  }
+  deadline.throwIfAborted();
+  return { status: response.status, etag: response.headers.get("etag"), value };
 }
 
 /** Fresh exact resource admission, pinned to the displayed account's proof key. */
@@ -658,11 +784,13 @@ export async function requestReplacement(keyId: string, signal: AbortSignal): Pr
   return id;
 }
 
-export type AppChange = { kind: "replace"; keyId: string; requestId: string } | { kind: "recover" };
+export type AppChange = { kind: "replace"; keyId: string; requestId: string }
+  | { kind: "recover"; source?: SignInSource; keyId?: string | undefined };
 
 function appOperation(change: AppChange, body: Record<string, string>, signal: AbortSignal) {
-  return change.kind === "replace"
-    ? boundOperation("authenticator", body, signal, change.keyId)
+  if (change.kind === "replace") return boundOperation("authenticator", body, signal, change.keyId);
+  return change.source === "enterprise"
+    ? continueWorkLogin("mfa", body, signal, change.keyId)
     : boundOperation("mfa", body, signal);
 }
 
@@ -675,7 +803,9 @@ export async function prepareApp(change: AppChange, recovery: string, signal: Ab
 
 export async function confirmApp(change: AppChange, id: string, code: string, signal: AbortSignal) {
   const result = await appOperation(change, { action: "confirm", enrollment_id: id, code }, signal);
-  return recoveryCode(result);
+  const recovery = recoveryCode(result);
+  if (change.kind === "recover" && change.source === "enterprise") clearWorkLogin(result.keyId);
+  return recovery;
 }
 
 export async function cancelApp(change: AppChange, id: string, signal: AbortSignal) {

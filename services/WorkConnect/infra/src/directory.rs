@@ -1,5 +1,9 @@
 //! LDAPS authentication with a connection-local trust store.
 
+mod ad_ds;
+
+pub use ad_ds::ActiveDirectory;
+
 use async_trait::async_trait;
 use ldap3::{dn_escape, LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
 use rustls::{

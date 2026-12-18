@@ -125,6 +125,10 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(main["ports"], [{"name": "https", "containerPort": 8443}])
                 env = {item["name"]: item for item in main["env"]}
                 prefix = service.upper()
+                if service == "hive":
+                    self.assertEqual(env["HIVE_OPENFGA__CACHE_TTL_SECONDS"]["value"], "0")
+                else:
+                    self.assertNotIn(prefix + "_OPENFGA__CACHE_TTL_SECONDS", env)
                 self.assertEqual(env[prefix + "_SERVER__TLS_REQUIRE_CLIENT_CERT"]["value"], "true")
                 self.assertEqual(env[prefix + "_AUTH__MESH__TRUSTED_GATEWAY_SAN"]["value"], "envoy-mesh")
                 self.assertEqual(env[prefix + "_DATABASE__DB"]["value"], campaign.state["values"]["database"] + "_" + service)

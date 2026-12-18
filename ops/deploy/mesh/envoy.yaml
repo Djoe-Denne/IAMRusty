@@ -118,6 +118,14 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *anonymous_optional_authz
                           request_headers_to_remove: [authorization]
+                        - name: iam_browser_enterprise
+                          match:
+                            safe_regex:
+                              google_re2: {}
+                              regex: '^/iam/api/browser/enterprise/(connections|start|test/start|(link|signup)/(start|complete|confirm|cancel))$'
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *anonymous_optional_authz
                         - name: iam_browser_lifecycle
                           match:
                             safe_regex:
@@ -165,6 +173,15 @@ static_resources:
                             path: /reset-password
                             headers: &web_static_methods
                               - {name: ':method', string_match: {safe_regex: {google_re2: {}, regex: '^(GET|HEAD)$'}}}
+                          route: {cluster: web}
+                          typed_per_filter_config: *anonymous_optional_authz
+                          request_headers_to_remove: [authorization, cookie, dpop]
+                        - name: web_static_work_connections
+                          match:
+                            safe_regex:
+                              google_re2: {}
+                              regex: '^/work-connections(/test/complete|/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?$'
+                            headers: *web_static_methods
                           route: {cluster: web}
                           typed_per_filter_config: *anonymous_optional_authz
                           request_headers_to_remove: [authorization, cookie, dpop]

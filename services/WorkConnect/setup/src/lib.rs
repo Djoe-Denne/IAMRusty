@@ -12,13 +12,16 @@ use rustycog::{
 use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use work_connect_application::{command::CommandRegistryFactory, Bridge};
-use work_connect_configuration::{Config, Provider};
+use work_connect_configuration::{Config, Instance, Provider};
 use work_connect_domain::{
     port::{Authenticator, Signer},
     Connection,
 };
 use work_connect_http::{create_prefixed_router, create_router, Publication, SERVICE_PREFIX};
-use work_connect_infra::{repository::Store, CpuBudget, Directory, Issuer, ServiceProvider};
+use work_connect_infra::{
+    repository::Store, ActiveDirectory, CpuBudget, Directory, Issuer, RegistrationSecrets,
+    ServiceProvider,
+};
 
 /// One composition root in both deployment modes.
 pub struct AppBuilder(Config);
@@ -46,6 +49,59 @@ fn boot_error(stage: &str) -> DomainError {
     }
 }
 
+fn authenticator(
+    provider: Provider,
+    issuer: &str,
+    store: &Store,
+    cpu: CpuBudget,
+    secrets: &mut RegistrationSecrets,
+) -> Result<Arc<dyn Authenticator>, DomainError> {
+    match provider {
+        Provider::Ldap {
+            endpoint,
+            people_dn,
+            ca_file,
+        } => Ok(Arc::new(
+            Directory::new(endpoint, people_dn, read(&ca_file)?.as_bytes())
+                .map_err(|_| boot_error("directory trust"))?,
+        )),
+        Provider::AdDs {
+            endpoint,
+            people_dn,
+            ca_file,
+            search_account_guid,
+            search_password_file,
+        } => {
+            let directory = ActiveDirectory::new(
+                endpoint,
+                people_dn,
+                &ca_file,
+                search_account_guid,
+                search_password_file,
+                cpu,
+                secrets,
+            )
+            .map_err(|_| boot_error("AD DS registration"))?;
+            Ok(Arc::new(directory))
+        }
+        Provider::Saml {
+            entity_id,
+            metadata_file,
+            certificate_file,
+        } => Ok(Arc::new(
+            ServiceProvider::new(
+                issuer,
+                &entity_id,
+                &read(&metadata_file)?,
+                read(&certificate_file)?,
+                store.clone(),
+                cpu,
+            )
+            .map_err(|_| boot_error("SAML metadata or bindings"))?,
+        )),
+    }
+}
+
 impl AppBuilder {
     /// Capture settings before resolving any private material.
     #[must_use]
@@ -68,62 +124,11 @@ impl AppBuilder {
             ReadinessProbe::new("work-connect-service")
                 .with_database(Arc::new(store.readiness_connection())),
         );
-        let mut keys = HashSet::new();
-        let mut secrets = HashSet::new();
-        let mut entries = Vec::new();
-        for item in config.connections {
-            let issuer = format!("{}{SERVICE_PREFIX}/{}", config.origin, item.slug);
-            let cpu = CpuBudget::default();
-            let signer = Issuer::new(&read(&item.signing_key_file)?, cpu.clone())
-                .map_err(|_| boot_error("issuer key"))?;
-            let raw = read(&item.client_secret_file)?;
-            let secret = raw.trim_end_matches(['\r', '\n']);
-            if !(32..=128).contains(&secret.len())
-                || !secret
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                || !secrets.insert(work_connect_domain::digest(secret))
-                || !keys.insert(signer.jwks().to_owned())
-            {
-                return Err(boot_error("connection registration"));
-            }
-            let upstream: Arc<dyn Authenticator> = match item.provider {
-                Provider::Ldap {
-                    endpoint,
-                    people_dn,
-                    ca_file,
-                } => Arc::new(
-                    Directory::new(endpoint, people_dn, read(&ca_file)?.as_bytes())
-                        .map_err(|_| boot_error("directory trust"))?,
-                ),
-                Provider::Saml {
-                    entity_id,
-                    metadata_file,
-                    certificate_file,
-                } => Arc::new(
-                    ServiceProvider::new(
-                        &issuer,
-                        &entity_id,
-                        &read(&metadata_file)?,
-                        read(&certificate_file)?,
-                        store.as_ref().clone(),
-                        cpu,
-                    )
-                    .map_err(|_| boot_error("SAML metadata or bindings"))?,
-                ),
-            };
-            let client = Connection {
-                issuer,
-                organization: item.organization,
-                client_id: item.client_id,
-                redirect_uri: item.redirect_uri,
-                test_redirect_uri: item.test_redirect_uri,
-            };
-            entries.push((
-                item.slug,
-                Bridge::new(client, secret, upstream, store.clone(), Arc::new(signer)),
-            ));
-        }
+        let origin = config.origin.clone();
+        let entries =
+            tokio::task::spawn_blocking(move || register(config.connections, &origin, &store))
+                .await
+                .map_err(|_| boot_error("connection registration"))??;
         let publications = entries
             .iter()
             .map(|(slug, bridge)| {
@@ -152,6 +157,52 @@ impl AppBuilder {
             server: config.server,
         })
     }
+}
+
+// Read and validate all credentials on one blocking worker. Drop the
+// catalogue reuse index before publishing any connection.
+fn register(
+    connections: Vec<Instance>,
+    origin: &str,
+    store: &Arc<Store>,
+) -> Result<Vec<(String, Bridge)>, DomainError> {
+    let mut keys = HashSet::new();
+    let mut secrets =
+        RegistrationSecrets::new().map_err(|_| boot_error("connection registration"))?;
+    let mut entries = Vec::with_capacity(connections.len());
+    for item in connections {
+        let issuer = format!("{origin}{SERVICE_PREFIX}/{}", item.slug);
+        let cpu = CpuBudget::default();
+        let signer = Issuer::new(&read(&item.signing_key_file)?, cpu.clone())
+            .map_err(|_| boot_error("issuer key"))?;
+        let raw = read(&item.client_secret_file)?;
+        let secret = raw.trim_end_matches(['\r', '\n']);
+        if !(32..=128).contains(&secret.len())
+            || !secret
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || !keys.insert(signer.jwks().to_owned())
+        {
+            return Err(boot_error("connection registration"));
+        }
+        secrets
+            .reserve(secret)
+            .map_err(|_| boot_error("connection registration"))?;
+        let upstream = authenticator(item.provider, &issuer, store, cpu, &mut secrets)?;
+        let client = Connection {
+            issuer,
+            organization: item.organization,
+            client_id: item.client_id,
+            redirect_uri: item.redirect_uri,
+            test_redirect_uri: item.test_redirect_uri,
+            signup_redirect_uri: item.signup_redirect_uri,
+        };
+        entries.push((
+            item.slug,
+            Bridge::new(client, secret, upstream, store.clone(), Arc::new(signer)),
+        ));
+    }
+    Ok(entries)
 }
 
 impl Application {

@@ -81,7 +81,10 @@ impl OAuthBrowserPolicy {
         }
     }
 
-    fn cookie_value(self, headers: &HeaderMap) -> Result<Option<&str>, &'static str> {
+    fn cookie_value<'a>(
+        headers: &'a HeaderMap,
+        expected: &str,
+    ) -> Result<Option<&'a str>, &'static str> {
         let mut total = 0;
         let mut found = None;
         let mut pairs = 0;
@@ -101,7 +104,7 @@ impl OAuthBrowserPolicy {
                 let Some((name, value)) = pair.trim().split_once('=') else {
                     continue;
                 };
-                if name == self.cookie_name() {
+                if name == expected {
                     if found.is_some() {
                         return Err("invalid OAuth browser cookie");
                     }
@@ -117,9 +120,15 @@ impl OAuthBrowserPolicy {
     /// # Errors
     /// Rejects ambiguous/unbounded headers or an OS randomness failure.
     pub fn start_nonce(self, headers: &HeaderMap) -> Result<BrowserNonce, &'static str> {
-        if let Some(nonce) = self.cookie_value(headers)?.and_then(BrowserNonce::decode) {
+        if let Some(nonce) =
+            Self::cookie_value(headers, self.cookie_name())?.and_then(BrowserNonce::decode)
+        {
             return Ok(nonce);
         }
+        Self::fresh_nonce()
+    }
+
+    fn fresh_nonce() -> Result<BrowserNonce, &'static str> {
         let mut bytes = [0; 32];
         rand::rngs::OsRng
             .try_fill_bytes(&mut bytes)
@@ -132,7 +141,7 @@ impl OAuthBrowserPolicy {
     /// # Errors
     /// Rejects a missing, malformed or ambiguous cookie.
     pub fn callback_nonce(self, headers: &HeaderMap) -> Result<BrowserNonce, &'static str> {
-        self.cookie_value(headers)?
+        Self::cookie_value(headers, self.cookie_name())?
             .and_then(BrowserNonce::decode)
             .ok_or("invalid OAuth browser cookie")
     }
@@ -142,22 +151,72 @@ impl OAuthBrowserPolicy {
     /// # Errors
     /// Rejects a header encoding failure without disclosing the nonce.
     pub fn cookie_headers(self, nonce: &BrowserNonce) -> Result<HeaderMap, &'static str> {
-        let attributes = if self.local_http {
+        self.named_cookie(self.cookie_name(), nonce)
+    }
+
+    fn named_cookie(self, name: &str, nonce: &BrowserNonce) -> Result<HeaderMap, &'static str> {
+        let attributes = if self.local_http && !name.starts_with("__Host-") {
             "Path=/iam; HttpOnly; SameSite=Lax; Max-Age=600"
         } else {
             "Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure"
         };
-        let cookie = format!(
-            "{}={}; {attributes}",
-            self.cookie_name(),
-            URL_SAFE_NO_PAD.encode(nonce.0)
-        );
+        let cookie = format!("{}={}; {attributes}", name, URL_SAFE_NO_PAD.encode(nonce.0));
         let mut headers = HeaderMap::new();
         headers.insert(
             header::SET_COOKIE,
             HeaderValue::from_str(&cookie).map_err(|_| "OAuth browser cookie unavailable")?,
         );
         Ok(headers)
+    }
+
+    pub(crate) fn login_binding(
+        self,
+        state: &OAuthState,
+        signed: &str,
+        headers: &HeaderMap,
+    ) -> Result<(BrowserNonce, HeaderMap), &'static str> {
+        if enterprise_login(state) {
+            let nonce = Self::fresh_nonce()?;
+            let cookies = self.named_cookie(&attempt_name(signed), &nonce)?;
+            Ok((nonce, cookies))
+        } else {
+            let nonce = self.start_nonce(headers)?;
+            let cookies = self.cookie_headers(&nonce)?;
+            Ok((nonce, cookies))
+        }
+    }
+
+    fn bound_nonce(
+        self,
+        state: &OAuthState,
+        signed: &str,
+        headers: &HeaderMap,
+    ) -> Result<BrowserNonce, &'static str> {
+        if enterprise_login(state) {
+            return Self::cookie_value(headers, &attempt_name(signed))?
+                .and_then(BrowserNonce::decode)
+                .ok_or("invalid OAuth browser cookie");
+        }
+        self.callback_nonce(headers)
+    }
+}
+
+// The only ordinary browser Login route is GitHub. Link, Test and Signup
+// retain their own existing nonce contract even on the same work connector.
+fn enterprise_login(state: &OAuthState) -> bool {
+    matches!(state.operation, OAuthOperation::Login) && state.provider != "github"
+}
+
+fn attempt_name(signed: &str) -> String {
+    let selector = URL_SAFE_NO_PAD.encode(Sha256::digest(signed.as_bytes()));
+    format!("__Host-iam-work-oauth-{selector}")
+}
+
+pub(crate) fn clear_login_binding(signed: &str, headers: &mut HeaderMap) {
+    let name = attempt_name(signed);
+    let cookie = format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure");
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        headers.append(header::SET_COOKIE, value);
     }
 }
 
@@ -276,7 +335,7 @@ impl OAuthRouteContext {
     ) -> Result<ConsumedOAuthTransaction, AuthError> {
         let nonce = self
             .browser
-            .callback_nonce(headers)
+            .bound_nonce(state, signed, headers)
             .map_err(|_| AuthError::oauth_invalid_state("callback"))?;
         let input = ConsumeOAuthTransaction {
             nonce_hash: Sha256::digest(state.nonce.as_bytes()).into(),
@@ -576,6 +635,55 @@ mod tests {
                 .to_str()
                 .unwrap()
                 .contains("Secure")
+        );
+    }
+
+    #[test]
+    fn enterprise_login_oauth_cookies_are_independent_even_with_an_empty_jar() {
+        let policy = OAuthBrowserPolicy::new(SecurityMode::Verified, "https://platform").unwrap();
+        let a = OAuthState::new_login("work-ldap");
+        let b = OAuthState::new_login("work-ldap");
+        let (first, headers_a) = policy
+            .login_binding(&a, "state-a", &HeaderMap::new())
+            .unwrap();
+        let (second, headers_b) = policy
+            .login_binding(&b, "state-b", &HeaderMap::new())
+            .unwrap();
+        assert_ne!(first.hash(), second.hash());
+        let mut jar = browser_cookie(policy, &first);
+        assert!(policy.bound_nonce(&a, "state-a", &jar).is_err());
+        for headers in [&headers_b, &headers_a] {
+            let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+            assert!(cookie.starts_with("__Host-iam-work-oauth-"));
+            assert!(cookie.contains("Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure"));
+            jar.append(
+                header::COOKIE,
+                cookie.split_once(';').unwrap().0.parse().unwrap(),
+            );
+        }
+        assert_eq!(
+            policy.bound_nonce(&a, "state-a", &jar).unwrap().hash(),
+            first.hash()
+        );
+        assert_eq!(
+            policy.bound_nonce(&b, "state-b", &jar).unwrap().hash(),
+            second.hash()
+        );
+        let mut cleared = HeaderMap::new();
+        clear_login_binding("state-a", &mut cleared);
+        let deletion = cleared[header::SET_COOKIE].to_str().unwrap();
+        assert!(deletion.starts_with(&attempt_name("state-a")));
+        assert!(deletion.contains("Max-Age=0"));
+        let duplicate = format!(
+            "{}={}",
+            attempt_name("state-a"),
+            URL_SAFE_NO_PAD.encode([0; 32])
+        );
+        jar.append(header::COOKIE, duplicate.parse().unwrap());
+        assert!(policy.bound_nonce(&a, "state-a", &jar).is_err());
+        assert_eq!(
+            policy.bound_nonce(&b, "state-b", &jar).unwrap().hash(),
+            second.hash()
         );
     }
 

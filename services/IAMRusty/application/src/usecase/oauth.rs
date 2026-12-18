@@ -212,7 +212,7 @@ where
         ) && self
             .work_catalogue
             .as_ref()
-            .is_some_and(|c| c.ldap_provider(&input.provider))
+            .is_some_and(|c| c.directory_provider(&input.provider))
         {
             return Ok(
                 ConsumedOAuthTransaction::consume_registered_link(writer.as_ref(), input).await?,
@@ -240,7 +240,7 @@ where
         if !self
             .work_catalogue
             .as_ref()
-            .is_some_and(|c| c.ldap_provider(consumed.provider()))
+            .is_some_and(|c| c.directory_provider(consumed.provider()))
         {
             return Err(OAuthTransactionError::InvalidTransaction.into());
         }

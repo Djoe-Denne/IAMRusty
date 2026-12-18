@@ -16,6 +16,7 @@ struct Slot {
     registration: Registration,
     provider: Provider,
     protocol: WorkProtocol,
+    signup: bool,
     default_version: u64,
     versions: BTreeMap<u64, [u8; 32]>,
 }
@@ -29,11 +30,26 @@ pub struct WorkConnectionCatalogue {
 }
 
 impl WorkConnectionCatalogue {
+    pub(super) fn signup_available(&self, organization: Uuid, connection: Uuid) -> bool {
+        self.approved(organization)
+            .and_then(|entries| entries.get(&connection))
+            .and_then(|entry| self.slots.get(&entry.registration_id))
+            .is_some_and(|slot| slot.signup)
+    }
+
+    /// Only directory slots with the exact additional callback support Signup.
     #[must_use]
-    pub fn ldap_provider(&self, provider: &Provider) -> bool {
+    pub fn signup_provider(&self, provider: &Provider) -> bool {
         self.slots
             .values()
-            .any(|slot| slot.protocol == WorkProtocol::Ldap && slot.provider == *provider)
+            .any(|slot| slot.signup && slot.provider == *provider)
+    }
+
+    #[must_use]
+    pub fn directory_provider(&self, provider: &Provider) -> bool {
+        self.slots
+            .values()
+            .any(|slot| slot.protocol.is_directory() && slot.provider == *provider)
     }
 
     /// Select the approved authority under the organization found by the writer.
@@ -47,7 +63,7 @@ impl WorkConnectionCatalogue {
     ) -> Result<(ApprovedSlot<'_>, &Provider), Refusal> {
         let approved = self.resolve(organization, WorkConnectionTarget::Connection(connection))?;
         let slot = &self.slots[&approved.registration.registration_id];
-        if slot.protocol != WorkProtocol::Ldap {
+        if !slot.protocol.is_directory() {
             return Err(Refusal::WrongRegistration);
         }
         let provider = &slot.provider;
@@ -70,7 +86,7 @@ impl WorkConnectionCatalogue {
         let mut slugs = HashSet::new();
         let mut issuers = HashSet::new();
         for entry in &config.work_connections {
-            validate_connector(config, entry)?;
+            let signup = validate_connector(config, entry)?;
             if entry.organization_id.is_nil()
                 || entry.registration_id.is_nil()
                 || entry.connection_id.is_nil()
@@ -83,7 +99,7 @@ impl WorkConnectionCatalogue {
             {
                 return Err(Refusal::WrongRegistration);
             }
-            let slot = Slot::new(entry)?;
+            let slot = Slot::new(entry, signup)?;
             catalogue
                 .by_organization
                 .entry(entry.organization_id)
@@ -168,7 +184,7 @@ impl WorkConnectionCatalogue {
 }
 
 impl Slot {
-    fn new(entry: &WorkConnectionConfig) -> Result<Self, Refusal> {
+    fn new(entry: &WorkConnectionConfig, signup: bool) -> Result<Self, Refusal> {
         let mut versions = BTreeMap::new();
         for material in &entry.versions {
             if material.version == 0
@@ -199,6 +215,7 @@ impl Slot {
             provider: Provider::parse_slug(&entry.slug)
                 .map_err(|_| Refusal::InvalidConfiguration)?,
             protocol: entry.protocol,
+            signup,
             default_version: entry.default_version,
             versions,
         })
@@ -208,6 +225,7 @@ impl Slot {
 fn authority_fingerprint(entry: &WorkConnectionConfig) -> [u8; 32] {
     let protocol = match entry.protocol {
         WorkProtocol::Ldap => "ldap",
+        WorkProtocol::ActiveDirectory => "ad",
         WorkProtocol::Saml => "saml",
         WorkProtocol::Oidc => "oidc",
     };
@@ -235,7 +253,7 @@ fn https(value: &str) -> Result<url::Url, Refusal> {
     Ok(url)
 }
 
-fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Result<(), Refusal> {
+fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Result<bool, Refusal> {
     let slug = Provider::parse_slug(&entry.slug).map_err(|_| Refusal::InvalidConfiguration)?;
     let id = slug.as_str();
     if id != entry.slug || matches!(id, "github" | "gitlab") {
@@ -262,7 +280,8 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
         return Err(Refusal::InvalidConfiguration);
     }
     let prefix = format!("{}iam/api/auth/{id}", origin.as_str());
-    let callbacks: &[&str] = if entry.protocol == WorkProtocol::Ldap {
+    let directory = entry.protocol.is_directory();
+    let callbacks: &[&str] = if directory && connector.redirect_uris.len() == 2 {
         &["callback", "test-callback"]
     } else {
         &["callback", "signup-callback", "test-callback"]
@@ -276,5 +295,5 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
     {
         return Err(Refusal::InvalidConfiguration);
     }
-    Ok(())
+    Ok(directory && callbacks.len() == 3)
 }

@@ -143,9 +143,11 @@ it does not assert an LDAP-authenticated IAM session.
 
 After the independent bridge pilot, `auth-work-ldap` binds an operator
 registration to the actual Hive organization returned by the earlier API
-case. The directory uses the existing disposable OpenLDAP user. Its ingress
+case. Orion uses the existing disposable OpenLDAP user. Its ingress
 policy permits LDAPS on TCP 6360 only from the same run's two bridge roles:
-`work-connect` for the pilot and `work-orion` for the IAM journey. The bridge
+`work-connect` for the pilot and `work-orion` for the IAM journey. Nova
+uses an independent OpenLDAP instance and CA, admitting only `work-orion`.
+The bridge
 has a separate issuer, cookie host and PostgreSQL writer. OAuthConnect uses
 the in-cluster HTTPS authority; the browser resolves the same authority to a
 loopback forward exposing only the interactive routes. IAM and OAuthConnect
@@ -154,6 +156,15 @@ and prior volume identity. The browser does not receive service credentials.
 
 The case uses the Web image's built assets and server, fresh Chromium contexts
 and a non-exportable session key. It checks Test and explicit activation,
+foreign mutation denial, stale version rejection, receipt recovery, failed
+candidate isolation, restoration as an untested draft and suspension. A
+successful Test before suspension cannot authorize resumption. A fresh Test
+must restore the choice. The parent requires three successful Orion Test results,
+one Orion failure and one successful Nova Test. Before any Link or Signup,
+the parent verifies that only the administrator session was created and
+ended, with no new user, work identity or owner grant. Terminal revocation
+removes only the Orion choice and preserves the established account session.
+The sign-in checks cover
 cancelled and unlinked sign-in, explicit Link, actual TOTP enrollment, LDAP
 return through MFA and current account identity. Chromium also submits a
 wrong directory password after Link. Refusals require the exact IAM error,
@@ -161,9 +172,30 @@ HTTP 400 and no session cookie; an outage cannot satisfy a refusal check.
 A separate authenticated API client revokes a second entry after LDAP
 returns to the MFA screen.
 Submitting a valid code must yield a conflict and no session. A fresh
-browser uses the unaffected reference as the positive control. The eight
-k6 HTTP requests belong to the separate client; browser traffic is observed
-through Chromium. The same session must be allowed in the first
+browser uses the unaffected reference as the positive control. The parent
+renames the linked entry, verifies the same `entryUUID`, denies password
+authentication by directory policy and restores it, then withdraws and
+restores the Service endpoint using the disposable peer's readiness gate.
+A disabled bind must be refused with the correct password. An outage must
+end at a bridge-local 503 without an IAM callback. While the directory is
+still unavailable, the same browser must use the existing password and a
+fresh local code, recover the same account and retain its organization
+access boundaries. After restoration, final sign-in uses the
+renamed entry without relinking. Two tabs must reach MFA independently;
+only the first successful finalization can keep the browser session.
+Before renaming Orion, the same login at the separate Nova directory
+must not select the Orion account. Nova signup is cancelled, restarted
+and confirmed with a manually supplied unverified address. The new user
+has no access until the owner explicitly adds a read-only membership.
+The parent verifies that principal's exact read grant, observes its published
+event and Sentinel receipt, and the same session must read the organization
+successfully but cannot suspend Orion. The disposable Hive instance sets
+`HIVE_OPENFGA__CACHE_TTL_SECONDS=0` so the earlier denial cannot replace
+the fresh decision on the projected grant. The campaign does not measure
+production cache expiry. Fourteen k6 HTTP requests belong to
+the separate client and seven single-use loopback requests synchronize
+the Test-only writer observation, membership and directory phases with the
+parent. Browser traffic is observed through Chromium. The same session must be allowed in the first
 organization and denied in the second. The parent correlates
 private writer counts for links, delegated credentials, Test, factors,
 sessions, grants, users and outstanding bridge transactions. Only counts

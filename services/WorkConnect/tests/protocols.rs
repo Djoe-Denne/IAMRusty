@@ -24,10 +24,61 @@ use work_connect_domain::{
     port::{repository::TransactionRepository, Authenticator, Evidence},
     Authorization, Failure, Transaction,
 };
-use work_connect_infra::{repository::Store, CpuBudget, ServiceProvider};
+use work_connect_infra::{
+    repository::Store, ActiveDirectory, CpuBudget, RegistrationSecrets, ServiceProvider,
+};
 use work_connect_setup::AppBuilder;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+#[tokio::test]
+async fn ad_reader_rotation_requires_a_fresh_registration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trust = fixtures::certificates(105)?;
+    let ca = write(dir.path(), "directory-ca", &trust.ca)?;
+    let reader = Uuid::new_v4();
+    let initial = Uuid::new_v4().simple().to_string();
+    let path = write(dir.path(), "reader", &initial)?;
+    let register = |secrets: &mut RegistrationSecrets| {
+        ActiveDirectory::new(
+            "ldaps://dc.example.invalid:636".into(),
+            "OU=People,DC=example,DC=invalid".into(),
+            &ca,
+            reader,
+            path.clone(),
+            CpuBudget::default(),
+            secrets,
+        )
+    };
+    let mut catalogue = RegistrationSecrets::new()?;
+    catalogue.reserve(&initial)?;
+    ensure!(
+        register(&mut catalogue).is_err(),
+        "reader reused a client secret"
+    );
+    let mut catalogue = RegistrationSecrets::new()?;
+    let first = register(&mut catalogue)?;
+    ensure!(
+        catalogue.reserve(&initial).is_err(),
+        "client reused a reader password"
+    );
+    ensure!(first.start().await?.is_none());
+    fs::write(&path, " ")?;
+    ensure!(
+        register(&mut catalogue).is_err(),
+        "empty reader credential accepted"
+    );
+    fs::write(&path, Uuid::new_v4().simple().to_string())?;
+    ensure!(matches!(first.start().await, Err(Failure::Unavailable)));
+    let next = register(&mut RegistrationSecrets::new()?)?;
+    ensure!(next.start().await?.is_none());
+    fs::write(&path, vec![b'x'; 4099])?;
+    ensure!(
+        register(&mut catalogue).is_err(),
+        "oversized reader credential accepted"
+    );
+    Ok(())
+}
 
 #[tokio::test]
 #[serial_test::serial]
@@ -123,6 +174,7 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
             &fixtures::synthetic_key(300 + u64::try_from(index)?)?,
         )?;
         match &mut item.provider {
+            Provider::AdDs { .. } => return Err(anyhow!("AD DS requires a separate target")),
             Provider::Ldap {
                 endpoint: address,
                 people_dn,
@@ -131,6 +183,8 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
                 address.clone_from(&endpoint);
                 item.test_redirect_uri =
                     Some(item.redirect_uri.replace("/callback", "/test-callback"));
+                item.signup_redirect_uri =
+                    Some(item.redirect_uri.replace("/callback", "/signup-callback"));
                 *people_dn = "dc=example,dc=org".into();
                 *ca_file = write(path, "directory-ca", &ca)?;
             }
@@ -265,6 +319,17 @@ async fn move_reservation(pool: &sqlx::PgPool, from: &str, to: &str) -> Result<(
     Ok(())
 }
 
+async fn directory_attempt(start: Response) -> Result<String> {
+    ensure!(start.status() == StatusCode::OK, "directory form missing");
+    let html = start.text().await?;
+    ensure!(html.contains("Work username"), "LDAP form");
+    let (attempt, _) = html
+        .split_once(r#"type="hidden" name="attempt" value=""#)
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .context("directory attempt")?;
+    Ok(attempt.to_owned())
+}
+
 struct RelyingParty {
     origin: String,
     client: Client,
@@ -344,11 +409,17 @@ impl RelyingParty {
         Ok((start, cookie))
     }
 
-    fn directory_login(&self, origin: &str, password: &str) -> reqwest::RequestBuilder {
+    fn directory_login(
+        &self,
+        origin: &str,
+        password: &str,
+        attempt: &str,
+    ) -> reqwest::RequestBuilder {
         self.client
             .post(format!("{}/ldap", self.issuer()))
             .header(header::ORIGIN, origin)
             .form(&[
+                ("attempt", attempt),
                 ("user", "alex"),
                 ("password", password),
                 ("action", "login"),
@@ -359,16 +430,16 @@ impl RelyingParty {
         let connector = self.relying_party(self.issuer()).await?;
         for state in ["refused", "empty", "cancelled"] {
             let (start, cookie) = self.begin(&connector, state, &digest(state)).await?;
-            ensure!(start.status() == StatusCode::OK, "directory form missing");
+            let attempt = directory_attempt(start).await?;
             let post = if state == "refused" {
-                self.directory_login(&self.origin, &Uuid::new_v4().simple().to_string())
+                self.directory_login(&self.origin, &Uuid::new_v4().simple().to_string(), &attempt)
             } else if state == "empty" {
-                self.directory_login(&self.origin, "")
+                self.directory_login(&self.origin, "", &attempt)
             } else {
                 self.client
                     .post(format!("{}/ldap", self.issuer()))
                     .header(header::ORIGIN, &self.origin)
-                    .form(&[("action", "cancel")])
+                    .form(&[("action", "cancel"), ("attempt", attempt.as_str())])
             };
             let done = post.header(header::COOKIE, cookie).send().await?;
             let callback = self.callback(&done, state)?;
@@ -387,14 +458,14 @@ impl RelyingParty {
             let (start, cookie) = self
                 .begin(&connector, "binding", &digest("binding"))
                 .await?;
-            ensure!(start.status() == StatusCode::OK, "directory form missing");
+            let attempt = directory_attempt(start).await?;
             let binding = if duplicate {
                 format!("{cookie}; {cookie}")
             } else {
                 cookie
             };
             let post = self
-                .directory_login(origin, password)
+                .directory_login(origin, password, &attempt)
                 .header(header::COOKIE, binding);
             let reason = if duplicate {
                 "duplicate binding"
@@ -432,9 +503,9 @@ impl RelyingParty {
     async fn directory_code(&self, connector: &OidcClient, password: &str) -> Result<String> {
         let state = Uuid::new_v4().simple().to_string();
         let (start, cookie) = self.begin(connector, &state, &digest(&state)).await?;
-        ensure!(start.status() == StatusCode::OK, "directory form missing");
+        let attempt = directory_attempt(start).await?;
         let done = self
-            .directory_login(&self.origin, password)
+            .directory_login(&self.origin, password, &attempt)
             .header(header::COOKIE, cookie)
             .send()
             .await?;
@@ -532,11 +603,14 @@ impl RelyingParty {
         if self.slug == "northwind" {
             self.directory_refusals(password).await?;
             self.exchange_refusals(password, writer).await?;
-            self.redirect = self.redirect.replace("/callback", "/test-callback");
-            ensure!(
-                self.login(password, peer).await? == subject,
-                "LDAP authority changed"
-            );
+            let login = self.redirect.clone();
+            for path in ["/test-callback", "/signup-callback"] {
+                self.redirect = login.replace("/callback", path);
+                ensure!(
+                    self.login(password, peer).await? == subject,
+                    "LDAP authority changed"
+                );
+            }
         }
         Ok(subject)
     }
@@ -547,11 +621,8 @@ impl RelyingParty {
         let connector = self.relying_party(issuer.clone()).await?;
         let (start, cookie) = self.begin(&connector, "only-state", &nonce).await?;
         let submitted = if self.slug == "northwind" {
-            ensure!(
-                start.status() == StatusCode::OK && start.text().await?.contains("Work username"),
-                "LDAP form"
-            );
-            self.directory_login(&self.origin, password)
+            let attempt = directory_attempt(start).await?;
+            self.directory_login(&self.origin, password, &attempt)
         } else {
             let response = saml_post(peer, start.headers()[header::LOCATION].to_str()?).await?;
             self.client

@@ -3,8 +3,10 @@
 //! Business account reads use the shared command registry; atomic session commits
 //! stay on the specialized writer path and never issue platform access tokens.
 
+mod enterprise_signup;
 mod github_signup;
 mod link;
+pub use enterprise_signup::EnterpriseSignupCallback;
 pub use github_signup::BrowserGithubSignupCallback;
 
 use std::{sync::Arc, time::Duration};
@@ -221,6 +223,17 @@ impl BrowserSessionUseCase {
             session_reference,
         ))
         .await
+    }
+
+    /// Bootstrap a sign-in attempt in the shared browser Login generation.
+    ///
+    /// # Errors
+    /// Rejects invalid keys, closed generations and unavailable writer state.
+    pub async fn challenge_login(
+        &self,
+        bootstrap: iam_domain::port::browser_session::BrowserLoginBootstrap<'_>,
+    ) -> Result<BrowserChallenge, BrowserSessionError> {
+        writer_budget(self.store.challenge_login(bootstrap)).await
     }
 
     /// Consume a proof without admitting an account response.

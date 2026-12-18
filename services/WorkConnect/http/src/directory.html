@@ -46,6 +46,7 @@
     <h1>Sign in with work</h1>
     <p>Use your directory account for <b>{{connection}}</b>.</p>
     <form method="post" action="ldap">
+      <input type="hidden" name="attempt" value="{{attempt}}">
       <label for="user">Work username</label>
       <input id="user" name="user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required>
       <label for="password">Password</label>

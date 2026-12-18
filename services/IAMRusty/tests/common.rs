@@ -748,10 +748,18 @@ async fn roll_back_fixture_migrations(
                               public.iam_work_connections;
                  END IF;
              END IF;
+             IF to_regclass('public.iam_browser_login_generations') IS NOT NULL THEN
+                 DELETE FROM public.iam_browser_states WHERE login_generation IS NOT NULL;
+             END IF;
              IF to_regclass('public.iam_work_signin_references') IS NOT NULL THEN
                  IF to_regclass('public.iam_browser_work_attempts') IS NOT NULL THEN
-                     DELETE FROM public.iam_browser_challenges WHERE operation='enterprise_start';
-                     DELETE FROM public.iam_browser_states WHERE work_bound;
+                     DELETE FROM public.iam_browser_challenges WHERE operation IN
+                         ('enterprise_start','enterprise_signup_start','enterprise_signup_complete',
+                          'enterprise_signup_confirm','enterprise_signup_cancel');
+                     DELETE FROM public.iam_browser_states WHERE work_bound
+                         OR kind IN ('enterprise_signup_pending','enterprise_signup_ready',
+                                     'enterprise_signup_preview','enterprise_signup_failed')
+                         OR reference_hash IN (SELECT reference_hash FROM public.iam_browser_work_attempts);
                  END IF;
                  DELETE FROM public.iam_work_signin_references;
              END IF;

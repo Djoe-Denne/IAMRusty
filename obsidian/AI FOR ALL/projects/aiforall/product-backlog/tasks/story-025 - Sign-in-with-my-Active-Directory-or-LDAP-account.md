@@ -1,10 +1,10 @@
 ---
 id: STORY-025
 title: Sign in with my Active Directory or LDAP account
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:30Z'
-updated_date: '2026-12-12T16:00:12Z'
+updated_date: '2026-12-18T23:04:05Z'
 labels:
   - enterprise
   - business
@@ -33,7 +33,15 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - I choose the configured connection. A confirmed work identity and all required oodhive checks, including applicable second factors, let me continue to my destination.
-- [ ] #2 E2 - Renaming my directory account preserves my link. Matching names or emails in different directories never identify me automatically. First use requires explicit signup or linking under STORY-005 to STORY-007.
+- [x] #1 E1 - I choose the configured connection. A confirmed work identity and all required oodhive checks, including applicable second factors, let me continue to my destination.
+- [x] #2 E2 - Renaming my directory account preserves my link. Matching names or emails in different directories never identify me automatically. First use requires explicit signup or linking under STORY-005 to STORY-007.
 - [ ] #3 E3 - If the directory denies sign-in or cannot confirm it, this attempt opens no session. A separately available method remains subject to its own rules and the organization's access restrictions.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+LDAP reconciliation, 2026-12-18. Backend k6 E2E: required for E1-E3. E1 was demonstrated on OpenLDAP at 1df1c36b only. E2 rename, cross-directory separation and explicit first use, and E3 refusal, outage and alternate sign-in must be verified on the new candidate. See STORY-025.01 for the separate AD DS requirement and STORY-031.01 for effective withdrawal. The S01 denial in an unrelated organization is not evidence of deactivation.
+
+PR #142, qualified application head 7dddde39: [hosted k6 50403352576](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50403352576). E1 and E2 demonstrated for the OpenLDAP journey: selected work connection, required TOTP, requested destination, live ModifyDN preserving the original identity, identical names across two independent authorities, explicit signup and separate Link. E3 refusal, disabled identity, outage and password with MFA passed the OpenLDAP controls. Effective managed-organization withdrawal remains unverified under STORY-031.01. Keep this story open pending the Microsoft profile in STORY-025.01 and outstanding access evidence.
+<!-- SECTION:NOTES:END -->

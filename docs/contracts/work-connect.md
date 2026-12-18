@@ -10,7 +10,10 @@ slug, a protocol, an HTTPS issuer, a confidential client and an exact IAM
 callback. On 2026-12-18 the owner authorized an optional second, exact
 `test_redirect_uri` for LDAP connection verification. When configured, the
 two callbacks must be the same IAM origin's `/iam/api/auth/{instance}/callback`
-and `/iam/api/auth/{instance}/test-callback`. Authorization, cancellation and
+and `/iam/api/auth/{instance}/test-callback`. Explicit LDAP signup additionally
+requires `signup_redirect_uri` with the same origin and exact path
+`/iam/api/auth/{instance}/signup-callback`. Login never initiates signup.
+Authorization, cancellation and
 error redirects preserve the selected URI. A code is redeemable only with
 that URI. The test return is for IAM's administrator-bound verification
 only, never for a session, link or grant. No wildcard or user-defined return
@@ -19,10 +22,39 @@ Publish the whole validated catalogue or fail startup. Do not select upstream
 addresses from browser input. Configure each issuer as a distinct OIDC
 instance in OAuthConnect. Native enterprise OIDC uses that client directly.
 
+### Microsoft AD DS
+
+The approved AD DS profile uses verified LDAPS and a separate read-only
+search identity for each connection. Keep that identity's credential in
+operator-managed secret material, never in the browser catalogue. Restrict
+searches to the configured scope. Require one enabled user and reject
+partial, ambiguous, missing or malformed evidence. The supplied login is
+either a UPN or a `sAMAccountName`, never a DN or a filter.
+
+Microsoft documents [ordered bind name resolution](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6a5891b8-928e-4b75-a4a5-0e3b77eaca52)
+and [stable object identity](https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties).
+Authenticate the selected object and recheck its identity, enabled state
+and scope after the bind. A successful bind or a mutable
+[Who Am I name](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715)
+alone is insufficient. Use a distinct AD subject namespace, with the
+canonical non-nil `objectGUID` as stable identifier. Do not retry under
+another name form, query another directory or import groups on failure.
+
+The isolated Microsoft qualification must cover UPN and short login,
+renaming and moving the same user inside the scope, deletion and recreation
+with the old name, an out-of-scope move, disabled identity, loss of the
+provider and credential rotation. Keep an independent LDAP control.
+Do not treat simulated responses or a generic LDAP server as AD DS evidence.
+
+### Browser boundary
+
 The same RustyCog router serves standalone and embedded deployments under
 `/work-connect`. Only the gateway exposes browser endpoints. WorkConnect
 neither consumes nor issues platform sessions. A transient browser correlation
-cookie has no authorization value. A workload exchanges codes with its own
+cookie has no authorization value. LDAP uses one short-lived HttpOnly
+cookie per form. Its hidden selector is a digest of the random handle;
+the selector alone cannot authorize or cancel a transaction. Completing
+one form clears only its matching binding. A workload exchanges codes with its own
 client authentication over TLS. Publish no role, membership or account events.
 
 ## Operations relative to `/work-connect/{instance}`

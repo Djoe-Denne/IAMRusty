@@ -22,6 +22,7 @@ PROXY = "/run/pilot"
 PROXY_PORT = 9443
 LANDING = "<!doctype html><meta charset=utf-8><title>WorkConnect pilot return</title>"
 SLUGS = ("northwind", "northwindsso")
+ENTERPRISE_SLUGS = ("orion", "nova")
 LDAP_ROLE = "work-orion"
 LDAP_HOST = f"{LDAP_ROLE}.{NS}.svc.cluster.local"
 LDAP_PORT = 18448
@@ -91,7 +92,7 @@ def _material(pki, cli, *, enterprise=False):
         path.is_file() and not path.is_symlink() for path in (pki / "ca.crt", pki / "ca.key")),
         "E2E_WORK_PKI")
     root = pki / (LDAP_ROLE if enterprise else ROLE)
-    slugs = ("orion",) if enterprise else SLUGS
+    slugs = ENTERPRISE_SLUGS if enterprise else SLUGS
     require(not root.exists() and not root.is_symlink(), "E2E_WORK_PKI_COLLISION")
     root.mkdir(mode=0o700)
     extension = root / "tls.ext"
@@ -175,10 +176,10 @@ def _envoy_config(port, *, enterprise=False):
         # Discovery, keys and redemption are available to the in-cluster
         # OAuthConnect client, never through the browser port forward.
         public = [public[0], *[
-            {"match": {"path": "/work-connect/orion/" + action,
+            {"match": {"path": f"/work-connect/{slug}/{action}",
                        "headers": [{"name": ":method", "string_match": {"exact": method}}]},
              "route": {"cluster": ROLE}}
-            for method, action in (("GET", "authorize"), ("POST", "ldap"))]]
+            for slug in ENTERPRISE_SLUGS for method, action in (("GET", "authorize"), ("POST", "ldap"))]]
     # No admin listener, access logs, wildcard host, rewrite, external DNS or fallback route.
     manager = {
         "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
@@ -345,13 +346,23 @@ def _activate_config(campaign, role, original, extra):
     campaign.rollout(deployment["name"])
 
 
+def _callbacks(slug):
+    base = f"{PLATFORM}/iam/api/auth/{slug}/"
+    return [base + suffix for suffix in ("callback", "test-callback", "signup-callback")]
+
+
 def create_enterprise(campaign, peers, organization, iam, oauth):
-    """Deploy the same verified bridge image under a distinct IAM-only registration."""
+    """Deploy two isolated authorities behind one verified enterprise bridge."""
+    from work_connect_peers import create_nova_directory
+
     state = campaign.state
     run = state["run_id"]
     require(re.fullmatch(r"[a-f0-9]{32}", run) and state["name"] == "k6-" + run
-            and state["values"]["database"] == "k6_" + run and str(uuid.UUID(organization)) == organization,
+            and state["values"]["database"] == "k6_" + run and str(uuid.UUID(organization)) == organization
+            and uuid.UUID(organization).int != 0,
             "E2E_WORK_ORGANIZATION_SCOPE")
+    require(peers == campaign.work_directory[0] and peers["ldap_endpoint"] ==
+            f"ldaps://{state['name']}-openldap.{NS}.svc.cluster.local:6360", "E2E_WORK_DIRECTORY")
     recovery = state["images"]["roles"][RECOVERY_ROLE]
     require(recovery["abi"]["resolution"] == "PASS" and BINARY in recovery["abi"]["paths"],
             "E2E_WORK_IMAGE")
@@ -360,10 +371,11 @@ def create_enterprise(campaign, peers, organization, iam, oauth):
     require(re.fullmatch(r"envoyproxy/envoy:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}", gateway),
             "E2E_WORK_ENVOY_PIN")
     files = _material(campaign.root / "private/pki", campaign.r.cli, enterprise=True)
-    callback = PLATFORM + "/iam/api/auth/orion/"
-    client = secrets.token_urlsafe(32)
-    registration, connection, authority = (str(uuid.uuid4()) for _ in range(3))
-    connector = secrets.token_hex(32)
+    nova, password = create_nova_directory(campaign)
+    directories = {"orion": peers, "nova": nova}
+    require(nova["ldap_endpoint"] == f"ldaps://{state['name']}-nova-ldap.{NS}.svc.cluster.local:6360"
+            and nova["ldap_ca"] != peers["ldap_ca"] and files["orion.pem"] != files["nova.pem"],
+            "E2E_WORK_DIRECTORY_ISOLATION")
     config = f"""origin = "{LDAP_ORIGIN}"
 database_url_file = "{MOUNT}/writer-url"
 [server]
@@ -373,22 +385,34 @@ tls_enabled = true
 tls_port = 8443
 tls_cert_path = "{MOUNT}/tls.crt"
 tls_key_path = "{MOUNT}/tls.key"
-[[connections]]
+"""
+    vendors, connectors, slots = {}, {}, {}
+    for slug in ENTERPRISE_SLUGS:
+        issuer = f"{LDAP_ORIGIN}/work-connect/{slug}"
+        callback, test_callback, signup_callback = _callbacks(slug)
+        slots[slug] = {"registration": str(uuid.uuid4()), "connection": str(uuid.uuid4()), "issuer": issuer}
+        connectors[slug] = secrets.token_hex(32)
+        files[slug + "-client"] = secrets.token_urlsafe(32)
+        files[slug + "-ca.pem"] = directories[slug]["ldap_ca"]
+        config += f"""[[connections]]
 organization = "{organization}"
-slug = "orion"
-client_id = "orion"
-redirect_uri = "{callback}callback"
-test_redirect_uri = "{callback}test-callback"
-client_secret_file = "{MOUNT}/orion-client"
-signing_key_file = "{MOUNT}/orion.pem"
+slug = "{slug}"
+client_id = "{slug}"
+redirect_uri = "{callback}"
+test_redirect_uri = "{test_callback}"
+signup_redirect_uri = "{signup_callback}"
+client_secret_file = "{MOUNT}/{slug}-client"
+signing_key_file = "{MOUNT}/{slug}.pem"
 [connections.provider]
 type = "ldap"
-endpoint = {json.dumps(peers["ldap_endpoint"])}
+endpoint = {json.dumps(directories[slug]["ldap_endpoint"])}
 people_dn = "dc=example,dc=org"
-ca_file = "{MOUNT}/directory-ca.pem"
+ca_file = "{MOUNT}/{slug}-ca.pem"
 """
+        vendors[slug] = _vendor(slug, issuer, files[slug + "-client"], connectors[slug])
+    require(files["orion-client"] != files["nova-client"] and connectors["orion"] != connectors["nova"],
+            "E2E_WORK_CLIENTS")
     files.update({"work-connect.toml": config, "envoy.json": _envoy_config(LDAP_PORT, enterprise=True),
-                  "directory-ca.pem": peers["ldap_ca"], "orion-client": client,
                   "writer-url": _writer(campaign, state["values"]["database"] + "_orion")})
     deployment = _deployment(name, run, recovery["tag"], gateway, files, LDAP_PORT, enterprise=True)
     campaign.secret(name, files)
@@ -398,14 +422,21 @@ ca_file = "{MOUNT}/directory-ca.pem"
     campaign.create(deployment)
     campaign.rollout(name)
     campaign.forward(LDAP_ROLE, LDAP_PORT, PROXY_PORT)
-    issuer = LDAP_ORIGIN + "/work-connect/orion"
-    redirects = json.dumps([callback + "callback", callback + "test-callback"])
-    vendor = f"""[[providers]]
-id = "orion"
-client_id = "orion"
+    _activate_config(campaign, "oauth", oauth, "".join(vendors.values()))
+    policy = "".join(_policy(state, organization, slug, slots[slug], files, vendors[slug], connectors[slug])
+                     for slug in ENTERPRISE_SLUGS)
+    _activate_config(campaign, "iam", iam, policy)
+    campaign.wait_endpoint()
+    return {**slots["orion"], "second": {**slots["nova"], "directory_password": password}}
+
+
+def _vendor(slug, issuer, client, connector):
+    return f"""[[providers]]
+id = "{slug}"
+client_id = "{slug}"
 client_secret = "{client}"
 hmac_secret = "{connector}"
-redirect_uris = {redirects}
+redirect_uris = {json.dumps(_callbacks(slug))}
 scopes = ["openid"]
 pkce_supported = true
 secrets_mode = "direct"
@@ -417,33 +448,32 @@ kind = "oidc"
 issuer = "{issuer}"
 allowed_endpoint_origins = ["{LDAP_ORIGIN}"]
 """
-    _activate_config(campaign, "oauth", oauth, vendor)
+
+
+def _policy(state, organization, slug, slot, files, vendor, connector):
     # The approved fixture material is the exact tenant-specific deployment,
     # not a caller-submitted version or an external verification result.
-    fingerprint = list(hashlib.sha256(config.encode() + vendor.encode() + peers["ldap_ca"].encode()
-                                       + files["orion.pem"]).digest())
-    policy = f"""[[idp.connectors]]
-id = "orion"
-base_url = "https://{state['name']}-oauth.{NS}.svc.cluster.local:8443/oauth-connect/orion"
+    fingerprint = list(hashlib.sha256(files["work-connect.toml"].encode() + vendor.encode()
+                                       + files[slug + "-ca.pem"].encode() + files[slug + ".pem"]).digest())
+    return f"""[[idp.connectors]]
+id = "{slug}"
+base_url = "https://{state['name']}-oauth.{NS}.svc.cluster.local:8443/oauth-connect/{slug}"
 hmac_secret = "{connector}"
 pkce_supported = true
-redirect_uris = {redirects}
+redirect_uris = {json.dumps(_callbacks(slug))}
 [[work_connections]]
 organization_id = "{organization}"
-registration_id = "{registration}"
-connection_id = "{connection}"
-authority_id = "{authority}"
-slug = "orion"
+registration_id = "{slot['registration']}"
+connection_id = "{slot['connection']}"
+authority_id = "{uuid.uuid4()}"
+slug = "{slug}"
 protocol = "ldap"
-issuer = "{issuer}"
-namespace = "orion-{run}"
-client_id = "orion"
+issuer = "{slot['issuer']}"
+namespace = "{slug}-{state['run_id']}"
+client_id = "{slug}"
 default_version = 1
 [[work_connections.versions]]
 version = 1
 approved_fingerprint = {fingerprint}
 deployed_fingerprint = {fingerprint}
 """
-    _activate_config(campaign, "iam", iam, policy)
-    campaign.wait_endpoint()
-    return {"registration": registration, "connection": connection, "issuer": issuer}

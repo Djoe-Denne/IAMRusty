@@ -16,6 +16,47 @@ const storeName = "keys";
 const retentionMs = 24 * 60 * 60 * 1_000;
 const maximumKeys = 128;
 const publicIdentifier = /^[A-Za-z0-9_-]{43}$/;
+const workLoginKey = "oodhive-enterprise-login-key";
+
+// Only the pending public thumbprint follows this tab through the redirect.
+// The signer stays in IndexedDB and session restoration still follows IAM.
+export function selectWorkLogin(keyId: string): void {
+  if (!publicIdentifier.test(keyId)) throw new BindingUnavailable();
+  try {
+    window.sessionStorage.setItem(workLoginKey, JSON.stringify({ keyId, expires: Date.now() + 10 * 60_000 }));
+  } catch {
+    throw new BindingUnavailable();
+  }
+}
+
+function pendingWorkLogin() {
+  try {
+    const raw = window.sessionStorage.getItem(workLoginKey);
+    if (!raw) return;
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value) || typeof value.keyId !== "string" || !publicIdentifier.test(value.keyId)
+      || typeof value.expires !== "number" || !Number.isSafeInteger(value.expires)) return;
+    return { keyId: value.keyId, expires: value.expires };
+  } catch {
+    throw new BindingUnavailable();
+  }
+}
+
+export function selectedWorkLogin(): string | undefined {
+  const pending = pendingWorkLogin();
+  if (!pending) return;
+  if (pending.expires > Date.now()) return pending.keyId;
+  clearWorkLogin(pending.keyId);
+  return;
+}
+
+export function clearWorkLogin(keyId: string): void {
+  try {
+    if (pendingWorkLogin()?.keyId === keyId) {
+      window.sessionStorage.removeItem(workLoginKey);
+    }
+  } catch { /* IAM consumes the attempt; never discard a possibly established signer. */ }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

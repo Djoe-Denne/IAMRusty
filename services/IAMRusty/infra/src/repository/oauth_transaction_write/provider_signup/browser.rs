@@ -116,7 +116,7 @@ pub async fn metadata(
     })
 }
 
-fn browser_write_error(error: &DbErr) -> Error {
+pub(super) fn browser_write_error(error: &DbErr) -> Error {
     if let DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error)) =
         error
     {
@@ -177,7 +177,11 @@ pub async fn confirm(tx: &DatabaseTransaction, input: Confirmation<'_>) -> Resul
         id,
         input.username,
         input.issuer,
-        &pending,
+        super::SignupAccount {
+            email: &pending.email,
+            verified: pending.verified,
+            avatar: pending.avatar.as_deref(),
+        },
         timestamp,
         |error| browser_write_error(&error),
     )

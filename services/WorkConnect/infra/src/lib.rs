@@ -1,12 +1,14 @@
 //! Outbound protocol and persistence adapters.
 
 mod blocking;
+mod credentials;
 mod directory;
 mod issuer;
 pub mod repository;
 mod saml;
 
 pub use blocking::CpuBudget;
-pub use directory::Directory;
+pub use credentials::RegistrationSecrets;
+pub use directory::{ActiveDirectory, Directory};
 pub use issuer::Issuer;
 pub use saml::ServiceProvider;

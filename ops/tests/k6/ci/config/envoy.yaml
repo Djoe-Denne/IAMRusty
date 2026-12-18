@@ -58,7 +58,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/orion/(callback|test-callback)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/(orion|nova)/(callback|test-callback|signup-callback)$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
@@ -69,7 +69,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/enterprise/link/(start|complete|confirm|cancel)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/enterprise/(link|signup)/(start|complete|confirm|cancel)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
@@ -95,7 +95,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/(login|account/settings)?$'}
+                            safe_regex: {google_re2: {}, regex: '^/(login|signup|account/settings)?$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: web}
                           request_headers_to_remove: &web_strip [cookie, authorization, dpop, x-iam-internal-token]
@@ -107,16 +107,17 @@ static_resources:
                           request_headers_to_remove: *web_strip
                           typed_per_filter_config: *public_route
                         - match:
-                            path: /login/complete
+                            safe_regex: {google_re2: {}, regex: '^/(login|signup)/complete$'}
                             query_parameters: [{name: method, string_match: {exact: work}}]
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: web}
                           request_headers_to_remove: *web_strip
                           typed_per_filter_config: *public_route
                         - match:
-                            path: /work-connections/test/complete
+                            safe_regex: {google_re2: {}, regex: '^/work-connections(/test/complete|/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
-                          redirect: {path_redirect: /account/settings, strip_query: true, response_code: SEE_OTHER}
+                          route: {cluster: web}
+                          request_headers_to_remove: *web_strip
                           typed_per_filter_config: *public_route
                         # The isolated GitHub protocol case owns its own completion.
                         - match:

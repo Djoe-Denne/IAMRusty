@@ -245,6 +245,9 @@ max_retries = 0
             env.append({"name": f"{prefix}_SERVER__{option}", "value": value})
         env.append({"name": f"{prefix}_AUTH__MESH__TRUSTED_GATEWAY_SAN", "value": "envoy-mesh"})
         if service == "hive":
+            # Nova reads the same organization before and after the membership
+            # event. A cached denial is not a decision on the projected grant.
+            env.append({"name": "HIVE_OPENFGA__CACHE_TTL_SECONDS", "value": "0"})
             env.append(secret_env(name, "HIVE_IAM_SERVICE__API_KEY", "iam-token"))
         elif service == "manifesto":
             for field, value in (("ISSUER", "aiforall-platform"), ("AUDIENCE", "manifesto-bindings"),

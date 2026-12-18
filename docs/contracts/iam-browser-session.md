@@ -130,8 +130,13 @@ They map to the exact method/path pairs in section 2, not arbitrary supplied URL
 `password`/`github_start` create a pending flow if necessary and require a public
 P-256 JWK; other operations select the stored immutable key from the flow/session
 cookie. A new sign-in attempt may replace a pending attempt, never rebind an
-authenticated session. V1 supports one pending browser-adapter attempt per
-browser; replacing it invalidates its old challenges, not an existing session.
+authenticated session. The ordinary adapter has one pending cookie. With
+enterprise sign-in enabled, [work Login](organization-connections.md#browser-behavior)
+uses a separate key and HttpOnly binding per attempt. Password, GitHub and
+work Login share a short-lived writer generation. Only one successful
+finalization may claim it. A losing attempt cannot set or clear a session.
+Bounded scheduled cleanup also reclaims expired pending states and
+unreferenced expired generations without a new browser visit.
 
 Return `200 {nonce,key_id,server_time,expires_in}` with a fresh opaque challenge.
 Pending flows use a random nonce; established sessions use the authenticated

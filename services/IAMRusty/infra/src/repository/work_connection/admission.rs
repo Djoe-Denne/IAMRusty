@@ -97,6 +97,8 @@ impl SeaOrmWorkConnectionRepository {
                     choices.push(VisibleWorkConnection {
                         connection_id: registration.connection_id,
                         label: active.label().to_owned(),
+                        // Only the application catalogue knows the registered callback set.
+                        signup_available: false,
                     });
                 }
             }

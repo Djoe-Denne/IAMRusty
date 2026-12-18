@@ -51,6 +51,7 @@ impl PostgresBrowserSessionStore {
         .await
         .map_err(|_| BrowserSessionError::Unavailable)?
         .ok_or(BrowserSessionError::FlowUnavailable)?;
+        self.lock_login_generation(&tx, &pending).await?;
         let snapshot =
             serde_json::to_string(&admission).map_err(|_| BrowserSessionError::Unavailable)?;
         tx.execute_raw(statement(

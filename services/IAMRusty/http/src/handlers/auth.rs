@@ -101,9 +101,9 @@ pub(crate) async fn browser_oauth_start(
     let encoded_state = oauth_state
         .encode()
         .map_err(|_| AuthError::oauth_state_encoding_failed(operation))?;
-    let nonce = oauth
+    let (nonce, cookies) = oauth
         .browser
-        .start_nonce(headers)
+        .login_binding(&oauth_state, &encoded_state, headers)
         .map_err(|_| AuthError::oauth_invalid_state(operation))?;
     let pkce_required = idp
         .connector(provider.as_str())
@@ -131,10 +131,6 @@ pub(crate) async fn browser_oauth_start(
     oauth.browser.validate_authorization_url(&url)?;
     validate_authorization_pkce(&url, &begun)?;
     replace_oauth_state(&mut url, &encoded_state);
-    let cookies = oauth
-        .browser
-        .cookie_headers(&nonce)
-        .map_err(|_| AuthError::oauth_invalid_state(operation))?;
     Ok((cookies, url))
 }
 
@@ -192,11 +188,14 @@ pub async fn oauth_callback(
     let flow_hash = consumed
         .browser_flow_hash()
         .ok_or_else(|| AuthError::oauth_invalid_state("callback"))?;
-    Ok(
+    let mut response =
         crate::browser_session::provider::callback(&request, &oauth, &consumed, flow_hash, &query)
             .await
-            .unwrap_or_else(IntoResponse::into_response),
-    )
+            .unwrap_or_else(IntoResponse::into_response);
+    if consumed.provider().as_str() != "github" {
+        crate::oauth_browser::clear_login_binding(state_param, response.headers_mut());
+    }
+    Ok(response)
 }
 
 /// Consume only the dedicated signed Test intention, including provider errors.
@@ -258,6 +257,15 @@ pub async fn oauth_signup_callback(
         IdpRedirectFlow::Signup,
         operation,
     )?;
+    if provider.as_str() != "github" {
+        let path = request.uri.path();
+        if request.method != axum::http::Method::GET
+            || path.strip_prefix("/iam").unwrap_or(path)
+                != format!("/api/auth/{}/signup-callback", provider.as_str())
+        {
+            return Err(AuthError::oauth_invalid_state(operation));
+        }
+    }
     let signed = query
         .state
         .as_deref()
@@ -274,6 +282,13 @@ pub async fn oauth_signup_callback(
     let flow_hash = consumed
         .browser_flow_hash()
         .ok_or_else(|| AuthError::oauth_invalid_state(operation))?;
+    if consumed.provider().as_str() != "github" {
+        return Ok(crate::browser_session::enterprise_signup::callback(
+            &request, &oauth, &consumed, &query,
+        )
+        .await
+        .unwrap_or_else(IntoResponse::into_response));
+    }
     Ok(crate::browser_session::github_signup::callback(
         &request, &oauth, &consumed, flow_hash, &query,
     )

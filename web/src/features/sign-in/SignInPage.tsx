@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   redirect,
   useLoaderData,
   useLocation,
   useNavigate,
+  useNavigation,
   type LoaderFunctionArgs,
 } from "react-router";
 import { useUiAppearance } from "../../shared/ui/UiAppearanceProvider";
 import { SignInView, type SignInState } from "./SignInView";
 import { LostApp } from "./AuthenticatorChange";
+import { forgetWork, readWork, rememberWork, useWorkChoices, workContext, type WorkContext } from "./workIntent";
+import { clearWorkLogin, selectedWorkLogin } from "./browserKey";
 import {
   BrowserSignInError,
   browserAccount,
@@ -22,13 +25,16 @@ import {
 
 type FinalizedSignIn = Extract<SignInResult, { kind: "authenticated" }>;
 type WorkEntry = { entry: string; connections: readonly WorkConnectionChoice[] };
-type InitialState = { state: SignInState; finalized?: FinalizedSignIn; work?: WorkEntry };
+type InitialState = {
+  state: SignInState; finalized?: FinalizedSignIn; work?: WorkEntry; retryWork?: WorkContext; workKeyId?: string;
+};
 type ProviderMethod = "github" | "enterprise";
 
 function displayError(error: unknown, provider?: ProviderMethod): NonNullable<SignInState["error"]> {
   if (error instanceof BrowserSignInError) {
     if (error.code === "too_many_attempts") return "throttled";
     if (error.code === "registration_incomplete" || error.code === "email_not_verified") return error.code;
+    if (provider === "enterprise" && error.code === "provider_authentication_failed") return "work-unlinked";
     if (error.code === "flow_unavailable" || error.code === "session_unavailable") return "expired";
   }
   const reason = signInError(error);
@@ -36,9 +42,13 @@ function displayError(error: unknown, provider?: ProviderMethod): NonNullable<Si
   return provider === "enterprise" ? "work-provider-rejected" : "provider-rejected";
 }
 
-async function verifyAccount(userId: string, signal: AbortSignal) {
+async function verifyAccount({ userId, returnTo }: FinalizedSignIn, signal: AbortSignal) {
   const account = await browserAccount(signal);
+  signal.throwIfAborted();
   if (account.id !== userId) throw new BrowserSignInError("session_unavailable");
+  const pending = readWork("pending-link");
+  if (pending && returnTo === "/account/settings") rememberWork("link", pending, account.bindingKeyId);
+  forgetWork("pending-link");
 }
 
 export async function signInLoader({ request }: LoaderFunctionArgs): Promise<InitialState | Response> {
@@ -59,28 +69,48 @@ export async function signInLoader({ request }: LoaderFunctionArgs): Promise<Ini
   }
   const method: ProviderMethod = url.searchParams.get("method") === "work" ? "enterprise" : "github";
   let finalized: FinalizedSignIn | undefined;
+  let retryWork: WorkContext | undefined;
+  let workKeyId: string | undefined;
   try {
-    const result = await browserSignIn("complete", {}, request.signal);
+    if (method === "enterprise") {
+      const previous = readWork("login");
+      workKeyId = selectedWorkLogin();
+      if (!workKeyId) throw new BrowserSignInError("flow_unavailable");
+      if (previous?.keyId === workKeyId) retryWork = previous;
+    }
+    const result = await browserSignIn("complete", {}, request.signal, false, method);
+    if (workKeyId) forgetWork("login", workKeyId);
     if (result.kind === "authenticated") {
       finalized = result;
-      await verifyAccount(result.userId, request.signal);
+      await verifyAccount(result, request.signal);
       request.signal.throwIfAborted();
       return redirect(result.returnTo);
     }
     if (result.kind !== "verification") throw new Error("invalid_response");
-    return { state: { kind: "verification", source: method } };
+    return { state: { kind: "verification", source: method }, ...(workKeyId ? { workKeyId } : {}) };
   } catch (error) {
     request.signal.throwIfAborted();
     if (finalized) {
       return { finalized, state: { kind: "confirmation", error: displayError(error) } };
     }
-    return { state: { kind: "credentials", error: displayError(error, method) } };
+    const feedback = displayError(error, method);
+    if (workKeyId && ["work-unlinked", "work-provider-rejected", "expired"].includes(feedback)) {
+      clearWorkLogin(workKeyId);
+      forgetWork("login", workKeyId);
+    }
+    return { state: { kind: "credentials", error: feedback },
+      ...(retryWork && feedback === "work-unlinked" ? { retryWork } : {}) };
   }
 }
 
 export function SignInPage() {
+  const location = useLocation();
+  return <SignInAttempt key={location.key} />;
+}
+
+function SignInAttempt() {
   const initial = useLoaderData<InitialState>();
-  const work = initial.work;
+  const [workKeyId] = useState(initial.workKeyId);
   const [state, setState] = useState(initial.state);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string>();
   const [finalized, setFinalized] = useState(initial.finalized);
@@ -88,19 +118,30 @@ export function SignInPage() {
   const [recovering, setRecovering] = useState(false);
   const active = useRef<AbortController | null>(null);
   const navigate = useNavigate();
+  const navigation = useNavigation();
   const location = useLocation();
   const { appearance, selectAppearance } = useUiAppearance();
   const parameters = new URLSearchParams(location.search);
-  const returnTo = normalizeReturnTo(parameters.get("return_to"));
+  const context = initial.retryWork ?? workContext(location.state);
+  const returnTo = normalizeReturnTo(parameters.get("return_to") ?? context?.returnTo);
   const guidedExisting = returnTo === "/account/settings" && parameters.get("guided_existing") === "1";
+  const linkEntry = returnTo === "/account/settings" && parameters.has("return_to") ? context : undefined;
+  const choices = useWorkChoices(linkEntry ? undefined : context?.entry);
+  const work = linkEntry ? undefined : initial.work ?? (context && choices?.length ? { entry: context.entry, connections: choices } : undefined);
 
-  useEffect(() => () => { active.current?.abort(); }, []);
+  // During a data-router navigation the old screen can remain mounted until
+  // discovery resolves. Invalidate it before a late fetch can redirect it.
+  useLayoutEffect(() => {
+    if (navigation.location) active.current?.abort();
+    return () => { active.current?.abort(); };
+  }, [navigation.location]);
 
   async function perform(
     operation: "password" | "github_start" | "enterprise_start" | "mfa" | "account",
     body: Record<string, string>,
     source: "password" | ProviderMethod,
   ) {
+    if (navigation.location) return;
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
@@ -111,20 +152,27 @@ export function SignInPage() {
         ? { kind: "verification", source, pending: true }
         : { kind: "credentials", pending: true });
     try {
+      if (operation === "password" || operation === "github_start" || operation === "enterprise_start") {
+        if (linkEntry) rememberWork("pending-link", { ...linkEntry, guided: guidedExisting });
+        else forgetWork("pending-link");
+      }
       const result = operation === "account"
         ? finalized
-        : await browserSignIn(operation, body, controller.signal, guidedExisting);
+        : await browserSignIn(operation, body, controller.signal, guidedExisting, source, workKeyId);
       if (controller.signal.aborted || active.current !== controller) return;
       if (!result) throw new BrowserSignInError("session_unavailable");
       if (result.kind === "authenticated") {
         setFinalized(result);
         setState({ kind: "confirmation", pending: true });
-        await verifyAccount(result.userId, controller.signal);
+        await verifyAccount(result, controller.signal);
         controller.signal.throwIfAborted();
         if (active.current !== controller) return;
         setState({ kind: "confirmation", pending: true, navigating: true });
         await navigate(result.returnTo, { replace: true });
       } else if (result.kind === "provider") {
+        if (operation === "enterprise_start" && work) {
+          rememberWork("login", { entry: work.entry, returnTo }, selectedWorkLogin());
+        }
         window.location.assign(result.authorizationUrl);
       } else {
         setState({ kind: "verification", source });
@@ -150,7 +198,7 @@ export function SignInPage() {
   }
 
   if (state.kind === "verification" && recovering) {
-    return <LostApp onBack={() => { setRecovering(false); }} />;
+    return <LostApp source={state.source} workKeyId={workKeyId} onBack={() => { setRecovering(false); }} />;
   }
   return (
     <SignInView
@@ -162,6 +210,7 @@ export function SignInPage() {
       onCredentials={(credentials) => perform("password", { ...credentials, return_to: returnTo }, "password")}
       onGitHub={() => perform("github_start", { return_to: returnTo }, "github")}
       workConnections={work?.connections}
+      workContext={work && { entry: work.entry, returnTo }}
       onWorkConnection={work && ((connection_id) => perform(
         "enterprise_start", { entry: work.entry, connection_id, return_to: returnTo }, "enterprise",
       ))}
@@ -171,6 +220,7 @@ export function SignInPage() {
       onRestart={() => {
         active.current?.abort();
         active.current = null;
+        if (workKeyId) clearWorkLogin(workKeyId);
         setFinalized(undefined);
         setUnconfirmedEmail(undefined);
         if (location.pathname === "/login/complete") {

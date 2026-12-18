@@ -11256,6 +11256,7 @@ dependencies = [
 name = "work-connect-infra"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "async-trait",
  "chrono",
  "ldap3",
@@ -11272,6 +11273,7 @@ dependencies = [
  "uuid",
  "work-connect-configuration",
  "work-connect-domain",
+ "zeroize",
 ]
 
 [[package]]

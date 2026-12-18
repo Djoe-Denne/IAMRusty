@@ -247,9 +247,16 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
             return Ok(Vec::new());
         };
         let slots = self.catalogue.browser_choices(organization);
-        self.writer
+        let mut choices = self
+            .writer
             .visible_entry_connections(organization, digest, &slots)
-            .await
+            .await?;
+        for choice in &mut choices {
+            choice.signup_available = self
+                .catalogue
+                .signup_available(organization, choice.connection_id);
+        }
+        Ok(choices)
     }
 
     async fn list(
@@ -286,7 +293,7 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
             authorization,
             WorkConnectionTarget::Connection(connection_id),
         )?;
-        let detail = self
+        let mut detail = self
             .writer
             .get(authorization, slot.registration)
             .await?
@@ -296,6 +303,7 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
         {
             return Err(WriteError::Unavailable);
         }
+        detail.configuration_versions = slot.versions.keys().copied().collect();
         Ok(detail)
     }
 

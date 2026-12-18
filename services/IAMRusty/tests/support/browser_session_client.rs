@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSION: &str = "__Host-oodhive_session";
 const FLOW: &str = "__Host-oodhive_login";
+const GENERATION: &str = "__Host-oodhive_work_generation";
 const OAUTH_BROWSER: &str = "__Host-iam-oauth-browser";
 
 pub struct BrowserSession {
@@ -18,6 +19,7 @@ pub struct BrowserSession {
     public_jwk: Value,
     signing_key: EncodingKey,
     flow_cookie: Option<String>,
+    generation_cookie: Option<String>,
     session_cookie: Option<String>,
     oauth_cookie: Option<String>,
 }
@@ -53,6 +55,7 @@ impl BrowserSession {
             public_jwk,
             signing_key,
             flow_cookie: None,
+            generation_cookie: None,
             session_cookie: None,
             oauth_cookie: None,
         })
@@ -70,6 +73,7 @@ impl BrowserSession {
         };
         let cookies: Vec<&str> = [
             self.flow_cookie.as_deref(),
+            self.generation_cookie.as_deref(),
             self.session_cookie.as_deref(),
             oauth,
         ]
@@ -115,10 +119,15 @@ impl BrowserSession {
             .oauth_cookie
             .as_deref()
             .context("missing OAuth browser cookie")?;
+        let mut cookies = format!("{flow}; {oauth}");
+        if let Some(generation) = &self.generation_cookie {
+            cookies.push_str("; ");
+            cookies.push_str(generation);
+        }
         Ok(self
             .client
             .get(format!("{}/api/auth/github/{callback}", self.base))
-            .header(header::COOKIE, format!("{flow}; {oauth}"))
+            .header(header::COOKIE, cookies)
             .query(query))
     }
 
@@ -236,7 +245,7 @@ impl BrowserSession {
             let Some((name, reference)) = pair.split_once('=') else {
                 continue;
             };
-            if !matches!(name, SESSION | FLOW | OAUTH_BROWSER) {
+            if !matches!(name, SESSION | FLOW | OAUTH_BROWSER | GENERATION) {
                 continue;
             }
             let attributes: Vec<_> = value.split(';').skip(1).map(str::trim).collect();
@@ -248,6 +257,7 @@ impl BrowserSession {
             let slot = match name {
                 SESSION => &mut self.session_cookie,
                 FLOW => &mut self.flow_cookie,
+                GENERATION => &mut self.generation_cookie,
                 _ => &mut self.oauth_cookie,
             };
             ensure!(

@@ -19,7 +19,7 @@ export function ChoiceField({ label, options, value, onChange }: ChoiceFieldProp
       label={label}
       onChange={(event) => { onChange(event.target.value); }}
       select
-      slotProps={{ select: { native: true } }}
+      slotProps={{ select: { native: true }, inputLabel: { shrink: true } }}
       value={value}
     >
       {options.map((option) => (

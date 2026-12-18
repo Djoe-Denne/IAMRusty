@@ -1,6 +1,6 @@
 # Organization sign-in connections
 
-**Proposed, unimplemented.** [ADR-0421](../adr/0421-organization-connections.md),
+**Proposed, partially implemented.** [ADR-0421](../adr/0421-organization-connections.md),
 STORY-024.02 E1–E3. These are expected outcomes, not qualification results.
 
 ## E1 — Control one organization (01–08, 64)
@@ -19,6 +19,18 @@ reload, partial registry or browser-selected URL. A changed deployment requires
 coordinated validation. Admit traffic only for matching registration fingerprints;
 stale replicas fail closed. Stage candidates separately from the active material.
 Direct OIDC bypasses WorkConnect. LDAP/SAML use the [bridge](work-connect.md).
+
+**Directory profiles (owner decision, 2026-12-18).** The IAM catalogue
+distinguishes `ldap` from `ad` in the immutable authority fingerprint.
+Both require the same exact callback registration and admission checks.
+Switching between them is not a configuration revision. The AD DS
+registration binds one search scope and one dedicated read-only credential,
+rotated by the operator. Names (`sAMAccountName` or UPN) select a directory
+candidate only. Bind authentication to its immutable `objectGUID` and verify
+the authenticated principal before issuing any result. Neither an unverified
+lookup nor a matching email can establish the subject. Qualification requires
+an isolated Microsoft AD DS environment; the OpenLDAP campaign does not
+provide one.
 
 **Administration.** Base `B = /hive/api/organizations/{organization_id}/work-connections`.
 Every request requires [gateway session admission](browser-session-edge-admission.md)
@@ -47,7 +59,10 @@ The monolith injects the equivalent in-process capability.
 - `GET B` lists scoped registration choices and connections. `POST B` with
   `{registration_id,label}` creates an inactive connection and draft (`201`).
 - For `C = B/{connection_id}`, `GET C` returns current policy, redacted revision
-  history, test status, admission generation and ETag. `POST C/revisions` with
+  history, test status, admission generation and ETag. Its `configuration_versions`
+  lists currently approved version numbers for this registration, even after
+  creation removes it from the list of unused choices. History is not an
+  allowlist for new drafts. `POST C/revisions` with
   `{label,configuration_version}` appends a draft (`201`) within that authority.
   Never accept credentials, arbitrary endpoints, paths or account identifiers.
 - `POST C/test {revision}` returns `202 {test_id,expires_at}`. The initiating
@@ -136,7 +151,9 @@ their credentials and have no work connection.
 
 **Discovery.** `POST /iam/api/browser/enterprise/connections {entry}` resolves
 an opaque, revocable organization-issued reference to its server-side scope.
-Return `200` with only enabled, eligible connection IDs and labels; invalid,
+Return `200` with only enabled, eligible connection IDs, labels and
+`signup_available`. The latter requires a separately registered directory signup
+callback. Discovery never authorizes an operation. Invalid,
 expired or empty scopes return the same empty list. No global organization
 search, email inference or membership grant. Require same-origin transport
 and bounded requests. The reference is a selector, not authentication.
@@ -157,14 +174,14 @@ nonce and S256 verifier. Use [IAM v2](iam-oauthconnect-v2.md) unchanged.
 
 **Return.** Permit only exact registered GET `/iam/api/auth/<slug>/callback`
 for Login or Link, `/signup-callback` for Signup and `/test-callback` for Test.
-The latter two require extending the proposed bridge's single callback to a
-closed set, one exact URI per flow, checked again at redemption. Keep existing
+Use a closed set, one exact URI per flow, checked again at redemption. Keep existing
 providers and their routes unchanged. No wildcard exemption, platform bearer,
 Relink fallback or caller-selected intent. Strip incoming principal headers.
 Consume a matching [writer transaction](../adr/0412-oauth-transaction-persistante-liee-navigateur.md)
 once before exchange, including bound provider errors; mismatches never exchange.
-Stage only the result and `303` to `/login/complete`, `/account/settings`,
-`/signup/complete` or `/work-connections/test/complete` respectively. No
+Stage only the result and `303` to `/login/complete?method=work`,
+`/account/settings?link=work`, `/signup/complete?method=work` or
+`/work-connections/test/complete` respectively. No
 credentials or provider details in the redirect. Test records only the outcome.
 
 **Concurrency.** Support two simultaneous enterprise Login attempts, even on
@@ -174,8 +191,20 @@ SAML request to its own attempt, not the most recent cookie for the slug.
 No tab can complete or cancel another's attempt. The first successful session
 commit for a shared browser login generation wins; competing finalization
 returns `409 flow_unavailable` without replacing or clearing the winner.
-Keep one pending Link per established session. Existing provider semantics
-are unchanged.
+Keep one pending Link per established session. Ordinary providers retain
+their callback and proof formats.
+
+The Web client serializes the initial Login challenge and provider Start
+across same-origin tabs using Web Locks. This lets a cold browser receive
+a shared HttpOnly generation cookie before another tab starts. Password
+verification, provider redirects, finalization and MFA run independently.
+Enterprise Login sends the public key thumbprint
+as `X-Oodhive-Login-Key` on the signed Start and on both challenge and
+operation requests for completion and MFA. The header selects a binding;
+neither it nor the generation cookie is an authentication credential.
+The callback uses the consumed transaction's flow hash. IAM arbitrates
+session issuance in the writer transaction. Losing attempts must not
+clear the winning cookie or discard the winning browser key.
 
 Recheck the active authority and generation at consumption, result recording,
 and in the transaction committing a link, signup, MFA or session. Never hold
@@ -196,7 +225,9 @@ separate Signup or Link with a new START; no implicit account or transfer.
   `200 authenticated` and the bound session. Navigate to the stored allowlisted
   application path or `/`; the destination still checks access.
 - POST `/signup/complete` or `/link/complete` under the enterprise base previews
-  without mutation. Only the matching `/confirm` commits. Signed `POST
+  without account mutation. Only the matching `/confirm` commits. A signed
+  `POST /signup/cancel` with `{}` discards the matching preparation without
+  invoking the provider. Signed `POST
   /link/cancel` with the preview's `attempt_id` discards its preparation and
   returns `204`. A stale cancellation cannot invalidate a newer preview.
   Reuse the

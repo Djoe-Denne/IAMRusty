@@ -34,6 +34,8 @@ pub struct Connection {
     pub redirect_uri: String,
     /// Optional exact callback for the administrator's LDAP verification.
     pub test_redirect_uri: Option<String>,
+    /// Optional exact callback for enterprise LDAP Signup.
+    pub signup_redirect_uri: Option<String>,
 }
 
 /// Parameters held for a single browser authorization.
@@ -62,7 +64,10 @@ impl Connection {
     /// A callback must match one of the registered URI strings exactly.
     #[must_use]
     pub fn allows_callback(&self, uri: &str) -> bool {
-        uri == self.redirect_uri || self.test_redirect_uri.as_deref() == Some(uri)
+        uri == self.redirect_uri
+            || self.test_redirect_uri.as_deref() == Some(uri)
+            || (self.test_redirect_uri.is_some()
+                && self.signup_redirect_uri.as_deref() == Some(uri))
     }
 
     /// Whether this request can start a login on the connection.

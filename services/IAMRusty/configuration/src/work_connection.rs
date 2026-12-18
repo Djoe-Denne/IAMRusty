@@ -8,8 +8,18 @@ use uuid::Uuid;
 #[serde(rename_all = "lowercase")]
 pub enum WorkProtocol {
     Ldap,
+    #[serde(rename = "ad")]
+    ActiveDirectory,
     Saml,
     Oidc,
+}
+
+impl WorkProtocol {
+    /// Both directory profiles use the bridge's proof-bound Login, Link and Test.
+    #[must_use]
+    pub const fn is_directory(self) -> bool {
+        matches!(self, Self::Ldap | Self::ActiveDirectory)
+    }
 }
 
 /// Approval and deployment must describe the same versioned trust material.

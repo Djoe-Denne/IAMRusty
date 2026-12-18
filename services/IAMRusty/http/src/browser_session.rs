@@ -4,6 +4,7 @@
 mod account_tests;
 mod authenticator;
 mod cookies;
+pub(crate) mod enterprise_signup;
 pub(crate) mod github_signup;
 mod guard;
 pub(crate) mod link;
@@ -25,7 +26,9 @@ use iam_application::usecase::{
     browser_session::{BrowserCompletion, BrowserPasswordRequest, BrowserSessionUseCase},
     user::UserProfile,
 };
-use iam_domain::port::browser_session::{BrowserOperation, BrowserSessionError};
+use iam_domain::port::browser_session::{
+    BrowserChallenge, BrowserLoginBootstrap, BrowserOperation, BrowserSessionError,
+};
 use rustycog::http::{AppState, AuthPrincipal, PeerClientCertificate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
@@ -203,6 +206,22 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
                 "/api/browser/enterprise/start",
                 any(provider::start_enterprise),
             )
+            .route(
+                "/api/browser/enterprise/signup/start",
+                any(enterprise_signup::start),
+            )
+            .route(
+                "/api/browser/enterprise/signup/complete",
+                any(enterprise_signup::complete),
+            )
+            .route(
+                "/api/browser/enterprise/signup/confirm",
+                any(enterprise_signup::confirm),
+            )
+            .route(
+                "/api/browser/enterprise/signup/cancel",
+                any(enterprise_signup::cancel),
+            )
             .route("/api/browser/enterprise/link/start", any(link::start_work))
             .route(
                 "/api/browser/enterprise/link/cancel",
@@ -354,15 +373,42 @@ async fn challenge(
         "github_signup_start" => BrowserOperation::GithubSignupStart,
         "github_signup_complete" => BrowserOperation::GithubSignupComplete,
         "github_signup_confirm" => BrowserOperation::GithubSignupConfirm,
+        name if context.enterprise_sign_in() => {
+            enterprise_signup::operation(name, headers, service).await?
+        }
         _ => return Err(invalid_request()),
     };
-    let reference = cookies::read(headers, reference_kind(operation))?;
+    let reference = operation_reference(headers, operation)?;
     let public_jwk = body.public_jwk.as_ref().map(|value| value.get());
-    let challenge = if matches!(
+    let shared = context.enterprise_sign_in()
+        && matches!(
+            operation,
+            BrowserOperation::EnterpriseStart
+                | BrowserOperation::Password
+                | BrowserOperation::GithubStart
+        );
+    let generation = shared
+        .then(|| cookies::read(headers, ReferenceKind::Generation))
+        .transpose()?
+        .flatten();
+    let challenge = if shared {
+        if operation == BrowserOperation::EnterpriseStart {
+            cookies::reserve_attempt(headers)?;
+        }
+        let session = cookies::read(headers, ReferenceKind::Session)?;
+        service
+            .challenge_login(BrowserLoginBootstrap {
+                operation,
+                public_jwk: public_jwk.ok_or_else(invalid_request)?,
+                generation: generation.as_deref(),
+                pending: reference.as_deref(),
+                session: session.as_deref(),
+                guided_existing: body.guided_existing.unwrap_or(false),
+            })
+            .await?
+    } else if matches!(
         operation,
-        BrowserOperation::Password
-            | BrowserOperation::GithubStart
-            | BrowserOperation::EnterpriseStart
+        BrowserOperation::Password | BrowserOperation::GithubStart
     ) {
         let session = cookies::read(headers, ReferenceKind::Session)?;
         service
@@ -382,13 +428,38 @@ async fn challenge(
             .challenge(operation, reference.as_deref(), public_jwk)
             .await?
     };
+    challenge_response(operation, challenge, generation.as_deref())
+}
+
+fn challenge_response(
+    operation: BrowserOperation,
+    challenge: BrowserChallenge,
+    generation: Option<&str>,
+) -> Result<Response, BrowserRejection> {
     let mut response = Json(json!({
         "nonce": challenge.nonce, "key_id": challenge.key_id,
         "server_time": challenge.server_time, "expires_in": 60,
     }))
     .into_response();
-    if let Some(reference) = challenge.flow_reference {
+    if operation == BrowserOperation::EnterpriseStart {
+        let generation = challenge
+            .new_generation
+            .as_deref()
+            .or(generation)
+            .ok_or_else(unavailable)?;
+        let reference = challenge.flow_reference.ok_or_else(unavailable)?;
+        cookies::set_attempt(
+            &mut response,
+            generation,
+            &challenge.key_id,
+            &reference,
+            600,
+        )?;
+    } else if let Some(reference) = challenge.flow_reference {
         cookies::set(&mut response, ReferenceKind::Pending, &reference, 600)?;
+    }
+    if let Some(generation) = challenge.new_generation {
+        cookies::set(&mut response, ReferenceKind::Generation, &generation, 600)?;
     }
     Ok(response)
 }
@@ -405,11 +476,37 @@ fn request_proof(
     headers: &HeaderMap,
     operation: BrowserOperation,
 ) -> Result<(String, &str), BrowserRejection> {
-    let reference = cookies::read(headers, reference_kind(operation))?
-        .ok_or_else(|| BrowserRejection::from(BrowserSessionError::SessionUnavailable))?;
+    if matches!(
+        operation,
+        BrowserOperation::Password | BrowserOperation::GithubStart
+    ) && headers.contains_key("x-oodhive-login-key")
+    {
+        return Err(invalid_request());
+    }
+    let reference = if operation == BrowserOperation::EnterpriseStart {
+        cookies::attempt(headers)?
+    } else {
+        operation_reference(headers, operation)?
+    }
+    .ok_or_else(|| BrowserRejection::from(BrowserSessionError::SessionUnavailable))?;
     let proof = guard::one_header(headers, "dpop")?
         .ok_or_else(|| BrowserRejection::from(BrowserSessionError::SessionUnavailable))?;
     Ok((reference, proof))
+}
+
+fn operation_reference(
+    headers: &HeaderMap,
+    operation: BrowserOperation,
+) -> Result<Option<String>, BrowserRejection> {
+    if matches!(
+        operation,
+        BrowserOperation::Complete | BrowserOperation::Mfa
+    ) {
+        if let Some(reference) = cookies::attempt(headers)? {
+            return Ok(Some(reference));
+        }
+    }
+    cookies::read(headers, reference_kind(operation))
 }
 
 const fn reference_kind(operation: BrowserOperation) -> ReferenceKind {
@@ -464,7 +561,7 @@ async fn password(
             },
         )
         .await?;
-    finalized(outcome)
+    finalize_attempt(outcome, Some(&headers))
 }
 
 async fn browser_body(request: Request) -> Result<(HeaderMap, Bytes), BrowserRejection> {
@@ -478,6 +575,13 @@ async fn browser_body(request: Request) -> Result<(HeaderMap, Bytes), BrowserRej
 }
 
 fn finalized(outcome: BrowserCompletion) -> Result<Response, BrowserRejection> {
+    finalize_attempt(outcome, None)
+}
+
+fn finalize_attempt(
+    outcome: BrowserCompletion,
+    headers: Option<&HeaderMap>,
+) -> Result<Response, BrowserRejection> {
     match outcome {
         BrowserCompletion::PendingFactor => Ok((
             StatusCode::ACCEPTED,
@@ -500,7 +604,7 @@ fn finalized(outcome: BrowserCompletion) -> Result<Response, BrowserRejection> {
             }
             let mut response = Json(result).into_response();
             cookies::set(&mut response, ReferenceKind::Session, &reference, remaining)?;
-            cookies::set(&mut response, ReferenceKind::Pending, "", 0)?;
+            cookies::clear_completed(&mut response, headers)?;
             Ok(response)
         }
     }
@@ -526,7 +630,7 @@ async fn mfa(
         .service
         .mfa(&state.command_service, &reference, proof, &body.code)
         .await?;
-    finalized(outcome)
+    finalize_attempt(outcome, Some(headers))
 }
 
 struct EmptyBody {}

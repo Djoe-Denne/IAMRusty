@@ -7,6 +7,7 @@ fn connection() -> Connection {
         client_id: "east".into(),
         redirect_uri: "https://app.example.org/callback".into(),
         test_redirect_uri: None,
+        signup_redirect_uri: None,
     }
 }
 
@@ -21,6 +22,26 @@ fn request() -> Authorization {
         code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
         code_challenge_method: "S256".into(),
     }
+}
+
+#[test]
+fn signup_is_opt_in_and_does_not_relax_callback_or_pkce_checks() {
+    let mut client = connection();
+    let mut signup = request();
+    signup.redirect_uri = "https://app.example.org/signup-callback".into();
+    assert!(!client.accepts(&signup));
+    client.test_redirect_uri = Some("https://app.example.org/test-callback".into());
+    assert!(!client.accepts(&signup));
+    client.signup_redirect_uri = Some(signup.redirect_uri.clone());
+    assert!(client.accepts(&signup));
+    let test = client.test_redirect_uri.take();
+    assert!(!client.accepts(&signup));
+    client.test_redirect_uri = test;
+    signup.code_challenge_method = "plain".into();
+    assert!(!client.accepts(&signup));
+    signup.code_challenge_method = "S256".into();
+    signup.redirect_uri.push_str("?extra=true");
+    assert!(!client.accepts(&signup));
 }
 
 #[test]

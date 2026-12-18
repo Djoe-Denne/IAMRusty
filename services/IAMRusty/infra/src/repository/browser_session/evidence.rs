@@ -25,7 +25,7 @@ impl PostgresBrowserSessionStore {
         Ok(row)
     }
 
-    async fn guided_session(
+    pub(super) async fn guided_session(
         &self,
         tx: &DatabaseTransaction,
         reference: Option<&str>,
@@ -59,6 +59,18 @@ impl PostgresBrowserSessionStore {
         guided_existing: bool,
         session_reference: Option<&str>,
     ) -> Result<BrowserChallenge, Error> {
+        if operation == BrowserOperation::EnterpriseStart {
+            return self
+                .issue_login_challenge(iam_domain::port::browser_session::BrowserLoginBootstrap {
+                    operation,
+                    public_jwk: public_jwk.ok_or(Error::InvalidRequest)?,
+                    generation: None,
+                    pending: reference,
+                    session: session_reference,
+                    guided_existing,
+                })
+                .await;
+        }
         if self.established.is_some() && !operation.uses_pending_reference() {
             return Err(Error::InvalidRequest);
         }
@@ -68,7 +80,8 @@ impl PostgresBrowserSessionStore {
         let inherited = self.guided_session(&tx, session_reference).await?;
         let restriction = guided_existing || inherited;
         let (row, flow_reference) = match operation {
-            BrowserOperation::GithubLinkStart
+            BrowserOperation::EnterpriseStart
+            | BrowserOperation::GithubLinkStart
             | BrowserOperation::GithubLinkComplete
             | BrowserOperation::GithubLinkConfirm
             | BrowserOperation::EnterpriseLinkStart
@@ -78,8 +91,8 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::EnterpriseTestStart => return Err(Error::InvalidRequest),
             BrowserOperation::Password
             | BrowserOperation::GithubStart
-            | BrowserOperation::EnterpriseStart
             | BrowserOperation::Signup
+            | BrowserOperation::EnterpriseSignupStart
             | BrowserOperation::GithubSignupStart => {
                 let (row, reference) = self
                     .start_flow(&tx, reference, public_jwk, operation)
@@ -90,6 +103,9 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::SignupComplete
             | BrowserOperation::GithubSignupComplete
             | BrowserOperation::GithubSignupConfirm
+            | BrowserOperation::EnterpriseSignupComplete
+            | BrowserOperation::EnterpriseSignupConfirm
+            | BrowserOperation::EnterpriseSignupCancel
             | BrowserOperation::Complete
             | BrowserOperation::Account
             | BrowserOperation::Authenticator

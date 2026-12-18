@@ -25,6 +25,8 @@ mod m20261213_000002_browser_work_admission;
 mod m20261218_000001_work_provider_links;
 mod m20261218_000002_work_link_attempts;
 mod m20261218_000003_work_test_intent;
+mod m20261218_000004_browser_login_generations;
+mod m20261218_000005_enterprise_signup;
 
 pub struct Migrator;
 
@@ -57,6 +59,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261218_000001_work_provider_links::Migration),
             Box::new(m20261218_000002_work_link_attempts::Migration),
             Box::new(m20261218_000003_work_test_intent::Migration),
+            Box::new(m20261218_000004_browser_login_generations::Migration),
+            Box::new(m20261218_000005_enterprise_signup::Migration),
         ]
     }
 }

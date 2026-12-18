@@ -66,6 +66,63 @@ fn config() -> AppConfig {
     config
 }
 
+#[test]
+fn directory_profiles_share_the_callback_contract_but_never_the_authority() {
+    let mut profile = config();
+    let target = target(&profile);
+    let registration = |profile: &AppConfig| {
+        let catalogue = WorkConnectionCatalogue::from_config(profile).unwrap();
+        let (slot, provider) = catalogue
+            .browser_slot(target.organization_id, target.connection_id)
+            .unwrap();
+        assert!(catalogue.directory_provider(provider));
+        assert!(catalogue.signup_provider(provider));
+        slot.registration
+    };
+    profile.work_connections[0].protocol = WorkProtocol::Ldap;
+    let ldap = registration(&profile);
+    profile.work_connections[0].protocol = WorkProtocol::ActiveDirectory;
+    let ad = registration(&profile);
+    assert_ne!(ldap.authority_fingerprint, ad.authority_fingerprint);
+    profile.idp.connectors[0].redirect_uris.remove(1);
+    let catalogue = WorkConnectionCatalogue::from_config(&profile).unwrap();
+    let (slot, provider) = catalogue
+        .browser_slot(target.organization_id, target.connection_id)
+        .unwrap();
+    assert!(!catalogue.signup_provider(provider));
+    assert_eq!(
+        slot.registration.authority_fingerprint,
+        ad.authority_fingerprint
+    );
+}
+
+#[test]
+fn signup_requires_exact_third_ldap_callback_without_changing_login_only_profiles() {
+    let mut profile = config();
+    let provider = iam_domain::entity::provider::Provider::parse_slug("research").unwrap();
+    let enabled = |config: &AppConfig| {
+        WorkConnectionCatalogue::from_config(config)
+            .unwrap()
+            .signup_provider(&provider)
+    };
+    assert!(!enabled(&profile));
+    profile.work_connections[0].protocol = WorkProtocol::Ldap;
+    assert!(enabled(&profile));
+    let callbacks = &mut profile.idp.connectors[0].redirect_uris;
+    let signup = callbacks.remove(1);
+    assert!(!enabled(&profile));
+    for invalid in [
+        format!("{signup}/"),
+        format!("{signup}?extra=1"),
+        signup.replace("research", "other"),
+        signup.replace("signup-callback", "callback"),
+    ] {
+        let mut bad = profile.clone();
+        bad.idp.connectors[0].redirect_uris.push(invalid);
+        assert!(WorkConnectionCatalogue::from_config(&bad).is_err());
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Target {
     organization_id: Uuid,

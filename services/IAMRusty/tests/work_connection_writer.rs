@@ -33,18 +33,21 @@ use iam_domain::{
     },
     port::{
         browser_session::{
-            BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserProviderResult,
-            BrowserSessionError, BrowserSessionStore, EnterpriseSelection, EnterpriseStart,
+            BrowserGrant, BrowserLoginBootstrap, BrowserOperation, BrowserPasswordOutcome,
+            BrowserProviderResult, BrowserSessionError, BrowserSessionStore, EnterpriseSelection,
+            EnterpriseStart,
         },
         repository::{
             work_connection::{Mutation, WorkConnectionRepository, WriteError},
-            IdentityRepository, TokenReadRepository, TokenWriteRepository,
+            IdentityRepository, OAuthTransactionWriteRepository, TokenReadRepository,
+            TokenWriteRepository,
         },
         totp::TotpStore as _,
     },
 };
 use iam_infra::repository::{
     browser_session::PostgresBrowserSessionStore, identity_repository::SeaOrmIdentityRepository,
+    oauth_transaction_write::SeaOrmOAuthTransactionWriteRepository,
     token_read::TokenReadRepositoryImpl, token_write::TokenWriteRepositoryImpl,
     totp::SeaOrmTotpStore, SeaOrmWorkConnectionRepository,
 };
@@ -412,7 +415,7 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(choices).unwrap(),
-        serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
+        serde_json::json!([{"connection_id": target.connection_id, "label": "Research", "signup_available": false}])
     );
     let (status, response) = post_browser_http(
         &app,
@@ -424,7 +427,7 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(
         response["connections"],
-        serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
+        serde_json::json!([{"connection_id": target.connection_id, "label": "Research", "signup_available": false}])
     );
     let (status, rejected) = post_browser_http(
         &app,
@@ -847,6 +850,7 @@ async fn detail_bounds_history_and_never_exposes_pending_test_material() {
     assert_eq!(detail.connection.revision, last);
     assert_eq!(detail.connection.label, format!("Revision {last}"));
     assert_eq!(detail.connection.test_status, TestStatus::Pending);
+    assert_eq!(detail.configuration_versions, [1, 2]);
     assert_eq!(detail.history.len(), HISTORY_LIMIT);
     let versions: Vec<_> = detail.history.iter().map(|entry| entry.version).collect();
     assert_eq!(versions, (4..=last + 1).collect::<Vec<_>>());
@@ -1269,6 +1273,94 @@ fn fixture_jwk() -> String {
         "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
     })
     .to_string()
+}
+
+#[tokio::test]
+#[serial]
+async fn scheduled_cleanup_reclaims_abandoned_work_keys_without_another_browser_visit() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let config = common::fixture_config(&fixture).unwrap();
+    let totp = Arc::new(SeaOrmTotpStore::new(db.clone(), None).unwrap());
+    let store = PostgresBrowserSessionStore::new(
+        db.clone(),
+        config.jwt.platform_issuer(),
+        config.jwt.public_base_url.clone(),
+        totp,
+    );
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let challenge = store
+            .challenge_login(BrowserLoginBootstrap {
+                public_jwk: &fixture_jwk(),
+                operation: BrowserOperation::EnterpriseStart,
+                generation: None,
+                pending: None,
+                session: None,
+                guided_existing: false,
+            })
+            .await
+            .unwrap();
+        let reference = challenge.flow_reference.unwrap();
+        keys.push(format!("{:x}", Sha256::digest(reference.as_bytes())));
+    }
+    let signup = store
+        .challenge(
+            BrowserOperation::EnterpriseSignupStart,
+            None,
+            Some(&fixture_jwk()),
+        )
+        .await
+        .unwrap()
+        .flow_reference
+        .unwrap();
+    // Abandon one Login and one Signup before Start, leaving a live sibling.
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "WITH expired AS (
+             UPDATE iam_browser_states SET created_at=NOW()-INTERVAL '11 minutes',
+                 expires_at=NOW()-INTERVAL '1 minute',idle_expires_at=NOW()-INTERVAL '1 minute'
+             WHERE reference_hash IN ($1,$2) RETURNING login_generation)
+         UPDATE iam_browser_login_generations SET expires_at=NOW()-INTERVAL '1 minute'
+         WHERE generation_hash IN (SELECT login_generation FROM expired)",
+        [
+            keys[0].clone().into(),
+            format!("{:x}", Sha256::digest(signup.as_bytes())).into(),
+        ],
+    ))
+    .await
+    .unwrap();
+    let writer = SeaOrmOAuthTransactionWriteRepository::new(db.clone());
+    let concurrent = writer_barrier::independent_writer(db.as_ref()).await;
+    let held = concurrent.begin().await.unwrap();
+    held.execute_unprepared("SELECT pg_advisory_xact_lock(4151205)")
+        .await
+        .unwrap();
+    assert_eq!(writer.purge_expired(1).await.unwrap(), 0);
+    let remaining = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT COUNT(*) AS n FROM iam_browser_states WHERE kind='pending'".to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remaining.try_get::<i64>("", "n").unwrap(), 3);
+    held.commit().await.unwrap();
+    // The generation becomes an orphan only in the following statement's snapshot.
+    for _ in 0..3 {
+        assert_eq!(writer.purge_expired(1).await.unwrap(), 0);
+    }
+    let row = db.query_one_raw(Statement::from_string(DbBackend::Postgres,
+        "SELECT reference_hash,(SELECT count(*) FROM iam_browser_login_generations) AS generations
+         FROM iam_browser_states JOIN iam_browser_challenges USING(reference_hash)
+         WHERE kind='pending'".to_owned(),
+    )).await.unwrap().unwrap();
+    assert_eq!(
+        row.try_get::<String>("", "reference_hash").unwrap(),
+        keys[1]
+    );
+    assert_eq!(row.try_get::<i64>("", "generations").unwrap(), 1);
 }
 
 async fn start_enterprise_attempt(
