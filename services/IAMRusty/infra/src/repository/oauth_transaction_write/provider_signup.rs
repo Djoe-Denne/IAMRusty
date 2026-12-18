@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod browser;
-pub(crate) mod enterprise;
+pub mod enterprise;
 
 // Only serialized into an AEAD buffer. The preparation handle is the per-attempt
 // key and only its digest is persisted; database access alone cannot open it.

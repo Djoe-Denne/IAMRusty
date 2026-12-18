@@ -20,9 +20,8 @@ impl MigrationTrait for Migration {
                      ON iam_browser_login_generations(expires_at, generation_hash);
                  ALTER TABLE iam_browser_states ADD COLUMN login_generation TEXT
                      REFERENCES iam_browser_login_generations(generation_hash),
-                     ADD COLUMN enterprise_login BOOLEAN NOT NULL DEFAULT FALSE,
-                     ADD CONSTRAINT iam_browser_enterprise_generation
-                         CHECK (NOT enterprise_login OR login_generation IS NOT NULL);
+                      ADD CONSTRAINT iam_browser_enterprise_generation
+                          CHECK (kind <> 'pending' OR NOT work_bound OR login_generation IS NOT NULL);
                  CREATE UNIQUE INDEX iam_browser_login_generation_key
                      ON iam_browser_states(login_generation, public_jwk)
                      WHERE login_generation IS NOT NULL;",
@@ -43,8 +42,7 @@ impl MigrationTrait for Migration {
                          RAISE EXCEPTION 'Cannot remove existing IAM browser login attempts';
                      END IF;
                  END $$;
-                 ALTER TABLE iam_browser_states DROP COLUMN enterprise_login,
-                     DROP COLUMN login_generation;
+                  ALTER TABLE iam_browser_states DROP COLUMN login_generation;
                  DROP TABLE iam_browser_login_generations;",
             )
             .await?;

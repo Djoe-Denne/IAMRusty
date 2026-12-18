@@ -107,7 +107,7 @@ pub(super) async fn start(
         .into_response())
 }
 
-pub(crate) async fn callback(
+pub async fn callback(
     request: &Parts,
     oauth: &OAuthRouteContext,
     consumed: &ConsumedOAuthTransaction,

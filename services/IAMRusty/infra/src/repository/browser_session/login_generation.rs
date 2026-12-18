@@ -9,7 +9,7 @@ use iam_domain::port::browser_session::BrowserLoginBootstrap;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult};
 
 #[derive(FromQueryResult)]
-struct Generation {
+struct LoginFence {
     generation_hash: String,
     expires_at: DateTime<Utc>,
     guided_existing: bool,
@@ -95,7 +95,7 @@ impl PostgresBrowserSessionStore {
         };
         StateRow::find_by_statement(statement(
             "SELECT s.* FROM iam_browser_states s WHERE s.reference_hash=$1 AND s.issuer=$2
-             AND NOT s.work_bound AND NOT s.enterprise_login AND NOT s.terminated
+             AND NOT s.work_bound AND NOT s.terminated
              AND s.expires_at>clock_timestamp() AND s.idle_expires_at>clock_timestamp()
              AND (s.login_generation IS NULL OR EXISTS (
                  SELECT 1 FROM iam_browser_login_generations g
@@ -118,9 +118,9 @@ impl PostgresBrowserSessionStore {
         tx: &DatabaseTransaction,
         cookie: Option<&str>,
         guided: bool,
-    ) -> Result<(Generation, Option<String>), Error> {
+    ) -> Result<(LoginFence, Option<String>), Error> {
         if let Some(cookie) = cookie {
-            let current = Generation::find_by_statement(statement(
+            let current = LoginFence::find_by_statement(statement(
                 "UPDATE iam_browser_login_generations SET guided_existing=guided_existing OR $3
                  WHERE generation_hash=$1 AND issuer=$2 AND expires_at>clock_timestamp()
                  RETURNING generation_hash,expires_at,guided_existing,claimed",
@@ -143,7 +143,7 @@ impl PostgresBrowserSessionStore {
         // A missing/expired row gets a fresh secret. Never recreate the cookie's
         // old digest, nor reset its clock when a sibling tab opens.
         let fresh = random_reference()?;
-        let generation = Generation {
+        let generation = LoginFence {
             generation_hash: hash(&fresh),
             expires_at: Utc::now() + Duration::minutes(10),
             guided_existing: guided,
@@ -215,16 +215,16 @@ impl PostgresBrowserSessionStore {
 async fn bind(
     tx: &DatabaseTransaction,
     row: &mut StateRow,
-    generation: &Generation,
+    generation: &LoginFence,
     enterprise: bool,
 ) -> Result<(), Error> {
     let restricted = generation.guided_existing || row.guided_existing;
     let bound = tx
         .execute_raw(statement(
             "UPDATE iam_browser_states SET login_generation=$2, guided_existing=$3,
-                 enterprise_login=$5, expires_at=LEAST(expires_at,$6),
+                 work_bound=$5, expires_at=LEAST(expires_at,$6),
                  idle_expires_at=LEAST(idle_expires_at,$6)
-             WHERE reference_hash=$1 AND login_generation IS NULL AND NOT EXISTS (
+             WHERE reference_hash=$1 AND NOT work_bound AND login_generation IS NULL AND NOT EXISTS (
                  SELECT 1 FROM iam_browser_states WHERE login_generation=$2 AND public_jwk=$4)",
             vec![
                 row.reference_hash.clone().into(),
@@ -241,7 +241,7 @@ async fn bind(
         return Err(Error::FlowUnavailable);
     }
     row.login_generation = Some(generation.generation_hash.clone());
-    row.enterprise_login = enterprise;
+    row.work_bound = enterprise;
     row.guided_existing = restricted;
     row.expires_at = row.expires_at.min(generation.expires_at);
     row.idle_expires_at = row.idle_expires_at.min(generation.expires_at);

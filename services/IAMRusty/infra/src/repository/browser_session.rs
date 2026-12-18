@@ -44,7 +44,6 @@ struct StateRow {
     guided_existing: bool,
     work_bound: bool,
     login_generation: Option<String>,
-    enterprise_login: bool,
 }
 
 #[derive(FromQueryResult)]
@@ -172,7 +171,7 @@ impl PostgresBrowserSessionStore {
     ) -> Result<(), BrowserSessionError> {
         let now = Utc::now();
         if row.kind == "pending"
-            && (row.enterprise_login != (operation == BrowserOperation::EnterpriseStart)
+            && (row.work_bound != (operation == BrowserOperation::EnterpriseStart)
                 || (row.login_generation.is_some()
                     && !matches!(
                         operation,
@@ -308,7 +307,7 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::Complete => {
                 let row = self.state(tx, reference_hash, true).await?;
                 self.check_state(&row, operation)?;
-                if row.login_generation.is_some() && !row.enterprise_login {
+                if row.login_generation.is_some() && !row.work_bound {
                     self.lock_login_generation(tx, &row).await?;
                 }
                 Ok(row)
@@ -475,7 +474,7 @@ impl PostgresBrowserSessionStore {
             }
             match self.state(tx, &hash(reference), true).await {
                 Ok(old) => {
-                    if old.enterprise_login {
+                    if old.work_bound && old.login_generation.is_some() {
                         return Err(BrowserSessionError::FlowUnavailable);
                     }
                     guided_existing |= old.guided_existing;

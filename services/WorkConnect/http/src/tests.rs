@@ -319,10 +319,7 @@ fn authorize_path(state: &str, response_type: &str, redirect_uri: &str) -> Strin
     )
 }
 
-async fn directory_tab(server: &TestServer, state: &str) -> (String, String) {
-    let response = server
-        .get(&authorize_path(state, "code", ENCODED_CALLBACK))
-        .await;
+fn directory_tab(response: &axum_test::TestResponse) -> (String, String) {
     assert_eq!(response.status_code(), StatusCode::OK);
     let html = response.text();
     let attempt = html
@@ -350,26 +347,29 @@ async fn directory_tab(server: &TestServer, state: &str) -> (String, String) {
     (attempt.to_owned(), cookie.to_owned())
 }
 
-async fn directory_post(
-    server: &TestServer,
-    cookies: &str,
-    body: String,
-) -> axum_test::TestResponse {
+fn directory_post(server: &TestServer, cookies: &str, body: String) -> axum_test::TestRequest {
     server
         .post("/east/ldap")
         .add_header(header::ORIGIN, "https://login.example")
         .add_header(header::COOKIE, cookies)
         .content_type("application/x-www-form-urlencoded")
         .bytes(axum::body::Bytes::from(body))
-        .await
 }
 
 #[tokio::test]
 async fn concurrent_directory_tabs_clear_only_their_own_binding() {
     let server = server();
     for cancel_first in [true, false] {
-        let (first, a) = directory_tab(&server, "first").await;
-        let (second, b) = directory_tab(&server, "second").await;
+        let (first, a) = directory_tab(
+            &server
+                .get(&authorize_path("first", "code", ENCODED_CALLBACK))
+                .await,
+        );
+        let (second, b) = directory_tab(
+            &server
+                .get(&authorize_path("second", "code", ENCODED_CALLBACK))
+                .await,
+        );
         assert_ne!(first, second);
         let both = format!("{b}; {a}");
         for (state, attempt, cookies, cancel) in [
@@ -412,8 +412,16 @@ async fn concurrent_directory_tabs_clear_only_their_own_binding() {
 #[tokio::test]
 async fn invalid_directory_binding_or_oversize_never_consumes_the_selected_tab() {
     let server = server();
-    let (attempt, a) = directory_tab(&server, "first").await;
-    let (_, b) = directory_tab(&server, "second").await;
+    let (attempt, a) = directory_tab(
+        &server
+            .get(&authorize_path("first", "code", ENCODED_CALLBACK))
+            .await,
+    );
+    let (_, b) = directory_tab(
+        &server
+            .get(&authorize_path("second", "code", ENCODED_CALLBACK))
+            .await,
+    );
     let (name, _) = a.split_once('=').expect("first binding");
     let (_, other) = b.split_once('=').expect("second binding");
     let fields = format!("action=cancel&attempt={attempt}&user=");

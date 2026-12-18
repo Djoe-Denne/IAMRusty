@@ -70,7 +70,7 @@ impl PostgresBrowserSessionStore {
             .await
             .map_err(flow_error)?;
         self.check_state(&row, BrowserOperation::Mfa)?;
-        if row.login_generation.is_some() && !row.enterprise_login {
+        if row.login_generation.is_some() && !row.work_bound {
             self.lock_login_generation(tx, &row).await?;
         }
         if row.user_id != Some(id)

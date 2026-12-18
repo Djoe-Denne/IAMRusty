@@ -1,4 +1,4 @@
-//! Composed IAM with an isolated OAuthConnect v2 collaborator. Both the
+//! Composed IAM with an isolated `OAuthConnect` v2 collaborator. Both the
 //! operator session and the new account come from signed browser Signup.
 //! No Test result, session, authentication evidence or link is seeded.
 use super::{
@@ -26,7 +26,7 @@ use rustycog::permission::PrincipalRef;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use std::{net::SocketAddr, panic::AssertUnwindSafe, time::Duration};
+use std::{fmt::Write as _, net::SocketAddr, panic::AssertUnwindSafe, time::Duration};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -53,7 +53,7 @@ fn cookie<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
 }
 
 impl<'a> Browser<'a> {
-    fn new(router: &'a Router, signer: &'a Signer, method: &'static str) -> Self {
+    const fn new(router: &'a Router, signer: &'a Signer, method: &'static str) -> Self {
         Self {
             router,
             signer,
@@ -92,10 +92,11 @@ impl<'a> Browser<'a> {
             if !self.cookies.is_empty() {
                 self.cookies.push_str("; ");
             }
-            self.cookies.push_str(&format!(
+            write!(
+                self.cookies,
                 "{PENDING}={}",
                 cookie(&challenge, PENDING).context("no pending binding")?
-            ));
+            )?;
         }
         let challenge = response_json(challenge, StatusCode::OK).await?;
         self.signer.signup_proof(
@@ -131,7 +132,7 @@ impl<'a> Browser<'a> {
     async fn round_trip(&mut self, input: Value, cancel: bool) -> anyhow::Result<()> {
         let response = self.signed("start", input).await?;
         let oauth = cookie(&response, OAUTH).context("no OAuth binding")?;
-        self.cookies.push_str(&format!("; {OAUTH}={oauth}"));
+        write!(self.cookies, "; {OAUTH}={oauth}")?;
         let body = response_json(response, StatusCode::OK).await?;
         let url = url::Url::parse(
             body["authorization_url"]

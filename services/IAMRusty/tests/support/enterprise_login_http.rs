@@ -1,5 +1,5 @@
 //! Composed IAM Login with the accounts just registered by the signed Signup
-//! fixture. Only the external OAuthConnect collaborator is mocked.
+//! fixture. Only the external `OAuthConnect` collaborator is mocked.
 use super::{
     cookie, link_authentication, response_json, selection, work_provider, Browser,
     IdpConnectMockService, Operator, Signer, Witness, ORIGIN, SESSION,

@@ -62,7 +62,6 @@ fn pending() -> BTreeMap<String, Value> {
         ("guided_existing".into(), false.into()),
         ("work_bound".into(), false.into()),
         ("login_generation".into(), Option::<String>::None.into()),
-        ("enterprise_login".into(), false.into()),
     ])
 }
 
@@ -207,7 +206,6 @@ async fn mixed_login_claim_is_atomic_for_password_github_enterprise_and_mfa() {
         for won in [false, true] {
             let mut work = pending();
             work.insert("work_bound".into(), enterprise.into());
-            work.insert("enterprise_login".into(), enterprise.into());
             work.insert("login_generation".into(), "d".repeat(64).into());
             let enrollment = factor.then(Uuid::new_v4);
             work.insert("kind".into(), kind.into());
@@ -324,7 +322,7 @@ async fn enterprise_keys_never_replace_a_pending_tab_or_reopen_a_closed_generati
 
 #[tokio::test]
 async fn expired_generation_rotates_without_reviving_the_old_cookie() {
-    let stale = URL_SAFE_NO_PAD.encode([9_u8; 32]);
+    let expired_cookie = URL_SAFE_NO_PAD.encode([9_u8; 32]);
     for operation in [
         BrowserOperation::Password,
         BrowserOperation::GithubStart,
@@ -351,7 +349,7 @@ async fn expired_generation_rotates_without_reviving_the_old_cookie() {
             .challenge_login(BrowserLoginBootstrap {
                 operation,
                 public_jwk: &key,
-                generation: Some(&stale),
+                generation: Some(&expired_cookie),
                 pending: None,
                 session: None,
                 guided_existing: false,
@@ -359,7 +357,7 @@ async fn expired_generation_rotates_without_reviving_the_old_cookie() {
             .await
             .unwrap();
         let fresh = challenge.new_generation.unwrap();
-        assert!(valid_reference(&fresh) && fresh != stale);
+        assert!(valid_reference(&fresh) && fresh != expired_cookie);
         assert_ne!(challenge.flow_reference.unwrap(), fresh);
         drop(store);
         let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());

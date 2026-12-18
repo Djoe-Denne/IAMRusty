@@ -46,7 +46,7 @@ async fn eligible(
     Ok(())
 }
 
-pub(crate) async fn stage(
+pub async fn stage(
     tx: &DatabaseTransaction,
     consumed: &ConsumedOAuthTransaction,
     reference: &str,
@@ -100,7 +100,7 @@ pub(crate) async fn stage(
 }
 
 /// Caller holds the transaction lock and has checked both browser bindings.
-pub(crate) async fn load(
+pub async fn load(
     tx: &DatabaseTransaction,
     id: Uuid,
     reference: &str,
@@ -128,7 +128,7 @@ pub(crate) async fn load(
     Ok(profile)
 }
 
-fn account_error(error: SignupError) -> Error {
+const fn account_error(error: &SignupError) -> Error {
     match error {
         SignupError::Linked => Error::ProviderSignInRequired,
         SignupError::Occupied => Error::ExistingAccount,
@@ -145,7 +145,7 @@ fn primary(profile: &Profile, manual_email: Option<String>) -> Result<(String, b
     }
 }
 
-pub(crate) async fn create_account(
+pub async fn create_account(
     tx: &DatabaseTransaction,
     issuer: &str,
     provider: &Provider,
@@ -173,7 +173,7 @@ pub(crate) async fn create_account(
         |error| browser_write_error(&error),
     )
     .await
-    .map_err(account_error)?;
+    .map_err(|error| account_error(&error))?;
     tx.execute_raw(statement(
         "INSERT INTO provider_tokens (user_id,provider,provider_user_id,work_connection_id)
          VALUES ($1,$2,$3,$4)",
@@ -185,6 +185,6 @@ pub(crate) async fn create_account(
         ],
     ))
     .await
-    .map_err(|error| account_error(browser_write_error(&error)))?;
+    .map_err(|error| account_error(&browser_write_error(&error)))?;
     Ok(user)
 }
