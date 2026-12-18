@@ -125,10 +125,12 @@ impl AppBuilder {
                 .with_database(Arc::new(store.readiness_connection())),
         );
         let origin = config.origin.clone();
-        let entries =
-            tokio::task::spawn_blocking(move || register(config.connections, &origin, &store))
-                .await
-                .map_err(|_| boot_error("connection registration"))??;
+        let bridge_store = Arc::clone(&store);
+        let entries = tokio::task::spawn_blocking(move || {
+            register(config.connections, &origin, &bridge_store)
+        })
+        .await
+        .map_err(|_| boot_error("connection registration"))??;
         let publications = entries
             .iter()
             .map(|(slug, bridge)| {
@@ -143,6 +145,7 @@ impl AppBuilder {
             .collect();
         let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
             entries.into_iter().collect(),
+            Some(store),
             &config.command,
         );
         let commands = Arc::new(registry);

@@ -2,6 +2,333 @@
 
 mod fixtures;
 
+mod provisioning_claims {
+    mod publication;
+
+    use anyhow::{anyhow, ensure, Result};
+    use sqlx::{PgPool, Row};
+    use uuid::Uuid;
+    use work_connect_domain::{
+        port::repository::ProvisioningRepository,
+        provisioning::{
+            Admin, AdminPrincipal, Authority, Claim, ConfigRevision, DirectoryRevision, Epoch,
+            Head, Position, Reason, Scope, SourceKind,
+        },
+    };
+    use work_connect_infra::repository::Store;
+
+    use super::fixtures::Lab;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn source_claims_serialize_across_replicas_and_survive_reconnect() -> Result<()> {
+        let mut lab = Lab::new();
+        let result = exercise(&mut lab).await;
+        lab.close().await?;
+        result
+    }
+
+    fn initial(principal: AdminPrincipal) -> Claim {
+        let organization = Uuid::new_v4();
+        Claim {
+            admin: Admin {
+                organization,
+                principal,
+                fence: 7,
+            },
+            scope: Scope {
+                organization,
+                population: Uuid::new_v4(),
+                source: Uuid::new_v4(),
+            },
+            kind: SourceKind::Ldap,
+            fingerprint: [11; 32],
+            expected: ConfigRevision(0),
+            reviewed: None,
+        }
+    }
+
+    // Test-only evidence. The repository has no production approval issuer.
+    async fn seed_fence(pool: &PgPool, admin: Admin) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO work_connect_claim_authority (organization_id, principal, fence)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(admin.organization)
+        .bind(admin.principal.as_bytes())
+        .bind(i64::try_from(admin.fence)?)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn exercise(lab: &mut Lab) -> Result<()> {
+        let writer = lab.writer().await?;
+        let first = Store::connect(&writer).await?;
+        let second = Store::connect(&writer).await?;
+        let pool = PgPool::connect(&writer).await?;
+        let subject = Uuid::new_v4();
+        let ldap = initial(
+            AdminPrincipal::from_verified("https://a.example", subject)
+                .ok_or_else(|| anyhow!("invalid administrator fixture"))?,
+        );
+        let scim = Claim {
+            admin: Admin {
+                principal: AdminPrincipal::from_verified("https://b.example", subject)
+                    .ok_or_else(|| anyhow!("invalid administrator fixture"))?,
+                ..ldap.admin
+            },
+            scope: Scope {
+                source: Uuid::new_v4(),
+                ..ldap.scope
+            },
+            kind: SourceKind::Scim,
+            fingerprint: [22; 32],
+            ..ldap
+        };
+        let left = Authority::Administrator(ldap.admin);
+        let right = Authority::Administrator(scim.admin);
+        ensure!(first.claim(left, &ldap).await == Err(Reason::Denied));
+        seed_fence(&pool, ldap.admin).await?;
+        ensure!(first.claim(right, &scim).await == Err(Reason::Denied));
+        seed_fence(&pool, scim.admin).await?;
+        ensure!(first.claim(Authority::Denied, &ldap).await == Err(Reason::Denied));
+        ensure!(first.claim(left, &scim).await == Err(Reason::Denied));
+        let outdated = Admin {
+            fence: 6,
+            ..ldap.admin
+        };
+        let obsolete = Claim {
+            admin: outdated,
+            ..ldap
+        };
+        ensure!(
+            first
+                .claim(Authority::Administrator(outdated), &obsolete)
+                .await
+                == Err(Reason::Denied)
+        );
+        let race = tokio::join!(first.claim(left, &ldap), second.claim(right, &scim));
+        let (winner, original, loser) = match race {
+            (Ok(head), Err(Reason::Conflict)) => (head, ldap, scim),
+            (Err(Reason::Conflict), Ok(head)) => (head, scim, ldap),
+            other => return Err(anyhow!("expected one committed source, got {other:?}")),
+        };
+        ensure!(winner.binding.scope == original.scope);
+        ensure!(winner.binding.kind == original.kind);
+        ensure!(winner.binding.fingerprint == original.fingerprint);
+        ensure!(winner.binding.config == ConfigRevision(1) && winner.binding.epoch == Epoch(1));
+        ensure!(!winner.needs_cut);
+        isolation(&first, &pool, original, winner).await?;
+        competing_populations(&first, &second, &pool, original.admin.principal).await?;
+        drop(first);
+        drop(second);
+
+        let restarted = Store::connect(&writer).await?;
+        cutover(&restarted, &pool, winner, original, loser).await?;
+        pool.close().await;
+        Ok(())
+    }
+
+    async fn isolation(store: &Store, pool: &PgPool, original: Claim, winner: Head) -> Result<()> {
+        let admin = Authority::Administrator(original.admin);
+        let other_population = Claim {
+            expected: winner.binding.config,
+            scope: Scope {
+                population: Uuid::new_v4(),
+                ..original.scope
+            },
+            fingerprint: [33; 32],
+            ..original
+        };
+        ensure!(store.claim(admin, &other_population).await == Err(Reason::Conflict));
+
+        let organization = Uuid::new_v4();
+        let other = Claim {
+            admin: Admin {
+                organization,
+                ..original.admin
+            },
+            scope: Scope {
+                organization,
+                ..original.scope
+            },
+            kind: SourceKind::Ad,
+            ..original
+        };
+        seed_fence(pool, other.admin).await?;
+        let foreign = Claim {
+            scope: other.scope,
+            ..original
+        };
+        ensure!(store.claim(admin, &foreign).await == Err(Reason::Denied));
+        let independent = store
+            .claim(Authority::Administrator(other.admin), &other)
+            .await;
+        ensure!(independent.is_ok_and(|head| head.binding.scope == other.scope));
+        Ok(())
+    }
+
+    async fn competing_populations(
+        first: &Store,
+        second: &Store,
+        pool: &PgPool,
+        principal: AdminPrincipal,
+    ) -> Result<()> {
+        let left = initial(principal);
+        seed_fence(pool, left.admin).await?;
+        let right = Claim {
+            scope: Scope {
+                population: Uuid::new_v4(),
+                source: Uuid::new_v4(),
+                ..left.scope
+            },
+            ..left
+        };
+        let actor = Authority::Administrator(left.admin);
+        let race = tokio::join!(first.claim(actor, &left), second.claim(actor, &right));
+        let ((Ok(winner), Err(Reason::Conflict)) | (Err(Reason::Conflict), Ok(winner))) = race
+        else {
+            return Err(anyhow!("expected one owner across competing populations"));
+        };
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT population_id FROM work_connect_provisioning_bindings WHERE organization_id = $1",
+        )
+        .bind(left.scope.organization)
+        .fetch_all(pool)
+        .await?;
+        ensure!(rows == [winner.binding.scope.population]);
+        Ok(())
+    }
+
+    async fn failed_head_update(store: &Store, pool: &PgPool, replacement: &Claim) -> Result<()> {
+        // The disposable writer accepts the new binding but rejects its head.
+        sqlx::query(
+            "ALTER TABLE work_connect_provisioning_heads
+             ADD CONSTRAINT fixture_first_epoch_only CHECK (epoch = 1)",
+        )
+        .execute(pool)
+        .await?;
+        let result = store
+            .claim(Authority::Administrator(replacement.admin), replacement)
+            .await;
+        sqlx::query(
+            "ALTER TABLE work_connect_provisioning_heads DROP CONSTRAINT fixture_first_epoch_only",
+        )
+        .execute(pool)
+        .await?;
+        ensure!(result == Err(Reason::Unavailable));
+        let state: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT epoch, source_cursor, directory_revision,
+                (SELECT count(*) FROM work_connect_provisioning_bindings WHERE organization_id = $1)
+             FROM work_connect_provisioning_heads WHERE organization_id = $1",
+        )
+        .bind(replacement.scope.organization)
+        .fetch_one(pool)
+        .await?;
+        ensure!(state == (1, 40, 12, 1));
+        Ok(())
+    }
+
+    async fn cutover(
+        store: &Store,
+        pool: &PgPool,
+        winner: Head,
+        original: Claim,
+        loser: Claim,
+    ) -> Result<()> {
+        let admin = Authority::Administrator(loser.admin);
+        ensure!(store.claim(admin, &loser).await == Err(Reason::Conflict));
+        let replacement = Claim {
+            reviewed: Some(winner.binding),
+            expected: winner.binding.config,
+            ..loser
+        };
+        let unreviewed = Claim {
+            reviewed: None,
+            ..replacement
+        };
+        ensure!(store.claim(admin, &unreviewed).await == Err(Reason::Conflict));
+        let organization = loser.scope.organization;
+        sqlx::query(
+            "UPDATE work_connect_provisioning_heads
+             SET source_cursor = 40, directory_revision = 12, pending_gap = true
+             WHERE organization_id = $1",
+        )
+        .bind(organization)
+        .execute(pool)
+        .await?;
+        ensure!(store.claim(admin, &replacement).await == Err(Reason::Conflict));
+        sqlx::query(
+            "UPDATE work_connect_provisioning_heads SET pending_gap = false
+             WHERE organization_id = $1",
+        )
+        .bind(organization)
+        .execute(pool)
+        .await?;
+        failed_head_update(store, pool, &replacement).await?;
+        let next = store
+            .claim(admin, &replacement)
+            .await
+            .map_err(|reason| anyhow!("reviewed cutover failed: {reason:?}"))?;
+        ensure!(next.binding.scope == loser.scope && next.binding.kind == loser.kind);
+        ensure!(next.binding.epoch == Epoch(2) && next.binding.config == ConfigRevision(2));
+        ensure!(next.cursor == Position(0) && next.revision == DirectoryRevision(12));
+        ensure!(next.needs_cut);
+        ensure!(store.claim(admin, &replacement).await == Err(Reason::Conflict));
+        let stale = Claim {
+            expected: next.binding.config,
+            ..replacement
+        };
+        ensure!(store.claim(admin, &stale).await == Err(Reason::Conflict));
+        let relabeled = Claim {
+            reviewed: Some(next.binding),
+            expected: next.binding.config,
+            scope: winner.binding.scope,
+            kind: SourceKind::Ad,
+            ..replacement
+        };
+        ensure!(store.claim(admin, &relabeled).await == Err(Reason::Conflict));
+        persisted_cutover(pool, original, replacement).await
+    }
+
+    async fn persisted_cutover(pool: &PgPool, original: Claim, replacement: Claim) -> Result<()> {
+        let organization = replacement.scope.organization;
+        let rows = sqlx::query(
+            "SELECT epoch, source_id, source_kind, scope_fingerprint, config_revision,
+                    reviewed_by, authority_fence FROM work_connect_provisioning_bindings
+             WHERE organization_id = $1 ORDER BY epoch",
+        )
+        .bind(organization)
+        .fetch_all(pool)
+        .await?;
+        ensure!(rows.len() == 2);
+        for (row, (epoch, claim)) in rows.iter().zip([(1, original), (2, replacement)]) {
+            let kind = match claim.kind {
+                SourceKind::Ldap => "ldap",
+                SourceKind::Ad => "ad",
+                SourceKind::Scim => "scim",
+            };
+            ensure!(row.try_get::<i64, _>("epoch")? == epoch);
+            ensure!(row.try_get::<i64, _>("config_revision")? == epoch);
+            ensure!(row.try_get::<Uuid, _>("source_id")? == claim.scope.source);
+            ensure!(row.try_get::<&str, _>("source_kind")? == kind);
+            ensure!(row.try_get::<&[u8], _>("scope_fingerprint")? == claim.fingerprint);
+            ensure!(row.try_get::<&[u8], _>("reviewed_by")? == claim.admin.principal.as_bytes());
+            ensure!(row.try_get::<i64, _>("authority_fence")? == i64::try_from(claim.admin.fence)?);
+        }
+        let stored: (i64, i64, i64, bool) = sqlx::query_as(
+            "SELECT epoch, source_cursor, directory_revision, needs_cut
+             FROM work_connect_provisioning_heads WHERE organization_id = $1",
+        )
+        .bind(organization)
+        .fetch_one(pool)
+        .await?;
+        ensure!(stored == (2, 0, 12, true));
+        Ok(())
+    }
+}
+
 use anyhow::{anyhow, ensure, Context, Result};
 use fixtures::Lab;
 use idp_connect_contract::{
