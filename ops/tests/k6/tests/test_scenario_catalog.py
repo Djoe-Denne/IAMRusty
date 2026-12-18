@@ -165,6 +165,27 @@ class CatalogTests(unittest.TestCase):
                 cases.insert(2, cases.pop(0))
             self.reject(changed)
 
+    def test_work_connect_is_a_required_distinct_browser_case(self):
+        cases = {record["id"]: record for record in self.document["cases"]}
+        self.assertIn("work-connect-browser", cases)
+        bridge = cases["work-connect-browser"]
+        self.assertEqual((bridge["phase"], bridge["requests"]), ("Chromium", 6))
+        expected = {"browser-version", "cancel-origin", "cancel-click", "cancel-post",
+                    "cancel-redirect", "cancel-redirect-target", "cancel-callback-response",
+                    "cancel-return", "cancel-no-code",
+                    "directory-origin", "separate-authorities"}
+        for slug in ("northwind", "northwindsso"):
+            expected.update(f"{slug}-{step}" for step in
+                            ("return", "code", "discovery", "exchange", "public-key", "signature", "identity"))
+        self.assertEqual(bridge["checks"], dict.fromkeys(expected, "functional"))
+        for field, value in (("lifecycle", "standard"), ("script", "auth/oauth-browser.js"),
+                             ("phase", "HTTP")):
+            changed = copy.deepcopy(self.document)
+            next(r for r in changed["cases"] if r["id"] == bridge["id"])[field] = value
+            self.reject(changed)
+        self.document["cases"].remove(bridge)
+        self.reject(self.document)
+
     def test_script_symlinks_are_refused_even_when_the_target_is_in_scope(self):
         linked = self.parent / "smoke/linked.js"
         try:

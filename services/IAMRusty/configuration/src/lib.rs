@@ -24,8 +24,10 @@ use tracing::debug;
 
 mod browser;
 mod idp;
+mod work_connection;
 pub use browser::{BrowserLinkConfig, BrowserSecret, BrowserSessionConfig};
 pub use idp::{IdpConfig, IdpConnectorConfig, IdpRedirectFlow};
+pub use work_connection::{WorkConnectionConfig, WorkConnectionVersion, WorkProtocol};
 pub mod security;
 pub use security::{
     AuthRateLimitConfig, OAuthStateSecret, SecurityConfig, SecurityMode, TrustedAuthProxy,
@@ -970,6 +972,12 @@ pub struct AppConfig {
     /// Federated `IdP` connector registry (`[[idp.connectors]]`)
     #[serde(default)]
     pub idp: IdpConfig,
+    /// No organization connection is selectable without explicit operator slots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_connections: Vec<WorkConnectionConfig>,
+    /// Exact authenticated Hive client certificate DNS SAN for the private RPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_administration_hive_san: Option<String>,
     /// JWT configuration
     pub jwt: JwtConfig,
     /// Logging configuration
@@ -1119,6 +1127,8 @@ impl ConfigLoader<Self> for AppConfig {
             totp_key_file: None,
             database: DatabaseConfig::default(),
             idp: IdpConfig::default(),
+            work_connections: Vec::new(),
+            work_administration_hive_san: None,
             jwt: JwtConfig {
                 secret: SecretStorage::PlainText {
                     value: "your-256-bit-secret-key-change-this-in-production".to_string(),

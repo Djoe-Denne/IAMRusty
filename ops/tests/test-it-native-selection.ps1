@@ -52,6 +52,13 @@ foreach ($binary in @('REDIS_TLS', ' redis_tls', 'redis_tls ', 'redis_tls.exe', 
     try { $null = Resolve-ItTestBinary -Suites @('lazaret') -Binary $binary; throw 'unexpected-accept' }
     catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Non-exact Redis TLS selection accepted' } }
 }
+if ((Resolve-ItTestBinary -Suites @('work-connect') -Binary 'protocols') -cne 'protocols') {
+    throw 'Valid WorkConnect protocol suite rejected'
+}
+foreach ($suites in @(@('iam'), @('work-connect','iam'), @('Work-Connect'))) {
+    try { $null = Resolve-ItTestBinary -Suites $suites -Binary 'protocols'; throw 'unexpected-accept' }
+    catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Cross-suite WorkConnect selection accepted' } }
+}
 $oauthBinary = 'browser_session'
 $telegraphBinaries = @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test')
 foreach ($name in $telegraphBinaries) {
@@ -74,7 +81,7 @@ $iamBinaries = @(
     'auth_email_password', 'auth_complete_registration',
     'auth_password_reset', 'browser_recovery_race', 'jwks', 'sqs_event_routing_tests',
     'user', 'internal_provider_token', 'password_reset_cooldown',
-    'verified_idp_https', 'organization_account_guard',
+    'verified_idp_https', 'organization_account_guard', 'work_connection_writer',
     'app_cleanup_supervision', 'request_trace_redaction', 'signing_epoch_writer',
     'profile_email_verification'
 )

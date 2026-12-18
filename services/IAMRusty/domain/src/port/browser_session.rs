@@ -1,6 +1,7 @@
 //! Narrow browser transport authority. None of these internal inputs come from
 //! a client principal or constitute a platform Bearer credential.
 
+use super::super::entity::provider::Provider;
 use super::super::service::password_authentication::PreparedPasswordAuthentication;
 use async_trait::async_trait;
 pub use idp_connect_contract::ProviderAuthentication;
@@ -16,6 +17,7 @@ pub enum BrowserOperation {
     Renew,
     Logout,
     GithubStart,
+    EnterpriseStart,
     Complete,
     Signup,
     SignupComplete,
@@ -25,6 +27,11 @@ pub enum BrowserOperation {
     GithubLinkStart,
     GithubLinkComplete,
     GithubLinkConfirm,
+    EnterpriseLinkStart,
+    EnterpriseLinkComplete,
+    EnterpriseLinkConfirm,
+    EnterpriseLinkCancel,
+    EnterpriseTestStart,
 }
 
 impl BrowserOperation {
@@ -38,6 +45,7 @@ impl BrowserOperation {
             Self::Renew => "renew",
             Self::Logout => "logout",
             Self::GithubStart => "github_start",
+            Self::EnterpriseStart => "enterprise_start",
             Self::Complete => "complete",
             Self::Signup => "signup",
             Self::SignupComplete => "signup_complete",
@@ -47,6 +55,11 @@ impl BrowserOperation {
             Self::GithubLinkStart => "github_link_start",
             Self::GithubLinkComplete => "github_link_complete",
             Self::GithubLinkConfirm => "github_link_confirm",
+            Self::EnterpriseLinkStart => "enterprise_link_start",
+            Self::EnterpriseLinkComplete => "enterprise_link_complete",
+            Self::EnterpriseLinkConfirm => "enterprise_link_confirm",
+            Self::EnterpriseLinkCancel => "enterprise_link_cancel",
+            Self::EnterpriseTestStart => "enterprise_test_start",
         }
     }
 
@@ -62,6 +75,7 @@ impl BrowserOperation {
     pub const fn route(self) -> &'static str {
         match self {
             Self::GithubStart => "github/start",
+            Self::EnterpriseStart => "enterprise/start",
             Self::SignupComplete => "signup/complete",
             Self::GithubSignupStart => "github/signup/start",
             Self::GithubSignupComplete => "github/signup/complete",
@@ -69,6 +83,11 @@ impl BrowserOperation {
             Self::GithubLinkStart => "github/link/start",
             Self::GithubLinkComplete => "github/link/complete",
             Self::GithubLinkConfirm => "github/link/confirm",
+            Self::EnterpriseLinkStart => "enterprise/link/start",
+            Self::EnterpriseLinkComplete => "enterprise/link/complete",
+            Self::EnterpriseLinkConfirm => "enterprise/link/confirm",
+            Self::EnterpriseLinkCancel => "enterprise/link/cancel",
+            Self::EnterpriseTestStart => "enterprise/test/start",
             _ => self.name(),
         }
     }
@@ -84,6 +103,11 @@ impl BrowserOperation {
                 | Self::GithubLinkStart
                 | Self::GithubLinkComplete
                 | Self::GithubLinkConfirm
+                | Self::EnterpriseLinkStart
+                | Self::EnterpriseLinkComplete
+                | Self::EnterpriseLinkConfirm
+                | Self::EnterpriseLinkCancel
+                | Self::EnterpriseTestStart
         )
     }
 }
@@ -133,6 +157,17 @@ pub struct BrowserGrant {
     pub reference_hash: String,
     pub operation: BrowserOperation,
     pub user_id: Option<Uuid>,
+}
+
+#[derive(Clone, Copy)]
+pub struct EnterpriseSelection {
+    pub connection_id: Uuid,
+    pub entry_digest: [u8; 32],
+}
+
+pub struct EnterpriseStart {
+    pub provider: Provider,
+    pub flow_hash: [u8; 32],
 }
 
 /// Exclusive private completion capability. Never serialize or log its token.
@@ -369,6 +404,33 @@ pub trait BrowserSessionStore: Send + Sync {
         grant: &BrowserGrant,
         return_to: &str,
     ) -> Result<[u8; 32], BrowserSessionError>;
+
+    async fn start_enterprise(
+        &self,
+        _grant: &BrowserGrant,
+        _selection: EnterpriseSelection,
+        _return_to: &str,
+    ) -> Result<EnterpriseStart, BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    async fn check_enterprise_callback(
+        &self,
+        _reference: &str,
+        _flow_hash: [u8; 32],
+        _provider: &Provider,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
+
+    async fn record_enterprise_callback(
+        &self,
+        _flow_hash: [u8; 32],
+        _provider: &Provider,
+        _result: BrowserProviderResult,
+    ) -> Result<(), BrowserSessionError> {
+        Err(BrowserSessionError::Unavailable)
+    }
 
     async fn check_github_callback(
         &self,

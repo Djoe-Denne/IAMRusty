@@ -24,10 +24,18 @@ members = [
     # OAuthConnect declarative configuration and pure mapping (ADR 0413)
     "services/OAuthConnect",
     "services/OAuthConnect/configuration",
+    "services/OAuthConnect/application",
     "services/OAuthConnect/domain",
     "services/OAuthConnect/infra",
     "services/OAuthConnect/http",
     "services/OAuthConnect/setup",
+    "services/WorkConnect",
+    "services/WorkConnect/domain",
+    "services/WorkConnect/application",
+    "services/WorkConnect/configuration",
+    "services/WorkConnect/infra",
+    "services/WorkConnect/http",
+    "services/WorkConnect/setup",
     # Modular monolith binary
     "runtime/monolith",
 

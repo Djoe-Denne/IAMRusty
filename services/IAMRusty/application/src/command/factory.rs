@@ -22,11 +22,16 @@ use super::{
         AuthErrorMapper as VerifyEmailAuthErrorMapper, VerifyEmailCommand,
         VerifyEmailCommandHandler,
     },
+    work_connection::{
+        ApplyWorkConnection, DiscoverEntryConnections, GetWorkConnection, ListWorkConnections,
+        ManageEntryReference, ReadWorkConnectionReceipt, WorkConnectionErrorMapper,
+        WorkConnectionHandler,
+    },
 };
 use crate::usecase::{
     login::LoginUseCase, oauth::OAuthUseCase, password_reset::PasswordResetUseCase,
     provider::ProviderUseCase, registration::RegistrationUseCase, token::TokenUseCase,
-    user::UserUseCase,
+    user::UserUseCase, work_connection::WorkConnectionUseCase,
 };
 use iam_configuration::CommandConfig;
 use rustycog::command::{CommandRegistry, CommandRegistryBuilder};
@@ -43,6 +48,7 @@ pub struct IamRegistryUseCases {
     pub login_auth: Arc<dyn LoginUseCase>,
     pub registration: Arc<dyn RegistrationUseCase>,
     pub password_reset: Arc<dyn PasswordResetUseCase>,
+    pub work_connections: Arc<dyn WorkConnectionUseCase>,
 }
 
 impl CommandRegistryFactory {
@@ -62,7 +68,43 @@ impl CommandRegistryFactory {
         let builder = Self::register_user_commands(builder, usecases.user);
         let builder = Self::register_auth_commands(builder, usecases.login_auth);
         let builder = Self::register_registration_commands(builder, usecases.registration);
-        Self::register_password_reset_commands(builder, usecases.password_reset).build()
+        let builder = Self::register_password_reset_commands(builder, usecases.password_reset);
+        Self::register_work_connections(builder, usecases.work_connections).build()
+    }
+
+    pub(super) fn register_work_connections(
+        builder: CommandRegistryBuilder,
+        use_case: Arc<dyn WorkConnectionUseCase>,
+    ) -> CommandRegistryBuilder {
+        let handler = Arc::new(WorkConnectionHandler(use_case));
+        let mapper = Arc::new(WorkConnectionErrorMapper);
+        builder
+            .register::<DiscoverEntryConnections, _>(
+                DiscoverEntryConnections::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ManageEntryReference, _>(
+                ManageEntryReference::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ApplyWorkConnection, _>(
+                ApplyWorkConnection::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ReadWorkConnectionReceipt, _>(
+                ReadWorkConnectionReceipt::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<ListWorkConnections, _>(
+                ListWorkConnections::KEY.to_owned(),
+                handler.clone(),
+                mapper.clone(),
+            )
+            .register::<GetWorkConnection, _>(GetWorkConnection::KEY.to_owned(), handler, mapper)
     }
 
     fn register_provider_commands(

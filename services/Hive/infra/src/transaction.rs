@@ -91,7 +91,7 @@ impl HiveOutboxUnitOfWorkImpl {
         }
 
         let saved_org =
-            OrganizationWriteRepositoryImpl::save_with_connection(txn, organization).await?;
+            OrganizationWriteRepositoryImpl::insert_new_local(txn, organization).await?;
 
         let permissions = PermissionReadRepositoryImpl::find_all_with_connection(txn).await?;
         let resources = ResourceReadRepositoryImpl::find_all_with_connection(txn).await?;

@@ -17,6 +17,9 @@ Conventions :
 
 Contrats :
 
+- [`work-connect.md`](work-connect.md)
+  — Proposed: enterprise LDAP/SAML bridge and its OIDC boundary; companion to ADR 0419.
+
 - [`iam-browser-session.md`](iam-browser-session.md)
   — Proposed / Partial: IAM-owned browser sign-in, key-possession proofs, protected account access, renewal and termination; companion to ADR 0415.
 
@@ -40,6 +43,9 @@ Contrats :
 
 - [`enterprise-provisioning.md`](enterprise-provisioning.md)
   — Accepted, unimplemented: one authority per population, explicit association, ordered reconciliation and recovery.
+
+- [`organization-connections.md`](organization-connections.md)
+  — Proposed: administrator-scoped revisions, explicit test and activation, sign-in admission and account association.
 
 - [`k6-scenario-registration.md`](k6-scenario-registration.md)
   — Proposed: shared scenario registration and run-bound evidence for STORY-020.

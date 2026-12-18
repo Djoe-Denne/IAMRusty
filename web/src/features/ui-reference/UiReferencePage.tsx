@@ -69,10 +69,10 @@ export function UiReferencePage() {
           <Typography component="p" variant="overline" color="text.secondary">oodhive · Bibliothèque de composants</Typography>
           <Typography component="h1" variant="h3" gutterBottom>Référentiel UI</Typography>
           <Typography color="text.secondary">
-            Les mêmes boutons, champs et listes dans les quatre apparences. Chaque aperçu est interactif.
+            Les mêmes boutons, champs et listes dans les trois apparences. Chaque aperçu est interactif.
           </Typography>
         </Box>
-        <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "repeat(2, minmax(0, 1fr))" } }}>
+        <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(3, minmax(0, 1fr))" } }}>
           {uiAppearances.map((appearance) => <AppearancePreview key={appearance.id} appearance={appearance} />)}
         </Box>
       </Stack>

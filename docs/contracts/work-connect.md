@@ -1,0 +1,92 @@
+# WorkConnect: enterprise authentication bridge
+
+Proposed contract for [ADR 0419](../adr/0419-enterprise-sign-in-bridge.md).
+The user requested a RustyCog service following the comparison in STORY-024.01.
+
+## Trust and routing
+
+One immutable connection binds one organization, a unique lowercase instance
+slug, a protocol, an HTTPS issuer, a confidential client and an exact IAM
+callback. On 2026-12-18 the owner authorized an optional second, exact
+`test_redirect_uri` for LDAP connection verification. When configured, the
+two callbacks must be the same IAM origin's `/iam/api/auth/{instance}/callback`
+and `/iam/api/auth/{instance}/test-callback`. Authorization, cancellation and
+error redirects preserve the selected URI. A code is redeemable only with
+that URI. The test return is for IAM's administrator-bound verification
+only, never for a session, link or grant. No wildcard or user-defined return
+target is accepted. Never reuse an issuer or provider slug for a different authority.
+Publish the whole validated catalogue or fail startup. Do not select upstream
+addresses from browser input. Configure each issuer as a distinct OIDC
+instance in OAuthConnect. Native enterprise OIDC uses that client directly.
+
+The same RustyCog router serves standalone and embedded deployments under
+`/work-connect`. Only the gateway exposes browser endpoints. WorkConnect
+neither consumes nor issues platform sessions. A transient browser correlation
+cookie has no authorization value. A workload exchanges codes with its own
+client authentication over TLS. Publish no role, membership or account events.
+
+## Operations relative to `/work-connect/{instance}`
+
+- `GET /.well-known/openid-configuration` and `GET /jwks` publish the exact
+  issuer, supported endpoints and public verification keys.
+- `GET /authorize` accepts only code flow, the registered client and callback,
+  `openid`, state, nonce and S256 PKCE. Reject invalid requests locally: a parsed
+  request rejected for the registered client and callback returns the OAuth error
+  redirect carrying the exact received state, and an invalid client or callback is
+  never redirected to. When several values are invalid at once,
+  `unsupported_response_type` takes precedence over `invalid_scope`, which takes
+  precedence over `invalid_request` for malformed state, nonce or PKCE values;
+  the specification defines each code but no order for simultaneous failures. Store
+  short-lived, browser-bound correlation before displaying a directory form
+  or starting SP-initiated SAML. The browser never supplies the return target
+  again. Cancellation returns `access_denied` and the original state.
+- `POST /ldap` authenticates against the configured TLS directory. Require
+  a nonempty password and a single stable directory ID. Credentials are
+  transient. Do not log, persist, echo or forward them to IAM. Only the
+  directory form uses `Referrer-Policy: strict-origin` so native submissions
+  carry an exact `Origin` without the authorization query. Require a single
+  matching origin for login and cancellation. Redirects and all other
+  responses use `no-referrer`. The form posts credentials only to the local
+  `ldap` route. Chromium also applies `form-action` to the subsequent 303
+  navigation. The form's policy therefore names only `'self'` and the exact
+  HTTPS callback accepted for this transaction. Never add a wildcard, an
+  arbitrary request value, state or code. LDAP busy (51) and unavailable (52) during
+  bind or search return HTTP 503 locally, not a user refusal.
+- `POST /acs` accepts only a response to this connection's outstanding SAML
+  request. Check trusted metadata, signature coverage, time, issuer,
+  audience, recipient, correlation and replay before using a persistent ID.
+- A successful upstream login returns an opaque single-use code and the
+  original state to the registered callback. `POST /token` requires client
+  authentication, the same redirect URI and the matching verifier. Consume
+  the code atomically. Return a short-lived RS256 ID token with exact issuer,
+  client audience, stable subject and nonce. No refresh token, platform
+  scope, group, role, or automatic account assignment.
+- Token errors contain only `error`. Follow [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2):
+  return HTTP 401 `invalid_client` with a Basic challenge for failed client
+  authentication; HTTP 400 `invalid_request` for malformed or incomplete
+  requests or multiple credentials; `unsupported_grant_type` for other
+  grants; and `invalid_grant` for a rejected code, callback or PKCE proof.
+  Authenticate the client and check the callback before consumption. Check
+  the supplied proof after consumption. For dependency failures, return
+  HTTP 503 `temporarily_unavailable` rather than a grant rejection.
+
+Use the [OIDC code flow](https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowAuth)
+and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html). Keep secrets
+and private protocol payloads out of diagnostics. Bound inputs, concurrency,
+storage lifetime and provider waits. Validation failures grant nothing.
+
+## Evidence required
+
+Unit tests cover connection isolation, stable subjects, denial, expiry and
+binding. Native Windows integration tests exercise real PostgreSQL, OpenLDAP
+and SimpleSAMLphp with synthetic identities, signed responses and duplicate
+consumption. Use real OpenFGA where evaluating permissions. Test with Dex
+as an independent OIDC control. Keep simulated failures distinct from peer
+interoperability. Document configuration, deployment, rotation and recovery.
+
+**Backend k6 E2E: required** for the implemented E1 paths. Use Chromium
+through the deployed gateway, IAM and OAuthConnect. Verify actual identity
+and effective access after return, cancellation, refusal, rename and
+equal names across organizations. The existing `auth-oauth-browser` scenario
+alone does not demonstrate this. E2 is a design comparison; its performance
+predictions remain unmeasured until a matched run exists.

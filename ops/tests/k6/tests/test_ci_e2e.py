@@ -184,6 +184,53 @@ class ImageAdmissionTests(unittest.TestCase):
                     self.assertEqual({p.name for p in (root / str(index)).iterdir()}, i.FILES)
 
 
+class WorkConnectTests(unittest.TestCase):
+    def test_browser_success_needs_a_fresh_writer_and_both_saml_reservations(self):
+        run = "a" * 32
+        empty = dict(outstanding=0, reservations=0)
+        used = dict(outstanding=0, reservations=2)
+        for before, after, accepted in (
+            (empty, used, True),
+            (used, used, False),
+            (empty, dict(outstanding=1, reservations=2), False),
+            (empty, dict(outstanding=0, reservations=1), False),
+            (empty, dict(outstanding=False, reservations=2), False),
+        ):
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                private = root / "private"
+                private.mkdir()
+                state = dict(run_id=run, values=dict(database="k6_" + run))
+                parent = c.Campaign(Mock(directory=root, state=state))
+                parent.sql = Mock(side_effect=[json.dumps(before), json.dumps(after)])
+                parent.scenario = Mock()
+                peers, bridge = Mock(), Mock()
+                with patch.dict(sys.modules, work_connect_peers=peers, work_connect_bridge=bridge):
+                    if not accepted:
+                        with self.assertRaises(b.Refused):
+                            parent.run_work_connect()
+                        if before != empty:
+                            parent.scenario.assert_not_called()
+                        continue
+                    self.assertEqual(parent.run_work_connect(), used)
+                    parent.scenario.assert_called_once_with("work-connect-browser")
+                    for call in parent.sql.call_args_list:
+                        self.assertEqual(call.args[1], "k6_" + run + "_work")
+                    target = json.loads((private / "work-connect-target.json").read_bytes())
+                    self.assertEqual(target["origin"], "https://127.0.0.1:18446")
+                    self.assertEqual(target["run_id"], run)
+                    self.assertEqual(set(target), {"version", "profile", "run_id", "origin"})
+                    fixture = json.loads((private / "work-connect-fixture.json").read_bytes())
+                    self.assertEqual(fixture["password"], peers.create_peers.call_args.kwargs["password"])
+                    self.assertEqual(peers.create_peers.call_args.kwargs["saml_origin"], "https://localhost:18447")
+                    self.assertNotEqual(fixture["northwind"], fixture["northwindsso"])
+                    self.assertEqual(bridge.create_bridge.call_args.kwargs["clients"],
+                                     {slug: fixture[slug] for slug in ("northwind", "northwindsso")})
+                    with self.assertRaisesRegex(b.Refused, "E2E_WORK_REPLAY"):
+                        parent.run_work_connect()
+                    peers.create_peers.assert_called_once()
+
+
 class RestorationTests(unittest.TestCase):
     def test_standard_pki_id_cannot_collide_with_harness_pki_or_publish_unclean_child(self):
         case = "pki"
@@ -286,6 +333,18 @@ class RestorationTests(unittest.TestCase):
 
         parent.run_oauth = Mock(side_effect=oauth)
 
+        def bridge():
+            order.append(c.evidence.WORK_CONNECT_CASE)
+            return c.evidence.WORK_CONNECT_CORRELATION
+
+        parent.run_work_connect = Mock(side_effect=bridge)
+        parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
+        def ldap(owner):
+            self.assertEqual(owner, {"email": "auth-browser-logout"})
+            order.append(c.evidence.LDAP_CASE)
+            return c.evidence.LDAP_CORRELATION
+        parent.run_work_ldap = Mock(side_effect=ldap)
+
         def link_email(owners):
             self.assertEqual(owners, {profile: {"email": f"owner-{profile}"} for profile in c.LINK_PROFILES})
             order.append(c.evidence.LINK_EMAIL_CASE)
@@ -302,6 +361,8 @@ class RestorationTests(unittest.TestCase):
         parent.scenario.assert_any_call("ordinary-added")
         parent.run_san.assert_called_once()
         parent.run_oauth.assert_called_once()
+        parent.run_work_connect.assert_called_once()
+        parent.run_work_organizations.assert_called_once()
         parent.run_link_email.assert_called_once()
         self.assertEqual([call.kwargs["confirmed"] for call in parent.verify_address_record.call_args_list],
                          [False, True])

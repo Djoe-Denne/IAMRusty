@@ -70,9 +70,15 @@ impl PostgresBrowserSessionStore {
         let (row, flow_reference) = match operation {
             BrowserOperation::GithubLinkStart
             | BrowserOperation::GithubLinkComplete
-            | BrowserOperation::GithubLinkConfirm => return Err(Error::InvalidRequest),
+            | BrowserOperation::GithubLinkConfirm
+            | BrowserOperation::EnterpriseLinkStart
+            | BrowserOperation::EnterpriseLinkComplete
+            | BrowserOperation::EnterpriseLinkConfirm
+            | BrowserOperation::EnterpriseLinkCancel
+            | BrowserOperation::EnterpriseTestStart => return Err(Error::InvalidRequest),
             BrowserOperation::Password
             | BrowserOperation::GithubStart
+            | BrowserOperation::EnterpriseStart
             | BrowserOperation::Signup
             | BrowserOperation::GithubSignupStart => {
                 let (row, reference) = self

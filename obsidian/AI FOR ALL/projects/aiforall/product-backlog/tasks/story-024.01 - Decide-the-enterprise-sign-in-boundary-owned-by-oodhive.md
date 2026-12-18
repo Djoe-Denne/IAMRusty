@@ -1,10 +1,10 @@
 ---
 id: STORY-024.01
 title: Decide the enterprise sign-in boundary owned by oodhive
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:50Z'
-updated_date: '2026-12-12T16:37:45Z'
+updated_date: '2026-12-18T16:28:19Z'
 labels:
   - enterprise
   - technical
@@ -16,6 +16,9 @@ documentation:
   - docs/adr/0200-it-infra-reelle-rustycog-testing.md
   - docs/adr/0201-mocks-http-sortant-seulement.md
   - docs/contracts/k6-scenario-registration.md
+  - docs/adr/0419-enterprise-sign-in-bridge.md
+  - docs/contracts/work-connect.md
+  - docs/services/work-connect.md
 parent_task_id: STORY-024
 type: spike
 ordinal: 57000
@@ -35,8 +38,8 @@ References: [Federated sign-in](../../../../../../docs/adr/0407-contrat-authn-fe
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Trace each supported journey to an owner and document what can be reused, what is missing and what remains unverified against a pinned revision, including the enterprise OIDC path.
-- [ ] #2 E2 - Compare interoperability, deployment footprint, upgrade burden, library maintenance, operational cost and failure isolation. Record a proposed decision and unresolved choices before implementing either option.
+- [x] #1 E1 - Trace each supported journey to an owner and document what can be reused, what is missing and what remains unverified against a pinned revision, including the enterprise OIDC path.
+- [x] #2 E2 - Compare interoperability, deployment footprint, upgrade burden, library maintenance, operational cost and failure isolation. Record a proposed decision and unresolved choices before implementing either option.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -66,3 +69,15 @@ Compare **A**, direct first-party adapters, with **B**, an oodhive-operated LDAP
 
 Record which cases were observed, simulated or unverified. Compare protocol coverage, implementation complexity, library maintenance, upgrades, deployment footprint, latency, CPU, peak memory, operating cost and the impact of one provider failing on other organizations. Report startup separately from steady-state measurements. Recommend a boundary and list open decisions; this spike does not approve either implementation.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+At 7f04f28d, ADR 0419 compares direct adapters and WorkConnect. The user requested the study followed by the RustyCog bridge described in docs/contracts/work-connect.md. Backend k6 E2E: required for the implemented E1 journeys (gateway, browser, IAM and OAuthConnect); deployed verification pending. E2 design findings are not performance measurements.
+
+E1: ADR 0419 traces IAM, OAuthConnect, WorkConnect and Hive ownership at 7f04f28d and distinguishes missing and unverified paths. Native protocols tests verified LDAP and SAML through the real OAuthConnect client, PostgreSQL single-use redemption and the separate Dex discovery/authorization control. E2: ADR 0419 compares both designs and records open choices; no matched cost benchmark. The additional service delivery remains in progress: gateway/IAM Chromium verification is blocked by the GitHub-only browser operation. The isolated pilot is not hosted proof.
+
+S01 / PR #132: the isolated WorkConnect pilot passed all 25 named checks against real OpenLDAP and SimpleSAMLphp in [hosted run 50282283408](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50282283408), repeated in [50287489496](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50287489496). This covers the bridge, not an IAM session. Backend k6 E2E: required. The platform gate is the separate auth-work-ldap case with the compiled Web bundle, local MFA and effective access. Neither pilot ratifies ADR 0419 or establishes direct OIDC or a cost comparison.
+
+S01 closeout - PR #132, 1df1c36b. The deployed verification supersedes the earlier pending status. [CI](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50329614474) passed on attempt 2. [Hosted k6](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50331972404) used the five saved builds from attempt 1 of the same revision and passed 16 scenarios and 301 named checks, including 25 for the bridge and 41 for the public LDAP journey. The real IAM callback, explicit Link, MFA, identity, return, Hive authorization and cleanup were verified. This closes the boundary decision and its S01 deployment gate. ADRs 0419 and 0421 remain Proposed; full SAML and direct OIDC journeys are separate stories.
+<!-- SECTION:NOTES:END -->

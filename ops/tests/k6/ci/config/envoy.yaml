@@ -57,6 +57,22 @@ static_resources:
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/orion/(callback|test-callback)$'}
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        # IAM consumes each session or pending proof at its writer.
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/enterprise/(connections|start|test/start)$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/enterprise/link/(start|complete|confirm|cancel)$'}
+                            headers: [{name: ':method', string_match: {exact: POST}}]
+                          route: {cluster: iam}
+                          typed_per_filter_config: *public_route
                         # Keep the browser and GitHub groups below Envoy's RE2 program size limit.
                         - match:
                             safe_regex: {google_re2: {}, regex: '^/iam/api/browser/(challenge|password|mfa|renew|logout|authenticator|complete|signup(/complete)?)$'}
@@ -79,7 +95,32 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/(login(/complete)?|signup/complete)$'}
+                            safe_regex: {google_re2: {}, regex: '^/(login|account/settings)?$'}
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: web}
+                          request_headers_to_remove: &web_strip [cookie, authorization, dpop, x-iam-internal-token]
+                          typed_per_filter_config: *public_route
+                        - match:
+                            prefix: /assets/
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: web}
+                          request_headers_to_remove: *web_strip
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /login/complete
+                            query_parameters: [{name: method, string_match: {exact: work}}]
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: web}
+                          request_headers_to_remove: *web_strip
+                          typed_per_filter_config: *public_route
+                        - match:
+                            path: /work-connections/test/complete
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          redirect: {path_redirect: /account/settings, strip_query: true, response_code: SEE_OTHER}
+                          typed_per_filter_config: *public_route
+                        # The isolated GitHub protocol case owns its own completion.
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/(login|signup)/complete$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           direct_response: {status: 200, body: {inline_string: '<!doctype html><title>Qualification shell</title>'}}
                           response_headers_to_add:
@@ -123,6 +164,9 @@ static_resources:
                           typed_per_filter_config: *browser_only
                          # Keep the reserved writer lookup off public ingress.
                         - match: {path: /iam/internal/auth/browser-session/fallback}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/internal/organizations/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
                         - match: {prefix: /iam/}
@@ -175,6 +219,16 @@ static_resources:
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
   clusters:
+    - name: web
+      type: STATIC
+      connect_timeout: 2s
+      load_assignment:
+        cluster_name: web
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: 127.0.0.1, port_value: 8085}
     - name: iam
       connect_timeout: 5s
       type: STRICT_DNS

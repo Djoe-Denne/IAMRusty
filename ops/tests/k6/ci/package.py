@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
+import zipfile
 
 from artifacts import qualification_roles
-from binaries import RECOVERY_ROLE, ROOT, Refused, command, inventory, require, sha, strict_json, unpack
+from binaries import RECOVERY_ROLE, ROOT, Refused, command, elf, inventory, require, sha, strict_json, unpack
 
 RECOVERY_DOCKERFILE = "ops/tests/k6/ci/Dockerfile.recovery"
 RUNTIME_PATHS = {"iam": ["/app/iam-service", "/app/migration"], "oauth": ["/app/oauth-connect-service"],
@@ -19,7 +21,7 @@ RUNTIME_PATHS = {"iam": ["/app/iam-service", "/app/migration"], "oauth": ["/app/
 
 def runtime_paths(role, root=ROOT):
     if role == RECOVERY_ROLE:
-        return ["/app/bin/" + name for name in inventory(root, role).values()]
+        return ["/app/bin/" + name for name in inventory(root, role).values()] + ["/app/bin/aiforall-web"]
     return RUNTIME_PATHS[role]
 
 
@@ -30,6 +32,45 @@ def runtime_lock(root=ROOT):
             "RUNTIME_CONTRACT")
     require(re.fullmatch(r"ubuntu:24\.04@sha256:[a-f0-9]{64}", value["runtime"]), "RUNTIME_UNPINNED")
     return value
+
+
+def unpack_web(archive, destination, selected):
+    """Only copy the smoke-tested server and the closed Vite output tree."""
+    receipt = selected.get("web", {})
+    expected = f"k6-binaries-web-{selected['run_id']}-{selected['run_attempt']}"
+    require(receipt.get("name") == expected and not archive.is_symlink() and archive.is_file()
+            and archive.stat().st_size == receipt.get("size_in_bytes")
+            and "sha256:" + sha(archive) == receipt.get("digest"), "WEB_ARTIFACT_IDENTITY")
+    files = {}
+    with zipfile.ZipFile(archive) as source:
+        members = source.infolist()
+        require(4 <= len(members) <= 256 and sum(m.file_size for m in members) <= 96 * 1024 ** 2,
+                "WEB_ARTIFACT_LIMIT")
+        for item in members:
+            path = item.filename
+            require(path not in files and item.orig_filename == path
+                    and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
+                    and item.file_size > 0 and not item.flag_bits & 1, "WEB_ARTIFACT_MEMBER")
+            if path == "source-revision":
+                require(path not in files and item.file_size == 41
+                        and source.read(item) == (selected["source_sha"] + "\n").encode("ascii"),
+                        "WEB_SOURCE_REVISION")
+                files[path] = selected["source_sha"]
+                continue
+            require(path in ("aiforall-web", "dist/index.html")
+                    or re.fullmatch(r"dist/assets/[A-Za-z0-9_-]{1,160}\.(js|css|svg|woff2)", path),
+                    "WEB_ARTIFACT_PATH")
+            target = destination / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with source.open(item) as src, target.open("xb") as out:
+                shutil.copyfileobj(src, out, length=1024 * 1024)
+            require(target.stat().st_size == item.file_size, "WEB_ARTIFACT_TRUNCATED")
+            files[path] = sha(target)
+    require({"source-revision", "aiforall-web", "dist/index.html"} <= files.keys()
+            and any(name.endswith(".js") for name in files), "WEB_ARTIFACT_INCOMPLETE")
+    binary = destination / "aiforall-web"
+    binary.chmod(0o755)
+    return {"artifact": receipt, "files": files, "elf": elf(binary)}
 
 
 def prepare(acquired, source, context, harness=ROOT, environment=None):
@@ -80,6 +121,7 @@ def prepare(acquired, source, context, harness=ROOT, environment=None):
         shutil.copyfile(harness / dockerfile, target)
         records[role] = {"manifest": manifest, "dockerfile": dockerfile,
                          "dockerfile_sha256": sha(target), "artifact": selected["artifacts"][role]}
+    records[RECOVERY_ROLE]["web"] = unpack_web(acquired / "web.zip", release / "recovery", selected)
     shutil.copyfile(source / entrypoint, context / entrypoint)
     shutil.copyfile(harness / "ops/tests/k6/ci/Dockerfile.artifacts", context / "Dockerfile.artifacts")
     (context / ".dockerignore").write_text("**\n!release/\n!release/**\n!services/\n!services/IAMRusty/\n"

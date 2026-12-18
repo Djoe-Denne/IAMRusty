@@ -15,6 +15,7 @@ use crate::{
 
 /// Validated dependencies shared by every router of one IAM application.
 pub struct IamHttpSecurityContext {
+    hive_peer: Option<Arc<crate::handlers::work_administration::HivePeer>>,
     platform_issuer: PlatformIssuer,
     rate_limiter: Arc<AuthRateLimiter>,
     oauth: Arc<OAuthRouteContext>,
@@ -36,6 +37,7 @@ impl IamHttpSecurityContext {
         totp: Arc<dyn LoginUseCase>,
     ) -> Self {
         Self {
+            hive_peer: None,
             platform_issuer,
             rate_limiter,
             oauth,
@@ -46,6 +48,42 @@ impl IamHttpSecurityContext {
             reset_delivery: None,
             browser: None,
         }
+    }
+
+    /// # Errors
+    /// Refuses unverified or ambiguous workload authority at startup.
+    pub fn with_work_administration(
+        mut self,
+        config: &iam_configuration::AppConfig,
+    ) -> Result<Self, &'static str> {
+        if let Some(name) = config.work_administration_hive_san.as_deref() {
+            if !config.server.tls_enabled
+                || config.server.tls_client_ca_path.trim().is_empty()
+                || config.internal_service_token.trim().is_empty()
+                || name.eq_ignore_ascii_case(&config.auth.mesh.trusted_gateway_san)
+                || name.len() > 253
+                || !name.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return Err("Work administration requires a dedicated Hive DNS SAN, verified client TLS and an internal credential");
+            }
+            self.hive_peer = Some(Arc::new(crate::handlers::work_administration::HivePeer {
+                san: name.to_owned(),
+                token: config.internal_service_token.clone(),
+            }));
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn hive_peer(&self) -> Option<Arc<crate::handlers::work_administration::HivePeer>> {
+        self.hive_peer.clone()
     }
 
     #[must_use]

@@ -130,6 +130,13 @@ jobs:
             --output /dev/null http://127.0.0.1:18085/iam/.well-known/jwks.json
       - name: Check the delivered site through Envoy
         run: npm --prefix web run test:e2e
+      - name: Capture the exact Web server and assets exercised by the smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp/k6-web/dist
+          docker compose -f ops/tests/web/compose.yaml cp web:/app/aiforall-web .tmp/k6-web/aiforall-web
+          docker compose -f ops/tests/web/compose.yaml cp web:/app/dist/. .tmp/k6-web/dist/
+          git rev-parse HEAD > .tmp/k6-web/source-revision
       - name: Collect smoke logs on failure
         if: failure()
         run: docker compose -f ops/tests/web/compose.yaml logs --no-color
@@ -138,6 +145,13 @@ jobs:
         run: docker compose -f ops/tests/web/compose.yaml down
       - name: Check the login interface in Chromium
         run: npm --prefix web run test:login
+      - name: Retain the tested Web runtime for this attempt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k6-binaries-web-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/k6-web/
+          if-no-files-found: error
+          retention-days: 7
 
   dependency-review:
     name: Review introduced dependencies
@@ -290,6 +304,20 @@ jobs:
           service: oauth
           role: oauth
 
+  build-work-connect:
+    name: Build (WorkConnect)
+    needs: [fmt, plan]
+    if: fromJSON(needs.plan.outputs.selection).build['work-connect']
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/build-service
+        with:
+          service: work-connect
+
   ext-authz-unit:
     name: Ext Authz (unit + HTTP Check stand-in, not Envoy proof)
     runs-on: ubuntu-latest
@@ -404,7 +432,7 @@ jobs:
 
   k6-e2e:
     name: E2E health / OAuth browser / TLS SAN
-    needs: [build-iam, build-oauth, build-ext-authz, build-monolith]
+    needs: [build-iam, build-oauth, build-ext-authz, build-monolith, web]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     permissions:
       contents: read
@@ -574,6 +602,32 @@ jobs:
       service: manifesto
       scope: ${{ fromJSON(needs.plan.outputs.selection).full && 'full' || 'partial' }}
 
+  test-oauth:
+    name: Coverage (OAuthConnect)
+    needs: [build-oauth, plan, fmt]
+    if: >-
+      !cancelled() && needs.fmt.result == 'success' && needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.selection).integration.oauth &&
+      (needs.build-oauth.result == 'success' ||
+      (needs.build-oauth.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).build.oauth))
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      service: oauth
+      scope: ${{ fromJSON(needs.plan.outputs.selection).full && 'full' || 'partial' }}
+
+  test-work-connect:
+    name: Coverage (WorkConnect)
+    needs: [build-work-connect, plan, fmt]
+    if: >-
+      !cancelled() && needs.fmt.result == 'success' && needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.selection).integration['work-connect'] &&
+      (needs.build-work-connect.result == 'success' ||
+      (needs.build-work-connect.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).build['work-connect']))
+    uses: ./.github/workflows/ci-coverage.yml
+    with:
+      service: work-connect
+      scope: ${{ fromJSON(needs.plan.outputs.selection).full && 'full' || 'partial' }}
+
   test-sentinel:
     name: Coverage (Sentinel Sync)
     needs: [build-sentinel, plan, fmt]
@@ -608,7 +662,7 @@ jobs:
   merge-coverage:
     name: Merge coverage
     runs-on: ubuntu-24.04
-    needs: [plan, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared]
+    needs: [plan, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared]
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).has_coverage }}
     timeout-minutes: 15
     permissions:
@@ -911,7 +965,7 @@ jobs:
     name: CI scope and result
     if: always()
     runs-on: ubuntu-24.04
-    needs: [fmt, plan, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
+    needs: [fmt, plan, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, build-work-connect, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

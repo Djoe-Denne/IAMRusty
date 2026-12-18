@@ -1,11 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-const appearances = ["Carnet commun", "Forge ouverte", "Agora", "Original"] as const;
+const appearances = ["Carnet commun", "Forge ouverte", "Agora"] as const;
 const themeColors = {
   "Carnet commun": { surface: "rgb(255, 253, 246)", action: "rgb(24, 88, 65)" },
   "Forge ouverte": { surface: "rgb(34, 44, 49)", action: "rgb(131, 235, 199)" },
   Agora: { surface: "rgb(255, 249, 252)", action: "rgb(139, 40, 100)" },
-  Original: { surface: "rgb(38, 30, 43)", action: "rgb(255, 161, 135)" },
 };
 const browserFailures = new WeakMap<Page, string[]>();
 
@@ -33,7 +32,11 @@ test.afterEach(({ page }) => {
   expect(browserFailures.get(page), "No unexpected JavaScript or console failures throughout the journey").toEqual([]);
 });
 
-test("UI1: every appearance exposes comparable accessible controls", async ({ page }) => {
+test("UI1: every appearance exposes comparable accessible controls", async ({ page }, testInfo) => {
+  await expect(page.getByRole("region")).toHaveCount(appearances.length);
+  if (process.env.OODHIVE_UI_PREVIEW === "1") {
+    await page.getByRole("main").screenshot({ path: testInfo.outputPath("profiles-wide.png") });
+  }
   for (const name of appearances) {
     const panel = page.getByRole("region", { name, exact: true });
     await expect(panel).toBeVisible();
@@ -107,8 +110,11 @@ for (const appearance of appearances) {
   });
 }
 
-test("UI3: four panels reflow at 390 CSS pixels without horizontal overflow", async ({ page }) => {
+test("UI3: all panels reflow at 390 CSS pixels without horizontal overflow", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  if (process.env.OODHIVE_UI_PREVIEW === "1") {
+    await page.getByRole("main").screenshot({ path: testInfo.outputPath("profiles-narrow.png") });
+  }
   for (const name of appearances) {
     await page.getByRole("region", { name, exact: true }).getByText("Thèmes", { exact: true }).click();
   }

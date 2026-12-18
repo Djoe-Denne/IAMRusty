@@ -92,6 +92,15 @@ impl IdpConnectMockService {
         .await
     }
 
+    pub async fn mock_authorize_browser_work(&self, slug: &str) -> &Self {
+        self.mock_authorize_with(
+            slug,
+            Some("https://work.example/work-connect/orion/authorize"),
+            |_| {},
+        )
+        .await
+    }
+
     /// Observe durable BEGIN from a test-local closure before returning authorize.
     pub async fn mock_authorize_observed<F>(&self, slug: &str, observe: F) -> &Self
     where

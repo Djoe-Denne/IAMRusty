@@ -11,6 +11,7 @@ use crate::config::{load_monolith_config, MonolithConfig};
 use crate::in_process_binding_grant::InProcessBindingGrantClient;
 use crate::in_process_iam_signer::InProcessIamOrganizationSignerClient;
 use crate::in_process_reset_delivery::InProcessResetDeliveryGate;
+use crate::in_process_work_administration::InProcessWorkAdministration;
 use crate::routes::{compose_routes, MonolithRouters};
 
 /// Compose nested service runtimes and serve the monolith HTTP stack.
@@ -30,6 +31,7 @@ pub async fn run() -> anyhow::Result<()> {
         manifesto,
         lazaret,
     } = load_monolith_config()?;
+    let work_connect = setup_work_connect(&server).await?;
 
     // IAM first — InProcess signer requires the application façade (ADR-0306).
     let iam_app = Box::pin(iam_setup::app::build_app_state(iam, None)).await?;
@@ -38,26 +40,19 @@ pub async fn run() -> anyhow::Result<()> {
     let telegraph_app = setup_telegraph(telegraph, &iam_app).await?;
     let hive_app = Box::pin(
         hive_setup::AppBuilder::new(hive)
-            .with_iam_organization_signer_client(in_process_signer)
-            .build(),
-    )
-    .await?;
-    let manifesto_app = Box::pin(manifesto_setup::Application::new(manifesto)).await?;
-    let binding_grant_reader = manifesto_app.binding_grant_snapshots().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Manifesto binding grant snapshot reader unavailable; refusing HTTP fallback in monolith (ADR-0104 fail-closed)"
-        )
-    })?;
-    let in_process_grants: Arc<dyn lazaret_domain::BindingGrantSnapshotPort> =
-        Arc::new(InProcessBindingGrantClient::new(binding_grant_reader));
-    let lazaret_app = Box::pin(
-        lazaret_setup::AppBuilder::new(lazaret)
-            .with_outbound(lazaret_setup::LazaretOutboundOverrides {
-                binding_grant_snapshots: Some(in_process_grants),
+            .with_outbound(hive_setup::HiveOutboundOverrides {
+                iam_organization_signer: Some(in_process_signer),
+                iam_work_connections: Some(Arc::new(InProcessWorkAdministration(
+                    iam_app.work_administration(),
+                ))),
             })
             .build(),
     )
     .await?;
+    let manifesto_app = Box::pin(manifesto_setup::Application::new(manifesto)).await?;
+    let grants = grant_overrides(&manifesto_app)?;
+    let lazaret = lazaret_setup::AppBuilder::new(lazaret).with_outbound(grants);
+    let lazaret_app = Box::pin(lazaret.build()).await?;
 
     let mut iam_tasks = iam_app.start_background_tasks();
     let mut background_tasks = Vec::new();
@@ -66,16 +61,17 @@ pub async fn run() -> anyhow::Result<()> {
     background_tasks.extend(manifesto_app.start_background_tasks());
     background_tasks.extend(lazaret_app.start_background_tasks());
 
-    let readiness = std::sync::Arc::new(readiness::ReadinessProbe::aggregate(
-        "monolith",
-        vec![
-            ("iam", iam_app.readiness()),
-            ("telegraph", telegraph_app.readiness()),
-            ("hive", hive_app.readiness()),
-            ("manifesto", manifesto_app.readiness()),
-            ("lazaret", lazaret_app.readiness()),
-        ],
-    ));
+    let mut children = vec![
+        ("iam", iam_app.readiness()),
+        ("telegraph", telegraph_app.readiness()),
+        ("hive", hive_app.readiness()),
+        ("manifesto", manifesto_app.readiness()),
+        ("lazaret", lazaret_app.readiness()),
+    ];
+    if let Some(app) = &work_connect {
+        children.push(("work-connect", app.readiness()));
+    }
+    let readiness = std::sync::Arc::new(readiness::ReadinessProbe::aggregate("monolith", children));
 
     let router = compose_routes(
         MonolithRouters {
@@ -84,6 +80,9 @@ pub async fn run() -> anyhow::Result<()> {
             hive: hive_app.router(),
             manifesto: manifesto_app.router(),
             lazaret: lazaret_app.router(),
+            work_connect: work_connect
+                .as_ref()
+                .map(work_connect_setup::Application::router),
         },
         readiness,
     );
@@ -124,6 +123,35 @@ pub async fn run() -> anyhow::Result<()> {
         shutdown_owned_tasks(&mut background_tasks, stop).await
     };
     combine_results(result, cleanup)
+}
+
+fn grant_overrides(
+    app: &manifesto_setup::Application,
+) -> anyhow::Result<lazaret_setup::LazaretOutboundOverrides> {
+    let reader = app.binding_grant_snapshots().ok_or_else(|| {
+        anyhow::anyhow!(
+            "Manifesto binding grant snapshot reader unavailable; refusing HTTP fallback in monolith (ADR-0104 fail-closed)"
+        )
+    })?;
+    Ok(lazaret_setup::LazaretOutboundOverrides {
+        binding_grant_snapshots: Some(Arc::new(InProcessBindingGrantClient::new(reader))),
+    })
+}
+
+async fn setup_work_connect(
+    server: &rustycog::config::ServerConfig,
+) -> anyhow::Result<Option<work_connect_setup::Application>> {
+    if std::env::var_os("WORK_CONNECT_CONFIG").is_none() {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        server.tls_enabled && (server.port == 0 || server.port == server.tls_port),
+        "WorkConnect requires a TLS-only monolith listener"
+    );
+    let config = work_connect_configuration::Config::load()?;
+    Ok(Some(
+        Box::pin(work_connect_setup::AppBuilder::new(config).build()).await?,
+    ))
 }
 
 async fn setup_telegraph(
@@ -289,6 +317,7 @@ mod tests {
                 hive: axum::Router::new(),
                 manifesto: axum::Router::new(),
                 lazaret: axum::Router::new(),
+                work_connect: None,
             },
             Arc::new(readiness::ReadinessProbe::new("monolith-owned-test")),
         );

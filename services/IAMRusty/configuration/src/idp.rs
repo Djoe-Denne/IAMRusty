@@ -15,6 +15,8 @@ pub enum IdpRedirectFlow {
     Callback,
     /// `/signup-callback`.
     Signup,
+    /// `/test-callback` for a registered work connection only.
+    Test,
 }
 
 /// One connector entry from `[[idp.connectors]]`.
@@ -55,6 +57,7 @@ impl IdpConnectorConfig {
         let wanted = match flow {
             IdpRedirectFlow::Callback => "callback",
             IdpRedirectFlow::Signup => "signup-callback",
+            IdpRedirectFlow::Test => "test-callback",
         };
         self.redirect_uris.iter().find_map(|uri| {
             (last_path_segment(uri).as_deref() == Some(wanted)).then_some(uri.as_str())

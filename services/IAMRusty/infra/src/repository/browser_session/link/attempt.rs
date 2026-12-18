@@ -18,6 +18,8 @@ pub(super) struct Attempt {
     pub preparation_digest: Option<Vec<u8>>,
     pub preparation_payload: Option<Vec<u8>>,
     pub failure: Option<String>,
+    pub provider: String,
+    pub work_admission: Option<String>,
 }
 
 pub(super) async fn start(context: &Context) -> Result<BrowserLinkStart, Error> {
@@ -27,6 +29,14 @@ pub(super) async fn start(context: &Context) -> Result<BrowserLinkStart, Error> 
     {
         return Err(Error::ProviderAlreadyLinked);
     }
+    create(context, "github", None).await
+}
+
+pub(super) async fn create(
+    context: &Context,
+    provider: &str,
+    admission: Option<String>,
+) -> Result<BrowserLinkStart, Error> {
     super::session::invalidate(context).await?;
     let id = Uuid::new_v4();
     let now = Utc::now();
@@ -35,11 +45,13 @@ pub(super) async fn start(context: &Context) -> Result<BrowserLinkStart, Error> 
         .min(context.session.idle_expires_at);
     context.tx.execute_raw(statement(
         "INSERT INTO iam_browser_link_attempts
-         (id,issuer,user_id,session_reference_hash,auth_epoch,flow_hash,status,created_at,expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8)",
+         (id,issuer,user_id,session_reference_hash,auth_epoch,flow_hash,status,created_at,expires_at,
+          provider,work_admission)
+         VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9,$10)",
         vec![id.into(), context.session.issuer.clone().into(), context.user_id.into(),
             context.session.reference_hash.clone().into(), context.session.auth_epoch.clone().into(),
-            hash_oauth_bytes(id.as_bytes()).to_vec().into(), now.into(), expires.into()],
+            hash_oauth_bytes(id.as_bytes()).to_vec().into(), now.into(), expires.into(),
+            provider.into(), admission.into()],
     )).await.map_err(storage)?;
     Ok(BrowserLinkStart {
         attempt_id: id,
@@ -49,7 +61,8 @@ pub(super) async fn start(context: &Context) -> Result<BrowserLinkStart, Error> 
 
 async fn load(context: &Context) -> Result<Attempt, Error> {
     Attempt::find_by_statement(statement(
-        "SELECT id,transaction_id,flow_hash,status,expires_at,preparation_digest,preparation_payload,failure
+        "SELECT id,transaction_id,flow_hash,status,expires_at,preparation_digest,preparation_payload,failure,
+                provider,work_admission
          FROM iam_browser_link_attempts WHERE session_reference_hash=$1 AND user_id=$2
          AND auth_epoch=$3 AND issuer=$4 AND status IN ('pending','ready','failed')
          AND expires_at>clock_timestamp() FOR UPDATE",
@@ -77,10 +90,14 @@ pub(super) async fn bind(
     let row = context
         .tx
         .query_one_raw(statement(
-            "SELECT id,expires_at FROM oauth_transactions WHERE state_hash=$1 AND provider='github'
+            "SELECT id,expires_at FROM oauth_transactions WHERE state_hash=$1 AND provider=$3
          AND operation='link' AND target_user_id=$2 AND browser_flow_hash IS NULL
          AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE",
-            vec![state_hash.to_vec().into(), context.user_id.into()],
+            vec![
+                state_hash.to_vec().into(),
+                context.user_id.into(),
+                attempt.provider.into(),
+            ],
         ))
         .await
         .map_err(storage)?
@@ -119,13 +136,28 @@ pub(super) async fn bind(
     Ok(())
 }
 
-async fn oauth_binding(context: &Context, id: Uuid, browser_hash: [u8; 32]) -> Result<(), Error> {
-    context.tx.query_one_raw(statement(
-        "SELECT 1 FROM oauth_transactions WHERE id=$1 AND provider='github' AND operation='link'
+async fn oauth_binding(
+    context: &Context,
+    provider: &str,
+    id: Uuid,
+    browser_hash: [u8; 32],
+) -> Result<(), Error> {
+    context
+        .tx
+        .query_one_raw(statement(
+            "SELECT 1 FROM oauth_transactions WHERE id=$1 AND provider=$4 AND operation='link'
          AND target_user_id=$2 AND browser_nonce_hash=$3 AND consumed_at IS NOT NULL
          AND expires_at>clock_timestamp() FOR UPDATE",
-        vec![id.into(), context.user_id.into(), browser_hash.to_vec().into()],
-    )).await.map_err(storage)?.ok_or(Error::FlowUnavailable)?;
+            vec![
+                id.into(),
+                context.user_id.into(),
+                browser_hash.to_vec().into(),
+                provider.into(),
+            ],
+        ))
+        .await
+        .map_err(storage)?
+        .ok_or(Error::FlowUnavailable)?;
     Ok(())
 }
 
@@ -134,16 +166,16 @@ pub(super) async fn callback(
     consumed: &ConsumedOAuthTransaction,
     browser_hash: [u8; 32],
 ) -> Result<Attempt, Error> {
-    if consumed.provider().as_str() != "github"
-        || consumed.operation()
-            != &(OAuthOperation::Link {
-                user_id: context.user_id,
-            })
+    if consumed.operation()
+        != &(OAuthOperation::Link {
+            user_id: context.user_id,
+        })
     {
         return Err(Error::FlowUnavailable);
     }
     let attempt = load(context).await?;
-    if attempt.status != "pending"
+    if attempt.provider != consumed.provider().as_str()
+        || attempt.status != "pending"
         || attempt.transaction_id != Some(consumed.id())
         || consumed
             .browser_flow_hash()
@@ -151,14 +183,22 @@ pub(super) async fn callback(
     {
         return Err(Error::FlowUnavailable);
     }
-    oauth_binding(context, consumed.id(), browser_hash).await?;
+    oauth_binding(context, &attempt.provider, consumed.id(), browser_hash).await?;
     Ok(attempt)
 }
 
-pub(super) async fn ready(context: &Context, browser_hash: [u8; 32]) -> Result<Attempt, Error> {
+pub(super) async fn ready(
+    context: &Context,
+    browser_hash: [u8; 32],
+    work: bool,
+) -> Result<Attempt, Error> {
     let attempt = load(context).await?;
+    if attempt.work_admission.is_some() != work {
+        return Err(Error::FlowUnavailable);
+    }
     oauth_binding(
         context,
+        &attempt.provider,
         attempt.transaction_id.ok_or(Error::FlowUnavailable)?,
         browser_hash,
     )

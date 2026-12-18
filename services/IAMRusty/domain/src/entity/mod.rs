@@ -13,3 +13,4 @@ pub mod signing_publication;
 pub mod token;
 pub mod user;
 pub mod user_email;
+pub mod work_connection;

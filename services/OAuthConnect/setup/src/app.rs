@@ -6,11 +6,11 @@ use std::{
     time::Duration,
 };
 
-use idp_connect_contract::server::ConnectState;
+use oauth_connect_application::command::CommandRegistryFactory;
 use oauth_connect_configuration::{AppConfig, ServerConfig};
 use oauth_connect_http::create_prefixed_router;
 use readiness::ReadinessProbe;
-use rustycog::command::{CommandRegistryBuilder, GenericCommandService};
+use rustycog::command::GenericCommandService;
 use rustycog::core::error::DomainError;
 use rustycog::http::{
     start_router_owned, AppState, HttpShutdownBudget, OwnedHttpServer, UserIdExtractor,
@@ -40,23 +40,25 @@ impl Application {
     /// listener. Errors never include secrets, remote data or private file paths.
     pub async fn new(config: AppConfig) -> Result<Self, DomainError> {
         let clients = build_clients(&config).await?;
-        let commands = Arc::new(CommandRegistryBuilder::new().build());
+        // Keep the ordered keys for HTTP duplicate detection. Only application
+        // handlers get access to the actual provider clients.
+        let (providers, entries) = clients
+            .into_iter()
+            .map(|configured| {
+                (
+                    (configured.id.clone(), configured.client),
+                    (configured.id, configured.hmac_key),
+                )
+            })
+            .unzip();
+        let commands = Arc::new(CommandRegistryFactory::create_oauth_registry(
+            providers,
+            &config.command,
+        ));
         let command_service = Arc::new(GenericCommandService::new(commands));
         let extractor = hmac_only_user_id_extractor()?;
         let permissions: Arc<dyn PermissionChecker> = Arc::new(InMemoryPermissionChecker::new());
         let state = AppState::new(command_service, extractor, permissions);
-        let entries = clients
-            .into_iter()
-            .map(|configured| {
-                (
-                    configured.id,
-                    ConnectState {
-                        client: configured.client,
-                        hmac_key: configured.hmac_key,
-                    },
-                )
-            })
-            .collect();
         let probe = Arc::new(
             ReadinessProbe::new("oauth-connect-service")
                 .with_liveness("catalogue", Arc::new(AtomicBool::new(true))),

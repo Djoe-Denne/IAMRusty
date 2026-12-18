@@ -60,6 +60,14 @@ pub trait OAuthUseCase: Send + Sync {
     ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, OAuthError> {
         Err(OAuthTransactionError::Storage.into())
     }
+    async fn verify_work_test(
+        &self,
+        _consumed: &ConsumedOAuthTransaction,
+        _code: &str,
+    ) -> Result<(), OAuthError> {
+        Err(OAuthTransactionError::Storage.into())
+    }
+
     /// Generate OAuth authorization URL for login flow
     ///
     /// # Errors
@@ -103,6 +111,7 @@ where
     oauth: Arc<OAuthService<UR, TR, UER>>,
     identity_repo: Arc<dyn IdentityRepository<Error = DomainError>>,
     platform_issuer: String,
+    work_catalogue: Option<Arc<super::work_connection::WorkConnectionCatalogue>>,
     oauth_transaction_writer:
         Option<Arc<dyn iam_domain::port::repository::OAuthTransactionWriteRepository>>,
 }
@@ -123,9 +132,19 @@ where
             oauth,
             identity_repo,
             platform_issuer: platform_issuer.into(),
+            work_catalogue: None,
             oauth_transaction_writer: None,
         }
     }
+    #[must_use]
+    pub fn with_work_catalogue(
+        mut self,
+        catalogue: Arc<super::work_connection::WorkConnectionCatalogue>,
+    ) -> Self {
+        self.work_catalogue = Some(catalogue);
+        self
+    }
+
     #[must_use]
     pub fn with_oauth_transaction_writer(
         mut self,
@@ -187,6 +206,18 @@ where
             .oauth_transaction_writer
             .as_ref()
             .ok_or(OAuthTransactionError::Storage)?;
+        if matches!(
+            input.operation,
+            iam_domain::entity::oauth_transaction::OAuthOperation::Link { .. }
+        ) && self
+            .work_catalogue
+            .as_ref()
+            .is_some_and(|c| c.ldap_provider(&input.provider))
+        {
+            return Ok(
+                ConsumedOAuthTransaction::consume_registered_link(writer.as_ref(), input).await?,
+            );
+        }
         Ok(ConsumedOAuthTransaction::consume_login_or_link(writer.as_ref(), input).await?)
     }
 
@@ -197,6 +228,24 @@ where
     ) -> Result<iam_domain::port::browser_session::ProviderAuthentication, OAuthError> {
         self.oauth
             .authenticate_browser_link(consumed, code)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn verify_work_test(
+        &self,
+        consumed: &ConsumedOAuthTransaction,
+        code: &str,
+    ) -> Result<(), OAuthError> {
+        if !self
+            .work_catalogue
+            .as_ref()
+            .is_some_and(|c| c.ldap_provider(consumed.provider()))
+        {
+            return Err(OAuthTransactionError::InvalidTransaction.into());
+        }
+        self.oauth
+            .verify_work_test(consumed, code)
             .await
             .map_err(Into::into)
     }

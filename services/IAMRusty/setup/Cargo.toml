@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 test-fallback-probe = []
+test-idp-transport = []
 
 [dependencies]
 # Internal workspace crates

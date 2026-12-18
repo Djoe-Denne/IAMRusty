@@ -16,7 +16,8 @@ const sendLabel = (sent: boolean) => sent ? "Renvoyer le lien" : "Envoyer un lie
 // handoff needs to survive a full document navigation in this tab.
 function takeAddressFragment(): string | null {
   if (typeof window === "undefined") return null;
-  if (location.pathname !== settings || !location.hash || location.hash === "#double-authentification") return null;
+  if (location.pathname !== settings || !location.hash || location.hash === "#double-authentification"
+    || location.hash.startsWith("#work=")) return null;
   const token = location.hash.slice(1);
   history.replaceState(history.state, "", settings);
   return valid.test(token) ? token : "";

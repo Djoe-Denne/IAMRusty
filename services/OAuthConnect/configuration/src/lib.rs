@@ -167,6 +167,9 @@ pub struct AppConfig {
     /// Standard SDK logging settings; the whole application Debug remains redacted.
     #[serde(default)]
     pub logging: LoggingConfig,
+    /// SDK command settings. The v2 operations always use single dispatch.
+    #[serde(default)]
+    pub command: rustycog::config::CommandConfig,
     /// Complete instance catalogue; validation must reject empty or invalid lists.
     pub providers: Vec<ProviderConfig>,
 }

@@ -40,7 +40,7 @@ pub use handlers::session_fallback::{SessionFallback, SessionFallbackLimits};
 pub use handlers::{
     auth::{
         check_username, internal_provider_token, jwks, oauth_callback, oauth_signup_callback,
-        resend_verification_email, revoke_provider_token, verify_email,
+        oauth_test_callback, resend_verification_email, revoke_provider_token, verify_email,
     },
     organization_signer::{
         configure_organization_signer, create_organization_managed_identity,
@@ -98,6 +98,16 @@ pub fn create_router(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
         );
+    let builder = if let Some(peer) = security.hive_peer() {
+        builder.route(
+            "/internal/organizations/{org_id}/work-connections/v1",
+            post(handlers::work_administration::dispatch)
+                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(4096))
+                .layer(Extension(peer)),
+        )
+    } else {
+        builder
+    };
     let builder = internal_routes(builder, security.session_fallback())
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))
@@ -190,6 +200,10 @@ fn auth_routes(builder: RouteBuilder) -> RouteBuilder {
             reset_password_unauthenticated,
         )
         .get("/api/auth/{provider_name}/callback", oauth_callback)
+        .get(
+            "/api/auth/{provider_name}/test-callback",
+            oauth_test_callback,
+        )
         .get(
             "/api/auth/{provider_name}/signup-callback",
             oauth_signup_callback,

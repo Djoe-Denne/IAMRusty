@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Work sign-in · oodhive</title>
+  <script>try{const id=localStorage.getItem("oodhive.appearance");if(id==="forge"||id==="agora")document.documentElement.dataset.appearance=id}catch{}</script>
+  <style>
+    /* Standalone, pre-session rendering of web/src/shared/ui/appearance.ts. */
+    :root {
+      --paper:#f9f6ec; --surface:#fffdf6; --ink:#1a302c; --muted:#465c52; --outline:#647c72;
+      --accent:#185841; --on-accent:#fffdf6; --focus:#775210; --radius:16px; --control:999px;
+      --display:Georgia,"Times New Roman",serif; --ui:"Segoe UI",system-ui,sans-serif;
+    }
+    [data-appearance="forge"] {
+      --paper:#101619; --surface:#222c31; --ink:#eff8f5; --muted:#b1c6c1; --outline:#708d87;
+      --accent:#83ebc7; --on-accent:#091b15; --focus:#f2cd84; --radius:0; --control:0;
+      --display:Consolas,"Courier New",monospace; --ui:var(--display); color-scheme:dark;
+    }
+    [data-appearance="agora"] {
+      --paper:#f7effa; --surface:#fff9fc; --ink:#33233d; --muted:#644d6a; --outline:#855a7a;
+      --accent:#8b2864; --on-accent:#fff9fc; --focus:#895010; --radius:12px; --control:14px 5px 14px 5px;
+      --display:"Trebuchet MS","Segoe UI",sans-serif;
+    }
+    * { box-sizing: border-box }
+    body { margin: 0; min-height: 100svh; padding: 1.25rem; display: grid; place-items: center;
+      font: 1rem/1.5 var(--ui); color: var(--ink); background: var(--paper); grid-template-columns: minmax(0,1fr) }
+    main { width: min(100%, 26rem); padding: clamp(1.25rem, 6vw, 2.5rem); background: var(--surface);
+      border: 1px solid var(--outline); border-radius: var(--radius) }
+    strong { font-size: 1.2rem; letter-spacing: -.04em; color: var(--accent) }
+    h1 { font: 700 1.7rem/1.2 var(--display); margin: 1.75rem 0 .5rem; letter-spacing: -.03em }
+    p { margin: 0 0 1.75rem; color: var(--muted); overflow-wrap: anywhere }
+    label { display: block; font-size: .925rem; font-weight: 600 }
+    input, button { display: block; width: 100%; padding: .7rem .875rem; border-radius: var(--control);
+      font: inherit; min-height: 3rem }
+    input { border: 1px solid var(--outline); margin: .35rem 0 1.2rem; color: inherit; background: var(--surface) }
+    button { font-weight: 700; background: var(--accent); color: var(--on-accent); border: 0; cursor: pointer }
+    button + button { color: var(--accent); background: transparent; margin-top: .5rem }
+    button:hover { text-decoration: underline }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px }
+  </style>
+</head>
+<body>
+  <main>
+    <strong>oodhive</strong>
+    <h1>Sign in with work</h1>
+    <p>Use your directory account for <b>{{connection}}</b>.</p>
+    <form method="post" action="ldap">
+      <label for="user">Work username</label>
+      <input id="user" name="user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" maxlength="4096" required>
+      <button name="action" value="login">Sign in</button>
+      <button name="action" value="cancel" formnovalidate>Cancel</button>
+    </form>
+  </main>
+</body>
+</html>

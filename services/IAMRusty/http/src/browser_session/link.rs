@@ -19,11 +19,14 @@ use iam_application::usecase::browser_session::BrowserSessionUseCase;
 use iam_configuration::{IdpConfig, IdpRedirectFlow};
 use iam_domain::{
     entity::oauth_transaction::ConsumedOAuthTransaction,
-    port::browser_link::{BrowserLinkError, BrowserLinkStart},
+    entity::provider::Provider,
+    port::browser_link::{BrowserLinkError, BrowserLinkStart, WorkLinkStage},
 };
+use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use uuid::Uuid;
 
 impl From<BrowserLinkError> for BrowserRejection {
     fn from(error: BrowserLinkError) -> Self {
@@ -52,8 +55,102 @@ pub(super) async fn start(
     object_body::<EmptyBody>(&body)?;
     let (reference, proof) = request_proof(&headers, BrowserOperation::GithubLinkStart)?;
     let start = service.start_link(&reference, proof).await?;
-    let (cookies, url) = authorize(service, &idp, &oauth, &headers, &reference, &start).await?;
+    let provider = Provider::parse_slug("github").map_err(|_| unavailable())?;
+    let (cookies, url) = authorize(
+        service, &idp, &oauth, &headers, &reference, &start, provider,
+    )
+    .await?;
     Ok((cookies, Json(json!({"authorization_url":url.as_str()}))).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkLinkRequest {
+    entry: String,
+    connection_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkLinkConfirmation {
+    attempt_id: Uuid,
+}
+
+pub(super) async fn start_work(
+    Extension(idp): Extension<Arc<IdpConfig>>,
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let service = &context.as_ref().ok_or_else(unavailable)?.service;
+    let (headers, body) = browser_body(request).await?;
+    let input = object_body::<WorkLinkRequest>(&body)?;
+    let (reference, proof) = request_proof(&headers, BrowserOperation::EnterpriseLinkStart)?;
+    let (start, provider) = service
+        .start_work_link(&reference, proof, &input.entry, input.connection_id)
+        .await?;
+    let (cookies, url) = authorize(
+        service, &idp, &oauth, &headers, &reference, &start, provider,
+    )
+    .await?;
+    Ok((cookies, Json(json!({"authorization_url":url.as_str()}))).into_response())
+}
+
+pub(super) async fn cancel_work(
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let service = &context.as_ref().ok_or_else(unavailable)?.service;
+    let (headers, body) = browser_body(request).await?;
+    let input = object_body::<WorkLinkConfirmation>(&body)?;
+    let (reference, proof) = request_proof(&headers, BrowserOperation::EnterpriseLinkCancel)?;
+    let hash = oauth
+        .confirmation_browser_hash(&headers)
+        .map_err(|_| BrowserLinkError::FlowUnavailable)?;
+    service
+        .cancel_work_link(&reference, proof, hash, input.attempt_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(super) async fn finish_work(
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let service = &context.as_ref().ok_or_else(unavailable)?.service;
+    let confirm = request.uri().path().ends_with("/confirm");
+    let (headers, body) = browser_body(request).await?;
+    let (operation, stage) = if confirm {
+        let input = object_body::<WorkLinkConfirmation>(&body)?;
+        (
+            BrowserOperation::EnterpriseLinkConfirm,
+            WorkLinkStage::Confirm {
+                attempt_id: input.attempt_id,
+            },
+        )
+    } else {
+        object_body::<EmptyBody>(&body)?;
+        (
+            BrowserOperation::EnterpriseLinkComplete,
+            WorkLinkStage::Preview,
+        )
+    };
+    let (reference, proof) = request_proof(&headers, operation)?;
+    let hash = oauth
+        .confirmation_browser_hash(&headers)
+        .map_err(|_| BrowserLinkError::FlowUnavailable)?;
+    let result = service
+        .finish_work_link(&reference, proof, hash, stage)
+        .await?;
+    let output = if confirm {
+        json!({"state":"linked","connection_id":result.connection_id})
+    } else {
+        json!({"state":"link_confirmation_required","connection_id":result.connection_id,
+               "attempt_id":result.attempt_id, "label":result.label})
+    };
+    Ok(Json(output).into_response())
 }
 
 async fn authorize(
@@ -63,11 +160,12 @@ async fn authorize(
     headers: &HeaderMap,
     reference: &str,
     start: &BrowserLinkStart,
+    provider: Provider,
 ) -> Result<(HeaderMap, url::Url), BrowserRejection> {
-    let provider = "github".parse().map_err(|_| unavailable())?;
-    let redirect = idp_registry::redirect_uri_for(idp, "github", IdpRedirectFlow::Callback)
-        .ok_or_else(unavailable)?;
-    let state = OAuthState::new_link(start.user_id, "github");
+    let redirect =
+        idp_registry::redirect_uri_for(idp, provider.as_str(), IdpRedirectFlow::Callback)
+            .ok_or_else(unavailable)?;
+    let state = OAuthState::new_link(start.user_id, provider.as_str());
     let encoded = state.encode().map_err(|_| unavailable())?;
     let nonce = oauth
         .browser
@@ -79,10 +177,10 @@ async fn authorize(
             &encoded,
             &nonce,
             OAuthStartTarget {
-                provider,
+                provider: provider.clone(),
                 redirect_uri: redirect.clone(),
                 pkce_required: idp
-                    .connector("github")
+                    .connector(provider.as_str())
                     .is_some_and(|cfg| cfg.pkce_supported),
             },
             None,
@@ -93,7 +191,7 @@ async fn authorize(
     service
         .bind_link(reference, start, Sha256::digest(encoded.as_bytes()).into())
         .await?;
-    let url = authorization_url(oauth, redirect, &encoded, &begun).await?;
+    let url = authorization_url(oauth, provider, redirect, &encoded, &begun).await?;
     let cookies = oauth
         .browser
         .cookie_headers(&nonce)
@@ -101,13 +199,13 @@ async fn authorize(
     Ok((cookies, url))
 }
 
-async fn authorization_url(
+pub(super) async fn authorization_url(
     oauth: &OAuthRouteContext,
+    provider: Provider,
     redirect: String,
     encoded: &str,
     begun: &iam_domain::entity::oauth_transaction::BegunOAuthTransaction,
 ) -> Result<url::Url, BrowserRejection> {
-    let provider = "github".parse().map_err(|_| unavailable())?;
     let value = oauth
         .use_case
         .generate_start_url(provider, redirect, encoded.to_owned(), begun)
@@ -203,6 +301,16 @@ pub async fn callback(
         .as_deref()
         .filter(|code| !code.trim().is_empty())
         .ok_or(BrowserSessionError::ProviderAuthenticationFailed)?;
+    let work = consumed.provider().as_str() != "github";
+    if work {
+        if !context.enterprise_sign_in() {
+            return Err(BrowserLinkError::FlowUnavailable.into());
+        }
+        context
+            .service
+            .check_work_link(&reference, consumed, hash)
+            .await?;
+    }
     let authentication = oauth
         .use_case
         .authenticate_browser_link(code, consumed)
@@ -216,7 +324,12 @@ pub async fn callback(
         Ok(())
         | Err(BrowserLinkError::ProviderAlreadyLinked | BrowserLinkError::ProviderEmailConflict) => {
             // These conflicts are committed private outcomes, read by COMPLETE.
-            Ok(Redirect::to("/account/settings").into_response())
+            let destination = if work {
+                "/account/settings?link=work"
+            } else {
+                "/account/settings"
+            };
+            Ok(Redirect::to(destination).into_response())
         }
         Err(error) => Err(error.into()),
     }

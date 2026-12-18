@@ -11,7 +11,8 @@ use std::{sync::Arc, time::Duration};
 
 use iam_domain::port::browser_session::{
     BrowserChallenge, BrowserFactorAttempt, BrowserGrant, BrowserOperation, BrowserPasswordOutcome,
-    BrowserProviderResult, BrowserSessionError, BrowserSessionStore,
+    BrowserProviderResult, BrowserSessionError, BrowserSessionStore, EnterpriseSelection,
+    EnterpriseStart,
 };
 use iam_domain::port::totp::{PasswordFactorProof, TotpError, VerifiedTotpStep};
 use iam_domain::{entity::oauth_transaction::ConsumedOAuthTransaction, error::DomainError};
@@ -206,7 +207,9 @@ impl BrowserSessionUseCase {
     ) -> Result<BrowserChallenge, BrowserSessionError> {
         if !matches!(
             operation,
-            BrowserOperation::Password | BrowserOperation::GithubStart
+            BrowserOperation::Password
+                | BrowserOperation::GithubStart
+                | BrowserOperation::EnterpriseStart
         ) {
             return Err(BrowserSessionError::InvalidRequest);
         }
@@ -458,6 +461,62 @@ impl BrowserSessionUseCase {
             .consume(BrowserOperation::GithubStart, reference, proof)
             .await?;
         writer_budget(self.store.start_github(&grant, return_target(return_to))).await
+    }
+
+    /// # Errors
+    /// Rejects an invalid browser proof or an unavailable organization connection.
+    pub async fn start_enterprise(
+        &self,
+        reference: &str,
+        proof: &str,
+        entry: &str,
+        connection_id: uuid::Uuid,
+        return_to: Option<&str>,
+    ) -> Result<EnterpriseStart, BrowserSessionError> {
+        let entry_digest = super::work_connection::entry_digest(entry)
+            .ok_or(BrowserSessionError::FlowUnavailable)?;
+        let grant = self
+            .consume(BrowserOperation::EnterpriseStart, reference, proof)
+            .await?;
+        let selection = EnterpriseSelection {
+            connection_id,
+            entry_digest,
+        };
+        writer_budget(
+            self.store
+                .start_enterprise(&grant, selection, return_target(return_to)),
+        )
+        .await
+    }
+
+    /// # Errors
+    /// Rejects an obsolete or mismatched admission before any provider exchange,
+    /// and rechecks the admission when recording the result.
+    pub async fn enterprise_callback(
+        &self,
+        reference: &str,
+        flow_hash: [u8; 32],
+        oauth: &dyn OAuthUseCase,
+        consumed: &ConsumedOAuthTransaction,
+        code: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<(), BrowserSessionError> {
+        let provider = consumed.provider();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            writer_budget(
+                self.store
+                    .check_enterprise_callback(reference, flow_hash, provider),
+            )
+            .await?;
+            let result = provider_result(oauth, consumed, code, error).await;
+            writer_budget(
+                self.store
+                    .record_enterprise_callback(flow_hash, provider, result),
+            )
+            .await
+        })
+        .await
+        .map_err(|_| BrowserSessionError::Unavailable)?
     }
 
     /// Verify the factor and atomically commit its step with the session.

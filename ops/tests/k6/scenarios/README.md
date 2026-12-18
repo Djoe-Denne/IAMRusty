@@ -42,3 +42,35 @@ The historical IAM stateless and provider-link pilots are not catalogue
 entries. They require their own prepared targets and are not qualified by
 this campaign. Do not discover them by globbing the scenario directory.
 See the [scenario registration contract](../../../../docs/contracts/k6-scenario-registration.md).
+
+### WorkConnect protocol pilot
+
+`work-connect-browser` runs `pilots/work-connect.js` as a test relying
+party in a separate Chromium container. The hosted parent provisions the
+target. A direct Linux/WSL run requires an already provisioned isolated
+target. Never point it at user accounts. Use a disposable endpoint
+with verified TLS on `https://127.0.0.1:<port>`, the `northwind` and
+`northwindsso` test connections, the synthetic `alex` LDAP entry and the
+static SimpleSAMLphp fixture from `services/WorkConnect/tests/fixtures`.
+Register the same-origin, inert, non-logging `/fixture/<slug>/callback`
+page for each test client. Keep these registrations out of real deployments.
+
+Set the normal run ID, origin, private summary path and campaign receipt.
+The receipt has `version: 1`, `profile: work-connect-disposable`, `run_id`
+and `origin`. `WORK_CONNECT_FIXTURE_FILE` points to a separate private
+JSON file with the same `run_id`, synthetic `password` and client secrets
+under their slugs. Use the pinned Chromium executable and set
+`K6_EXPECTED_BROWSER_VERSION` to its pinned version. Run
+`k6 run ops/tests/k6/scenarios/pilots/work-connect.js`.
+Discard private files and the disposable target after the run. Never archive
+inputs, traces or browser URLs. The checks cover cancellation, LDAP and
+SAML return, discovery, signed evidence and subject separation. The
+platform journey runs separately in `auth-work-ldap`.
+
+For the [hosted LDAP journey](../ci/README.md#ldap-session-qualification),
+keep `auth-work-organizations` and the pilot in catalogue order. The parent
+uses the run's actual organizations, directory and compiled Web bundle.
+The browser must complete the candidate Test, explicit Link and TOTP setup
+before the sign-in under test. Never supply a session, association, factor
+or permission in the fixture. The two organizations and account belong to
+the disposable campaign and are discarded with it.

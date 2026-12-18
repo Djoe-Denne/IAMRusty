@@ -399,6 +399,7 @@ pub trait AuthenticationSessionWriter: Send + Sync {
 
 pub mod oauth_transaction_repository;
 pub use oauth_transaction_repository::OAuthTransactionWriteRepository;
+pub mod work_connection;
 
 /// Registry for platform / organization signing keys (ADR-0304).
 #[async_trait::async_trait]

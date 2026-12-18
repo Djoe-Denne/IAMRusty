@@ -40,6 +40,34 @@ Whole integration targets are deterministically partitioned: IAM4, Telegraph4, H
 
 The explicit baseline inventory is `.github/ci/inventory.json`. "Full" means its declared coverage scope, not a claim that every workspace package is covered. The existing coverage gaps and opt-in live-test boundaries are recorded there.
 
+### Register a package or service
+
+`ops/ci/pipeline.py` assigns manifest paths to service groups using `GROUPS`.
+The number next to a path is its integration partition count. The planner
+compares Cargo metadata to `packages` in `.github/ci/inventory.json`. Every
+workspace package must have one matching owner. A missing, stale or misplaced
+entry fails `plan` before selective execution. The required `CI scope and
+result` check rejects an unsuccessful plan. The
+[pre-commit hook](../CARGO_FMT_PRE_COMMIT.md) checks staged inputs locally.
+
+- `packages` lists all crates, including application libraries.
+- `builds` names production Cargo roots. Their dependencies are built transitively.
+- `coverage` lists packages whose unit and integration targets the runner
+  partitions. Both Connect services have a unit lane and one integration
+  partition. The shared lane also runs `idp-connect-contract` with its
+  `server` feature. Without that feature the `v2_contract` target can
+  succeed with zero tests. Keep the feature in both the planner and the
+  coverage receipts. Register corresponding jobs in `BUILD_JOBS`, `INTEGRATION_JOBS`
+  and the workflow, including coverage aggregation and the final check.
+- `runtime_consumers` adds operational dependents that Cargo alone cannot
+  infer. For example, WorkConnect serves OAuthConnect and can be embedded in
+  the monolith. This does not register a browser E2E scenario.
+
+Run the inventory command and `ops/tests/test_ci_pipeline.py`,
+`ops/tests/test_pr_scope.py` and `ops/tests/test_staged_inventory.py` when
+changing registration. The inventory validates membership, not whether a
+test has run or whether a coverage percentage meets a threshold.
+
 ## Evidence, not best-effort coverage
 
 Each shard publishes LCOV and a receipt binding source/run/attempt, policy/toolchain, scope, assigned targets, result and report digest. Aggregation rejects missing, duplicate, partial, foreign or corrupted evidence and failed report generation. A failed test command alone no longer prevents valid report data from merging.

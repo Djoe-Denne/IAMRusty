@@ -113,7 +113,7 @@ pub fn create_router(state: AppState) -> Router {
 }
 
 fn with_organization_signer_routes(builder: RouteBuilder) -> RouteBuilder {
-    builder
+    handlers::work_connections::routes(builder)
         // Organization signer (Hive → IAM ADR-0306)
         .post(
             "/api/organizations/{organization_id}/signer/configure",

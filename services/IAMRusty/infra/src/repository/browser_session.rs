@@ -4,10 +4,13 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use browser_session_proof::{verify_browser_proof, BrowserProofContext, BrowserPublicKey};
 use chrono::{DateTime, Duration, Utc};
+use iam_application::usecase::work_connection::WorkConnectionCatalogue;
 use iam_domain::{
+    entity::provider::Provider,
     port::browser_session::{
         BrowserChallenge, BrowserFactorAttempt, BrowserGrant, BrowserOperation,
         BrowserPasswordOutcome, BrowserProviderResult, BrowserSessionError, BrowserSessionStore,
+        EnterpriseSelection, EnterpriseStart,
     },
     service::password_authentication::PreparedPasswordAuthentication,
 };
@@ -39,6 +42,7 @@ struct StateRow {
     idle_expires_at: DateTime<Utc>,
     terminated: bool,
     guided_existing: bool,
+    work_bound: bool,
 }
 
 #[derive(FromQueryResult)]
@@ -56,13 +60,14 @@ pub struct PostgresBrowserSessionStore {
     origin: String,
     totp: Arc<SeaOrmTotpStore>,
     established: Option<established::EstablishedLifecycle>,
+    work_connections: Option<Arc<WorkConnectionCatalogue>>,
 }
 
 fn unavailable(_: DbErr) -> BrowserSessionError {
     BrowserSessionError::Unavailable
 }
 
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
+pub(super) fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
@@ -99,7 +104,14 @@ impl PostgresBrowserSessionStore {
             origin,
             totp,
             established: None,
+            work_connections: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_work_connections(mut self, catalogue: Arc<WorkConnectionCatalogue>) -> Self {
+        self.work_connections = Some(catalogue);
+        self
     }
 
     /// Use the same challenge generation and replay ledger as the edge worker.
@@ -172,6 +184,7 @@ impl PostgresBrowserSessionStore {
             (
                 BrowserOperation::Password
                 | BrowserOperation::GithubStart
+                | BrowserOperation::EnterpriseStart
                 | BrowserOperation::Signup
                 | BrowserOperation::GithubSignupStart,
                 "pending",
@@ -190,7 +203,12 @@ impl PostgresBrowserSessionStore {
                 | BrowserOperation::Logout
                 | BrowserOperation::GithubLinkStart
                 | BrowserOperation::GithubLinkComplete
-                | BrowserOperation::GithubLinkConfirm,
+                | BrowserOperation::GithubLinkConfirm
+                | BrowserOperation::EnterpriseLinkStart
+                | BrowserOperation::EnterpriseLinkComplete
+                | BrowserOperation::EnterpriseLinkConfirm
+                | BrowserOperation::EnterpriseLinkCancel
+                | BrowserOperation::EnterpriseTestStart,
                 "session",
             ) => Ok(()),
             _ if operation.uses_pending_reference() => Err(BrowserSessionError::FlowUnavailable),
@@ -236,13 +254,19 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::Logout
             | BrowserOperation::GithubLinkStart
             | BrowserOperation::GithubLinkComplete
-            | BrowserOperation::GithubLinkConfirm => self.lock_session(tx, reference_hash).await,
+            | BrowserOperation::GithubLinkConfirm
+            | BrowserOperation::EnterpriseLinkStart
+            | BrowserOperation::EnterpriseLinkComplete
+            | BrowserOperation::EnterpriseLinkConfirm
+            | BrowserOperation::EnterpriseLinkCancel
+            | BrowserOperation::EnterpriseTestStart => self.lock_session(tx, reference_hash).await,
             BrowserOperation::Mfa => self
                 .lock_factor(tx, reference_hash)
                 .await
                 .map(|(row, _)| row),
             BrowserOperation::Password
             | BrowserOperation::GithubStart
+            | BrowserOperation::EnterpriseStart
             | BrowserOperation::Signup
             | BrowserOperation::SignupComplete
             | BrowserOperation::GithubSignupStart
@@ -458,6 +482,7 @@ mod link;
 pub(crate) mod preparation;
 mod provider;
 mod signup;
+mod work_admission;
 
 #[async_trait]
 impl BrowserSessionStore for PostgresBrowserSessionStore {
@@ -565,7 +590,9 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
     ) -> Result<BrowserChallenge, BrowserSessionError> {
         if !matches!(
             operation,
-            BrowserOperation::Password | BrowserOperation::GithubStart
+            BrowserOperation::Password
+                | BrowserOperation::GithubStart
+                | BrowserOperation::EnterpriseStart
         ) {
             return Err(BrowserSessionError::InvalidRequest);
         }
@@ -778,12 +805,42 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         self.begin_provider_flow(grant, return_to).await
     }
 
+    async fn start_enterprise(
+        &self,
+        grant: &BrowserGrant,
+        selection: EnterpriseSelection,
+        return_to: &str,
+    ) -> Result<EnterpriseStart, BrowserSessionError> {
+        self.begin_work_provider_flow(grant, selection, return_to)
+            .await
+    }
+
+    async fn check_enterprise_callback(
+        &self,
+        reference: &str,
+        flow_hash: [u8; 32],
+        provider: &Provider,
+    ) -> Result<(), BrowserSessionError> {
+        self.check_provider_flow(reference, flow_hash, Some(provider))
+            .await
+    }
+
+    async fn record_enterprise_callback(
+        &self,
+        flow_hash: [u8; 32],
+        provider: &Provider,
+        result: BrowserProviderResult,
+    ) -> Result<(), BrowserSessionError> {
+        self.record_provider_result(flow_hash, result, Some(provider))
+            .await
+    }
+
     async fn check_github_callback(
         &self,
         reference: &str,
         flow_hash: [u8; 32],
     ) -> Result<(), BrowserSessionError> {
-        self.check_provider_flow(reference, flow_hash).await
+        self.check_provider_flow(reference, flow_hash, None).await
     }
 
     async fn record_github_callback(
@@ -791,7 +848,7 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
         flow_hash: [u8; 32],
         result: BrowserProviderResult,
     ) -> Result<(), BrowserSessionError> {
-        self.record_provider_result(flow_hash, result).await
+        self.record_provider_result(flow_hash, result, None).await
     }
 
     async fn finish_github(

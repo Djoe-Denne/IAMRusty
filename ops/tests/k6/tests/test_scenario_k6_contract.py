@@ -175,6 +175,8 @@ class K6ContractTests(unittest.TestCase):
 
 @unittest.skipUnless(K6 and Path(K6).is_file(), "preinstalled k6 required for script inspection")
 class ShippedScenarioTests(unittest.TestCase):
+    bridge_target = dict(version=1, profile="work-connect-disposable", run_id=RUN,
+                         origin="https://127.0.0.1:18446")
     target = dict(version=1, profile="iam-native-parity", run_id=RUN,
                   origin="https://127.0.0.1:18443", provider="https://localhost:18445/oauth/authorize",
                   issuer="https://127.0.0.1:18443/iam", audience="aiforall")
@@ -194,6 +196,40 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
+            if case["id"] == "auth-work-ldap":
+                fixture = directory / "work-ldap-fixture.json"
+                fixture.write_text(json.dumps({
+                    "run_id": RUN, "directory_password": "a" * 43,
+                    "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion",
+                    "owner": {"id": "00000000-0000-4000-8000-000000000001",
+                              "email": f"{RUN}-auth-browser-logout@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
+                    **{name: f"00000000-0000-4000-8000-{index:012d}" for index, name in
+                       enumerate(("organization", "other", "connection", "registration"), start=2)},
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
+            if case["id"] == "auth-work-organizations":
+                fixture = directory / "work-organizations.json"
+                fixture.write_text(json.dumps({
+                    "run_id": RUN, "organization": "00000000-0000-4000-8000-000000000003",
+                    "owner": {"id": "00000000-0000-4000-8000-000000000001",
+                              "email": f"{RUN}-auth-browser-logout@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
+                    "other": {"id": "00000000-0000-4000-8000-000000000002",
+                              "email": f"{RUN}-owner-attested@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
+            if case["lifecycle"] == "work-connect":
+                fixture = directory / "work-connect-fixture.json"
+                fixture.write_text(json.dumps({
+                    "run_id": RUN, "password": "Synthetic-Inspect-Only-A9!",
+                    "northwind": "a" * 43, "northwindsso": "b" * 43,
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"WORK_CONNECT_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.bridge_target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
             profile = case["id"] in {"auth-profile-email-request", "auth-profile-email-confirm"}
             if profile or case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding",
                                          "auth-browser-recovery-cutoff"}:
@@ -244,6 +280,60 @@ class ShippedScenarioTests(unittest.TestCase):
                                            *fixture_args,
                                            str(HERE / "scenarios" / case["script"])])
 
+    def test_work_connect_pkce_vector_runs_in_the_actual_k6_engine(self):
+        # RFC 7636 Appendix B. Inspection alone never executes the VU code.
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            script = directory / "pkce.js"
+            helper = json.dumps((HERE / "lib/browser-key.js").as_uri())
+            script.write_text(f"import {{ asciiBytes }} from {helper};\n" + """
+import encoding from 'k6/encoding';
+import { check } from 'k6';
+export const options = { vus: 1, iterations: 1, thresholds: { checks: ['rate==1'] } };
+export default async function () {
+  const verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const digest = await crypto.subtle.digest('SHA-256', asciiBytes(verifier));
+  const challenge = encoding.b64encode(digest, 'rawurl');
+  if (check(challenge, { 'RFC7636': v => v === 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' })) {
+    console.log('WORK_PKCE_VERIFIED');
+  }
+}
+""", encoding="utf-8")
+            result = self.invoke(directory, ["run", "--quiet", "--no-usage-report", "--address",
+                                             "127.0.0.1:0", str(script)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("WORK_PKCE_VERIFIED", result.stderr)
+
+    def test_work_connect_rs256_accepts_real_signatures_but_not_altered_messages(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            script = directory / "rs256.js"
+            helper = json.dumps((HERE / "lib/browser-key.js").as_uri())
+            script.write_text(f"import {{ asciiBytes, rsaPublicSpki }} from {helper};\n" + """
+import { check } from 'k6';
+export const options = { vus: 1, iterations: 1, thresholds: { checks: ['rate==1'] } };
+export default async function () {
+  const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const keys = await crypto.subtle.generateKey({
+    ...algorithm, modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]),
+  }, true, ['sign', 'verify']);
+  const publicJwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+  const publicKey = await crypto.subtle.importKey('spki', rsaPublicSpki(publicJwk), algorithm, false, ['verify']);
+  const message = asciiBytes('protected.payload');
+  const signature = await crypto.subtle.sign(algorithm, keys.privateKey, message);
+  const accepted = await crypto.subtle.verify(algorithm, publicKey, signature, message);
+  const altered = await crypto.subtle.verify(algorithm, publicKey, signature, asciiBytes('protected.altered'));
+  if (check({ accepted, altered }, {
+    'valid RS256 signature': v => v.accepted,
+    'altered input rejected': v => !v.altered,
+  })) console.log('WORK_RS256_VERIFIED');
+}
+""", encoding="utf-8")
+            result = self.invoke(directory, ["run", "--quiet", "--no-usage-report", "--address",
+                                             "127.0.0.1:0", str(script)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("WORK_RS256_VERIFIED", result.stderr)
+
     def test_browser_public_coordinates_keep_their_leading_zero_in_k6(self):
         # Public-only uncompressed P-256 points with a leading zero in X and Y respectively.
         with tempfile.TemporaryDirectory() as scratch:
@@ -280,7 +370,8 @@ export default async function () {
         catalogue = json.loads((HERE / "scenarios/catalog.json").read_text(encoding="utf-8"))
         for case in catalogue["cases"]:
             with self.subTest(case=case["id"]):
-                result = self.inspect(case, self.target)
+                target = self.bridge_target if case["lifecycle"] == "work-connect" else self.target
+                result = self.inspect(case, target)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 options = json.loads(result.stdout)
                 self.assertEqual(list(options["scenarios"]), [case["id"]])
@@ -306,6 +397,12 @@ export default async function () {
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["checks"],
                                  {"pass": {"passes": 1, "fails": 0}, "fail": {"passes": 0, "fails": 1}})
+
+    def test_bridge_refuses_the_iam_target(self):
+        case = {"id": "work-connect-browser", "script": "pilots/work-connect.js", "lifecycle": "work-connect"}
+        result = self.inspect(case, self.target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WORK_TARGET_INVALID", result.stderr)
 
     def test_refuses_insecure_foreign_malformed_or_stale_target_metadata(self):
         case = {"id": "iam-health", "script": "smoke/iam-health.js", "lifecycle": "standard"}

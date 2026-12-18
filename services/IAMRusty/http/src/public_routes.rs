@@ -13,6 +13,7 @@ pub const PUBLIC_AUTH_ROUTES: &[(&str, &str)] = &[
     ("POST", "/iam/api/auth/password/reset-validate"),
     ("POST", "/iam/api/auth/password/reset-confirm"),
     ("GET", "/iam/api/auth/{provider_name}/callback"),
+    ("GET", "/iam/api/auth/{provider_name}/test-callback"),
     ("GET", "/iam/api/auth/{provider_name}/signup-callback"),
 ];
 
@@ -25,7 +26,7 @@ mod tests {
 
     #[test]
     fn public_matrix_has_no_account_mutation_or_internal_exemption() {
-        assert_eq!(PUBLIC_AUTH_ROUTES.len(), 9);
+        assert_eq!(PUBLIC_AUTH_ROUTES.len(), 10);
         assert_eq!(PUBLIC_PROBE_PATHS, &["/iam/health", "/iam/ready"]);
         assert!(PUBLIC_PROBE_PATHS
             .iter()

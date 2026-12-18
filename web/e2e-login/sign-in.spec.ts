@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { profiles } from "./profiles";
 
 // UI-only STORY-002 / STORY-007 surface proof. No IAM admission is asserted.
 async function expectSignInSurface(page: Page) {
@@ -42,6 +43,40 @@ test("UI-login-direct: direct visit and reload expose the labeled sign-in form",
   await expectSignInSurface(page);
 });
 
+test("UI-login-work: an organization link adds scoped professional choices", async ({ page }, testInfo) => {
+  const entry = "A".repeat(43);
+  const connection_id = "f1088db5-45c5-4bb4-97a5-dfe364cb09e6";
+  let lookups = 0;
+  await page.route("**/iam/api/browser/enterprise/connections", async (route) => {
+    lookups += 1;
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ entry });
+    await route.fulfill({ json: { connections: [{ connection_id, label: "Annuaire Recherche" }] } });
+  });
+  await page.goto("/login");
+  const work = page.getByRole("group", { name: "Compte professionnel" });
+  await expect(work).toHaveCount(0);
+  expect(lookups).toBe(0);
+
+  await page.goto(`/login?entry=${entry}`);
+  await expectSignInSurface(page);
+  await expect(work.getByRole("button", { name: "Annuaire Recherche" })).toBeVisible();
+  expect(lookups).toBe(1);
+  const choice = work.getByRole("button", { name: "Annuaire Recherche" });
+  for (const { id, accent, radius } of profiles) {
+    await page.getByRole("combobox", { name: "Apparence", exact: true }).selectOption(id);
+    await expect(choice).toHaveCSS("color", accent);
+    await expect(choice).toHaveCSS("border-radius", radius);
+    if (process.env.OODHIVE_UI_PREVIEW === "1") {
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.screenshot({ path: testInfo.outputPath(`${id}-work-sign-in-${String(width)}.png`), fullPage: true });
+      }
+    }
+  }
+  expect(lookups).toBe(1);
+});
+
 test("UI-login-keyboard: the public sign-in link opens the form with Enter", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveTitle("oodhive");
@@ -82,18 +117,17 @@ test("UI-login-narrow: the form and actions reflow at 390 CSS pixels", async ({ 
 });
 
 test("UI-login-appearances: one selection styles the page and its controls", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("oodhive.appearance")) localStorage.setItem("oodhive.appearance", "origine");
+  });
   await page.goto("/login");
   const { submit, github } = await expectSignInSurface(page);
   const appearance = page.getByRole("combobox", { name: "Apparence", exact: true });
   const main = page.getByRole("main");
-  const versions = [
-    { id: "carnet", background: "rgb(249, 246, 236)", accent: "rgb(24, 88, 65)", radius: "999px" },
-    { id: "forge", background: "rgb(16, 22, 25)", accent: "rgb(131, 235, 199)", radius: "0px" },
-    { id: "agora", background: "rgb(247, 239, 250)", accent: "rgb(139, 40, 100)", radius: "14px 5px" },
-    { id: "origine", background: "rgb(25, 21, 30)", accent: "rgb(255, 161, 135)", radius: "0px" },
-  ];
-
-  for (const version of versions) {
+  await expect(appearance.getByRole("option")).toHaveText(profiles.map(({ name }) => name));
+  await expect(appearance).toHaveValue("carnet");
+  await expect(main).toHaveAttribute("data-appearance", "carnet");
+  for (const version of profiles) {
     await appearance.selectOption(version.id);
     await expect(main).toHaveAttribute("data-appearance", version.id);
     await expect(main).toHaveCSS("background-color", version.background);
@@ -105,12 +139,12 @@ test("UI-login-appearances: one selection styles the page and its controls", asy
   }
 
   await page.reload();
-  await expect(appearance).toHaveValue("origine");
-  await expect(main).toHaveCSS("background-color", "rgb(25, 21, 30)");
+  await expect(appearance).toHaveValue("agora");
+  await expect(main).toHaveCSS("background-color", "rgb(247, 239, 250)");
 
   await page.getByRole("link", { name: /Retour à l’accueil/ }).click();
   await expect(page.getByRole("heading", { name: "oodhive is coming" })).toBeVisible();
-  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(25, 21, 30)");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(247, 239, 250)");
   await expect(page.getByRole("link", { name: "Se connecter", exact: true }))
-    .toHaveCSS("color", "rgb(255, 161, 135)");
+    .toHaveCSS("color", "rgb(139, 40, 100)");
 });

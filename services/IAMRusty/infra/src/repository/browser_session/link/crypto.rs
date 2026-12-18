@@ -1,23 +1,31 @@
 use super::super::{preparation, statement};
 use super::attempt::Attempt;
 use super::{storage, Context, Error};
-use iam_domain::{
-    entity::oauth_transaction::hash_oauth_bytes, port::browser_session::ProviderAuthentication,
-};
+use iam_domain::entity::oauth_transaction::hash_oauth_bytes;
 use sea_orm::ConnectionTrait;
+use serde::{de::DeserializeOwned, Serialize};
 use uuid::Uuid;
 
 const PURPOSE: &[u8] = b"oodhive/iam/browser-github-link/aead/v1";
+const WORK_PURPOSE: &[u8] = b"oodhive/iam/browser-work-link/aead/v1";
 
-pub(super) async fn prepare(
+const fn purpose(attempt: &Attempt) -> &'static [u8] {
+    if attempt.work_admission.is_some() {
+        WORK_PURPOSE
+    } else {
+        PURPOSE
+    }
+}
+
+pub(super) async fn prepare<T: Serialize + Sync>(
     context: &Context,
     attempt: &Attempt,
     reference: &str,
     transaction: Uuid,
-    authentication: &ProviderAuthentication,
+    authentication: &T,
 ) -> Result<(), Error> {
-    let key =
-        preparation::derive_key(reference, transaction, PURPOSE).map_err(|_| Error::Unavailable)?;
+    let key = preparation::derive_key(reference, transaction, purpose(attempt))
+        .map_err(|_| Error::Unavailable)?;
     let sealed = preparation::seal(key.as_ref(), transaction, authentication)
         .map_err(|_| Error::Unavailable)?;
     if sealed.len() > 65_536 {
@@ -34,10 +42,10 @@ pub(super) async fn prepare(
     Ok(())
 }
 
-pub(super) fn open(attempt: &Attempt, reference: &str) -> Result<ProviderAuthentication, Error> {
+pub(super) fn open<T: DeserializeOwned>(attempt: &Attempt, reference: &str) -> Result<T, Error> {
     let transaction = attempt.transaction_id.ok_or(Error::FlowUnavailable)?;
-    let key =
-        preparation::derive_key(reference, transaction, PURPOSE).map_err(|_| Error::Unavailable)?;
+    let key = preparation::derive_key(reference, transaction, purpose(attempt))
+        .map_err(|_| Error::Unavailable)?;
     let digest = attempt
         .preparation_digest
         .as_deref()

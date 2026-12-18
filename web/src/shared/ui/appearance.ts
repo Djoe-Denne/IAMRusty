@@ -44,16 +44,6 @@ const otherAppearances: readonly AppearanceDefinition[] = [
     error: "#982d53",
     radius: 12, controlRadius: "14px 5px 14px 5px", displayFont: '"Trebuchet MS", "Segoe UI", sans-serif',
   },
-  {
-    id: "origine",
-    name: "Original",
-    description: "Prune sombre, corail et traits du premier atlas.",
-    mode: "dark",
-    background: "#19151e", surface: "#261e2b", ink: "#f8eaea", muted: "#d0bbca",
-    outline: "#92728d", accent: "#ffa187", onAccent: "#201721", focus: "#f3dfb2",
-    error: "#ffa5b4",
-    radius: 2, controlRadius: "0", displayFont: '"Trebuchet MS", "Segoe UI", sans-serif',
-  },
 ];
 
 function appearanceTheme(look: AppearanceDefinition) {

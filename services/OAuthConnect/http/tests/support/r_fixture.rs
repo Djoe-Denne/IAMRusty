@@ -8,10 +8,11 @@ use axum::{
 };
 use idp_connect_contract::{
     hmac::{sign, unix_timestamp_secs, HmacKey, SIGNATURE_HEADER, TIMESTAMP_HEADER},
-    AuthorizeAuthenticationRequest, CompleteAuthorizationRequest,
+    AuthorizeAuthenticationRequest, CompleteAuthorizationRequest, FederatedOAuthClient,
 };
+use oauth_connect_application::command::CommandRegistryFactory;
 use oauth_connect_configuration::ProviderConfig;
-use oauth_connect_http::{AppState, ConnectState, DomainError};
+use oauth_connect_http::{AppState, DomainError};
 use oauth_connect_infra::OAuthClient;
 use rustycog::{
     command::{CommandRegistry, GenericCommandService},
@@ -91,15 +92,31 @@ pub fn invalid_registry(result: &Result<Router, DomainError>) {
 }
 
 pub fn state() -> AppState {
+    with_registry(CommandRegistry::default())
+}
+
+pub fn registered(entries: &[(&str, &Backend)]) -> AppState {
+    let clients = entries
+        .iter()
+        .map(|(slug, backend)| {
+            let client: Arc<dyn FederatedOAuthClient> = backend.client.clone();
+            ((*slug).to_owned(), client)
+        })
+        .collect();
+    with_registry(CommandRegistryFactory::create_oauth_registry(
+        clients,
+        &rustycog::config::CommandConfig::default(),
+    ))
+}
+
+fn with_registry(registry: CommandRegistry) -> AppState {
     // Required SDK platform state only. No bearer middleware, DB, queue or FGA is installed.
     let extractor = must(
         UserIdExtractor::from_resolved_secret("inactive-platform-extractor-sentinel"),
         "SDK inactive platform extractor",
     );
     AppState::new(
-        Arc::new(GenericCommandService::new(Arc::new(
-            CommandRegistry::default(),
-        ))),
+        Arc::new(GenericCommandService::new(Arc::new(registry))),
         extractor,
         Arc::new(InMemoryPermissionChecker::new()),
     )
@@ -295,11 +312,8 @@ impl Backend {
             .await;
         backend
     }
-    pub fn connect(&self) -> ConnectState {
-        ConnectState {
-            hmac_key: HmacKey::new(self.key.as_bytes()),
-            client: self.client.clone(),
-        }
+    pub fn connect(&self) -> HmacKey {
+        HmacKey::new(self.key.as_bytes())
     }
     pub fn token_response(&self) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({"access_token": self.access,
@@ -491,7 +505,10 @@ impl Pair {
             .await,
         }
     }
-    pub fn entries(&self) -> Vec<(String, ConnectState)> {
+    pub fn registered(&self) -> AppState {
+        registered(&[("forge", &self.forge), ("enterprise", &self.enterprise)])
+    }
+    pub fn entries(&self) -> Vec<(String, HmacKey)> {
         vec![
             ("forge".into(), self.forge.connect()),
             ("enterprise".into(), self.enterprise.connect()),

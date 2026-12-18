@@ -5,14 +5,16 @@ import { uiAppearances } from "../../shared/ui/appearance";
 import { UiReferencePage } from "./UiReferencePage";
 
 describe("UI component reference", () => {
-  it("renders the same reusable controls in the four approved appearances", () => {
+  it("renders the same reusable controls in exactly the approved profiles", () => {
     const markup = renderToStaticMarkup(<UiReferencePage />);
-    for (const name of ["Carnet commun", "Forge ouverte", "Agora", "Original"]) {
+    const names = ["Carnet commun", "Forge ouverte", "Agora"];
+    expect(uiAppearances.map(({ name }) => name)).toEqual(names);
+    for (const name of names) {
       expect(markup).toContain(`>${name}</h2>`);
     }
-    expect(markup.match(/>Appliquer<\/button>/g)).toHaveLength(4);
-    expect(markup.match(/type="checkbox"/g)).toHaveLength(8);
-    expect(markup.match(/<select/g)).toHaveLength(4);
+    expect(markup.match(/>Appliquer<\/button>/g)).toHaveLength(names.length);
+    expect(markup.match(/type="checkbox"/g)).toHaveLength(names.length * 2);
+    expect(markup.match(/<select/g)).toHaveLength(names.length);
   });
 
   it.each(uiAppearances)("keeps text and control outlines readable in $name", ({ theme }) => {

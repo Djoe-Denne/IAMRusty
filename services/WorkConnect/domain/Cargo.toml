@@ -1,0 +1,19 @@
+[package]
+name = "work-connect-domain"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WorkConnect relying party and upstream identity boundaries"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+uuid.workspace = true
+thiserror.workspace = true

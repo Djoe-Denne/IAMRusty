@@ -60,6 +60,7 @@ fn pending() -> BTreeMap<String, Value> {
         ),
         ("terminated".into(), false.into()),
         ("guided_existing".into(), false.into()),
+        ("work_bound".into(), false.into()),
     ])
 }
 

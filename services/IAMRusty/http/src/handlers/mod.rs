@@ -8,3 +8,4 @@ pub(crate) mod session_checkpoint;
 pub(crate) mod session_fallback;
 pub(crate) mod totp;
 pub mod user;
+pub(crate) mod work_administration;

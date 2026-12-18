@@ -141,12 +141,12 @@ async fn token_and_revocation_are_scoped_to_the_admitted_account_and_provider() 
                 read(&first_account, "/internal/github/token"),
                 read(&other_account, "/internal/github/token"),
             );
-            assert_token(one, &github.model().access_token).await?;
-            assert_token(two, &github.model().access_token).await?;
-            assert_token(separate, &other_github.model().access_token).await?;
+            assert_token(one, github.access_token()).await?;
+            assert_token(two, github.access_token()).await?;
+            assert_token(separate, other_github.access_token()).await?;
             assert_token(
                 read(&first_account, "/internal/gitlab/token").await,
-                &gitlab.model().access_token,
+                gitlab.access_token(),
             )
             .await?;
             assert_error(
@@ -245,13 +245,13 @@ async fn provider_operations_require_both_capabilities_and_reject_a_deleted_acco
                         .request(method.clone(), &path, Some(&account), capability)
                         .await;
                     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-                    assert_no_credential(denied, &github.model().access_token).await?;
+                    assert_no_credential(denied, github.access_token()).await?;
                 }
                 let denied = api
                     .request(method.clone(), &path, None, Some(CAPABILITY))
                     .await;
                 assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-                assert_no_credential(denied, &github.model().access_token).await?;
+                assert_no_credential(denied, github.access_token()).await?;
 
                 let denied = api
                     .client
@@ -262,16 +262,14 @@ async fn provider_operations_require_both_capabilities_and_reject_a_deleted_acco
                     .await?;
                 assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
                 let text = denied.text().await?;
-                ensure!(
-                    !text.contains("access_token") && !text.contains(&github.model().access_token)
-                );
+                ensure!(!text.contains("access_token") && !text.contains(github.access_token()));
                 for provider in ["facebook", "twitter", "linkedin", "invalid"] {
                     let path = format!("/internal/{provider}/{action}");
                     let denied = api
                         .request(method.clone(), &path, Some(&account), Some(CAPABILITY))
                         .await;
                     assert_eq!(denied.status(), StatusCode::UNPROCESSABLE_ENTITY);
-                    assert_no_credential(denied, &github.model().access_token).await?;
+                    assert_no_credential(denied, github.access_token()).await?;
                 }
                 assert!(
                     github.check(db.clone()).await?,
@@ -296,7 +294,7 @@ async fn provider_operations_require_both_capabilities_and_reject_a_deleted_acco
                     .request(method, path, Some(&account), Some(CAPABILITY))
                     .await;
                 assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-                assert_no_credential(denied, &github.model().access_token).await?;
+                assert_no_credential(denied, github.access_token()).await?;
             }
             Ok(())
         }),

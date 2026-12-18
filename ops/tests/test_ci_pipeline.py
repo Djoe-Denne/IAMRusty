@@ -68,8 +68,33 @@ class PlannerTests(unittest.TestCase):
         p.validate_inventory(self.data, self.root)
         self.assertEqual(p.coverage_packages(self.data, "lazaret", self.root), [])
         self.assertEqual(set(p.INVENTORY["builds"]), {
-            "iam", "telegraph", "hive", "manifesto", "monolith", "sentinel-sync", "ext-authz", "oauth"})
+            "iam", "telegraph", "hive", "manifesto", "monolith", "sentinel-sync", "ext-authz", "oauth", "work-connect"})
+        for group, command_package in (("oauth", "oauth-connect-application"),
+                                       ("work-connect", "work-connect-application")):
+            self.assertIn(command_package, {item["name"] for item in p.coverage_packages(self.data, group, self.root)})
+            self.assertTrue(p.execution_scope("full")["integration"][group])
         self.assertEqual(build.build_arguments("iam")[:2], ["build", "--locked"])
+
+    def test_shared_coverage_runs_the_server_gated_connect_contract(self):
+        contract = next(pkg for pkg in self.data["packages"] if pkg["name"] == "idp-connect-contract")
+        contract["targets"].append({"name": "v2_contract", "kind": ["test"], "test": True})
+        reference = next(pkg for pkg in self.data["packages"] if pkg["name"] == "apparatus-reference-kv")
+        reference["dependencies"].append({"name": "apparatus-contracts"})
+        commands = p.coverage_commands(self.data, "shared", "tests", 0, self.root)
+        selected = [cmd for cmd in commands if "v2_contract" in cmd]
+        self.assertEqual(len(selected), 1)
+        command = selected[0]
+        self.assertEqual(command[command.index("--package") + 1], contract["name"])
+        # Without the feature, Cargo can report success with zero v2 tests.
+        self.assertEqual(command[command.index("--features") + 1], "idp-connect-contract/server")
+        for cmd in commands:
+            if "v2_contract" not in cmd:
+                self.assertFalse(any("idp-connect-contract/server" in arg for arg in cmd))
+            if reference["name"] in cmd:
+                self.assertEqual(cmd[cmd.index("--features") + 1], "apparatus-contracts/test-harness")
+        unit, = p.coverage_commands(self.data, "shared", "unit", 0, self.root)
+        self.assertIn(contract["name"], unit)
+        self.assertIn("apparatus-contracts/test-harness", unit[unit.index("--features") + 1].split(","))
 
     def test_unknown_workspace_package_is_not_silently_omitted(self):
         self.data["packages"].append({
@@ -564,7 +589,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("!fromJSON(needs.plan.outputs.selection).build", job["if"])
         self.assertEqual(
             self.jobs["k6-e2e"]["needs"],
-            ["build-iam", "build-oauth", "build-ext-authz", "build-monolith"],
+            ["build-iam", "build-oauth", "build-ext-authz", "build-monolith", "web"],
         )
         self.assertEqual(self.jobs["clippy"]["needs"], ["fmt", "plan"])
         self.assertEqual(self.jobs["sonar"]["needs"], ["merge-coverage", "clippy", "plan"])

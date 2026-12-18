@@ -189,6 +189,7 @@ pub enum CallbackIntent {
     LoginOrLink,
     Signup,
     Relink,
+    Test,
 }
 
 pub struct OAuthStartTarget {
@@ -256,6 +257,7 @@ impl OAuthRouteContext {
                 OAuthOperation::Login | OAuthOperation::Link { .. }
             ) | (CallbackIntent::Relink, OAuthOperation::Relink { .. })
                 | (CallbackIntent::Signup, OAuthOperation::Signup)
+                | (CallbackIntent::Test, OAuthOperation::Test { .. })
         );
         if !permitted || state.provider != provider.as_str() {
             return Err(AuthError::oauth_invalid_state("callback"));

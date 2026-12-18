@@ -1,4 +1,4 @@
-# Hosted Ubuntu k6 — health, browser OAuth, and TLS/SAN
+# Hosted Ubuntu k6 — health, browser OAuth, WorkConnect and TLS/SAN
 
 Le workflow `k6-e2e` exécute une pile autonome sur une VM Ubuntu jetable, en
 manuel ou automatiquement depuis la CI de base après les builds. Le
@@ -122,12 +122,64 @@ The companion executables and migrations come from **Build (Monolith)** in
 the same CI attempt as IAM, OAuthConnect, and Ext Authz. Packaging verifies the
 revision, ABI, and digest; the hosted campaign does not invoke Cargo.
 
+### Work organization admission
+
+The `auth-work-organizations` case reuses the first organization created
+through Hive in the logout case. A different verified account creates the
+second through the same gateway. The parent correlates API effects with the
+two precise organization owners on Hive's writer. Only Hive publishes its
+organization events to the disposable `sentinel-sync-events` queue. The real
+Sentinel Sync worker projects to the campaign store and maintains its own
+PostgreSQL ledger. No tuple or administration result is injected.
+
+The first owner signs in with a new browser key, reads their organization,
+lists its work connections, receives a denial for the other organization,
+then issues, retries and revokes a sign-in reference. IAM requires the
+run-specific Hive certificate identity and service credential. The reference
+is never part of a public report. This HTTP case qualifies the prerequisites;
+it does not assert an LDAP-authenticated IAM session.
+
+### LDAP session qualification
+
+After the independent bridge pilot, `auth-work-ldap` binds an operator
+registration to the actual Hive organization returned by the earlier API
+case. The directory uses the existing disposable OpenLDAP user. Its ingress
+policy permits LDAPS on TCP 6360 only from the same run's two bridge roles:
+`work-connect` for the pilot and `work-orion` for the IAM journey. The bridge
+has a separate issuer, cookie host and PostgreSQL writer. OAuthConnect uses
+the in-cluster HTTPS authority; the browser resolves the same authority to a
+loopback forward exposing only the interactive routes. IAM and OAuthConnect
+restart with new run-owned configuration volumes, guarded by deployment UID
+and prior volume identity. The browser does not receive service credentials.
+
+The case uses the Web image's built assets and server, fresh Chromium contexts
+and a non-exportable session key. It checks Test and explicit activation,
+cancelled and unlinked sign-in, explicit Link, actual TOTP enrollment, LDAP
+return through MFA and current account identity. Chromium also submits a
+wrong directory password after Link. Refusals require the exact IAM error,
+HTTP 400 and no session cookie; an outage cannot satisfy a refusal check.
+A separate authenticated API client revokes a second entry after LDAP
+returns to the MFA screen.
+Submitting a valid code must yield a conflict and no session. A fresh
+browser uses the unaffected reference as the positive control. The eight
+k6 HTTP requests belong to the separate client; browser traffic is observed
+through Chromium. The same session must be allowed in the first
+organization and denied in the second. The parent correlates
+private writer counts for links, delegated credentials, Test, factors,
+sessions, grants, users and outstanding bridge transactions. Only counts
+enter reports. These checks do not qualify managed directory withdrawal.
+
 ## Run the complete campaign on a PR
 
 1. Wait for **Build (IAMRusty)**, **Build (OAuthConnect)**, **Build (Ext Authz)**,
-   and **Build (Monolith)** in the current PR's ordinary `CI` run to finish successfully. They save
-   `k6-binaries-<role>-<run_id>-<attempt>` for seven days. They are the usual
-   debug Linux executables, not LLVM coverage outputs.
+   **Build (Monolith)** and **Web (build and Envoy smoke)** in the current PR's
+   ordinary `CI` run to finish successfully. They save
+   `k6-binaries-<role>-<run_id>-<attempt>` for seven days. The four Rust
+   service bundles contain ordinary Linux debug executables. The Web artifact
+   contains the release server and static assets copied from the tested image,
+   and the exact checkout revision. The packager validates its API digest,
+   revision, bounded file set and executable before inclusion in the recovery
+   image. The gateway serves the Web runtime over pod-local loopback.
 2. On an open, same-repository PR targeting `master`, an authorized repository
    writer posts exactly:
 
@@ -149,7 +201,7 @@ build, expired artifact, mismatched merge or digest, or a PR updated during
 the campaign fails the request. There is no lookup of older attempts, Cargo
 fallback, or substitution from `master`. Run or wait for the ordinary builds
 to produce a coherent current attempt before trying again; a rerun of failed
-jobs alone may not republish all four bundles.
+jobs alone may not republish all five bundles.
 
 The comment listener must first exist on `master`. For pre-merge validation of
 changes to the listener or harness, a writer can run the existing reusable
@@ -288,6 +340,25 @@ It applies the same API, digest, and ELF checks as the manual mode, packages the
 images without Cargo, and verifies that the probe resources are cleaned up
 before starting the campaign. The manual saved-images mode remains available
 separately. Neither mode falls back to `latest`, a cache, or a rebuild.
+
+The `recovery` bundle also carries the standalone `work-connect-service`
+and `sentinel-sync` binaries for enterprise sign-in and authorization
+fixtures. They are built by the same producer and checked against the
+target inventory. Packaging does not start either process or qualify a
+browser journey. When changing this inventory, use the PR-head workflow
+described above: a harness with a different inventory cannot admit the bundle.
+
+The `work-connect-browser` phase creates an isolated PostgreSQL writer,
+OpenLDAP and SimpleSAMLphp peers and a standalone bridge. The browser
+reaches the bridge on `https://127.0.0.1:18446` and the SAML peer on
+`https://localhost:18447`. Distinct hosts keep their cookies separate.
+Both use fresh certificates rooted in the campaign CA. Only the bridge
+browser receives the run-scoped client and directory fixture inputs.
+Inspect the named checks, `correlation.json` (`work_connect`), the distinct
+`work_connect` receipt in `browser.json`, and cleanup. The expected two
+reservations are the signed SAML response and assertion IDs. No unconsumed
+authorization code or pending browser proof should remain. A successful
+bridge test does not qualify the IAM enterprise sign-in journey.
 
 The public report artifact `k6-e2e-report-<run>-<attempt>` contains the
 Allure site, status and badge JSON, and sanitized results. The GitHub job

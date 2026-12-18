@@ -17,7 +17,8 @@ React Router data boundary owns route requests and cancellation.
    lint, type checking and the required tests separately.
 3. Assign `senior-product-designer` as an independent reviewer for material
    changes to patterns or journeys. Review the running revision with
-   reproducible fixture data at narrow and wide layouts. Include keyboard,
+   reproducible fixture data at narrow and wide layouts in all three
+   [approved profiles](../design/ui-reference.md). Include keyboard,
    focus, zoom/reflow, labels, errors and relevant assistive technology. Use
    [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/) as the acceptance reference;
    automation is partial evidence.
@@ -32,8 +33,7 @@ React Router data boundary owns route requests and cancellation.
    and the independent [Sonar gate](../adr/0509-independent-web-quality.md).
    Report missing proof as unverified. No security bypass counts as evidence.
 
-For artistically significant work, the designer presents alternatives on
-the same real journey rather than asking for abstract visual settings.
+For visual review, show the same real journey in each approved profile.
 Record only approved and reusable decisions in the Bible. Impeccable-derived
 methodology is optional and project-owned. Visual diagnostics do not
 supersede the Bible or security and accessibility criteria.

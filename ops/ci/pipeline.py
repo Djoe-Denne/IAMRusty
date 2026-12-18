@@ -22,6 +22,7 @@ GROUPS = {
     "manifesto": ("services/Manifesto", 3),
     "lazaret": ("services/Lazaret", 2),
     "oauth": ("services/OAuthConnect", 1),
+    "work-connect": ("services/WorkConnect", 1),
     "sentinel-sync": ("workers/sentinel-sync", 1),
     "ext-authz": ("workers/ext-authz", 1),
     "operator": ("workers/apparatus-operator", 1),
@@ -29,18 +30,20 @@ GROUPS = {
     "readiness": ("crates/readiness", 1),
     "shared": ("crates", 1),
 }
-FEATURES = {"shared": ["apparatus-contracts/test-harness"]}
+FEATURES = {"shared": ["apparatus-contracts/test-harness", "idp-connect-contract/server"]}
 SHA = re.compile(r"[a-f0-9]{40}")
 INVENTORY_PATH = ROOT / ".github/ci/inventory.json"
 INVENTORY = json.loads(INVENTORY_PATH.read_text(encoding="utf-8"))
 BUILD_JOBS = {
     "iam": "build-iam", "telegraph": "build-telegraph", "hive": "build-hive",
     "manifesto": "build-manifesto", "monolith": "build-monolith", "oauth": "build-oauth",
+    "work-connect": "build-work-connect",
     "sentinel-sync": "build-sentinel", "ext-authz": "build-ext-authz",
 }
 INTEGRATION_JOBS = {
     "iam": "test-iam", "telegraph": "test-telegraph", "hive": "test-hive",
     "manifesto": "test-manifesto", "sentinel-sync": "test-sentinel",
+    "oauth": "test-oauth", "work-connect": "test-work-connect",
     "readiness": "test-readiness", "shared": "test-shared", "ext-authz": "ext-authz-unit",
 }
 
@@ -132,10 +135,14 @@ def validate_inventory(data, root=ROOT):
         name = package["name"]
         group = owner(relative_manifest(package, root).as_posix())
         if name not in registered or registered[name] != group or name in actual:
-            raise ValueError(f"Unregistered CI package: {package['name']}")
+            raise ValueError(
+                f"Unregistered CI package: {name} ({relative_manifest(package, root)}). "
+                "Check GROUPS in ops/ci/pipeline.py and packages in .github/ci/inventory.json."
+            )
         actual.add(name)
     if actual != set(registered):
-        raise ValueError("Registered CI package missing from Cargo metadata")
+        raise ValueError("Registered CI package missing from Cargo metadata: "
+                         + ", ".join(sorted(set(registered) - actual)))
     for group in GROUPS:
         if not packages_for(data, group, root):
             raise ValueError(f"Empty CI service inventory: {group}")
@@ -267,11 +274,17 @@ def test_partition(targets, group, index):
     return [target for target in split if isolated.get(target, 2) == index]
 
 
+def coverage_features(group, packages):
+    """A per-package Cargo invocation cannot enable an unrelated member's features."""
+    available = {package["name"] for package in packages}
+    for package in packages:
+        available.update(dep.get("rename") or dep["name"] for dep in package.get("dependencies", []))
+    features = [f for f in FEATURES.get(group, []) if f.split("/", 1)[0] in available]
+    return ["--features", ",".join(features)] if features else []
+
+
 def coverage_commands(data, group, lane, shard, root=ROOT):
     packages = coverage_packages(data, group, root)
-    extra = []
-    if FEATURES.get(group):
-        extra = ["--features", ",".join(FEATURES[group])]
     common = ["cargo", "llvm-cov", "--locked", "--no-report", "--no-fail-fast"]
     if lane == "unit":
         if shard != 0:
@@ -284,7 +297,7 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
         if not eligible:
             return []
         args = [arg for p in eligible for arg in ("--package", p["name"])]
-        return [[*common, *args, *extra, "--lib", "--bins"]]
+        return [[*common, *args, *coverage_features(group, eligible), "--lib", "--bins"]]
     if lane != "tests":
         raise ValueError("Unknown coverage lane")
     selected = test_partition(test_targets(data, group, root), group, shard)
@@ -293,7 +306,7 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
         names = [name for pkg, name in selected if pkg == package["name"]]
         if names:
             commands.append([
-                *common, "--package", package["name"], *extra,
+                *common, "--package", package["name"], *coverage_features(group, [package]),
                 *[arg for name in names for arg in ("--test", name)],
             ])
     return commands
@@ -636,6 +649,7 @@ def verify_merged_coverage(directory, *, identity, root=ROOT, pr_groups=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("inventory")
     select = commands.add_parser("select")
     select.add_argument("--base", default="")
     select.add_argument("--head", default="")
@@ -666,6 +680,18 @@ def main(argv=None):
     if args.command == "verify-merged":
         verify_merged_coverage(args.directory, identity=evidence_identity(producer_attempt=args.producer_attempt),
                                pr_groups=pr_groups)
+        return 0
+    if args.command == "inventory":
+        try:
+            data = metadata()
+            validate_inventory(data)
+        except ValueError as error:
+            print(f"CI inventory: {error}", file=sys.stderr)
+            return 1
+        except subprocess.CalledProcessError as error:
+            print(f"Cannot read staged Cargo workspace: {error.stderr.strip()}", file=sys.stderr)
+            return 1
+        print(f"CI inventory verified: {len(data['packages'])} workspace packages.")
         return 0
     data = metadata()
     validate_inventory(data)

@@ -72,7 +72,7 @@ def mock_api(*, access="write", runs=None):
         [run(91, 1), run(92, 2)] if runs is None else runs
     ) if key == "workflow_runs" else [
         dict(name=name, status="completed", conclusion="success", run_id=792, run_attempt=2, head_sha=HEAD)
-        for name in artifacts.ROLES.values()
+        for name in (*artifacts.ROLES.values(), artifacts.WEB_JOB)
     ]
     return api
 
@@ -218,7 +218,7 @@ class ProducerTests(unittest.TestCase):
         items = [dict(id=i, name=f"k6-binaries-{role}-792-2", digest="sha256:" + "e" * 64, size_in_bytes=256,
                       expired=False, expires_at="2099-01-01T00:00:00Z",
                       workflow_run=dict(id=792, head_sha=HEAD, repository_id=123, head_repository_id=123))
-                 for i, role in enumerate(artifacts.ROLES, start=1)]
+                 for i, role in enumerate((*artifacts.ROLES, "web"), start=1)]
 
         def download(item, path):
             with zipfile.ZipFile(path, "w") as archive:

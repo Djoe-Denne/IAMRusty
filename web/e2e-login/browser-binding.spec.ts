@@ -1,5 +1,6 @@
 import { expect, test, type Request as BrowserRequest, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { calculateThumbprint } from "dpop";
+import { profiles } from "./profiles";
 
 // Local response fixtures only: neither real IAM admission nor HTTPS cookies.
 // Authentication requests must not be retained in traces or screenshots.
@@ -170,8 +171,12 @@ const totpInputs = {
 const manualTotpSecret = totpInputs.secret;
 const totpQrName = "QR code pour l’application d’authentification";
 
+const workChoice = { connection_id: "bc388220-6305-4345-b491-916c938ece80", label: "Annuaire Recherche" };
+const workAttempt = "25ad455b-69ca-4b9d-a64a-82d40f55cb61";
+const workEntry = "A".repeat(43);
+
 async function openAccountSettingsFixture(page: Page,
-  linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required",
+  linkScenario?: "success" | "resume" | "reauthentication" | "verified-address-required" | { workAppearance: string },
   passwordChange = false,
   logoutScenario?: "retry" | "replacement",
   totpScenario?: "wrong-code" | "delayed-cancel",
@@ -212,6 +217,10 @@ async function openAccountSettingsFixture(page: Page,
     ["github_link_start", "/iam/api/browser/github/link/start"],
     ["github_link_complete", "/iam/api/browser/github/link/complete"],
     ["github_link_confirm", "/iam/api/browser/github/link/confirm"],
+    ["enterprise_link_start", "/iam/api/browser/enterprise/link/start"],
+    ["enterprise_link_complete", "/iam/api/browser/enterprise/link/complete"],
+    ["enterprise_link_confirm", "/iam/api/browser/enterprise/link/confirm"],
+    ["enterprise_link_cancel", "/iam/api/browser/enterprise/link/cancel"],
   ]);
   const providerURL = "https://provider.example.invalid/link-fixture";
   let settingsURL = "";
@@ -230,6 +239,11 @@ async function openAccountSettingsFixture(page: Page,
     const request = route.request();
     const path = new URL(request.url()).pathname;
     expect(await request.headerValue("authorization"), "Account settings never uses bearer transport").toBeNull();
+    if (typeof linkScenario === "object" && path === "/iam/api/browser/enterprise/connections") {
+      expect(request.postDataJSON()).toEqual({ entry: workEntry });
+      await route.fulfill({ json: { connections: [workChoice] } });
+      return;
+    }
     if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       const body: unknown = request.postDataJSON();
       if (!record(body)) throw new Error("Missing challenge body");
@@ -355,6 +369,28 @@ async function openAccountSettingsFixture(page: Page,
           totp.pending = null;
           await route.fulfill({ status: 204 });
         }
+      }
+    } else if (linkOperation && typeof linkScenario === "object") {
+      const { connection_id, label } = workChoice;
+      link.operations.push(linkOperation);
+      if (linkOperation === "enterprise_link_start") {
+        expect(request.postDataJSON()).toEqual({ entry: workEntry, connection_id });
+        settingsURL = new URL("/account/settings?link=work", request.url()).href;
+        await route.fulfill({ json: { authorization_url: providerURL } });
+      } else if (linkOperation === "enterprise_link_complete") {
+        expect(link.providerVisits).toBe(1);
+        expect(request.postDataJSON()).toEqual({});
+        await route.fulfill({ json: {
+          state: "link_confirmation_required", connection_id, label, attempt_id: workAttempt,
+        } });
+      } else if (linkOperation === "enterprise_link_cancel") {
+        expect(request.postDataJSON()).toEqual({ attempt_id: workAttempt });
+        await route.fulfill({ status: 204 });
+      } else {
+        expect(linkOperation).toBe("enterprise_link_confirm");
+        expect(request.postDataJSON()).toEqual({ attempt_id: workAttempt });
+        link.confirmed = true;
+        await route.fulfill({ json: { state: "linked", connection_id } });
       }
     } else if (linkOperation && linkScenario) {
       expect(request.method()).toBe("POST");
@@ -482,6 +518,9 @@ async function openAccountSettingsFixture(page: Page,
   }
   await page.route("**/iam/api/**", handleSettingsRequest);
   await page.goto("/login");
+  if (typeof linkScenario === "object") {
+    await page.getByRole("combobox", { name: "Apparence", exact: true }).selectOption(linkScenario.workAppearance);
+  }
   await page.locator('input[name="email"]').fill("fixture@example.invalid");
   await page.locator('input[name="password"]').fill("synthetic-fixture-only");
   await page.getByRole("button", { name: "Se connecter", exact: true }).click();
@@ -786,6 +825,54 @@ test("account settings read: authenticated entry displays saved profile with tex
   await expect(main.locator('input[type="email"], input[name="email"], textarea[name="email"]')).toHaveCount(0);
   expect(counts.accountReads, "Saved profile is obtained through the bound account read").toBeGreaterThan(0);
 });
+
+for (const { id, accent, display } of profiles) {
+  test(`Work link: ${id} cancels the exact preview before returning to settings`, async ({ page }) => {
+    const fixture = await openAccountSettingsFixture(page, { workAppearance: id });
+    await page.goto(`/account/settings#work=${workEntry}`);
+    const panel = page.getByRole("region", { name: "Compte professionnel", exact: true });
+    await panel.getByRole("button", { name: "Lier Annuaire Recherche", exact: true }).click();
+    await panel.getByRole("button", { name: "Annuler", exact: true }).click();
+    await expect(page).toHaveURL(/\/account\/settings$/);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole("main")).toHaveAttribute("data-appearance", id);
+    expect(fixture.link.operations).toEqual(["enterprise_link_start", "enterprise_link_complete", "enterprise_link_cancel"]);
+    expect(fixture.link.challenges).toEqual(fixture.link.operations);
+    expect(fixture.link.confirmed).toBe(false);
+  });
+
+  test(`Work link: ${id} survives the provider return and keeps separate session proofs`, async ({ page }, testInfo) => {
+    const fixture = await openAccountSettingsFixture(page, { workAppearance: id });
+    await page.goto(`/account/settings#work=${workEntry}`);
+    const panel = page.getByRole("region", { name: "Compte professionnel", exact: true });
+    const start = panel.getByRole("button", { name: "Lier Annuaire Recherche", exact: true });
+    const checkProfile = async (stage: string) => {
+      await expect(page.getByRole("main")).toHaveAttribute("data-appearance", id);
+      await expect(panel.getByRole("heading")).toHaveCSS("font-family", display);
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        if (process.env.OODHIVE_UI_PREVIEW === "1") {
+          await panel.screenshot({ path: testInfo.outputPath(`${id}-${stage}-${String(width)}.png`) });
+        }
+      }
+    };
+    await expect(start).toHaveCSS("background-color", accent);
+    await checkProfile("selection");
+    await start.click();
+    const confirm = panel.getByRole("button", { name: "Confirmer la liaison", exact: true });
+    await expect(confirm).toHaveCSS("background-color", accent);
+    expect(fixture.link.confirmed).toBe(false);
+    expect(fixture.link.operations).toEqual(["enterprise_link_start", "enterprise_link_complete"]);
+    await checkProfile("preview");
+    await confirm.click();
+    await expect(panel.getByText("Compte professionnel lié.", { exact: true })).toBeVisible();
+    expect(fixture.link.operations).toEqual(["enterprise_link_start", "enterprise_link_complete", "enterprise_link_confirm"]);
+    expect(fixture.link.challenges).toEqual(fixture.link.operations);
+    expect(fixture.writes).toEqual([]);
+    await checkProfile("success");
+  });
+}
 
 test("GitHub link: established proof previews provider and explicit confirmation preserves current profile", async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "success");
@@ -1284,6 +1371,7 @@ for (const scenario of [
 
 async function linkedProviderFixture(
   context: BrowserContext, baseURL: string, outcome: "success" | "factor" | "cancelled",
+  work?: { entry: string; connection_id: string },
 ) {
   const account = { id: "6f31cf47-09e7-4321-9998-f97423cb57bc", username: "linked-fixture", email: null, avatar_url: null };
   const keys = new Map<string, CryptoKey>();
@@ -1294,11 +1382,16 @@ async function linkedProviderFixture(
   let destination = "";
   await context.route("https://provider.example.invalid/local-response-fixture", (route) => route.fulfill({
     contentType: "text/html",
-    body: `<a href="${new URL("/login/complete", baseURL).href}">Return from synthetic provider</a>`,
+    body: `<a href="${new URL(work ? "/login/complete?method=work" : "/login/complete", baseURL).href}">Return from synthetic provider</a>`,
   }));
   await context.route("**/iam/api/browser/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (work && path === "/iam/api/browser/enterprise/connections") {
+      expect(request.postDataJSON()).toEqual({ entry: work.entry });
+      await route.fulfill({ json: { connections: [{ connection_id: work.connection_id, label: "Annuaire Recherche" }] } });
+      return;
+    }
     if (path === "/iam/api/browser/challenge" || path === "/iam/api/browser/session-challenge") {
       const body: unknown = request.postDataJSON();
       if (!record(body) || typeof body.operation !== "string") throw new Error("Missing challenge operation");
@@ -1306,7 +1399,7 @@ async function linkedProviderFixture(
       const established = operation === "account" || operation === "renew" || operation === "logout";
       expect(path.endsWith("/session-challenge")).toBe(established);
       let keyId: string;
-      if (operation === "password" || operation === "github_start") {
+      if (operation === "password" || operation === "github_start" || operation === "enterprise_start") {
         if (!publicJwk(body.public_jwk)) throw new Error("Missing public key");
         const key = await crypto.subtle.importKey("jwk", body.public_jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
         keyId = await calculateThumbprint(key);
@@ -1325,17 +1418,24 @@ async function linkedProviderFixture(
       await route.fulfill({ json: { nonce, key_id: keyId, server_time: Math.floor(Date.now() / 1000), expires_in: 60 } });
       return;
     }
-    const operation = path === "/iam/api/browser/github/start" ? "github_start" : path.split("/").at(-1);
+    const operation = path === "/iam/api/browser/github/start" ? "github_start"
+      : path === "/iam/api/browser/enterprise/start" ? "enterprise_start" : path.split("/").at(-1);
     if (!operation) throw new Error("Missing fixture operation");
     const challenge = challenges.get(operation);
     const key = challenge && keys.get(challenge.keyId);
     if (!challenge || !key) throw new Error("Missing fixture challenge");
     challenges.delete(operation);
     await assertProof(request, key, challenge.nonce, operation === "account" ? "GET" : "POST");
-    if (operation === "github_start") {
+    if (operation === "github_start" || operation === "enterprise_start") {
       expect(sessionKey === providerKey).toBe(false);
       const body: unknown = request.postDataJSON();
       if (!record(body) || typeof body.return_to !== "string") throw new Error("Missing login destination");
+      if (work) {
+        expect(operation).toBe("enterprise_start");
+        expect(body).toEqual({ ...work, return_to: "/status" });
+      } else {
+        expect(operation).toBe("github_start");
+      }
       destination = body.return_to;
       await route.fulfill({ json: { authorization_url: "https://provider.example.invalid/local-response-fixture" } });
     } else if (operation === "account") {
@@ -1382,6 +1482,31 @@ async function linkedProviderFixture(
   });
   await context.route("**/iam/.well-known/jwks.json", (route) => route.fulfill({ json: { keys: [] } }));
   return observed;
+}
+
+for (const outcome of ["factor", "cancelled"] as const) {
+  test(`STORY-025: work sign-in handles ${outcome} with the bound browser key`, async ({ page, context, baseURL }) => {
+    if (!baseURL) throw new Error("Missing local fixture origin");
+    const work = { entry: "A".repeat(43), connection_id: "f1088db5-45c5-4bb4-97a5-dfe364cb09e6" };
+    const observed = await linkedProviderFixture(context, baseURL, outcome, work);
+    await page.goto(`/login?entry=${work.entry}&return_to=%2Fstatus`);
+    await page.getByRole("button", { name: "Annuaire Recherche" }).click();
+    await page.getByRole("link", { name: "Return from synthetic provider" }).click();
+    if (outcome === "cancelled") {
+      await expect(page.getByRole("alert")).toContainText("compte professionnel");
+      expect(observed.accountReads).toBe(0);
+    } else {
+      const code = page.locator('input[name="code"]');
+      await expect(code).toBeFocused();
+      expect(observed.accountReads).toBe(0);
+      await code.fill("111111");
+      await page.getByRole("button", { name: "Vérifier le code" }).click();
+      await expect(page).toHaveURL(new URL("/status", baseURL).href);
+      await expect(page.getByText("Connecté en tant que linked-fixture")).toBeVisible();
+      expect(observed.accountReads).toBeGreaterThan(0);
+    }
+    expect(observed.completions).toBe(1);
+  });
 }
 
 for (const outcome of ["success", "factor", "cancelled"] as const) {

@@ -45,6 +45,7 @@ from safety import Child, Rejected, child_environment, new_output, private_path
 HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
 BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
+WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
 PROFILE_CASES = (PROFILE_REQUEST_CASE, PROFILE_CONFIRM_CASE)
@@ -284,9 +285,11 @@ class Campaign:
 
     def identity(self):
         pod = self.pod("envoy")
-        statuses = pod["status"]["containerStatuses"]
-        require(len(statuses) == 1 and statuses[0]["ready"] is True, "E2E_EDGE_NOT_READY")
-        return (pod["metadata"]["uid"], statuses[0]["containerID"], statuses[0]["restartCount"])
+        statuses = sorted(pod["status"]["containerStatuses"], key=lambda item: item["name"])
+        require([item["name"] for item in statuses] == ["envoy", "web"]
+                and all(item["ready"] is True for item in statuses), "E2E_EDGE_NOT_READY")
+        return (pod["metadata"]["uid"], *(entry for item in statuses
+                                         for entry in (item["containerID"], item["restartCount"])))
 
     def postgres_pod(self):
         value = strict_json(self.r.k(["get", "pods", "-l", "app.kubernetes.io/name=postgres", "-o", "json"]))
@@ -297,7 +300,8 @@ class Campaign:
         writer = self.state["values"]["database"]
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
-            allowed += (writer + "_manifesto",)
+            allowed += (writer + "_manifesto", writer + "_work", writer + "_hive", writer + "_orion",
+                        writer + "_sentinel")
         require(database in allowed, "E2E_SQL_DATABASE")
         if record_stage:
             self.state["stage"] = "sql:" + database
@@ -552,7 +556,7 @@ class Campaign:
         self.r.save()
         output = new_output(str(cases / case))
         record = evidence.CATALOG[case]
-        is_browser = record["lifecycle"] == "oauth"
+        is_browser = case in campaign_browser.CASES
         env = stimulus_environment(output, self.root, self.state, is_browser)
         if is_browser:
             browser_profile.trust(output / "home", self.root / "private/pki/ca.crt", "k6-" + self.state["run_id"], self.r.cli)
@@ -566,7 +570,8 @@ class Campaign:
         with attempt.open("x", encoding="ascii") as marker:
             marker.write("attempted")
         try:
-            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE, *PROFILE_CASES):
+            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE,
+                                                          WORK_ORGANIZATIONS, *PROFILE_CASES):
                 require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 fixture = output / "private/browser-account.json"
                 write_json(fixture, browser_account)
@@ -583,7 +588,10 @@ class Campaign:
                 write_json(fixture, browser_recovery)
                 env["K6_BROWSER_RECOVERY_FILE"] = str(fixture)
             if is_browser:
-                result = campaign_browser.execute(self.r, output)
+                if case != campaign_browser.OAUTH:
+                    result = campaign_browser.execute(self.r, output, case=case)
+                else:
+                    result = campaign_browser.execute(self.r, output)
                 code = result["exit"]
                 child.code, child.cleanup = code, result["cleanup"]
                 child.sandbox, child.renderer_observed = result["sandbox"], result["renderer_observed"]
@@ -607,7 +615,8 @@ class Campaign:
             if is_browser:
                 # The launcher validates and saves evidence before propagating
                 # a nonzero container exit. Retain actual child cleanup facts.
-                observed = self.state.get("browser_container", {}).get("result")
+                browser_key = campaign_browser.CASES[case].state_key
+                observed = self.state.get(browser_key, {}).get("result")
                 if observed is not None:
                     child.code, child.cleanup = observed["exit"], observed["cleanup"]
                     child.sandbox, child.renderer_observed = observed["sandbox"], observed["renderer_observed"]
@@ -622,6 +631,26 @@ class Campaign:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:
                         process["san_response"] = observed
+                if case == evidence.LDAP_CASE and child.cleanup is True:
+                    for hop in ("directory", "callback"):
+                        receipt = read_response_receipt(output / f"private/summary.json.ldap-{hop}.json",
+                                                        self.state["run_id"], case, set())
+                        if receipt is not None:
+                            process[f"test_{hop}_status"] = receipt["status"]
+                    # Correlate a lost browser response with the actual bridge
+                    # transition. Neither the proof nor its identifier leaves SQL.
+                    try:
+                        phase = self.sql(
+                            "SELECT CASE WHEN count(*) = 0 THEN 'empty' "
+                            "WHEN count(*) <> 1 THEN 'multiple' "
+                            "WHEN bool_and(payload::jsonb ? 'Pending') THEN 'pending' "
+                            "WHEN bool_and(payload::jsonb ? 'Approved') THEN 'approved' ELSE 'other' END "
+                            "FROM work_connect_proofs WHERE payload IS NOT NULL",
+                            self.state["values"]["database"] + "_orion", record_stage=False)
+                        if phase in ("empty", "multiple", "pending", "approved", "other"):
+                            process["bridge_proof_phase"] = phase
+                    except (OSError, Refused, subprocess.SubprocessError):
+                        process["bridge_proof_phase"] = "unavailable"
                 if case == "auth-browser-totp" and child.cleanup is True:
                     checks = process.get("failed_summary", {}).get("checks", {})
                     if checks.get("existing-session-survives-activation", {}).get("fails"):
@@ -697,6 +726,7 @@ class Campaign:
                 leaf + ".crt": (root / (leaf + ".crt")).read_bytes(), leaf + ".key": (root / (leaf + ".key")).read_bytes()})
         iam_config = ('session_checkpoint_token_env = "K6_IAM_CHECKPOINT_TOKEN"\n'
                       'totp_key_file = "/app/config/totp.key"\n'
+                      f'work_administration_hive_san = "{pki.mesh_hostname(self.state["run_id"], "hive")}"\n'
                       f'internal_service_token = "{replica.internal_service_token}"\n'
                       + configs["iam"] + RESERVED_FALLBACK)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
@@ -714,10 +744,11 @@ class Campaign:
         self.secret(self.state["name"] + "-browser-check-env",
                     replica.browser_gateway_secret(browser_identity, gateway_fingerprint))
         self.secret(self.state["name"] + "-oauth-config", {"development.toml": configs["oauth"], "k6.toml": configs["oauth"]})
+        self.enterprise_config = (iam_secret, {"development.toml": configs["oauth"], "k6.toml": configs["oauth"]})
         self.secret(self.state["name"] + "-idp-config", {"provider.json": json.dumps(provider)})
         fixtures = json.loads((HERE / "fixtures.lock.json").read_text())
         images = {role: item["tag"] for role, item in self.state["images"]["roles"].items()} | {role: fixtures[role] for role in ("envoy", "idp")}
-        for role in ("iam", "oauth", "ext-authz"):
+        for role in ("iam", "oauth", "ext-authz", RECOVERY_ROLE):
             self.r.cli("kind", ["load", "docker-image", "--name", self.state["cluster"], images[role]], timeout=180)
         envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text())
         late_check.add_listener(envoy)
@@ -729,6 +760,9 @@ class Campaign:
             "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(),
             "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text()})
         require(len(objects) == 17, "E2E_FIXTURE_INVENTORY")
+        edge, = [item for item in objects if item["kind"] == "Deployment"
+                 and item["metadata"]["name"] == self.state["name"] + "-envoy"]
+        recovery_mesh.attach_web(edge, images[RECOVERY_ROLE])
         iam, = [item for item in objects if item["kind"] == "Deployment"
                 and item["metadata"]["name"] == self.state["name"] + "-iam"]
         if companion_mesh:
@@ -745,6 +779,7 @@ class Campaign:
         for role in ("idp", "oauth", "iam"):
             self.rollout(self.state["name"] + "-" + role)
         recovery_mesh.create_companions(self)
+        recovery_mesh.create_projection(self)
         replica.subscribe(self.sql)
         for role in ("ext-authz", "browser-check", "late-check", "envoy"):
             self.rollout(self.state["name"] + "-" + role)
@@ -824,16 +859,142 @@ class Campaign:
                 owner = browser_accounts["owner-omitted"]
                 self.scenario(case, browser_account=owner)
                 self.verify_address_record(owner, confirmed=case == PROFILE_CONFIRM_CASE)
+            elif case == WORK_ORGANIZATIONS:
+                require(browser_accounts is not None and "auth-browser-logout" in self.state["completed_cases"],
+                        "E2E_BROWSER_FIXTURE_MISSING")
+                self.run_work_organizations(browser_accounts)
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":
                 san_good, san_bad, san_restored = self.run_san()
             elif record["lifecycle"] == "oauth":
                 correlation.update(self.run_oauth())
+            elif case == evidence.WORK_CONNECT_CASE:
+                correlation["work_connect"] = self.run_work_connect()
+            elif case == evidence.LDAP_CASE:
+                require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"]
+                        and evidence.WORK_CONNECT_CASE in self.state["completed_cases"], "E2E_WORK_LDAP_ORDER")
+                correlation["ldap"] = self.run_work_ldap(browser_accounts["auth-browser-logout"])
         require(self.state["completed_cases"] == list(evidence.CATALOG), "E2E_INCOMPLETE_CASES")
         require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
+
+    def work_organization(self, account, slug):
+        run = self.state["run_id"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and slug in (f"k6-browser-{run}-live", f"k6-work-{run}"),
+                "E2E_WORK_ORGANIZATION_SCOPE")
+        subject = str(uuid.UUID(account["id"]))
+        # Observe the actual API result; never insert memberships, roles or FGA tuples.
+        result = self.sql(
+            "SELECT id::text FROM organizations WHERE directory_managed IS FALSE "
+            f"AND slug='{slug}' AND owner_user_id='{subject}' "
+            "AND owner_issuer='https://127.0.0.1:18443/iam'", self.state["values"]["database"] + "_hive")
+        require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", result),
+                "E2E_WORK_ORGANIZATION_OWNER")
+        self.require_projection(result)
+        return result
+
+    def require_projection(self, organization):
+        database = self.state["values"]["database"]
+        event = self.sql("SELECT event_id::text FROM rustycog_outbox_events "
+                         f"WHERE aggregate_id='{organization}' AND event_type='organization_created'", database + "_hive")
+        require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", event),
+                "E2E_WORK_OWNER_EVENT")
+        wait_for(lambda: self.sql(f"SELECT status FROM rustycog_outbox_events WHERE event_id='{event}'",
+                                  database + "_hive") == "published", "E2E_WORK_OUTBOX_NOT_PUBLISHED", 30)
+
+        def applied():
+            state = self.sql("SELECT CASE WHEN last_error='OPENFGA_WRITE_FAILED' AND status='failed' "
+                             "THEN 'write_failed' ELSE status END FROM sentinel_sync_event_ledger "
+                             f"WHERE event_id='{event}'", database + "_sentinel")
+            require(state != "write_failed", "E2E_WORK_PROJECTION_WRITE")
+            require(state != "failed", "E2E_WORK_PROJECTION_REJECTED")
+            return state == "completed"
+
+        wait_for(applied, "E2E_WORK_PROJECTION_NOT_OBSERVED", 45)
+
+    def run_work_organizations(self, accounts):
+        run = self.state["run_id"]
+        owner, other = accounts["auth-browser-logout"], accounts["owner-attested"]
+        first = self.work_organization(owner, f"k6-browser-{run}-live")
+        self.scenario(WORK_ORGANIZATIONS, browser_account={
+            "run_id": run, "owner": owner, "other": other, "organization": first,
+        })
+        second = self.work_organization(other, f"k6-work-{run}")
+        require(first != second, "E2E_WORK_ORGANIZATION_ISOLATION")
+        self.work_tenants = (first, second)
+
+    def run_work_connect(self):
+        """Qualify the bridge and its peers independently of IAM account issuance."""
+        from work_connect_bridge import create_bridge
+        from work_connect_peers import create_peers
+
+        run = self.state["run_id"]
+        database = self.state["values"]["database"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and database == "k6_" + run, "E2E_WORK_DB_SCOPE")
+        # A cookie is scoped by host, not port. Give the SAML peer its own host.
+        origin = "https://127.0.0.1:18446"
+        target = self.root / "private/work-connect-target.json"
+        fixture = self.root / "private/work-connect-fixture.json"
+        require(not any(path.exists() or path.is_symlink() for path in (target, fixture)), "E2E_WORK_REPLAY")
+        password = secrets.token_urlsafe(32)
+        clients = {slug: secrets.token_urlsafe(32) for slug in ("northwind", "northwindsso")}
+        peers = create_peers(self, bridge_origin=origin, saml_origin="https://localhost:18447", password=password)
+        create_bridge(self, bridge_origin=origin, peers=peers, clients=clients)
+        query = """SELECT json_build_object(
+            'outstanding', count(*) FILTER (WHERE payload IS NOT NULL),
+            'reservations', count(*) FILTER (WHERE payload IS NULL)) FROM work_connect_proofs"""
+        initial = strict_json(self.sql(query, database + "_work"))
+        require(initial == dict(outstanding=0, reservations=0)
+                and all(evidence.integer(v) for v in initial.values()), "E2E_WORK_DIRTY_WRITER")
+        write_json(target, dict(version=1, profile="work-connect-disposable", run_id=run, origin=origin))
+        write_json(fixture, dict(run_id=run, password=password, **clients))
+        self.scenario(evidence.WORK_CONNECT_CASE)
+        observed = strict_json(self.sql(query, database + "_work"))
+        require(observed == evidence.WORK_CONNECT_CORRELATION
+                and all(evidence.integer(v) for v in observed.values()), "E2E_WORK_DATABASE_EFFECTS")
+        self.work_directory = (peers, password)
+        return observed
+
+    def run_work_ldap(self, owner):
+        from work_connect_bridge import create_enterprise
+
+        organization, other = self.work_tenants
+        peers, password = self.work_directory
+        run = self.state["run_id"]
+        database = self.state["values"]["database"]
+        subject = str(uuid.UUID(owner["id"]))
+        require(owner["email"] == f"{run}-auth-browser-logout@example.invalid"
+                and database == "k6_" + run, "E2E_WORK_OWNER")
+        slot = create_enterprise(self, peers, organization, *self.enterprise_config)
+        path = self.root / "private/work-ldap-fixture.json"
+        require(not path.exists() and not path.is_symlink(), "E2E_WORK_LDAP_REPLAY")
+        write_json(path, dict(run_id=run, owner=owner, organization=organization, other=other,
+                              directory_password=password, **slot))
+        grants = ("SELECT count(*) FROM organization_member_role_permissions g JOIN organization_members m "
+                  f"ON g.member_id=m.id WHERE m.user_id='{subject}' AND m.issuer='https://127.0.0.1:18443/iam'")
+        users = int(self.sql("SELECT count(*) FROM users", database))
+        previous = int(self.sql(grants, database + "_hive"))
+        require(previous > 0, "E2E_WORK_MISSING_GRANT")
+        self.scenario(evidence.LDAP_CASE)
+        observed = strict_json(self.sql(f"""SELECT json_build_object(
+            'links', (SELECT count(*) FROM provider_tokens WHERE provider='orion'
+                      AND work_connection_id='{slot["connection"]}' AND user_id='{subject}'),
+            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider='orion'
+                            AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
+            'tests', (SELECT count(*) FROM iam_work_connection_test_results r
+                      JOIN iam_work_connection_history h USING(test_id)
+                      WHERE h.connection_id='{slot["connection"]}' AND r.passed),
+            'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL),
+            'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE user_id='{subject}' AND kind='session' AND NOT terminated),
+            'users_delta', (SELECT count(*) FROM users) - {users})""", database))
+        observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
+        observed["outstanding"] = int(self.sql(
+            "SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL", database + "_orion"))
+        require(observed == evidence.LDAP_CORRELATION and all(evidence.integer(v) for v in observed.values()),
+                "E2E_WORK_LDAP_EFFECTS")
+        return observed
 
     def profile_owner(self, account):
         run = self.state["run_id"]
@@ -1084,8 +1245,12 @@ def finish(campaign):
     state["cleanup"] = cleanup
     campaign.publish("cleanup.json", cleanup)
     browser_state = state.get("browser_container", {})
+    bridge_state = state.get("work_connect_browser", {})
+    ldap_state = state.get("ldap_browser", {})
     campaign.publish("browser.json", {"launcher": "docker-host-network-disposable-runner", "image_id": browser_state.get("image_id"),
         "profile": browser_state.get("profile_facts"), "policy": browser_state.get("policy"),
+        "work_connect": {key: bridge_state.get(key) for key in ("cleanup", "container_exit", "result")},
+        "ldap": {key: ldap_state.get(key) for key in ("cleanup", "container_exit", "result")},
         "cleanup": browser_state.get("cleanup"), "container_exit": browser_state.get("container_exit"), "result": browser_state.get("result")})
     with (campaign.public / "browser-docker-resources.jsonl").open("w", encoding="utf-8") as target:
         for item in campaign_browser.browser_receipts(campaign.r):

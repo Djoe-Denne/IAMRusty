@@ -27,6 +27,26 @@ the positive restored stimulus even when the bad phase fails. The OAuth case
 retains its isolated browser and independent causal correlation. These
 specialized setup and cleanup operations are not declared as runnable commands.
 
+The required `work-connect-browser` case has its own `work-connect`
+lifecycle and a fixed script, `pilots/work-connect.js`. The hosted parent
+admits a disposable bridge writer and two protocol peers. It checks a
+fresh writer before execution and expects no outstanding grants or browser
+transactions and two SAML replay reservations afterwards. The case requires
+six k6 HTTP requests, the exact named checks, a distinct browser execution
+receipt and verified cleanup. OAuth browser evidence cannot satisfy this
+case. The pilot acts as a relying party; its result says nothing about an
+IAM account, a platform session or effective organization access.
+
+`auth-work-organizations` requires two independent owners. The parent
+observes each organization on Hive's writer and waits for publication and
+the corresponding Sentinel Sync receipt. It never writes an OpenFGA tuple.
+`auth-work-ldap` uses the `work-ldap` lifecycle after this case and the
+bridge pilot. It requires the compiled Web bundle, its own Chromium receipt
+and a separate issuer for the actual IAM callbacks. Its HTTP request count
+covers the independent administrator client; Chromium traffic is verified
+by named checks. The parent verifies Link, Test, MFA and session effects on
+the writers, including zero new accounts, grants or delegated credentials.
+
 ## Standard scenario interface
 
 `lib/case-contract.js` exports `scenarioContract(id)`. Use its `thresholds` in

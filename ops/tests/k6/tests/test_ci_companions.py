@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "ops/tests/k6/ci"))
 import artifacts
 import campaign as c
+import inputs
 import recovery_mesh
 from binaries import Refused
 from pki import COMPANIONS, mesh_hostname
@@ -70,9 +71,10 @@ class CompanionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             campaign = Mock()
             campaign.root = Path(tmp)
-            campaign.state = {"name": "k6-" + "a" * 32, "run_id": "a" * 32, "cluster": "fixture",
+            values = inputs.fresh("a" * 32)
+            campaign.state = {"name": values["name"], "run_id": values["run_id"], "cluster": "fixture",
                               "images": {"roles": {"recovery": {"tag": "verified-recovery"}}},
-                              "values": {"database": "k6_" + "a" * 32, "database_password": "b" * 64}}
+                              "values": values}
             campaign.session_replica.internal_service_token = "c" * 64
             pki = campaign.root / "private/pki"
             pki.mkdir(parents=True)
@@ -87,14 +89,26 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual({call.args[0] for call in campaign.sql.call_args_list},
                              {f'CREATE DATABASE "{campaign.state["values"]["database"]}_{service}";'
                               for service in COMPANIONS})
-            campaign.r.cli.assert_called_once_with(
-                "kind", ["load", "docker-image", "--name", "fixture", "verified-recovery"], timeout=240)
+            # The gateway needs this image before the companion deployments.
+            # Bootstrap loads it once, alongside the other admitted images.
+            campaign.r.cli.assert_not_called()
+            edge = {"spec": {"template": {"spec": {"containers": [{"name": "envoy"}]}}}}
+            recovery_mesh.attach_web(edge, "verified-recovery")
+            web = edge["spec"]["template"]["spec"]["containers"][1]
+            self.assertEqual(web["image"], "verified-recovery")
+            self.assertEqual(web["command"], ["/app/bin/aiforall-web"])
+            self.assertEqual(web["volumeMounts"], [])
+            self.assertIn({"name": "AIFORALL_WEB_BIND", "value": "127.0.0.1:8085"}, web["env"])
             deployments = [call.args[0] for call in campaign.create.call_args_list
                            if call.args[0]["kind"] == "Deployment"]
             self.assertEqual(len(deployments), 3)
             common = campaign.secret.call_args_list[0].args[1]
             config = tomllib.loads(common["k6.toml"])
             self.assertEqual(config["queue"]["type"], "disabled")
+            hive_name, hive_files = campaign.secret.call_args_list[1].args
+            hive_config = tomllib.loads(hive_files["k6.toml"])
+            self.assertTrue(hive_config["work_administration_enabled"])
+            self.assertEqual(hive_config["queue"]["queues"]["organization_created"], ["sentinel-sync-events"])
             self.assertNotIn("platform-signing.pem", common)
             self.assertEqual(config["iam_service"]["base_url"],
                              "https://iam.aiforall-local-full.svc.cluster.local:8443")
@@ -102,6 +116,8 @@ class CompanionTests(unittest.TestCase):
                 spec = deployment["spec"]["template"]["spec"]
                 main, = spec["containers"]
                 service = main["name"]
+                mounted = next(v for v in spec["volumes"] if v["name"] == "config")
+                self.assertEqual(mounted["secret"]["secretName"] == hive_name, service == "hive")
                 self.assertEqual(main["image"], "verified-recovery")
                 self.assertEqual(main["command"], [f"/app/bin/{service}-service"])
                 self.assertFalse(spec["automountServiceAccountToken"])
@@ -118,6 +134,17 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(migration["env"][-1]["valueFrom"]["secretKeyRef"]["key"],
                                  service + "-database-url")
                 self.assertFalse(any("signing" in str(volume) for volume in spec["volumes"]))
+
+            recovery_mesh.create_projection(campaign)
+            worker = tomllib.loads(campaign.secret.call_args.args[1]["sentinel-sync.toml"])
+            iam = tomllib.loads(inputs.configuration(values)[0]["iam"])
+            # RustyCog does not infer a custom SQS endpoint from a cluster FQDN.
+            for service in (hive_config, worker, iam):
+                self.assertEqual(service["queue"].get("endpoint_url"),
+                                 "https://localstack.aiforall-local-full.svc.cluster.local:4566")
+            self.assertEqual(worker["queue"]["default_queues"],
+                             hive_config["queue"]["queues"]["organization_created"])
+            self.assertEqual(iam["queue"]["default_queues"], ["user-events"])
 
 
 if __name__ == "__main__":

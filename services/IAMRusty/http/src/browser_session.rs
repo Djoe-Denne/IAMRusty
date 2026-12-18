@@ -9,6 +9,7 @@ mod guard;
 pub(crate) mod link;
 pub(crate) mod provider;
 mod signup;
+pub(crate) mod work_test;
 
 use axum::{
     body::{to_bytes, Bytes},
@@ -141,13 +142,14 @@ pub(crate) async fn response_policy(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let browser = path.starts_with("/api/browser/")
         || path.starts_with("/iam/api/browser/")
-        || matches!(
-            path,
-            "/api/auth/github/callback"
-                | "/iam/api/auth/github/callback"
-                | "/api/auth/github/signup-callback"
-                | "/iam/api/auth/github/signup-callback"
-        );
+        || path
+            .strip_prefix("/iam")
+            .unwrap_or(path)
+            .strip_prefix("/api/auth/")
+            .and_then(|route| route.split_once('/'))
+            .is_some_and(|(_, action)| {
+                matches!(action, "callback" | "signup-callback" | "test-callback")
+            });
     let mut response = next.run(request).await;
     if browser {
         no_store(&mut response);
@@ -187,6 +189,34 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
         .is_some_and(|browser| browser.replicated_account())
     {
         router = router.route("/api/browser/account", any(dispatch));
+    }
+    if context
+        .as_ref()
+        .is_some_and(|browser| browser.enterprise_sign_in())
+    {
+        router = router
+            .route(
+                "/api/browser/enterprise/connections",
+                any(provider::discover_enterprise),
+            )
+            .route(
+                "/api/browser/enterprise/start",
+                any(provider::start_enterprise),
+            )
+            .route("/api/browser/enterprise/link/start", any(link::start_work))
+            .route(
+                "/api/browser/enterprise/link/cancel",
+                any(link::cancel_work),
+            )
+            .route("/api/browser/enterprise/test/start", any(work_test::start))
+            .route(
+                "/api/browser/enterprise/link/complete",
+                any(link::finish_work),
+            )
+            .route(
+                "/api/browser/enterprise/link/confirm",
+                any(link::finish_work),
+            );
     }
     router
         .with_state(state)
@@ -277,7 +307,7 @@ async fn dispatch(
     }
     let (headers, body) = browser_body(request).await?;
     match operation.as_str() {
-        "challenge" => challenge(&context.service, &headers, &body).await,
+        "challenge" => challenge(context, &headers, &body).await,
         "complete" => provider::complete(&context.service, &state, &headers, &body).await,
         "account" if body.is_empty() => account(&context.service, &state, &headers).await,
         "mfa" => mfa(context, &state, &headers, &body).await,
@@ -303,10 +333,11 @@ fn guided_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool
 }
 
 async fn challenge(
-    service: &BrowserSessionUseCase,
+    context: &BrowserHttpContext,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<Response, BrowserRejection> {
+    let service = &context.service;
     let body: ChallengeBody = object_body(body)?;
     let operation = match body.operation.as_str() {
         "password" => BrowserOperation::Password,
@@ -316,6 +347,7 @@ async fn challenge(
         "renew" => BrowserOperation::Renew,
         "logout" => BrowserOperation::Logout,
         "github_start" => BrowserOperation::GithubStart,
+        "enterprise_start" if context.enterprise_sign_in() => BrowserOperation::EnterpriseStart,
         "complete" => BrowserOperation::Complete,
         "signup" => BrowserOperation::Signup,
         "signup_complete" => BrowserOperation::SignupComplete,
@@ -328,7 +360,9 @@ async fn challenge(
     let public_jwk = body.public_jwk.as_ref().map(|value| value.get());
     let challenge = if matches!(
         operation,
-        BrowserOperation::Password | BrowserOperation::GithubStart
+        BrowserOperation::Password
+            | BrowserOperation::GithubStart
+            | BrowserOperation::EnterpriseStart
     ) {
         let session = cookies::read(headers, ReferenceKind::Session)?;
         service

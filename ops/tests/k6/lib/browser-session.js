@@ -108,13 +108,14 @@ export async function browserSession(origin, fixtureSessionCookie) {
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const jwk = await browserPublicJwk(keys.publicKey);
 
-  function send(method, path, body, name, proof) {
+  function send(method, path, body, name, proof, operationId) {
     return http.request(method, `${origin}${path}`, body === undefined ? null : JSON.stringify(body), {
       jar, redirects: 0, timeout: path === '/iam/api/browser/logout' || body?.action === 'confirm' ? '15s' : '5s',
       responseType: 'text', tags: { name },
       headers: {
         Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
         ...(proof ? { DPoP: proof } : {}),
+        ...(operationId ? { 'Idempotency-Key': operationId } : {}),
       },
     });
   }
@@ -190,6 +191,10 @@ export async function browserSession(origin, fixtureSessionCookie) {
     },
     resource(method, path, body, name) {
       return operation('request', method, path, body, name);
+    },
+    async workReference(path, body, name, operationId) {
+      const request = await prepare('request', 'POST', path, name);
+      return spacedCheck(() => send('POST', path, body, name, request.proof, operationId));
     },
     githubLink(stage, name) {
       if (!['start', 'complete', 'confirm'].includes(stage)) throw new Error('BROWSER_LINK_STAGE_INVALID');

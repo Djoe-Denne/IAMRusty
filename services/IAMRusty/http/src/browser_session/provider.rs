@@ -1,4 +1,4 @@
-//! Browser delivery for the existing GitHub callback; OAuth never issues a session here.
+//! Browser delivery for linked provider sign-in. Callbacks only stage results.
 
 use super::{
     browser_body, cookies, finalized, guard::BrowserHttpContext, object_body, unavailable,
@@ -10,22 +10,83 @@ use crate::{
 };
 use axum::{
     body::Bytes,
-    extract::Request,
+    extract::{Request, State},
     http::{request::Parts, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
     Extension, Json,
 };
+use iam_application::command::work_connection::discover_work_entry_connections;
 use iam_configuration::{IdpConfig, IdpRedirectFlow};
 use iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction;
 use rustycog::http::AppState;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartBody {
     return_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoverEnterpriseBody {
+    entry: String,
+}
+
+pub(super) async fn discover_enterprise(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let (_, bytes) = browser_body(request).await?;
+    let body: DiscoverEnterpriseBody = object_body(&bytes)?;
+    let connections = discover_work_entry_connections(&state.command_service, body.entry)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(Json(json!({"connections": connections})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartEnterpriseBody {
+    entry: String,
+    connection_id: Uuid,
+    return_to: Option<String>,
+}
+
+pub(super) async fn start_enterprise(
+    Extension(idp): Extension<Arc<IdpConfig>>,
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let context = context.as_ref().ok_or_else(unavailable)?;
+    let (headers, bytes) = browser_body(request).await?;
+    let body: StartEnterpriseBody = object_body(&bytes)?;
+    let (reference, proof) = super::request_proof(&headers, BrowserOperation::EnterpriseStart)?;
+    let started = context
+        .service
+        .start_enterprise(
+            &reference,
+            proof,
+            &body.entry,
+            body.connection_id,
+            body.return_to.as_deref(),
+        )
+        .await?;
+    let (cookies, authorization_url) = browser_oauth_start(
+        &idp,
+        &oauth,
+        started.provider.as_str(),
+        &headers,
+        IdpRedirectFlow::Callback,
+        started.flow_hash,
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    authorization_response(cookies, &authorization_url)
 }
 
 pub(super) async fn start(
@@ -57,6 +118,13 @@ pub(super) async fn start(
     )
     .await
     .map_err(|_| unavailable())?;
+    authorization_response(cookie_headers, &authorization_url)
+}
+
+fn authorization_response(
+    cookie_headers: HeaderMap,
+    authorization_url: &url::Url,
+) -> Result<Response, BrowserRejection> {
     if authorization_url.scheme() != "https" {
         return Err(unavailable());
     }
@@ -100,16 +168,34 @@ pub async fn callback(
     cookies::validate(headers)?;
     let reference = cookies::read(headers, cookies::ReferenceKind::Pending)?
         .ok_or(BrowserSessionError::FlowUnavailable)?;
-    context
-        .service
-        .github_callback(
-            &reference,
-            flow_hash,
-            oauth.use_case.as_ref(),
-            consumed,
-            query.code.as_deref(),
-            query.error.as_deref(),
-        )
-        .await?;
-    Ok(Redirect::to("/login/complete").into_response())
+    let return_path = if consumed.provider().as_str() == "github" {
+        context
+            .service
+            .github_callback(
+                &reference,
+                flow_hash,
+                oauth.use_case.as_ref(),
+                consumed,
+                query.code.as_deref(),
+                query.error.as_deref(),
+            )
+            .await?;
+        "/login/complete"
+    } else if context.enterprise_sign_in() {
+        context
+            .service
+            .enterprise_callback(
+                &reference,
+                flow_hash,
+                oauth.use_case.as_ref(),
+                consumed,
+                query.code.as_deref(),
+                query.error.as_deref(),
+            )
+            .await?;
+        "/login/complete?method=work"
+    } else {
+        return Err(BrowserSessionError::FlowUnavailable.into());
+    };
+    Ok(Redirect::to(return_path).into_response())
 }

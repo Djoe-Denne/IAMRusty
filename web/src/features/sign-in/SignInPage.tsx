@@ -13,22 +13,27 @@ import {
   BrowserSignInError,
   browserAccount,
   browserSignIn,
+  browserWorkConnections,
   normalizeReturnTo,
   signInError,
   type SignInResult,
+  type WorkConnectionChoice,
 } from "./browserClient";
 
 type FinalizedSignIn = Extract<SignInResult, { kind: "authenticated" }>;
-type InitialState = { state: SignInState; finalized?: FinalizedSignIn };
+type WorkEntry = { entry: string; connections: readonly WorkConnectionChoice[] };
+type InitialState = { state: SignInState; finalized?: FinalizedSignIn; work?: WorkEntry };
+type ProviderMethod = "github" | "enterprise";
 
-function displayError(error: unknown, fromProvider = false): NonNullable<SignInState["error"]> {
+function displayError(error: unknown, provider?: ProviderMethod): NonNullable<SignInState["error"]> {
   if (error instanceof BrowserSignInError) {
     if (error.code === "too_many_attempts") return "throttled";
     if (error.code === "registration_incomplete" || error.code === "email_not_verified") return error.code;
     if (error.code === "flow_unavailable" || error.code === "session_unavailable") return "expired";
   }
   const reason = signInError(error);
-  return fromProvider && reason === "rejected" ? "provider-rejected" : reason;
+  if (reason !== "rejected" || !provider) return reason;
+  return provider === "enterprise" ? "work-provider-rejected" : "provider-rejected";
 }
 
 async function verifyAccount(userId: string, signal: AbortSignal) {
@@ -37,9 +42,22 @@ async function verifyAccount(userId: string, signal: AbortSignal) {
 }
 
 export async function signInLoader({ request }: LoaderFunctionArgs): Promise<InitialState | Response> {
-  if (new URL(request.url).pathname !== "/login/complete") {
-    return { state: { kind: "credentials" } };
+  const url = new URL(request.url);
+  if (url.pathname !== "/login/complete") {
+    const entries = url.searchParams.getAll("entry");
+    const initial: InitialState = { state: { kind: "credentials" } };
+    if (entries.length !== 1) return initial;
+    const [entry] = entries;
+    if (!entry) return initial;
+    try {
+      const connections = await browserWorkConnections(entry, request.signal);
+      return connections.length ? { ...initial, work: { entry, connections } } : initial;
+    } catch {
+      request.signal.throwIfAborted();
+      return initial;
+    }
   }
+  const method: ProviderMethod = url.searchParams.get("method") === "work" ? "enterprise" : "github";
   let finalized: FinalizedSignIn | undefined;
   try {
     const result = await browserSignIn("complete", {}, request.signal);
@@ -50,18 +68,19 @@ export async function signInLoader({ request }: LoaderFunctionArgs): Promise<Ini
       return redirect(result.returnTo);
     }
     if (result.kind !== "verification") throw new Error("invalid_response");
-    return { state: { kind: "verification", source: "github" } };
+    return { state: { kind: "verification", source: method } };
   } catch (error) {
     request.signal.throwIfAborted();
     if (finalized) {
       return { finalized, state: { kind: "confirmation", error: displayError(error) } };
     }
-    return { state: { kind: "credentials", error: displayError(error, true) } };
+    return { state: { kind: "credentials", error: displayError(error, method) } };
   }
 }
 
 export function SignInPage() {
   const initial = useLoaderData<InitialState>();
+  const work = initial.work;
   const [state, setState] = useState(initial.state);
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string>();
   const [finalized, setFinalized] = useState(initial.finalized);
@@ -78,9 +97,9 @@ export function SignInPage() {
   useEffect(() => () => { active.current?.abort(); }, []);
 
   async function perform(
-    operation: "password" | "github_start" | "mfa" | "account",
+    operation: "password" | "github_start" | "enterprise_start" | "mfa" | "account",
     body: Record<string, string>,
-    source: "password" | "github",
+    source: "password" | ProviderMethod,
   ) {
     active.current?.abort();
     const controller = new AbortController();
@@ -112,7 +131,8 @@ export function SignInPage() {
       }
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const feedback = displayError(error, operation === "github_start");
+      const startingProvider = operation === "github_start" || operation === "enterprise_start";
+      const feedback = displayError(error, startingProvider && source !== "password" ? source : undefined);
       if (operation === "password" && feedback === "email_not_verified") {
         setUnconfirmedEmail(body.email);
       }
@@ -141,6 +161,10 @@ export function SignInPage() {
       unconfirmedEmail={unconfirmedEmail}
       onCredentials={(credentials) => perform("password", { ...credentials, return_to: returnTo }, "password")}
       onGitHub={() => perform("github_start", { return_to: returnTo }, "github")}
+      workConnections={work?.connections}
+      onWorkConnection={work && ((connection_id) => perform(
+        "enterprise_start", { entry: work.entry, connection_id, return_to: returnTo }, "enterprise",
+      ))}
       onVerification={(code) => perform("mfa", { code }, state.kind === "verification" ? state.source : "password")}
       onRecoverApp={() => { setRecovering(true); }}
       onConfirmAccount={() => perform("account", {}, "password")}

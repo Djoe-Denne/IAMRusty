@@ -91,6 +91,84 @@ def container(name, image, command, environment, mounts):
                           "limits": {"cpu": "2", "memory": "512Mi"}}}
 
 
+def attach_web(edge, image):
+    """Use only the smoke-tested Web artifact, on the gateway's loopback."""
+    spec = edge["spec"]["template"]["spec"]
+    require([item["name"] for item in spec["containers"]] == ["envoy"], "E2E_WEB_TARGET")
+    web = container("web", image, ["/app/bin/aiforall-web"], [
+        {"name": "AIFORALL_WEB_DIST", "value": "/app/bin/dist"},
+        {"name": "AIFORALL_WEB_BIND", "value": "127.0.0.1:8085"},
+    ], [])
+    web["securityContext"]["readOnlyRootFilesystem"] = True
+    web["readinessProbe"] = {
+        "exec": {"command": ["curl", "--silent", "--fail", "--output", "/dev/null",
+                             "--max-time", "2", "http://127.0.0.1:8085/login"]},
+        "periodSeconds": 3, "timeoutSeconds": 3,
+    }
+    spec["containers"].append(web)
+
+
+def projection_queue(values):
+    return f"""[queue]
+type = "sqs"
+enabled = true
+region = "us-east-1"
+account_id = "000000000000"
+host = "localstack.{NS}.svc.cluster.local"
+port = 4566
+endpoint_url = "https://localstack.{NS}.svc.cluster.local:4566"
+access_key_id = "{values['sqs_access_key']}"
+secret_access_key = "{values['sqs_secret_key']}"
+default_queues = ["sentinel-sync-events"]
+max_retries = 3
+timeout_seconds = 30
+"""
+
+
+def create_projection(campaign):
+    """Consume only Hive's queue in the disposable campaign. No grant seeding."""
+    state = campaign.state
+    values = state["values"]
+    database = values["database"] + "_sentinel"
+    campaign.sql(f'CREATE DATABASE "{database}";')
+    name = state["name"] + "-projection"
+    pki = campaign.root / "private/pki"
+    config = projection_queue(values) + f"""
+[principal]
+platform_issuer = "https://127.0.0.1:18443/iam"
+allow_historical_platform_issuer = false
+[openfga]
+scheme = "https"
+host = "openfga.{NS}.svc.cluster.local"
+port = 8080
+[idempotency]
+backend = "postgres"
+database_url = "postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{database}?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
+"""
+    files = ("ca.crt", "ca-bundle.crt")
+    campaign.secret(name, {"sentinel-sync.toml": config, **{file: (pki / file).read_bytes() for file in files}})
+    env = [*POSTGRES_ENV, {"name": "RUST_LOG", "value": "error"}]
+    for field, key in (("STORE_ID", "store-id"), ("AUTHORIZATION_MODEL_ID", "model-id")):
+        env.append({"name": f"SENTINEL_SYNC_OPENFGA__{field}", "valueFrom": {
+            "configMapKeyRef": {"name": "local-full-fga", "key": key}}})
+    image = state["images"]["roles"][RECOVERY_ROLE]["tag"]
+    worker = container("sentinel-sync", image, ["/app/bin/sentinel-sync"], env, [TLS_MOUNT, CONFIG_MOUNT])
+    worker["securityContext"]["readOnlyRootFilesystem"] = True
+    labels = {"aiforall.dev/k6-run": state["run_id"], "aiforall.dev/k6-role": "projection"}
+    campaign.create({
+        "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "namespace": NS},
+        "spec": {"replicas": 1, "strategy": {"type": "Recreate"}, "selector": {"matchLabels": labels},
+                 "template": {"metadata": {"labels": labels | {"aiforall.dev/kind-minimal": "true"}},
+                              "spec": {"automountServiceAccountToken": False, "securityContext": {
+                                  "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+                                  "seccompProfile": {"type": "RuntimeDefault"}},
+                                  "containers": [worker],
+                                  "volumes": [secret_volume("tls", name, files),
+                                              secret_volume("config", name, ["sentinel-sync.toml"])]}}},
+    })
+    campaign.rollout(name)
+
+
 def create_companions(campaign):
     """Reuse the admitted bundle; migrate only the three required databases."""
     values = campaign.state["values"]
@@ -117,9 +195,6 @@ password = "{values['database_password']}"
 [logging]
 level = "error"
 filter = "error"
-[queue]
-type = "disabled"
-enabled = false
 [openfga]
 scheme = "https"
 host = "openfga.{NS}.svc.cluster.local"
@@ -134,7 +209,8 @@ api_key = ""
 timeout_seconds = 10
 max_retries = 0
 """
-    data = {"k6.toml": config, "snapshot-key": secrets.token_hex(32),
+    data = {"k6.toml": config + '[queue]\ntype = "disabled"\nenabled = false\n',
+            "snapshot-key": secrets.token_hex(32),
             "iam-token": campaign.session_replica.internal_service_token}
     for service in COMPANIONS:
         service_db = database + "_" + service
@@ -143,7 +219,12 @@ max_retries = 0
             f"postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{service_db}"
             "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
     campaign.secret(name, data)
-    campaign.r.cli("kind", ["load", "docker-image", "--name", campaign.state["cluster"], image], timeout=240)
+    hive_config = "work_administration_enabled = true\n" + config + projection_queue(values)
+    hive_config += '[queue.queues]\n' + ''.join(
+        f'{kind} = ["sentinel-sync-events"]\n' for kind in (
+            "organization_created", "organization_updated", "organization_deleted",
+            "member_joined", "member_removed", "member_roles_updated"))
+    campaign.secret(name + "-hive", {"k6.toml": hive_config})
     root = campaign.root / "private/pki"
     for service in COMPANIONS:
         role = "mesh-" + service
@@ -193,7 +274,7 @@ max_retries = 0
                     "seccompProfile": {"type": "RuntimeDefault"}},
                     "initContainers": [migration], "containers": [main],
                     "volumes": [secret_volume("tls", tls_name, files),
-                                secret_volume("config", name, ["k6.toml"])]},
+                                 secret_volume("config", name + "-hive" if service == "hive" else name, ["k6.toml"])]},
             }},
         })
         campaign.rollout(deployment)

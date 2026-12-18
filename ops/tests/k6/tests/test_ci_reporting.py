@@ -46,7 +46,11 @@ def public_fixture(root):
     dump(root, "cleanup.json", dict(status="PASS", owned_running=0, errors=[]))
     dump(root, "correlation.json", r.CORRELATION)
     dump(root, "processes.json", {case: dict(exit=0, cleanup=True) for case in e.CASES})
-    dump(root, "browser.json", dict(result=browser_result(), container_exit=0, cleanup="PASS"))
+    bridge = dict(browser_result(), qualification="WORK_CONNECT_BROWSER_EXECUTION")
+    ldap = dict(browser_result(), qualification="LDAP_BROWSER_EXECUTION")
+    dump(root, "browser.json", dict(result=browser_result(), container_exit=0, cleanup="PASS",
+                                   ldap=dict(result=ldap, container_exit=0, cleanup="PASS"),
+                                   work_connect=dict(result=bridge, container_exit=0, cleanup="PASS")))
     for case, (phase, checks, requests) in e.CASES.items():
         dump(root / "cases", case + ".json", dict(version=1, run_id=RUN, phase=phase, cases=[case], expected=1,
             started=1, completed=1, iterations=1, requests=requests, checks={name: dict(passes=1, fails=0) for name in checks}))
@@ -81,6 +85,38 @@ def results(root):
 
 
 class ReportingTests(unittest.TestCase):
+    def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
+        for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
+                        "bridge-for-ldap", "extra-grant", "retained-credential"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "source"
+                public_fixture(source)
+                browser = json.loads((source / "browser.json").read_text(encoding="utf-8"))
+                correlation = json.loads((source / "correlation.json").read_text(encoding="utf-8"))
+                if failure == "missing":
+                    browser.pop("work_connect")
+                elif failure == "substituted":
+                    browser.pop("work_connect")
+                    browser["work_connect"] = dict(browser)
+                elif failure == "cleanup":
+                    browser["work_connect"]["cleanup"] = "FAIL"
+                elif failure == "missing-writer":
+                    correlation.pop("work_connect")
+                elif failure == "one-reservation":
+                    correlation["work_connect"]["reservations"] = 1
+                elif failure == "bridge-for-ldap":
+                    browser["ldap"] = browser["work_connect"]
+                elif failure == "extra-grant":
+                    correlation["ldap"]["grants_delta"] = 1
+                elif failure == "retained-credential":
+                    correlation["ldap"]["credentials"] = 1
+                else:
+                    correlation["work_connect"]["outstanding"] = False
+                dump(source, "browser.json", browser)
+                dump(source, "correlation.json", correlation)
+                self.assertEqual(project(root)["status"], "failed")
+
     def test_only_a_failed_activation_read_can_report_its_bounded_http_status(self):
         case = "auth-browser-totp"
         check = "existing-session-survives-activation"
@@ -452,7 +488,7 @@ class WorkflowTests(unittest.TestCase):
     def test_e2e_runs_after_build_alongside_not_after_coverage_and_pages_is_separate(self):
         value = yaml.load((b.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         job = value["jobs"]["k6-e2e"]
-        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz", "build-monolith"])
+        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz", "build-monolith", "web"])
         self.assertEqual(job["uses"], "./.github/workflows/k6-e2e.yml")
         self.assertIn("'push'", job["if"])
         self.assertIn("refs/heads/master", job["if"])
@@ -499,7 +535,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("always()", steps[packaging + 1]["if"])
         for step in steps:
             self.assertNotIn("${{", step.get("run", ""))
-        readme = (b.ROOT / "README.md").read_text()
+        readme = (b.ROOT / "README.md").read_text(encoding="utf-8")
         for metric in ("alert_status", "coverage", "security_rating", "reliability_rating", "sqale_rating", "duplicated_lines_density"):
             self.assertIn("project=Djoe-Denne_IAMRusty&metric=" + metric, readme)
         self.assertIn("img.shields.io/endpoint?url=", readme)

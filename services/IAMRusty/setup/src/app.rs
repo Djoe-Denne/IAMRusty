@@ -24,7 +24,7 @@ use iam_infra::{
     repository::{
         SeaOrmAuthenticationSessionWriter, SeaOrmIdentityRepository,
         SeaOrmOAuthTransactionWriteRepository, SeaOrmSessionCheckpointWriter,
-        SeaOrmSigningKeyRegistry, bootstrap_platform_signing_key,
+        SeaOrmSigningKeyRegistry, SeaOrmWorkConnectionRepository, bootstrap_platform_signing_key,
         browser_session::PostgresBrowserSessionStore,
         combined_email_verification_repository::CombinedEmailVerificationRepository,
         combined_password_reset_token_repository::CombinedPasswordResetTokenRepository,
@@ -87,6 +87,7 @@ use iam_application::{
         registration::{RegistrationUseCase, RegistrationUseCaseImpl},
         token::{TokenUseCase, TokenUseCaseImpl},
         user::{UserUseCase, UserUseCaseImpl},
+        work_connection::{WorkConnectionCatalogue, WorkConnectionUseCaseImpl},
     },
 };
 
@@ -192,6 +193,16 @@ impl IAMRustyApp {
     #[must_use]
     pub fn state(&self) -> AppState {
         self.app_state.clone()
+    }
+
+    /// Narrow host capability for the monolith's trusted Hive adapter.
+    #[must_use]
+    pub fn work_administration(
+        &self,
+    ) -> iam_application::command::work_connection::administration::WorkAdministration {
+        iam_application::command::work_connection::administration::WorkAdministration::new(
+            self.app_state.command_service.clone(),
+        )
     }
 
     /// Organization-signer application façade (ADR-0306 `InProcess` injection).
@@ -378,10 +389,18 @@ fn setup_iam_identity_stack(
     config: &AppConfig,
     db_pool: &DbConnectionPool,
     signing_registry: Arc<SeaOrmSigningKeyRegistry>,
+    fixture_idp: Option<(Provider, HttpIdpConnector)>,
 ) -> Result<IamIdentityStack> {
     let repos = setup_repositories(db_pool, config.jwt.platform_issuer(), signing_registry);
     let idp = Arc::new(config.idp.clone());
-    let oauth_clients = setup_oauth_clients(config)?;
+    let mut oauth_clients = setup_oauth_clients(config)?;
+    if let Some((provider, client)) = fixture_idp {
+        let configured = oauth_clients
+            .by_slug
+            .get_mut(&provider)
+            .ok_or_else(|| anyhow::anyhow!("missing fixture provider"))?;
+        *configured = Arc::new(client);
+    }
     let password_service = Arc::new(PasswordService::new());
     let password_service_adapter = Arc::new(PasswordServiceAdapter::new(password_service.clone()));
     Ok((
@@ -549,6 +568,7 @@ where
         queue_transport,
         signing_keys,
         None,
+        None,
     )
     .await
 }
@@ -581,9 +601,57 @@ where
         None,
         &[],
         Some(&mut pools),
+        None,
     )
     .await?;
     Ok((app, pools))
+}
+
+/// Route a single approved connector to the isolated HTTP fixture. The
+/// catalogue, browser policy, OAuth service and all writers remain real.
+///
+/// # Errors
+/// Refuses non-fixture deployments, unregistered names and non-loopback hosts.
+#[cfg(feature = "test-idp-transport")]
+#[doc(hidden)]
+pub async fn build_with_fixture_idp<EP>(
+    config: AppConfig,
+    publisher: Arc<EP>,
+    slug: &str,
+    fixture_port: u16,
+) -> Result<IAMRustyApp>
+where
+    EP: EventPublisher<DomainError> + Send + Sync + 'static,
+{
+    anyhow::ensure!(
+        config.security.mode == SecurityMode::IsolatedTest
+            && matches!(config.database.host.as_str(), "localhost" | "127.0.0.1")
+            && fixture_port != 0,
+        "IdP fixture requires isolated loopback services"
+    );
+    let provider = Provider::parse_slug(slug)?;
+    let entry = config
+        .idp
+        .connector(slug)
+        .ok_or_else(|| anyhow::anyhow!("unknown fixture provider"))?;
+    let client = HttpIdpConnector::with_security_mode(
+        format!(
+            "http://127.0.0.1:{fixture_port}/oauth-connect/{}",
+            provider.as_str()
+        ),
+        &entry.hmac_secret,
+        config.security.mode,
+    )?;
+    Box::pin(build_iam_app(
+        config,
+        publisher,
+        ComponentStatus::Injected,
+        None,
+        &[],
+        None,
+        Some((provider, client)),
+    ))
+    .await
 }
 
 async fn build_iam_app<EP>(
@@ -593,10 +661,12 @@ async fn build_iam_app<EP>(
     queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
     signing_keys: &[iam_domain::entity::signing_key::SigningKey],
     fallback_probe: Option<&mut Option<(PgPool, PgPool)>>,
+    fixture_idp: Option<(Provider, HttpIdpConnector)>,
 ) -> Result<IAMRustyApp>
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
+    let work_connections = Arc::new(WorkConnectionCatalogue::from_config(&config)?);
     seed_isolated_signing_keys(&config, signing_keys)?;
     install_oauth_state_secret(&config)?;
     info!("Building IAM service...");
@@ -611,7 +681,7 @@ where
     } = open_iam_signing_pool(&config, event_publisher.clone(), signing_keys).await?;
 
     let (repos, idp, oauth_clients, password_service, password_service_adapter) =
-        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone())?;
+        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone(), fixture_idp)?;
 
     let (http_verifier_auth, _inline_jwks, token_service, registration_token_service, signer_ctx) =
         setup_jwt(&config, db_write.clone(), signing_registry.clone()).await?;
@@ -628,6 +698,7 @@ where
     let usecases = setup_iam_usecases(
         &db_pool,
         IamUsecasesDeps {
+            work_connections: work_connections.clone(),
             oauth_transaction_writer,
             totp_store: totp_store.clone(),
             repos,
@@ -651,6 +722,7 @@ where
         usecases.login_auth.clone(),
         usecases.registration.clone(),
         totp_store,
+        work_connections,
     )?;
     let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
         Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
@@ -664,12 +736,7 @@ where
     )?);
     let app_state = setup_iam_http_app_state(&config, usecases, http_verifier_auth).await?;
 
-    let readiness = Arc::new(
-        ReadinessProbe::new("iam")
-            .with_database(db_write)
-            .with_publisher(queue_status, queue_transport),
-    );
-
+    let readiness = iam_readiness(db_write, queue_status, queue_transport);
     Ok(IAMRustyApp::new(IAMRustyAppParts {
         reset_delivery_authority,
         app_state,
@@ -685,6 +752,18 @@ where
     }))
 }
 
+fn iam_readiness(
+    writer: Arc<sea_orm::DatabaseConnection>,
+    status: ComponentStatus,
+    transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+) -> Arc<ReadinessProbe> {
+    Arc::new(
+        ReadinessProbe::new("iam")
+            .with_database(writer)
+            .with_publisher(status, transport),
+    )
+}
+
 fn setup_browser_http_security(
     config: &AppConfig,
     writer: &Arc<sea_orm::DatabaseConnection>,
@@ -692,6 +771,7 @@ fn setup_browser_http_security(
     login: Arc<dyn LoginUseCase>,
     registration: Arc<dyn RegistrationUseCase>,
     totp: Arc<iam_infra::repository::totp::SeaOrmTotpStore>,
+    work_connections: Arc<WorkConnectionCatalogue>,
 ) -> Result<IamHttpSecurityContext> {
     let (issuer, limiter, oauth) = identity;
     let profile = Arc::new(
@@ -706,7 +786,8 @@ fn setup_browser_http_security(
     )
     .map_err(anyhow::Error::msg)?;
     let store =
-        PostgresBrowserSessionStore::new(writer.clone(), issuer.as_str().to_owned(), origin, totp);
+        PostgresBrowserSessionStore::new(writer.clone(), issuer.as_str().to_owned(), origin, totp)
+            .with_work_connections(work_connections);
     let (store, edge) = configure_browser_edge(config, store)?;
     let store = Arc::new(store);
     let browser = iam_http_server::browser_session::BrowserHttpContext::new(
@@ -722,16 +803,22 @@ fn setup_browser_http_security(
         &config.jwt.public_base_url,
         limiter.clone(),
     )
-    .map_err(anyhow::Error::msg)?;
+    .map_err(anyhow::Error::msg)?
+    .with_enterprise_sign_in(
+        config
+            .work_connections
+            .iter()
+            .any(|entry| entry.protocol == iam_configuration::WorkProtocol::Ldap),
+    );
     let browser = if edge {
         browser.with_replicated_account()
     } else {
         browser
     };
-    Ok(
-        IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
-            .with_browser_sessions(browser),
-    )
+    IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
+        .with_browser_sessions(browser)
+        .with_work_administration(config)
+        .map_err(anyhow::Error::msg)
 }
 
 fn configure_browser_edge(
@@ -939,6 +1026,7 @@ type IamIdentityStack = (
 );
 
 struct OauthDeps {
+    work_catalogue: Arc<WorkConnectionCatalogue>,
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     clients: OauthClients,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
@@ -962,6 +1050,7 @@ struct AuthRegistrationDeps<EP> {
 }
 
 struct IamUsecasesDeps<EP> {
+    work_connections: Arc<WorkConnectionCatalogue>,
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     totp_store: Arc<dyn iam_domain::port::totp::TotpStore>,
     repos: IamRepos,
@@ -976,6 +1065,7 @@ struct IamUsecasesDeps<EP> {
 
 fn setup_oauth(db_pool: &DbConnectionPool, deps: OauthDeps) -> Arc<dyn OAuthUseCase> {
     let OauthDeps {
+        work_catalogue,
         oauth_transaction_writer,
         clients,
         identity_repo,
@@ -1000,6 +1090,7 @@ fn setup_oauth(db_pool: &DbConnectionPool, deps: OauthDeps) -> Arc<dyn OAuthUseC
     );
     Arc::new(
         OAuthUseCaseImpl::new(Arc::new(oauth_service), identity_repo, platform_issuer)
+            .with_work_catalogue(work_catalogue)
             .with_oauth_transaction_writer(oauth_transaction_writer),
     )
 }
@@ -1133,6 +1224,7 @@ where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
     let IamUsecasesDeps {
+        work_connections,
         oauth_transaction_writer,
         totp_store,
         repos,
@@ -1159,6 +1251,7 @@ where
     let oauth = setup_oauth(
         db_pool,
         OauthDeps {
+            work_catalogue: work_connections.clone(),
             oauth_transaction_writer,
             clients,
             identity_repo: identity_repo.clone(),
@@ -1192,7 +1285,14 @@ where
             access_token_expiration_seconds: token_service.access_token_expiration_seconds(),
         },
     );
+    let work_connections = Arc::new(WorkConnectionUseCaseImpl::new(
+        work_connections,
+        Arc::new(SeaOrmWorkConnectionRepository::new(
+            db_pool.get_write_connection(),
+        )),
+    ));
     IamRegistryUseCases {
+        work_connections,
         oauth,
         provider,
         token,

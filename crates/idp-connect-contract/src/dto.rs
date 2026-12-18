@@ -1,5 +1,6 @@
 //! JSON DTOs and versioned path constants shared by IAM and `IdP` Connect.
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 /// Relative authorize path (no service prefix).
@@ -145,6 +146,41 @@ impl AuthorizeRequest {
             }
             _ => Err(crate::error::FederatedOAuthError::Authorize),
         }
+    }
+}
+
+fn valid_authentication_nonce(nonce: &str) -> bool {
+    nonce.len() == 43
+        && URL_SAFE_NO_PAD
+            .decode(nonce)
+            .is_ok_and(|bytes| bytes.len() == 32 && URL_SAFE_NO_PAD.encode(bytes) == nonce)
+}
+
+impl AuthorizeAuthenticationRequest {
+    /// Shared by the v2 HTTP boundary and typed command validation.
+    #[must_use]
+    pub fn valid_context(&self) -> bool {
+        valid_authentication_nonce(&self.nonce)
+            && match (
+                self.code_challenge.as_deref(),
+                self.code_challenge_method.as_deref(),
+            ) {
+                (None, None) => true,
+                (Some(challenge), Some("S256")) => valid_s256_challenge(challenge),
+                _ => false,
+            }
+    }
+}
+
+impl CompleteAuthorizationRequest {
+    /// Require the original nonce and a well-formed verifier when present.
+    #[must_use]
+    pub fn valid_context(&self) -> bool {
+        valid_authentication_nonce(&self.expected_nonce)
+            && self
+                .code_verifier
+                .as_deref()
+                .is_none_or(valid_pkce_verifier)
     }
 }
 
