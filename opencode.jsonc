@@ -7,12 +7,9 @@
     { "action": "skill", "resource": "review", "effect": "deny" },
     { "action": "skill", "resource": "review-*", "effect": "deny" }
   ],
+  // Leave models unset so native subagents inherit the spawning session's selection.
   "agents": {
-    "plan": { "model": "meta/muse-ember-1.1#max" },
-    "general": { "model": "meta/muse-ember-1.1#max" },
-    "explore": { "model": "meta/muse-ember-1.1#max" },
     "build": {
-      "model": "meta/muse-ember-1.1#max",
       "description": "Refine and prioritize approved work, handle routine tasks directly, and select specialists for architecture, verification, or independent review.",
       "permissions": [
         { "action": "browse_*", "resource": "*", "effect": "deny" },
@@ -22,7 +19,6 @@
     },
     "build-web": {
       "mode": "primary",
-      "model": "meta/muse-ember-1.1#max",
       "description": "Work on Web tasks that need rendered pages or browser verification.",
       "permissions": [
         { "action": "kubernetes-mcp-server_*", "resource": "*", "effect": "deny" },
@@ -31,7 +27,6 @@
     },
     "build-infra": {
       "mode": "primary",
-      "model": "meta/muse-ember-1.1#max",
       "description": "Investigate authorized local infrastructure with Kubernetes and Inspektor Gadget.",
       "permissions": [
         { "action": "browse_*", "resource": "*", "effect": "deny" }

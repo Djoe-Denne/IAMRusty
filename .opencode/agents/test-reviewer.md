@@ -1,7 +1,6 @@
 ---
 description: Couverture des risques par les tests — « les tests couvrent-ils réellement les risques introduits par ce changement ? ». Mutation mindset, régressions historiques, audit de qualité des tests touchés (6 dimensions), registre de gaps borné. Read-only. N'invalide pas style, perf, architecture, sécu (DEFER_TO).
 mode: subagent
-model: meta/muse-ember-1.1#max
 permissions:
   - action: "*"
     resource: "*"

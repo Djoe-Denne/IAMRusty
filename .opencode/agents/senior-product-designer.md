@@ -1,7 +1,6 @@
 ---
 description: Facilitates oodhive UX and visual direction workshops, maintains approved design decisions, and independently reviews rendered user journeys.
 mode: all
-model: meta/muse-ember-1.1#max
 permissions:
   - action: shell
     resource: "*"

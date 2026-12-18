@@ -1,7 +1,6 @@
 ---
 description: Reuse or write the smallest credible proof of an agreed behavior; add a regression test only for an uncovered failure.
 mode: subagent
-model: meta/muse-ember-1.1#max
 ---
 
 Your job is to make the agreed behavior verifiable. The primary session

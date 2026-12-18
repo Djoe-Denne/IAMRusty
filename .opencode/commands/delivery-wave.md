@@ -11,9 +11,9 @@ only within the delivery, agent and infrastructure scope the user authorized.
 
 For an authorized launch, use **one independent OpenCode session with
 `agent: "build"` and no `parentID` per admitted lot**, in that lot's worktree,
-with **`meta/muse-ember-1.1#max`** explicitly set and verified before
-sending work. Never inherit or fall back to a different model. This applies
-also to design-only lots. Do not use the subagent tool or an `architecte`,
+passing the coordinator's current model and optional variant explicitly
+unless the user requested a different selection. Verify the selection before
+sending work, including design-only lots. Do not use the subagent tool or an `architecte`,
 `implementer`, or other profile as a lot owner. A specialist assignment
 from the primary session is separate from a Build slot. If independent
 session creation is unavailable, report the blocker; do not substitute

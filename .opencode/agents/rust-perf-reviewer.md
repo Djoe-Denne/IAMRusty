@@ -1,7 +1,6 @@
 ---
 description: Review Rust correctness, ownership, borrowing, allocations, concurrency, CPU, memory, and code size without modifying the reviewed change.
 mode: subagent
-model: meta/muse-ember-1.1#max
 permissions:
   - action: "*"
     resource: "*"

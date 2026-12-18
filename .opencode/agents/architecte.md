@@ -1,7 +1,6 @@
 ---
 description: Resolve an open service boundary, infrastructure dependency, or structural contract before implementation.
 mode: subagent
-model: meta/muse-ember-1.1#max
 ---
 
 Resolve only the assigned structural decision. Compare credible options,

@@ -1,7 +1,6 @@
 ---
 description: Turn agreed failing tests green, refactor within the technical contract, and self-review the resulting diff.
 mode: all
-model: meta/muse-ember-1.1#max
 ---
 
 Implement the assigned task against its agreed contract. Technical design

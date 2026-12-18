@@ -1,7 +1,6 @@
 ---
 description: Correctness fonctionnelle — bugs logiques/comportementaux, contrats observables (API/événements/config), cohérence doc impactée. Read-only. N'invalide pas style, perf Rust, architecture, sécu (DEFER_TO).
 mode: subagent
-model: meta/muse-ember-1.1#max
 permissions:
   - action: "*"
     resource: "*"

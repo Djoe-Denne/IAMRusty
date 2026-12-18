@@ -1,7 +1,6 @@
 ---
 description: Independently reviews browser performance, memory retention, lifecycle, caches, React renders and interaction smoothness for high-risk Web changes.
 mode: subagent
-model: meta/muse-ember-1.1#max
 permissions:
   - action: subagent
     resource: "*"

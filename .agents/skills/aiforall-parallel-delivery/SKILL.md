@@ -15,14 +15,12 @@ implementation, agent dispatch, infrastructure actions, or destructive cleanup.
 
 The primary session coordinates the wave and its monitoring. Every authorized
 lot, including an architecture spike, has one **independent OpenCode Build
-session** (`agent: "build"`, no `parentID`) at its own worktree. Use the
-Meta connection with `muse-ember-1.1`, variant `max`, explicitly for
-every new Build and verify it before dispatch or resume. A lot's goal does
-not select its agent profile or model. The
-[native session procedure](runbook.md#independent-build-sessions) shows
-how to create and verify that identity. If native root sessions or that
-exact model selection are unavailable, stop dispatch and report the
-limitation; do not substitute another profile, provider, model or effort.
+session** (`agent: "build"`, no `parentID`) at its own worktree. Unlike a
+native subagent, an independent session has no parent to inherit from.
+Pass the coordinator's active provider, model and optional variant unless
+the user requested another selection. Record and verify the selection
+using the [native session procedure](runbook.md#independent-build-sessions).
+If it is unavailable, report the blocker rather than silently switching.
 
 `architecte`, test-engineer, and reviewers may support a lot as separate,
 explicitly authorized assignments from the primary session. They do not own

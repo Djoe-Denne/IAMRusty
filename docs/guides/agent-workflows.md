@@ -78,6 +78,12 @@ files a profile should edit: architects can write proposed design records,
 test engineers edit the required tests and fixtures, and independent
 reviewers report findings for the author to fix.
 
+Project profiles do not pin a model. For native subagents, omit `model` so
+[OpenCode inherits the parent session's model](https://opencode.ai/docs/agents/#model).
+Pass an explicit override only when requested by the user. Independent Build
+sessions have no parent; the [delivery coordinator](../../.agents/skills/aiforall-parallel-delivery/runbook.md#independent-build-sessions)
+passes the active selection explicitly.
+
 The primary `build` session also owns delivery refinement and prioritization.
 OpenCode discovers repository skills under `.agents/skills/`. The general
 review skills (`review`, `review-*`) are advertised only to reviewer

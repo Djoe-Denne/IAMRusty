@@ -9,7 +9,7 @@ CI outcome so wait time does not look like agent time.
 
 ```text
 Wave: <identity>; approved scope: <story revisions / examples>; base: <SHA>
-Ownership: <lot, root session ID, verified agent=build and meta/muse-ember-1.1#max, absolute worktree, branch, shared surfaces>
+Ownership: <lot, root session ID, verified agent=build, provider/model and optional variant, absolute worktree, branch, shared surfaces>
 Admission: <independent | sequenced after ... | blocked because ...>
 Wake-up: <lot/phase, prompt ID and cutoff or exact revision/run, background job ID, log, deadline, next action>
 Contract: <observable evidence, exclusions, migrations and integration order>
@@ -35,22 +35,25 @@ structurally. Perform these steps only for work packages authorized to start.
 
 1. Prepare the lot's worktree and record its exact branch and base. Prefer the
    existing verified Build session when resuming. Before any new dispatch,
-   confirm that `build` is a primary profile (`GET /api/agent/build`) and
-   that the Meta `muse-ember-1.1` model and its `max` variant are enabled
-   in the native model catalogue (`GET /api/model`). If unavailable or
-   quota-limited, report the blocker; never select a fallback on your own.
+   confirm that `build` is a primary profile (`GET /api/agent/build`).
+   For a new lot, read the coordinator's active `model` from
+   `GET /api/session/{coordinatorID}` unless the user requested a specific
+   model. Verify the selected provider, model ID and optional variant against
+   `GET /api/model`. If the selection is unknown or unavailable, report the
+   blocker rather than guessing.
 2. Create a top-level session with `POST /api/session`. Supply the explicit
-   Build agent, Meta model with effort, and absolute worktree directory.
+   Build agent, selected model and absolute worktree directory.
    **Do not omit `model`; omit `parentID`.** The native API uses a separate
    provider ID and unqualified model ID. OpenCode uses the parent's location
    for child creation, and that topology is wrong even if a child is
-   subsequently moved to the right worktree.
+   subsequently moved to the right worktree. Replace the placeholders below
+   with the verified selection. Omit `variant` when none was selected.
 
    ```json
    {
      "title": "Build | STORY-021 | Sentinel Sync test pilot",
      "agent": "build",
-     "model": {"providerID": "meta", "id": "muse-ember-1.1", "variant": "max"},
+     "model": {"providerID": "<providerID>", "id": "<modelID>", "variant": "<variant>"},
      "location": {"directory": "C:/absolute/repository/.worktrees/s021"}
    }
    ```
@@ -58,9 +61,10 @@ structurally. Perform these steps only for work packages authorized to start.
 3. Persist the returned session ID and read it back with
    `GET /api/session/{sessionID}`. Require the same ID, `agent == "build"`,
    absent or null `parentID`, `location.directory` equal to the intended
-   worktree after path normalization, and all three explicit `model` fields
-   as above. A missing top-level `model` means the session can inherit a
-   default; it does not pass. On resume, keep the existing owner. If its
+   worktree after path normalization, and a `model` matching the recorded
+   selection, including the presence or absence of a variant. A missing
+   top-level `model` is not proof of inheritance. On resume, keep the existing
+   owner and its recorded selection unless the user changes it. If its
    selection is missing or different, change the verified idle session
    using `POST /api/session/{sessionID}/model` with the same `model` object,
    then read it back. Never change an active run or send a prompt with
@@ -177,10 +181,10 @@ qualification while the local slot is unavailable.
 - **Wrong session shape:** The returned session has `agent: "architecte"`, a
   `parentID`, or a different worktree. Reject it before sending a prompt, keep
   any existing work, and report the mismatch rather than starting a substitute.
-- **Missing or wrong model:** A new Build inherits `opencode-go`, or
-  reports Muse Ember 1.1 without the `max` variant. Do not dispatch.
+- **Missing or wrong model:** A new Build reports a different provider,
+  model or variant from the selected one. Do not dispatch.
   Restore the exact selection on a verified idle owner and read it back.
-  If the Meta connection cannot serve it, stop and report the blocker.
+  If the selected provider cannot serve it, stop and report the blocker.
 - **No notification path:** The client cannot deliver shell completion to the
   coordinator. Do not send a worker prompt or claim a monitored launch.
 - **Fast, slow, and failed:** One Build finishes before its waiter starts,
