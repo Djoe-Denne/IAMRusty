@@ -200,11 +200,12 @@ impl DbFixture<ProviderTokensEntity, ProviderTokenModel, ProviderTokenActiveMode
                     .clone()
                     .unwrap_or_else(|| "github".to_string()),
             ),
-            access_token: ActiveValue::Set(
+            work_connection_id: ActiveValue::Set(None),
+            access_token: ActiveValue::Set(Some(
                 self.access_token
                     .clone()
                     .unwrap_or_else(TestData::access_token),
-            ),
+            )),
             refresh_token: ActiveValue::Set(
                 self.refresh_token.resolve(Some(TestData::refresh_token())),
             ),
@@ -275,7 +276,10 @@ impl ProviderTokenFixture {
 
     /// Get the access token
     pub fn access_token(&self) -> &str {
-        &self.model().access_token
+        self.model()
+            .access_token
+            .as_deref()
+            .expect("delegated token fixture")
     }
 
     /// Get the refresh token

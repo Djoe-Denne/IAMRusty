@@ -23,12 +23,12 @@ impl TokenReadRepositoryImpl {
     }
 
     /// Convert a database model to domain `ProviderTokens`
-    fn to_domain(model: provider_tokens::Model) -> ProviderTokens {
-        ProviderTokens {
-            access_token: model.access_token,
+    fn to_domain(model: provider_tokens::Model) -> Option<ProviderTokens> {
+        Some(ProviderTokens {
+            access_token: model.access_token?,
             refresh_token: model.refresh_token,
             expires_in: model.expires_in.and_then(|e| u64::try_from(e).ok()),
-        }
+        })
     }
 }
 
@@ -49,7 +49,7 @@ impl TokenReadRepository for TokenReadRepositoryImpl {
             .one(self.db.as_ref())
             .await?;
 
-        Ok(tokens.map(Self::to_domain))
+        Ok(tokens.and_then(Self::to_domain))
     }
 
     async fn get_provider_link(
@@ -98,7 +98,8 @@ mod provider_link_mapping_tests {
             id: 1,
             user_id: Uuid::nil(),
             provider: provider.to_string(),
-            access_token: "tok".to_string(),
+            access_token: Some("tok".to_string()),
+            work_connection_id: None,
             refresh_token: None,
             expires_in: None,
             created_at: NaiveDateTime::default(),

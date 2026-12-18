@@ -36,7 +36,8 @@ impl TokenRepositoryImpl {
             user_id: Set(user_id),
             provider: Set(provider.as_str().to_string()),
             provider_user_id: Set(provider_user_id),
-            access_token: Set(tokens.access_token.clone()),
+            access_token: Set(Some(tokens.access_token.clone())),
+            work_connection_id: Set(None),
             refresh_token: Set(tokens.refresh_token.clone()),
             expires_in: Set(tokens.expires_in.and_then(|e| i32::try_from(e).ok())),
             created_at: Set(Utc::now().naive_utc()),
@@ -45,12 +46,12 @@ impl TokenRepositoryImpl {
     }
 
     /// Convert a database model to domain `ProviderTokens`
-    fn to_domain(model: provider_tokens::Model) -> ProviderTokens {
-        ProviderTokens {
-            access_token: model.access_token,
+    fn to_domain(model: provider_tokens::Model) -> Option<ProviderTokens> {
+        Some(ProviderTokens {
+            access_token: model.access_token?,
             refresh_token: model.refresh_token,
             expires_in: model.expires_in.and_then(|e| u64::try_from(e).ok()),
-        }
+        })
     }
 }
 
@@ -69,7 +70,7 @@ impl TokenReadRepository for TokenRepositoryImpl {
             .one(&self.db)
             .await?;
 
-        Ok(tokens.map(Self::to_domain))
+        Ok(tokens.and_then(Self::to_domain))
     }
 
     async fn get_provider_link(
@@ -123,10 +124,13 @@ impl TokenWriteRepository for TokenRepositoryImpl {
             .await?;
 
         if let Some(existing) = existing {
+            if existing.work_connection_id.is_some() {
+                return Err(DbErr::Custom("Cannot replace a work sign-in link".into()));
+            }
             // Update existing tokens
             let mut model = provider_tokens::ActiveModel::from(existing);
             model.provider_user_id = Set(provider_user_id);
-            model.access_token = Set(tokens.access_token.clone());
+            model.access_token = Set(Some(tokens.access_token.clone()));
             model.refresh_token = Set(tokens.refresh_token.clone());
             model.expires_in = Set(tokens.expires_in.and_then(|e| i32::try_from(e).ok()));
             model.updated_at = Set(Utc::now().naive_utc());
@@ -151,6 +155,7 @@ impl TokenWriteRepository for TokenRepositoryImpl {
         provider: &Provider,
     ) -> Result<(), Self::Error> {
         let result = ProviderTokensEntity::delete_many()
+            .filter(provider_tokens::Column::WorkConnectionId.is_null())
             .filter(provider_tokens::Column::UserId.eq(user_id))
             .filter(provider_tokens::Column::Provider.eq(provider.as_str()))
             .exec(&self.db)
@@ -177,7 +182,8 @@ mod provider_link_mapping_tests {
             id: 1,
             user_id: Uuid::nil(),
             provider: provider.to_string(),
-            access_token: "tok".to_string(),
+            access_token: Some("tok".to_string()),
+            work_connection_id: None,
             refresh_token: None,
             expires_in: None,
             created_at: NaiveDateTime::default(),

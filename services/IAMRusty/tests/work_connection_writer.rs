@@ -38,13 +38,14 @@ use iam_domain::{
         },
         repository::{
             work_connection::{Mutation, WorkConnectionRepository, WriteError},
-            IdentityRepository,
+            IdentityRepository, TokenReadRepository, TokenWriteRepository,
         },
         totp::TotpStore as _,
     },
 };
 use iam_infra::repository::{
     browser_session::PostgresBrowserSessionStore, identity_repository::SeaOrmIdentityRepository,
+    token_read::TokenReadRepositoryImpl, token_write::TokenWriteRepositoryImpl,
     totp::SeaOrmTotpStore, SeaOrmWorkConnectionRepository,
 };
 use rustycog::{command::GenericCommandService, permission::PrincipalRef};
@@ -1275,6 +1276,7 @@ async fn enroll_enterprise_factor(
     db: &Arc<DatabaseConnection>,
     store: &SeaOrmTotpStore,
     issuer: &str,
+    connection_id: Uuid,
 ) -> EnterpriseFactorOwner {
     let user = fixtures::DbFixtures::create_user_with_email_password(
         db,
@@ -1289,14 +1291,16 @@ async fn enroll_enterprise_factor(
         .create(&Identity::platform(account, issuer))
         .await
         .unwrap();
-    fixtures::DbFixtures::provider_token()
-        .user_id(account)
-        .provider("research")
-        .provider_user_id(WORK_SUBJECT)
-        .access_token("synthetic-work-access-token")
-        .commit(db.clone())
-        .await
-        .unwrap();
+    // This writer test starts from an already confirmed link, not a
+    // delegated credential. It does not qualify the public Link journey.
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO provider_tokens (user_id, provider, provider_user_id, work_connection_id)
+         VALUES ($1, 'research', $2, $3)",
+        [account.into(), WORK_SUBJECT.into(), connection_id.into()],
+    ))
+    .await
+    .unwrap();
     let enrollment = store.begin(account).await.unwrap();
     let seed = totp_app_oracle::seed_from_uri(&enrollment.otpauth_uri).unwrap();
     let enrolled_step = totp_app_oracle::usable_step(None).await.unwrap();
@@ -1315,6 +1319,83 @@ async fn enroll_enterprise_factor(
         seed,
         enrolled_step,
     }
+}
+
+#[tokio::test]
+#[serial]
+async fn work_identity_is_readable_as_a_link_but_never_as_a_credential() {
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let actor = PrincipalRef::new("https://platform.example", Uuid::new_v4()).unwrap();
+    let versions = BTreeMap::from([(1, [1; 32])]);
+    let slot = ApprovedSlot {
+        registration: registration(21),
+        default_version: 1,
+        versions: &versions,
+    };
+    writer
+        .apply(
+            slot,
+            admin(&actor, slot.registration),
+            operation(None),
+            CREATE,
+        )
+        .await
+        .unwrap();
+    let user = fixtures::DbFixtures::user()
+        .username("identity-only")
+        .commit(db.clone())
+        .await
+        .unwrap();
+    let provider = "research".parse().unwrap();
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO provider_tokens (user_id, provider, provider_user_id, work_connection_id)
+         VALUES ($1, 'research', $2, $3)",
+        [
+            user.id().into(),
+            WORK_SUBJECT.into(),
+            slot.registration.connection_id.into(),
+        ],
+    ))
+    .await
+    .unwrap();
+    let read = TokenReadRepositoryImpl::new(db.clone());
+    let write = TokenWriteRepositoryImpl::new(db.clone());
+    assert!(read
+        .get_provider_tokens(user.id(), &provider)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(write
+        .save_provider_tokens(
+            user.id(),
+            &provider,
+            "another-subject".into(),
+            iam_domain::entity::provider::ProviderTokens {
+                access_token: "fixture-credential".into(),
+                refresh_token: None,
+                expires_in: None,
+            }
+        )
+        .await
+        .is_err());
+    write
+        .delete_provider_tokens(user.id(), &provider)
+        .await
+        .unwrap();
+    let link = read
+        .get_provider_link(user.id(), &provider)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(link.provider_user_id, WORK_SUBJECT);
+    assert!(read
+        .get_provider_tokens(user.id(), &provider)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 async fn await_enterprise_factor(
@@ -1413,7 +1494,7 @@ async fn revocation_between_factor_debit_and_session_commit_blocks_enterprise_lo
     let directory = tempfile::tempdir().unwrap();
     let key = common::create_fixture_totp_key(&directory).unwrap();
     let totp = Arc::new(SeaOrmTotpStore::new(db.clone(), Some(&key)).unwrap());
-    let owner = enroll_enterprise_factor(&db, &totp, &issuer).await;
+    let owner = enroll_enterprise_factor(&db, &totp, &issuer, target.connection_id).await;
     let store =
         PostgresBrowserSessionStore::new(db.clone(), issuer, config.jwt.public_base_url, totp)
             .with_work_connections(catalogue);

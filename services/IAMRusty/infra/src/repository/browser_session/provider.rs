@@ -358,14 +358,21 @@ async fn validate_linked_provider_account(
     let linked = tx
         .query_one_raw(statement(
             "SELECT p.id FROM provider_tokens p JOIN identities i ON i.user_id=p.user_id
-              WHERE p.user_id=$1 AND p.provider=$5 AND p.provider_user_id=$2
-             AND i.issuer=$3 AND i.subject=$4 AND i.kind='platform' FOR UPDATE OF p, i",
+             WHERE p.user_id=$1 AND p.provider=$5 AND p.provider_user_id=$2
+               AND i.issuer=$3 AND i.subject=$4 AND i.kind='platform'
+               AND ((NOT $6 AND p.work_connection_id IS NULL) OR
+                    ($6 AND p.work_connection_id = (
+                        SELECT connection_id FROM iam_browser_work_attempts WHERE reference_hash=$7
+                    )))
+             FOR UPDATE OF p, i",
             vec![
                 user.id.into(),
                 subject.into(),
                 issuer.into(),
                 user.id.to_string().into(),
                 provider.into(),
+                row.work_bound.into(),
+                row.reference_hash.clone().into(),
             ],
         ))
         .await

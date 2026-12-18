@@ -734,10 +734,19 @@ async fn roll_back_fixture_migrations(
                 RAISE EXCEPTION 'expected the IAM fixture public schema';
             END IF;
              IF to_regclass('public.iam_work_connections') IS NOT NULL THEN
-                TRUNCATE public.iam_work_connection_test_results,
-                         public.iam_work_connection_history,
-                         public.iam_work_connection_materials,
-                         public.iam_work_connections;
+                 IF EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_schema='public' AND table_name='provider_tokens'
+                     AND column_name='work_connection_id') THEN
+                     TRUNCATE public.iam_work_connection_test_results,
+                              public.iam_work_connection_history,
+                              public.iam_work_connection_materials,
+                              public.iam_work_connections, public.provider_tokens;
+                 ELSE
+                     TRUNCATE public.iam_work_connection_test_results,
+                              public.iam_work_connection_history,
+                              public.iam_work_connection_materials,
+                              public.iam_work_connections;
+                 END IF;
              END IF;
              IF to_regclass('public.iam_work_signin_references') IS NOT NULL THEN
                  IF to_regclass('public.iam_browser_work_attempts') IS NOT NULL THEN

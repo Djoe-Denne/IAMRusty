@@ -37,7 +37,8 @@ impl TokenWriteRepositoryImpl {
             user_id: Set(user_id),
             provider: Set(provider.as_str().to_string()),
             provider_user_id: Set(provider_user_id),
-            access_token: Set(tokens.access_token.clone()),
+            access_token: Set(Some(tokens.access_token.clone())),
+            work_connection_id: Set(None),
             refresh_token: Set(tokens.refresh_token.clone()),
             expires_in: Set(tokens
                 .expires_in
@@ -69,10 +70,13 @@ impl TokenWriteRepository for TokenWriteRepositoryImpl {
             .await?;
 
         if let Some(existing) = existing {
+            if existing.work_connection_id.is_some() {
+                return Err(DbErr::Custom("Cannot replace a work sign-in link".into()));
+            }
             // Update existing tokens
             let mut model = provider_tokens::ActiveModel::from(existing);
             model.provider_user_id = Set(provider_user_id);
-            model.access_token = Set(tokens.access_token.clone());
+            model.access_token = Set(Some(tokens.access_token.clone()));
             model.refresh_token = Set(tokens.refresh_token.clone());
             model.expires_in = Set(tokens
                 .expires_in
@@ -101,6 +105,7 @@ impl TokenWriteRepository for TokenWriteRepositoryImpl {
         debug!(user_id = %user_id, provider = %provider.as_str(), "Deleting provider tokens");
 
         let delete_result = ProviderTokensEntity::delete_many()
+            .filter(provider_tokens::Column::WorkConnectionId.is_null())
             .filter(provider_tokens::Column::UserId.eq(user_id))
             .filter(provider_tokens::Column::Provider.eq(provider.as_str()))
             .exec(self.db.as_ref())

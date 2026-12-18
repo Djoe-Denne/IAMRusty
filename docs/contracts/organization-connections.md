@@ -96,6 +96,18 @@ and local MFA; authentication alone grants no resource access. It does not
 ratify ADR 0421 as a whole or qualify enterprise signup, new account linking,
 provisioning, SAML or native OIDC.
 
+### Shared IAM provider links
+
+On 2026-12-18 the owner chose to extend IAM's existing `provider_tokens`
+model for explicitly confirmed work sign-in links. A work link references
+the immutable organization connection and the verified provider subject.
+It contains no access token, refresh token or token lifetime. It is an
+identity link, never a delegated credential. A token lookup returns no
+credential for this row. Ordinary OAuth credential writes must not replace
+it, and session issuance rechecks the exact connection as well as the
+provider, subject and linked account. Existing delegated OAuth rows retain
+their credentials and have no work connection.
+
 ### Browser behavior
 
 **Discovery.** `POST /iam/api/browser/enterprise/connections {entry}` resolves
