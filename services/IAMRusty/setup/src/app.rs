@@ -808,7 +808,7 @@ fn setup_browser_http_security(
         config
             .work_connections
             .iter()
-            .any(|entry| entry.protocol == iam_configuration::WorkProtocol::Ldap),
+            .any(|entry| entry.protocol.is_directory()),
     );
     let browser = if edge {
         browser.with_replicated_account()

@@ -37,7 +37,7 @@ impl WorkConnectionCatalogue {
             .is_some_and(|slot| slot.signup)
     }
 
-    /// Only LDAP slots that registered the exact additional callback support Signup.
+    /// Only directory slots with the exact additional callback support Signup.
     #[must_use]
     pub fn signup_provider(&self, provider: &Provider) -> bool {
         self.slots
@@ -46,10 +46,10 @@ impl WorkConnectionCatalogue {
     }
 
     #[must_use]
-    pub fn ldap_provider(&self, provider: &Provider) -> bool {
+    pub fn directory_provider(&self, provider: &Provider) -> bool {
         self.slots
             .values()
-            .any(|slot| slot.protocol == WorkProtocol::Ldap && slot.provider == *provider)
+            .any(|slot| slot.protocol.is_directory() && slot.provider == *provider)
     }
 
     /// Select the approved authority under the organization found by the writer.
@@ -63,7 +63,7 @@ impl WorkConnectionCatalogue {
     ) -> Result<(ApprovedSlot<'_>, &Provider), Refusal> {
         let approved = self.resolve(organization, WorkConnectionTarget::Connection(connection))?;
         let slot = &self.slots[&approved.registration.registration_id];
-        if slot.protocol != WorkProtocol::Ldap {
+        if !slot.protocol.is_directory() {
             return Err(Refusal::WrongRegistration);
         }
         let provider = &slot.provider;
@@ -225,6 +225,7 @@ impl Slot {
 fn authority_fingerprint(entry: &WorkConnectionConfig) -> [u8; 32] {
     let protocol = match entry.protocol {
         WorkProtocol::Ldap => "ldap",
+        WorkProtocol::ActiveDirectory => "ad",
         WorkProtocol::Saml => "saml",
         WorkProtocol::Oidc => "oidc",
     };
@@ -279,8 +280,8 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
         return Err(Refusal::InvalidConfiguration);
     }
     let prefix = format!("{}iam/api/auth/{id}", origin.as_str());
-    let ldap = entry.protocol == WorkProtocol::Ldap;
-    let callbacks: &[&str] = if ldap && connector.redirect_uris.len() == 2 {
+    let directory = entry.protocol.is_directory();
+    let callbacks: &[&str] = if directory && connector.redirect_uris.len() == 2 {
         &["callback", "test-callback"]
     } else {
         &["callback", "signup-callback", "test-callback"]
@@ -294,5 +295,5 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
     {
         return Err(Refusal::InvalidConfiguration);
     }
-    Ok(ldap && callbacks.len() == 3)
+    Ok(directory && callbacks.len() == 3)
 }

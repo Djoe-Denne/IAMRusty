@@ -54,7 +54,7 @@ function versions(value: unknown): number[] {
 function registration(value: unknown) {
   check(record(value));
   const { registration_id, protocol, default_version } = value;
-  check(uuid(registration_id) && (protocol === "ldap" || protocol === "saml" || protocol === "oidc"));
+  check(uuid(registration_id) && (protocol === "ldap" || protocol === "ad" || protocol === "saml" || protocol === "oidc"));
   check(positive(default_version) && versions(value.configuration_versions).includes(default_version));
   return { registration_id, protocol, default_version };
 }

@@ -20,6 +20,18 @@ coordinated validation. Admit traffic only for matching registration fingerprint
 stale replicas fail closed. Stage candidates separately from the active material.
 Direct OIDC bypasses WorkConnect. LDAP/SAML use the [bridge](work-connect.md).
 
+**Directory profiles (owner decision, 2026-12-18).** The IAM catalogue
+distinguishes `ldap` from `ad` in the immutable authority fingerprint.
+Both require the same exact callback registration and admission checks.
+Switching between them is not a configuration revision. The AD DS
+registration binds one search scope and one dedicated read-only credential,
+rotated by the operator. Names (`sAMAccountName` or UPN) select a directory
+candidate only. Bind authentication to its immutable `objectGUID` and verify
+the authenticated principal before issuing any result. Neither an unverified
+lookup nor a matching email can establish the subject. Qualification requires
+an isolated Microsoft AD DS environment; the OpenLDAP campaign does not
+provide one.
+
 **Administration.** Base `B = /hive/api/organizations/{organization_id}/work-connections`.
 Every request requires [gateway session admission](browser-session-edge-admission.md)
 and a fresh proof for the exact request. Hive checks the current organization
@@ -140,7 +152,7 @@ their credentials and have no work connection.
 **Discovery.** `POST /iam/api/browser/enterprise/connections {entry}` resolves
 an opaque, revocable organization-issued reference to its server-side scope.
 Return `200` with only enabled, eligible connection IDs, labels and
-`signup_available`. The latter requires a separately registered LDAP signup
+`signup_available`. The latter requires a separately registered directory signup
 callback. Discovery never authorizes an operation. Invalid,
 expired or empty scopes return the same empty list. No global organization
 search, email inference or membership grant. Require same-origin transport

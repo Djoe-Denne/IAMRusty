@@ -19,6 +19,55 @@ HTTPS URIs on the same IAM origin. Signup requires Test; omitting Signup keeps
 it disabled. SAML continues to use only its original callback. Codes are
 bound to the selected callback and the S256 proof.
 
+## Microsoft AD DS (not qualified)
+
+This is a distinct, opt-in LDAPS profile, not Windows SSO. There has been
+no Microsoft target run. **Do not enable it without verifying that the DC
+returns the authenticated user's SID in RFC 4532 Who Am I.** Microsoft
+[also permits a mutable `DOMAIN\name` response](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715).
+Such responses, absent support and all other forms fail closed. A group
+SID or a second lookup by name cannot substitute for this proof.
+
+Register `protocol = "ad"` in the IAM catalogue, with a new authority,
+issuer, slug and directory namespace. Use the exact IAM callbacks above.
+Replace only the connection's provider
+section with operator-supplied values, for example:
+
+```toml
+[connections.provider]
+type = "ad_ds"
+endpoint = "ldaps://dc01.example.org:636"
+people_dn = "OU=People,DC=example,DC=org"
+ca_file = "/run/work-connect/example-ad-ca.pem"
+search_account_guid = "10000000-0000-0000-0000-000000000001"
+search_password_file = "/run/work-connect/example-ad-reader"
+```
+
+Pin one domain controller and its CA. Delegate only read access to a
+dedicated search account outside the human-only OU. It must see all
+eligible entries and search attributes in that subtree, including
+`objectGUID` and `objectSid`. Keep service accounts out of this scope:
+an ordinary AD user object by itself cannot prove a person operates it.
+Use a unique, randomly generated search password per connection, mounted
+as a private UTF-8 file (32–4096 bytes, optionally one LF or CRLF). Never
+put it in TOML. Suspend admission and drain outstanding requests before
+rotating the reader password. Replace the file before resuming traffic
+to prevent repeated stale binds. Restart each instance to revalidate
+the catalogue, then run a new Test before enabling the connection.
+A changed file fails closed until restart.
+
+One escaped equality search matches UPN or `sAMAccountName`. The bridge
+requires one enabled normal user, rejects referrals and incomplete results,
+and [binds by braced GUID](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6a5891b8-928e-4b75-a4a5-0e3b77eaca52).
+It compares the authenticated SID with the selected object's SID, then
+repeats the scoped search with the same reader on the same connection.
+Both identifiers must match. Only `ad_ds:` plus the canonical lowercase
+[objectGUID](https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties)
+enters the existing organization- and issuer-scoped subject derivation.
+There is no LDAP fallback or group import. Follow the
+[isolated qualification plan](../../docs/contracts/work-connect.md#microsoft-ad-ds);
+the generic OpenLDAP fixture is not AD DS evidence.
+
 ## Code and ownership
 
 - `domain`: validated authorization inputs, issuer-scoped subjects, protocol

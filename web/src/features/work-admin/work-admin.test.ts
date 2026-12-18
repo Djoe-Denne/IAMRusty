@@ -46,6 +46,9 @@ describe("organization administration", () => {
   it("rejects untrusted selectors, invalid defaults and byte-overlong labels", () => {
     const choice = { registration_id: operation, protocol: "ldap", default_version: 2, configuration_versions: [1] };
     expect(() => parseList({ connections: [], registrations: [choice] })).toThrow();
+    const ad = { ...choice, protocol: "ad", default_version: 1 };
+    expect(parseList({ connections: [], registrations: [ad] }).registrations[0]?.protocol).toBe("ad");
+    expect(() => parseList({ connections: [], registrations: [{ ...ad, protocol: "unregistered" }] })).toThrow();
     expect(() => parseList({ connections: [{ ...detail, connection_id: "../other" }], registrations: [] })).toThrow();
     expect(validLabel("é".repeat(64))).toBe(true);
     expect(validLabel("é".repeat(65))).toBe(false);

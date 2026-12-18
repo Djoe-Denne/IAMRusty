@@ -11,7 +11,7 @@ The [Compose routes](envoy.yaml) and [Kind routes](../apps/overlays/kind-mesh/en
 - POST `/iam/api/browser/enterprise/` with exactly `connections`, `start`,
   `test/start`, or `link/` and `signup/` followed by one of `start`,
   `complete`, `confirm`, `cancel`. IAM applies its browser boundary and
-  enables these routes only with a configured LDAP registration.
+  enables these routes only with a configured LDAP or AD DS registration.
 
 The base meshes register no enterprise issuer. For an LDAP deployment, add
 **GET only** routes for each approved IAM callback URI before the protected

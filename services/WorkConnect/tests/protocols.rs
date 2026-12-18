@@ -24,10 +24,41 @@ use work_connect_domain::{
     port::{repository::TransactionRepository, Authenticator, Evidence},
     Authorization, Failure, Transaction,
 };
-use work_connect_infra::{repository::Store, CpuBudget, ServiceProvider};
+use work_connect_infra::{repository::Store, ActiveDirectory, CpuBudget, ServiceProvider};
 use work_connect_setup::AppBuilder;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+#[tokio::test]
+async fn ad_reader_rotation_requires_a_fresh_registration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let trust = fixtures::certificates(105)?;
+    let ca = write(dir.path(), "directory-ca", &trust.ca)?;
+    let reader = Uuid::new_v4();
+    let path = write(dir.path(), "reader", &Uuid::new_v4().simple().to_string())?;
+    let register = || {
+        ActiveDirectory::new(
+            "ldaps://dc.example.invalid:636".into(),
+            "OU=People,DC=example,DC=invalid".into(),
+            &ca,
+            reader,
+            path.clone(),
+            CpuBudget::default(),
+        )
+    };
+    let first = register()?;
+    ensure!(first.start().await?.is_none());
+    fs::write(&path, " ")?;
+    ensure!(register().is_err(), "empty reader credential accepted");
+    fs::write(&path, Uuid::new_v4().simple().to_string())?;
+    ensure!(matches!(first.start().await, Err(Failure::Unavailable)));
+    let next = register()?;
+    ensure!(next.start().await?.is_none());
+    ensure!(first.search_secret_digest() != next.search_secret_digest());
+    fs::write(&path, vec![b'x'; 4099])?;
+    ensure!(register().is_err(), "oversized reader credential accepted");
+    Ok(())
+}
 
 #[tokio::test]
 #[serial_test::serial]
@@ -123,6 +154,7 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
             &fixtures::synthetic_key(300 + u64::try_from(index)?)?,
         )?;
         match &mut item.provider {
+            Provider::AdDs { .. } => return Err(anyhow!("AD DS requires a separate target")),
             Provider::Ldap {
                 endpoint: address,
                 people_dn,

@@ -7,6 +7,6 @@ pub mod repository;
 mod saml;
 
 pub use blocking::CpuBudget;
-pub use directory::Directory;
+pub use directory::{ActiveDirectory, Directory};
 pub use issuer::Issuer;
 pub use saml::ServiceProvider;

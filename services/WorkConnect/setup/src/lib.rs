@@ -18,7 +18,9 @@ use work_connect_domain::{
     Connection,
 };
 use work_connect_http::{create_prefixed_router, create_router, Publication, SERVICE_PREFIX};
-use work_connect_infra::{repository::Store, CpuBudget, Directory, Issuer, ServiceProvider};
+use work_connect_infra::{
+    repository::Store, ActiveDirectory, CpuBudget, Directory, Issuer, ServiceProvider,
+};
 
 /// One composition root in both deployment modes.
 pub struct AppBuilder(Config);
@@ -43,6 +45,77 @@ fn read(path: &Path) -> Result<String, DomainError> {
 fn boot_error(stage: &str) -> DomainError {
     DomainError::InvalidInput {
         message: format!("WorkConnect startup failed: {stage}"),
+    }
+}
+
+fn reserve_secret(secrets: &mut HashSet<String>, digest: String) -> Result<(), DomainError> {
+    if secrets.insert(digest) {
+        Ok(())
+    } else {
+        Err(boot_error("connection registration"))
+    }
+}
+
+#[test]
+fn directory_and_client_credentials_share_one_non_disclosing_reuse_check() {
+    let mut secrets = HashSet::new();
+    let fingerprint = work_connect_domain::digest("synthetic reader");
+    assert!(reserve_secret(&mut secrets, fingerprint.clone()).is_ok());
+    let duplicate = reserve_secret(&mut secrets, fingerprint.clone()).expect_err("reuse");
+    assert!(!duplicate.to_string().contains(&fingerprint));
+    assert!(reserve_secret(&mut secrets, work_connect_domain::digest("other client")).is_ok());
+}
+
+fn authenticator(
+    provider: Provider,
+    issuer: &str,
+    store: &Store,
+    cpu: CpuBudget,
+    secrets: &mut HashSet<String>,
+) -> Result<Arc<dyn Authenticator>, DomainError> {
+    match provider {
+        Provider::Ldap {
+            endpoint,
+            people_dn,
+            ca_file,
+        } => Ok(Arc::new(
+            Directory::new(endpoint, people_dn, read(&ca_file)?.as_bytes())
+                .map_err(|_| boot_error("directory trust"))?,
+        )),
+        Provider::AdDs {
+            endpoint,
+            people_dn,
+            ca_file,
+            search_account_guid,
+            search_password_file,
+        } => {
+            let directory = ActiveDirectory::new(
+                endpoint,
+                people_dn,
+                &ca_file,
+                search_account_guid,
+                search_password_file,
+                cpu,
+            )
+            .map_err(|_| boot_error("AD DS registration"))?;
+            reserve_secret(secrets, directory.search_secret_digest().to_owned())?;
+            Ok(Arc::new(directory))
+        }
+        Provider::Saml {
+            entity_id,
+            metadata_file,
+            certificate_file,
+        } => Ok(Arc::new(
+            ServiceProvider::new(
+                issuer,
+                &entity_id,
+                &read(&metadata_file)?,
+                read(&certificate_file)?,
+                store.clone(),
+                cpu,
+            )
+            .map_err(|_| boot_error("SAML metadata or bindings"))?,
+        )),
     }
 }
 
@@ -82,36 +155,12 @@ impl AppBuilder {
                 || !secret
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                || !secrets.insert(work_connect_domain::digest(secret))
                 || !keys.insert(signer.jwks().to_owned())
             {
                 return Err(boot_error("connection registration"));
             }
-            let upstream: Arc<dyn Authenticator> = match item.provider {
-                Provider::Ldap {
-                    endpoint,
-                    people_dn,
-                    ca_file,
-                } => Arc::new(
-                    Directory::new(endpoint, people_dn, read(&ca_file)?.as_bytes())
-                        .map_err(|_| boot_error("directory trust"))?,
-                ),
-                Provider::Saml {
-                    entity_id,
-                    metadata_file,
-                    certificate_file,
-                } => Arc::new(
-                    ServiceProvider::new(
-                        &issuer,
-                        &entity_id,
-                        &read(&metadata_file)?,
-                        read(&certificate_file)?,
-                        store.as_ref().clone(),
-                        cpu,
-                    )
-                    .map_err(|_| boot_error("SAML metadata or bindings"))?,
-                ),
-            };
+            reserve_secret(&mut secrets, work_connect_domain::digest(secret))?;
+            let upstream = authenticator(item.provider, &issuer, &store, cpu, &mut secrets)?;
             let client = Connection {
                 issuer,
                 organization: item.organization,
