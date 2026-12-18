@@ -1,27 +1,53 @@
 ---
 name: aiforall-mcp-workflow
-description: Routes oodhive code exploration and impact analysis through rust-code-mcp, ttsc-graph for web TypeScript, and Serena, with QMD/Obsidian for knowledge and Context Mode for large outputs. Load before Rust behavior search, TypeScript graph queries, symbolic navigation, or cross-file review. Covers missing results, worktree scope, and bounded fallbacks.
+description: Use Rust Code MCP first for oodhive Rust behavior, architecture, debugging, reuse and change impact, even with a known symbol. Use Serena for precise inspection and edits, ttsc-graph for Web TypeScript and Context Mode for large outputs. Load before exploration, symbolic navigation or cross-file review, including delegated work.
 ---
 
 # Méthode MCP — oodhive
 
-Le contrat normatif est le bloc **Contrat MCP local** de `AGENTS.md` à la racine.
-Ce skill en précise l'exécution, sans élargir permissions, rôles ou périmètre.
-Pas d'invocation purement cérémonielle ; réutiliser briefing et état vérifiés.
+Follow [Explore and verify](../../../AGENTS.md#explore-and-verify). This skill
+does not expand the assignment or grant permissions.
 
-## 1. Choisir le point d'entrée
+## 1. Route the question, not the filename
 
-- Comportement Rust inconnu : `rust-code-mcp` **search hybride**, requête
-  descriptive précise, profil `local-qwen3-8b`, 3–5 candidats utiles. Lire les
-  meilleurs avant d'élargir. `get_similar_code` est un complément dense, pas
-  systématiquement une meilleure recherche.
-- Symbole/fichier connu : charger `serena`, appeler `initial_instructions` et
-  vérifier `get_current_config` une fois par connexion/contexte. Vérifier racine
-  et version réellement vues. Overview/corps ciblé, références/implémentations
-  selon le besoin ; pas de search sémantique obligatoire avant ce parcours.
-- Impact Rust : HIR `who_uses`, `who_calls`, `calls_from`, imports/signatures ou
-  réexports selon la question. Recouper les frontières utiles avec Serena et
-  sources ; chercher aussi tests, fixtures et cas négatifs.
+**Rust Code MCP owns nontrivial Rust exploration and impact analysis.**
+Knowing where a function lives does not establish how it works, what calls
+it or whether another implementation already exists. After reading the
+contract or review diff, use the smallest applicable query before widening
+file reads. Reuse an answer already verified for this question and revision.
+
+- **Where is the behavior?** Use hybrid `search` with a descriptive English
+  `keyword` and `embedding_profile: "local-qwen3-8b"`. Inspect the best 3–5
+  candidates first. For reuse, compare `similar_to_item` candidates against
+  the required contract before adding a new abstraction.
+- **What depends on a known item?** Use `who_uses` for consumers, `who_imports`
+  for bindings, `who_calls` for callers or `calls_from` for outgoing references.
+  Supply a qualified name. Use `call_graph` or a seeded `build_codemap` only
+  when the question spans multiple hops. Check the actual branch or data
+  flow in source before asserting behavior.
+- **What exactly should change?** Load `serena`, run `initial_instructions`
+  and verify `get_current_config` once per connection. Use `find_symbol` for
+  bodies, `find_implementations` for traits and `find_referencing_symbols`
+  for edit safety and missing coverage. Check diagnostics after relevant
+  edits. Never switch the shared project.
+- **Is it local?** Go directly to Serena for a precise body or local edit,
+  or use native tools for a literal, a known line or configuration. If the
+  task becomes a behavior or impact question, switch to Rust Code MCP.
+
+For example, `who_uses` on `iam_domain::port::browser_link::BrowserLinkStore`
+identified production consumers, while Serena also found imports in three
+integration-test helpers. If a variant such as `BrowserOperation::EnterpriseStart`
+has no HIR hits, query the enclosing enum for consumer modules and use Serena
+to isolate the variant. Check test targets, fixtures and negative paths
+separately before concluding that a change is covered.
+
+Use the [refresh rules](../../../docs/guides/agent-workflows.md#mcp-and-context)
+after changes. Read-only agents query the prepared snapshot. If it is stale,
+report the affected scope to the coordinator for refresh and use the bounded
+fallback for uncovered files.
+
+### Other sources
+
 - TypeScript in `web/`: discover `inspect_typescript_graph` in the tool catalog.
   Choose one operation: `entrypoints` or `tour` for orientation, `lookup` or
   `details` for declarations, and `trace` for callers, callees, or a call path.
@@ -156,7 +182,9 @@ faire porter à l'utilisateur la reconstruction des logs techniques.
   supprime pas son calcul. Aucun gain global, financier ou de latence garanti sans
   comparaison sur une tâche et une couverture équivalentes.
 
-Exemples : « Où un broker inerte dégrade-t-il la disponibilité ? » → recherche
-hybride puis lecture ; « Qui consomme cette factory connue ? » → relations HIR
-et sources ; renommage connu → impact et opération symbolique si permise.
-Ces exemples illustrent le routage, pas une liste d'appels à reproduire.
+For delegated Rust work, include the unresolved question, revision and any
+verified starting points in the brief. Return the relevant symbol or edge,
+the decision or test it changed, and any remaining uncertainty. A catalogue
+lookup, initialization or graph refresh alone supplies no behavioral evidence.
+If the tool is denied, stale or incomplete, name the limit and use the
+[bounded fallback](fallbacks.md). No call quota or duplicate analysis.

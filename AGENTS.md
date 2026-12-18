@@ -34,12 +34,18 @@
 ## Explore and verify
 
 - Load `aiforall-mcp-workflow` before Rust exploration, impact analysis,
-  symbolic edits, or Web TypeScript graph queries. Unknown Rust behavior:
-  Rust Code MCP (`local-qwen3-8b`); known symbols: Serena. Use `ttsc-graph`
-  for Web compiler facts. Check checkout coverage, references, and tests;
-  never switch the shared Serena project. Use native grep for exact matches,
-  QMD for notes, and Context Mode for large outputs. See the
-  [MCP operating rules](docs/guides/agent-workflows.md#mcp-and-context).
+  symbolic edits or Web TypeScript graph queries.
+  **Rust Code MCP is primary for Rust behavior, reuse and change impact**,
+  even with a known file or symbol. Start with hybrid `search` for an unknown
+  entry point or HIR (`who_uses`, `who_calls`, `calls_from`) for a known one.
+  Use Serena for precise bodies, implementations, edits and diagnostics.
+  Check tests separately; the graph can miss consumers.
+- Apply this routing to delegated Rust work too. Pass the open question and
+  any verified findings. Report the affected path and how it informed the
+  decision, or the coverage gap and fallback. Index maintenance is not analysis.
+  Local lookups need no graph detour. Use `ttsc-graph` for Web compiler facts,
+  native grep for exact matches, QMD for notes and Context Mode for large outputs.
+  See the [MCP operating rules](docs/guides/agent-workflows.md#mcp-and-context).
 - Refresh the Rust hypergraph after canonical Rust or Cargo edits before using
   graph results or handing off. See the MCP rules for refresh and fallbacks.
   Do not bypass an unavailable Context Mode without the user's agreement.

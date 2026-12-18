@@ -59,4 +59,10 @@ If implementation would change a component boundary or imposed constraint, stop 
 
 ## Code intelligence and editing — oodhive
 
-Follow the **Contrat MCP local** in root `AGENTS.md`; load `aiforall-mcp-workflow` before Rust exploration/impact/symbol edits (authorized file-read fallback: `.agents/skills/aiforall-mcp-workflow/SKILL.md`). Check consumers before cross-file edits, use the permitted operation suited to actual coverage, and retain behavioural validation. Keep the 8B resident; tool fallback does not expand your role or permissions.
+Load `aiforall-mcp-workflow` before Rust exploration or impact analysis.
+Reuse verified handoffs. For open behavior, reuse or impact questions, start
+with Rust Code MCP, including HIR consumers of a known contract. Use Serena
+for targeted inspection, references, implementations, edits and diagnostics.
+Check affected tests separately and retain behavioral validation. Follow the
+fallback and residency rules in `AGENTS.md`; tool availability does not
+expand your role or permissions.

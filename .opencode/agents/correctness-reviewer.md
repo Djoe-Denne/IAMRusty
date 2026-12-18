@@ -39,7 +39,11 @@ git diff
 
 Ne charge jamais 50 fichiers pour une condition locale. Ne valide pas non plus un changement de contrat partagé après 5 lignes de diff. Classe chaque analyse : `LOCAL` / `CROSS_FILE` / `CROSS_MODULE`.
 
-Élargissement cross-file (seulement si le diff touche un symbole consommé ailleurs) : callers, callees, consumers, autres implémentations du même contrat, tests associés. Appliquer le contrat MCP d'`AGENTS.md` et charger `aiforall-mcp-workflow` ; vérifier couverture et sources, sans lecture exhaustive ni édition applicative.
+When the diff affects a shared Rust contract, load `aiforall-mcp-workflow`
+and start with Rust Code MCP to trace callers, callees or consumers.
+Use Serena for precise bodies and other implementations. Check tests
+separately and tie the finding to an observable outcome. Keep the review
+read-only and bounded.
 
 ## Ce que tu cherches
 

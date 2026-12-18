@@ -50,6 +50,9 @@ the existing harness and its checks.
   only for the outbound HTTP boundary; it cannot replace a required real
   permission check. Queues stay off unless transport is under test.
 - Load `aiforall-mcp-workflow` before Rust exploration or impact analysis.
+  Start with Rust Code MCP to trace the behavior to its observable boundary.
+  Check existing integration targets and fixtures separately with Serena or
+  exact searches before proposing a new test.
   Read the [runtime gates](../../docs/guides/agent-workflows.md#local-runtime-and-infrastructure)
   and load `local-runtime-lifecycle` before runtime use. Load fixture skills
   only when authoring that type of fixture, and `aiforall-k6` with

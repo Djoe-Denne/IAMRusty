@@ -43,6 +43,11 @@ diff
 
 Diff sans surface sensible : `diff → classification → PASS`. Pas d'audit pentest complet à chaque review.
 
+When a Rust trust boundary requires tracing beyond the diff, load
+`aiforall-mcp-workflow` and use Rust Code MCP first to follow the affected
+callers and downstream checks. Verify actual control flow and denial paths
+in source before reporting reachability; a graph edge alone is insufficient.
+
 ## Deux passes obligatoires
 
 For React, browser sessions, WebViews or frontend tooling, apply the

@@ -9,6 +9,26 @@
   ],
   // Leave models unset so native subagents inherit the spawning session's selection.
   "agents": {
+    "explore": {
+      // Explore denies unlisted tools. Allow queries, not index or workspace mutations.
+      // OpenCode prefixes each 1MCP tool name with its configured server name.
+      "permissions": [
+        { "action": "skill", "resource": "aiforall-mcp-workflow", "effect": "allow" },
+        { "action": "skill", "resource": "serena", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_search", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_find_definition", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_function_signature", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_who_uses", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_who_uses_summary", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_who_imports", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_who_calls", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_calls_from", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_call_graph", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_build_codemap", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_similar_to_item", "resource": "*", "effect": "allow" },
+        { "action": "rust-code-mcp_rust-code-mcp_1mcp_get_similar_code", "resource": "*", "effect": "allow" }
+      ]
+    },
     "build": {
       "description": "Refine and prioritize approved work, handle routine tasks directly, and select specialists for architecture, verification, or independent review.",
       "permissions": [

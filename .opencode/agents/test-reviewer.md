@@ -56,7 +56,12 @@ git diff
 → les tests couvrent-ils ces risques ?
 ```
 
-Contexte élargi progressivement : `LOCAL` / `CROSS_FILE` / `CROSS_MODULE`. Appliquer le contrat MCP d'`AGENTS.md` et charger `aiforall-mcp-workflow` pour trouver les tests associés. Vérifier tests/fixtures/cfg et scénarios négatifs : zéro résultat ne prouve pas l'absence. Pas de lecture exhaustive ni d'édition applicative.
+Expand progressively: `LOCAL` / `CROSS_FILE` / `CROSS_MODULE`. For Rust
+behavior beyond the diff, load `aiforall-mcp-workflow` and use Rust Code
+MCP first to locate the path a regression must exercise. Check fixtures,
+`cfg`, integration targets and negative cases independently with Serena or
+exact searches. An empty graph result does not prove a missing test.
+Keep the review read-only and bounded.
 
 ## Ce que tu cherches
 

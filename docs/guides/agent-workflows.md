@@ -12,10 +12,18 @@ section of this guide before acting in its scope.
   changing a cross-file contract. Prefer symbolic edits when coverage and
   permissions allow; use targeted patches for small changes, configuration,
   docs, generated files, or worktrees the shared index cannot see.
-- For unknown Rust behavior, use hybrid Rust Code MCP with
-  `embedding_profile: "local-qwen3-8b"` and start with 3–5 useful candidates.
-  Follow HIR relationships and references to the affected public boundaries
-  and tests. For Web TypeScript use the [graph setup](ttsc-graph-mcp.md);
+- Start Rust behavior, reuse, debugging and impact questions with Rust Code
+  MCP. With no entry point, use hybrid `search` (`local-qwen3-8b`), then
+  inspect the best 3–5 candidates. With a known symbol, start from the
+  relevant HIR edge: `who_calls` upstream, `calls_from` downstream,
+  `who_uses` for consumers or `who_imports` for imports. Follow only the
+  paths needed for the decision. Verify the behavior in the source.
+- Go directly to Serena for a local symbol body, implementation lookup,
+  edit or diagnostic. Check test and fixture coverage independently;
+  integrations, macros and dynamic dispatch may be missing from HIR.
+  A literal search is appropriate for exact text, not a substitute for
+  analyzing a shared contract.
+- For Web TypeScript use the [graph setup](ttsc-graph-mcp.md);
   verify the checkout and `web/tsconfig.json`. Use Serena or targeted file
   reads for bodies and edits; use targeted worktree files when the graph
   covers only the canonical checkout. Never use `activate_project` on shared
@@ -38,8 +46,8 @@ section of this guide before acting in its scope.
   `ctx_execute_file` / `ctx_batch_execute`; discover the actual schemas.
   Filter long results before returning them. Keep independent successes if
   another call fails, inspect fulfilled results for errors, await in-flight
-  calls, and do not duplicate them. Do not require HIR plus Serena when one
-  suffices. For a real Context Mode outage, request consent before proceeding
+  calls, and do not duplicate them. Reuse relevant evidence at the same
+  revision. For a real Context Mode outage, request consent before proceeding
   with a bounded fallback; a script error is not an outage.
 - Use `aiforall-context-functions` for recurring or nontrivial post-processing
   when its validated functions apply. Keep candidate writes under its
@@ -83,6 +91,13 @@ Project profiles do not pin a model. For native subagents, omit `model` so
 Pass an explicit override only when requested by the user. Independent Build
 sessions have no parent; the [delivery coordinator](../../.agents/skills/aiforall-parallel-delivery/runbook.md#independent-build-sessions)
 passes the active selection explicitly.
+
+When delegating Rust exploration or review, pass the question, revision,
+known evidence and relevant test boundary. Ask for the dependency or
+behavior that informed the recommendation and any coverage limits.
+Reviewers start with the diff and apply Rust Code MCP when tracing beyond
+it. A local finding needs no unrelated search. The `explore` profile can
+query the prepared index; the primary session owns any required refresh.
 
 The primary `build` session also owns delivery refinement and prioritization.
 OpenCode discovers repository skills under `.agents/skills/`. The general
