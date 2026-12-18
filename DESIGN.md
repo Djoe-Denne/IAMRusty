@@ -13,11 +13,12 @@ define this record or approve decisions.
   approved tokens and defaults. Purpose, not library defaults, defines our
   visual identity.
 - The launch landing remains a technical baseline.
-- Maintain one [Web component reference](docs/design/ui-reference.md) with
-  four approved appearances: Carnet commun, Forge ouverte, Agora, and Original.
-  Every shared component has a version in each appearance, with the same
-  interaction and accessibility. The single active appearance determines the
-  whole page composition, including its shared components and page-level styles.
+- Use exactly three Web profiles: **Carnet commun**, **Forge ouverte** and
+  **Agora**. The [Web component reference](docs/design/ui-reference.md) shows
+  the same controls in each profile. The selected profile governs the whole
+  page, including headings, controls, focus and page-level styles. Review
+  every new or changed screen in all three profiles, with the same behavior
+  and accessibility in each.
 
 ## Adding a decision
 

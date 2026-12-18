@@ -2,6 +2,11 @@
 
 - Read the task's approved behavior and relevant sections of [DESIGN.md](../DESIGN.md).
   Consult [PRODUCT.md](../PRODUCT.md) when a user or product assumption matters.
+- Use only the three [shared profiles](src/shared/ui/appearance.ts): Carnet
+  commun, Forge ouverte and Agora. Use the reference's themed typography
+  and controls. Render and review each changed screen in all three profiles
+  at narrow and wide sizes, including after redirects. A default-only
+  screenshot does not establish profile support.
 - Follow the [frontend delivery guide](../docs/guides/frontend-delivery.md).
   Keep React, TypeScript, Router and Material UI conventions. Reuse an existing
   component, native semantics or a suitable MUI component before adding a dependency.

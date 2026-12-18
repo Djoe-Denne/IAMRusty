@@ -1,6 +1,7 @@
 import { getContrastRatio } from "@mui/material/styles";
 import { expect, test } from "@playwright/test";
 import { calculateThumbprint } from "dpop";
+import { profiles } from "./profiles";
 
 // STORY-001 v2 example 2; selected email contract in web-signup-account.md.
 // Simulated browser boundary only: not real IAM session or mail-delivery proof.
@@ -10,12 +11,13 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-test("signup keeps the existing-account choice readable in all four appearances", async ({ page }) => {
+test("signup keeps the existing-account choice readable in all three profiles", async ({ page }) => {
   await page.goto("/signup");
   const main = page.getByRole("main");
   const appearance = main.getByRole("combobox", { name: "Apparence", exact: true });
   const existing = main.getByRole("link", { name: "Se connecter à un compte existant", exact: true });
-  for (const id of ["carnet", "forge", "agora", "origine"]) {
+  await expect(appearance.getByRole("option")).toHaveText(profiles.map(({ name }) => name));
+  for (const { id } of profiles) {
     await appearance.selectOption(id);
     await expect(main).toHaveAttribute("data-appearance", id);
     await expect.poll(async () => {
