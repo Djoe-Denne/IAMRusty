@@ -103,7 +103,9 @@ function AccountSettingsRoute() {
         signInMethods={state.kind === "verified" ? <>
           <ProfileAddresses key={revision} bindingKeyId={state.account.bindingKeyId} />
           <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
-          <WorkLinkSettings bindingKeyId={state.account.bindingKeyId} />
+          <WorkLinkSettings bindingKeyId={state.account.bindingKeyId}
+            onLinked={() => { refreshAddresses(previous => previous + 1); }} />
+          <Button component={Link} to="/work-connections">Administrer les connexions professionnelles</Button>
           <PasswordChangeSettings showError={passwordChangeError}
             onChangePassword={(current, next, signal) =>
               browserChangePassword(state.account.bindingKeyId, current, next, signal)}
@@ -169,6 +171,22 @@ export const router = createBrowserRouter([
     lazy: async () => {
       const { PasswordRecoveryPage } = await import("../features/sign-in/PasswordRecoveryPage");
       return { Component: PasswordRecoveryPage };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/work-connections/test/complete",
+    lazy: async () => {
+      const { WorkAdminRoute, testReturnLoader } = await import("./WorkAdminRoute");
+      return { loader: testReturnLoader, element: <WorkAdminRoute callback /> };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/work-connections/:organizationId?",
+    lazy: async () => {
+      const { WorkAdminRoute } = await import("./WorkAdminRoute");
+      return { Component: WorkAdminRoute };
     },
     HydrateFallback: LoginRouteFallback,
   },

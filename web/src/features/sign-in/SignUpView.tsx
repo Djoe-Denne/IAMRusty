@@ -5,7 +5,8 @@ import { ActionButton } from "../../shared/ui/ActionButton";
 import { uiAppearances, type UiAppearance } from "../../shared/ui/appearance";
 import { ChoiceField } from "../../shared/ui/choices";
 import { UiAppearanceSurface } from "../../shared/ui/UiAppearanceProvider";
-import { guidedExistingSignInPath } from "./browserClient";
+import { guidedExistingSignInPath, type WorkConnectionChoice } from "./browserClient";
+import type { WorkContext } from "./workIntent";
 
 export interface SignUpState {
   kind: "choice" | "email" | "username" | "inbox";
@@ -22,6 +23,9 @@ interface SignUpViewProps {
   signInPath: string;
   onEmailChoice: () => void;
   onGithubChoice: () => Promise<void>;
+  workContext?: WorkContext | undefined;
+  workChoices?: readonly WorkConnectionChoice[] | undefined;
+  onWorkChoice: (connectionId: string) => Promise<void>;
   onCredentials: (credentials: { email: string; password: string }) => Promise<void>;
   onUsername: (username: string) => Promise<void>;
   onResend: () => Promise<void>;
@@ -39,14 +43,20 @@ const errorMessages = {
 };
 
 /** Shared creation/existing-account entry, shown once before selecting a method. */
-function AccountChoice({ onEmailChoice, onGithubChoice, disabled }: Pick<SignUpViewProps,
-  "onEmailChoice" | "onGithubChoice"> & { disabled: boolean }) {
+function AccountChoice({ onEmailChoice, onGithubChoice, workContext, workChoices, onWorkChoice, disabled }: Pick<SignUpViewProps,
+  "onEmailChoice" | "onGithubChoice" | "workContext" | "workChoices" | "onWorkChoice"> & { disabled: boolean }) {
   return (
     <Stack spacing={2}>
       <Typography>Créez un compte ou retrouvez votre compte existant.</Typography>
       <ActionButton onClick={onEmailChoice} disabled={disabled} fullWidth>Créer un compte avec une adresse e-mail</ActionButton>
       <ActionButton onClick={() => { void onGithubChoice(); }} disabled={disabled} fullWidth>Créer un compte avec GitHub</ActionButton>
-      <Button component={RouterLink} to={guidedExistingSignInPath} sx={{ color: "text.primary" }}>
+      {workChoices?.map(choice => (
+        <ActionButton key={choice.connection_id} onClick={() => { void onWorkChoice(choice.connection_id); }}
+          disabled={disabled} fullWidth sx={{ overflowWrap: "anywhere" }}>
+          Créer un compte avec {choice.label}
+        </ActionButton>
+      ))}
+      <Button component={RouterLink} to={guidedExistingSignInPath} state={workContext} disabled={disabled} sx={{ color: "text.primary" }}>
         Se connecter à un compte existant
       </Button>
     </Stack>
@@ -104,6 +114,7 @@ export function SignUpView(props: SignUpViewProps) {
               </Typography>
               {state.error && <Alert ref={errorAlert} tabIndex={-1} severity="error" id={`${id}-error`}>{errorMessages[state.error]}</Alert>}
               {state.kind === "choice" && <AccountChoice onEmailChoice={props.onEmailChoice}
+                workContext={props.workContext} workChoices={props.workChoices} onWorkChoice={props.onWorkChoice}
                 onGithubChoice={props.onGithubChoice} disabled={busy} />}
               {(state.kind === "email" || state.kind === "username") && (
                 <Box component="form" key={state.kind} onSubmit={submit}

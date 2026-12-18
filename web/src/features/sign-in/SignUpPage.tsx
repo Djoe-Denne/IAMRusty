@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { useUiAppearance } from "../../shared/ui/UiAppearanceProvider";
-import { BrowserSignInError, browserSignup, normalizeReturnTo, resendVerification, signInError, startGithubSignup } from "./browserClient";
+import { BrowserSignInError, browserSignup, normalizeReturnTo, resendVerification, signInError, startGithubSignup, startWorkSignup } from "./browserClient";
+import { rememberWork, useWorkChoices, workContext } from "./workIntent";
 import { SignUpView, type SignUpState } from "./SignUpView";
 
 function signupError(error: unknown): NonNullable<SignUpState["error"]> {
@@ -22,6 +23,8 @@ export function SignUpPage() {
   const active = useRef<AbortController | null>(null);
   const { appearance, selectAppearance } = useUiAppearance();
   const location = useLocation();
+  const work = workContext(location.state);
+  const choices = useWorkChoices(work?.entry);
   const returnTo = normalizeReturnTo(new URLSearchParams(location.search).get("return_to"));
   const signInPath = `/login?return_to=${encodeURIComponent(returnTo)}`;
 
@@ -31,7 +34,7 @@ export function SignUpPage() {
   }, []);
 
   async function perform(
-    operation: "signup" | "signup_complete" | "resend" | "github",
+    operation: "signup" | "signup_complete" | "resend" | "github" | "work",
     body: Record<string, string>,
   ) {
     if (active.current) return;
@@ -39,7 +42,14 @@ export function SignUpPage() {
     active.current = request;
     setState(previous => ({ kind: previous.kind, pending: true }));
     try {
-      if (operation === "github") {
+      if (operation === "work") {
+        const choice = choices?.find(item => item.connection_id === body.connection_id && item.signup_available);
+        if (!work || !choice) throw new BrowserSignInError("flow_unavailable");
+        const result = await startWorkSignup(work.entry, choice.connection_id, work.returnTo, request.signal);
+        if (active.current !== request || request.signal.aborted) return;
+        rememberWork("signup", work, result.bindingKeyId);
+        window.location.assign(result.authorizationUrl);
+      } else if (operation === "github") {
         const destination = await startGithubSignup(request.signal);
         if (active.current === request && !request.signal.aborted) window.location.assign(destination);
       } else if (operation === "resend") {
@@ -74,6 +84,9 @@ export function SignUpPage() {
       signInPath={signInPath}
       onEmailChoice={() => { setState({ kind: "email" }); }}
       onGithubChoice={() => perform("github", {})}
+      workContext={work}
+      workChoices={choices?.filter(choice => choice.signup_available)}
+      onWorkChoice={connection_id => perform("work", { connection_id })}
       onCredentials={credentials => perform("signup", credentials)}
       onUsername={username => perform("signup_complete", { username })}
       onResend={() => perform("resend", {})}

@@ -31,12 +31,13 @@ def render():
     routes = manager["typed_config"]["route_config"]["virtual_hosts"][0]["routes"]
     wanted = [
         route for route in routes
-        if route.get("name") in {"web_static", "web_static_password_recovery", "web_static_project"}
+        if route.get("name") in {"web_static", "web_static_password_recovery", "web_static_project",
+                                 "web_static_work_connections"}
         or route["match"].get("path") == "/iam/.well-known/jwks.json"
         or route["match"].get("prefix") == "/iam/"
     ]
-    if len(wanted) != 5:
-        raise ValueError("Expected the web, project, recovery, public JWKS and IAM fallback edge routes")
+    if len(wanted) != 6:
+        raise ValueError("Expected web, project, work connections, recovery, public JWKS and IAM fallback routes")
     web_cluster, = (cluster for cluster in resources["clusters"] if cluster["name"] == "web")
     return {"static_resources": {
         "listeners": [{

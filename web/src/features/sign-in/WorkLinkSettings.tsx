@@ -3,22 +3,26 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { ActionButton } from "../../shared/ui/ActionButton";
 import {
-  BrowserSignInError, browserWorkConnections, cancelWorkLink, confirmWorkLink, previewWorkLink, startWorkLink,
+  BrowserSignInError, browserWorkConnections, cancelWorkLink, confirmWorkLink, guidedExistingSignInPath, previewWorkLink, startWorkLink,
   type WorkConnectionChoice,
 } from "./browserClient";
+import { forgetWork, readWork, rememberWork, type WorkContext } from "./workIntent";
 
 type Stage = { kind: "loading" | "linked" }
   | { kind: "choices"; connections: WorkConnectionChoice[] }
   | { kind: "confirm"; preview: Awaited<ReturnType<typeof previewWorkLink>> }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; reauthenticate?: boolean };
 
 function failure(error: unknown): Stage {
   if (error instanceof BrowserSignInError) {
     if (error.code === "provider_already_linked") {
       return { kind: "error", message: "Ce compte professionnel est déjà lié." };
     }
+    if (error.code === "provider_email_conflict") {
+      return { kind: "error", message: "L’adresse e-mail de ce compte professionnel ne peut pas être utilisée pour cette liaison." };
+    }
     if (error.code === "reauthentication_required") {
-      return { kind: "error", message: "Reconnectez-vous avec une méthode déjà associée, puis ouvrez à nouveau le lien de votre organisation." };
+      return { kind: "error", reauthenticate: true, message: "Reconnectez-vous avec une méthode déjà associée, puis recommencez la liaison." };
     }
     if (error.code === "verified_address_required") {
       return { kind: "error", message: "Vérifiez d’abord une adresse e-mail de votre compte oodhive." };
@@ -27,21 +31,26 @@ function failure(error: unknown): Stage {
   return { kind: "error", message: "Liaison indisponible. Rouvrez le lien de votre organisation pour réessayer." };
 }
 
-export function WorkLinkSettings({ bindingKeyId }: { bindingKeyId: string }) {
+export function WorkLinkSettings({ bindingKeyId, onLinked }: { bindingKeyId: string; onLinked: () => void }) {
   const { search, hash, key } = useLocation();
   const entries = new URLSearchParams(hash.slice(1)).getAll("work");
-  const entry = entries.length === 1 ? entries[0] : undefined;
+  const saved = readWork("link");
+  const continuation = saved?.keyId === bindingKeyId ? saved : undefined;
+  const entry = entries.length === 1 ? entries[0] : !hash && !search ? continuation?.entry : undefined;
   const returning = new URLSearchParams(search).get("link") === "work";
   if (!entry && !returning) return null;
   return <WorkLinkPanel key={`${bindingKeyId}:${key}`} bindingKeyId={bindingKeyId}
-    entry={returning ? undefined : entry} />;
+    entry={returning ? undefined : entry} continuation={continuation} onLinked={onLinked} />;
 }
 
-function WorkLinkPanel({ bindingKeyId, entry }: { bindingKeyId: string; entry: string | undefined }) {
+function WorkLinkPanel({ bindingKeyId, entry, continuation, onLinked }: {
+  bindingKeyId: string; entry: string | undefined; continuation: WorkContext | undefined; onLinked: () => void;
+}) {
   const heading = useId();
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const active = useRef<AbortController | null>(null);
   const navigate = useNavigate();
+  const retry = entry && entry !== continuation?.entry ? { entry, returnTo: "/account/settings", guided: false } : continuation;
   useEffect(() => {
     const request = new AbortController();
     active.current = request;
@@ -71,13 +80,23 @@ function WorkLinkPanel({ bindingKeyId, entry }: { bindingKeyId: string; entry: s
       setStage({ kind: "loading" });
       if (typeof action === "object" && entry) {
         const url = await startWorkLink(entry, action.connection_id, request.signal, bindingKeyId);
-        if (!request.signal.aborted) window.location.assign(url);
+        if (!request.signal.aborted && retry) {
+          rememberWork("link", retry, bindingKeyId);
+          window.location.assign(url);
+        }
       } else if (stage.kind === "confirm" && action === "cancel") {
         await cancelWorkLink(stage.preview.attemptId, request.signal, bindingKeyId);
-        if (!request.signal.aborted) await navigate("/account/settings", { replace: true });
+        if (!request.signal.aborted) {
+          forgetWork("link", bindingKeyId);
+          await navigate("/account/settings", { replace: true });
+        }
       } else if (stage.kind === "confirm" && action === "confirm") {
         await confirmWorkLink(stage.preview, request.signal, bindingKeyId);
-        if (!request.signal.aborted) setStage({ kind: "linked" });
+        if (!request.signal.aborted) {
+          forgetWork("link", bindingKeyId);
+          setStage({ kind: "linked" });
+          onLinked();
+        }
       }
     } catch (error) {
       if (!request.signal.aborted) setStage(failure(error));
@@ -109,7 +128,14 @@ function WorkLinkPanel({ bindingKeyId, entry }: { bindingKeyId: string; entry: s
           </ActionButton>
         </>}
         {stage.kind === "linked" && <Typography role="status">Compte professionnel lié.</Typography>}
-        {stage.kind === "error" && <Button component={Link} to="/account/settings">Retour aux paramètres</Button>}
+        {stage.kind === "error" && stage.reauthenticate && retry && (
+          <Button component={Link} state={retry}
+            to={retry.guided ? guidedExistingSignInPath : "/login?return_to=%2Faccount%2Fsettings"}>
+            Se reconnecter pour lier ce compte
+          </Button>
+        )}
+        {stage.kind === "error" && <Button component={Link} to="/account/settings"
+          onClick={() => { forgetWork("link", bindingKeyId); }}>Retour aux paramètres</Button>}
       </Stack>
     </Paper>
   );

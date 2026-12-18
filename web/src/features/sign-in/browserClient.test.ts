@@ -83,6 +83,7 @@ describe("browser proof operation wiring (synthetic binding)", () => {
   const sessionChallenge = { ...challenge, nonce: "a".repeat(97) + "A" };
 
   function setup() {
+    vi.stubGlobal("navigator", { locks: { request: (_: string, _options: LockOptions, run: () => Promise<unknown>) => run() } });
     vi.stubGlobal("window", { location: { origin: "https://oodhive.example" } });
     mocks.binding.mockResolvedValue({ keyId, publicJwk, pair });
     mocks.create.mockResolvedValue({ keyId, publicJwk, pair });

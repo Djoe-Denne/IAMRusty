@@ -21,8 +21,12 @@ const WEB_CSP: &str = concat!(
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 );
 
-async fn require_canonical_project_path(request: Request, next: Next) -> Response {
-    if let Some(id) = request.uri().path().strip_prefix("/projects/") {
+async fn require_canonical_resource_path(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if let Some(id) = path.strip_prefix("/projects/").or_else(|| {
+        path.strip_prefix("/work-connections/")
+            .filter(|tail| *tail != "test/complete")
+    }) {
         let is_canonical = id.len() == 36
             && id.bytes().enumerate().all(|(index, byte)| match index {
                 8 | 13 | 18 | 23 => byte == b'-',
@@ -63,6 +67,18 @@ fn routes(dist: &Path) -> Router {
             get_service(ServeFile::new(dist.join("index.html"))),
         )
         .route(
+            "/work-connections",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
+            "/work-connections/{id}",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
+            "/work-connections/test/complete",
+            get_service(ServeFile::new(dist.join("index.html"))),
+        )
+        .route(
             "/signup",
             get_service(ServeFile::new(dist.join("index.html"))),
         )
@@ -97,7 +113,7 @@ fn routes(dist: &Path) -> Router {
             header::REFERRER_POLICY,
             HeaderValue::from_static("no-referrer"),
         ))
-        .route_layer(middleware::from_fn(require_canonical_project_path));
+        .route_layer(middleware::from_fn(require_canonical_resource_path));
 
     let assets = Router::new()
         .nest_service(
@@ -156,6 +172,19 @@ mod tests {
             ("/login/complete", StatusCode::OK, Some("no-cache")),
             ("/account/settings", StatusCode::OK, Some("no-cache")),
             ("/account/settings/other", StatusCode::NOT_FOUND, None),
+            ("/work-connections", StatusCode::OK, Some("no-cache")),
+            (
+                "/work-connections/6f31cf47-09e7-4321-9998-f97423cb57bc",
+                StatusCode::OK,
+                Some("no-cache"),
+            ),
+            (
+                "/work-connections/test/complete",
+                StatusCode::OK,
+                Some("no-cache"),
+            ),
+            ("/work-connections/invalid", StatusCode::NOT_FOUND, None),
+            ("/work-connections/test/other", StatusCode::NOT_FOUND, None),
             ("/signup", StatusCode::OK, Some("no-cache")),
             ("/signup/complete", StatusCode::OK, Some("no-cache")),
             ("/verify-email", StatusCode::OK, Some("no-cache")),

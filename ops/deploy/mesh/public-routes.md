@@ -8,6 +8,21 @@ The [Compose routes](envoy.yaml) and [Kind routes](../apps/overlays/kind-mesh/en
 - POST `/iam/api/auth/password/reset-request`, `reset-validate`, `reset-confirm`
 - GET/HEAD `/iam/api/auth/github/callback`, `/iam/api/auth/github/signup-callback`
 - Explicit browser signup, sign-in, challenge, link and lifecycle routes.
+- POST `/iam/api/browser/enterprise/` with exactly `connections`, `start`,
+  `test/start`, or `link/` and `signup/` followed by one of `start`,
+  `complete`, `confirm`, `cancel`. IAM applies its browser boundary and
+  enables these routes only with a configured LDAP registration.
+
+The base meshes register no enterprise issuer. For an LDAP deployment, add
+**GET only** routes for each approved IAM callback URI before the protected
+IAM fallback, using its literal path and the same principal-header stripping
+as the GitHub return. Register `callback` and `test-callback`, plus
+`signup-callback` only when explicitly configured, beneath the exact
+`/iam/api/auth/{slug}/` path. Unknown slugs, suffixes, HEAD and other methods
+must not enter that exemption. Mirror the approved list in OAuthConnect and
+WorkConnect; see [organization connections](../../../docs/contracts/organization-connections.md).
+The isolated [qualification gateway](../../tests/k6/ci/config/envoy.yaml)
+registers Orion and Nova only for the lifetime of that campaign.
 
 IAM verifies the pending browser proof or consumes a bound OAuth transaction
 before exchange. Established-session operations use the browser key and session

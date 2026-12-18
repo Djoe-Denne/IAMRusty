@@ -5,7 +5,7 @@ import { useNavigate } from "react-router";
 import { UiAppearanceSurface, useUiAppearance } from "../../shared/ui/UiAppearanceProvider";
 import {
   BrowserSignInError, cancelApp, confirmApp, prepareApp, requestReplacement,
-  type AppChange, type BrowserTotpEnrollment,
+  type AppChange, type BrowserTotpEnrollment, type SignInSource,
 } from "./browserClient";
 
 const pendingKey = "oodhive-app-replacement";
@@ -190,14 +190,16 @@ export function ReplaceApp({ bindingKeyId, owner }: { bindingKeyId: string; owne
   </Stack>;
 }
 
-export function LostApp({ onBack }: { onBack: () => void }) {
+export function LostApp({ onBack, source = "password", workKeyId }: {
+  onBack: () => void; source?: SignInSource; workKeyId?: string | undefined;
+}) {
   const { appearance } = useUiAppearance();
   return <UiAppearanceSurface appearance={appearance}>
     <Container component="main" maxWidth="sm" sx={{ py: 6 }}>
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 4 } }}>
         <Stack spacing={3}>
           <Typography component="h1" variant="h4">Récupérer l’accès à mon compte</Typography>
-          <ChangeForm change={{ kind: "recover" }} onBack={onBack} />
+          <ChangeForm change={{ kind: "recover", source, keyId: workKeyId }} onBack={onBack} />
         </Stack>
       </Paper>
     </Container>

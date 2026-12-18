@@ -20,7 +20,8 @@ import { UiAppearanceSurface } from "../../shared/ui/UiAppearanceProvider";
 import { formValue } from "../../shared/forms/formValue";
 
 import { VerificationResend } from "./VerificationResend";
-import type { WorkConnectionChoice } from "./browserClient";
+import { guidedExistingSignInPath, type WorkConnectionChoice } from "./browserClient";
+import type { WorkContext } from "./workIntent";
 
 export type SignInState = (
   | { kind: "credentials" }
@@ -29,7 +30,7 @@ export type SignInState = (
 ) & {
   pending?: boolean;
   navigating?: boolean;
-  error?: "rejected" | "provider-rejected" | "work-provider-rejected" | "expired" | "throttled" | "unavailable"
+  error?: "rejected" | "provider-rejected" | "work-provider-rejected" | "work-unlinked" | "expired" | "throttled" | "unavailable"
     | "secure-session-unavailable" | "registration_incomplete" | "email_not_verified";
 };
 
@@ -43,6 +44,7 @@ export interface SignInViewProps {
   onRecoverApp?: () => void;
   onGitHub: () => void | Promise<void>;
   workConnections?: readonly WorkConnectionChoice[] | undefined;
+  workContext?: WorkContext | undefined;
   onWorkConnection?: ((connection: string) => void | Promise<void>) | undefined;
   onConfirmAccount: () => void | Promise<void>;
   onRestart: () => void;
@@ -74,6 +76,7 @@ function SignInPanel({
   onRecoverApp,
   onGitHub,
   workConnections,
+  workContext,
   onWorkConnection,
   onConfirmAccount,
   onRestart,
@@ -101,6 +104,7 @@ function SignInPanel({
       : "La connexion est momentanément indisponible. Réessayez dans quelques instants.",
     "provider-rejected": "La connexion avec GitHub n’a pas abouti. Réessayez ou utilisez votre adresse e-mail.",
     "work-provider-rejected": "La connexion avec votre compte professionnel n’a pas abouti. Réessayez avec votre lien d’organisation.",
+    "work-unlinked": "Ce compte professionnel n’est pas lié. Connectez-vous à votre compte oodhive pour le lier ou choisissez de créer un compte si votre organisation le permet.",
     expired: "Cette tentative de connexion n’est plus valide. Recommencez la connexion.",
     throttled: "Trop de tentatives de connexion. Patientez avant de réessayer.",
     registration_incomplete: "Terminez votre inscription en choisissant un nom d’utilisateur.",
@@ -367,7 +371,9 @@ function SignInPanel({
                     ))}
                   </Stack>
                 )}
-                <Link href="/signup" sx={{ textAlign: "center" }}>Créer un compte</Link>
+                {workContext && <Link component={RouterLink} to={guidedExistingSignInPath} state={workContext}
+                  sx={{ textAlign: "center" }}>Se connecter à un compte existant</Link>}
+                <Link component={RouterLink} to="/signup" state={workContext} sx={{ textAlign: "center" }}>Créer un compte</Link>
               </Stack>
             )}
           </Stack>
