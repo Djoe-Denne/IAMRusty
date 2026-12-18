@@ -1,9 +1,10 @@
 ---
 id: STORY-024.02
 title: Manage organization connections and explicit account links
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
+updated_date: '2026-12-18T14:08:34Z'
 labels:
   - enterprise
   - technical
@@ -36,3 +37,9 @@ References: [Account and trust domains](../../../../../../docs/adr/0305-account-
 - [ ] #2 E2 - Verify the shared signup and linking rules of STORY-005, STORY-006 and STORY-007, including recent account proof, confirmation by the provider, any required second factor and conflict guidance without automatic reassignment.
 - [ ] #3 E3 - Demonstrate that authentication alone grants no organizational rights and that an organization block survives use of a different sign-in method.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+S01 / PR #132 (partial). Backend k6 E2E: required for E1-E3. Native tests cover the IAM writer, candidate Test, explicit Link, withdrawal between preview and confirmation, exact cancellation and stale operation rejection. The composed IAM HTTP witness uses an isolated connector. Hive requires both current writer authority and a fresh OpenFGA check. See docs/contracts/organization-connections.md. Deployed gates: auth-work-organizations and auth-work-ldap on the exact candidate. Enterprise signup and organization-wide blocking after alternate sign-in remain Unverified; STORY-031.01 owns the latter. No implicit grant or account creation.
+<!-- SECTION:NOTES:END -->

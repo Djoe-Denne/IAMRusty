@@ -1,9 +1,10 @@
 ---
 id: STORY-025.01
 title: Integrate Active Directory and LDAP sign-in
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
+updated_date: '2026-12-18T14:08:41Z'
 labels:
   - enterprise
   - technical
@@ -36,3 +37,9 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 - [ ] #1 E1 - Qualify one AD and one LDAP profile using isolated fixtures. Demonstrate stable directory-scoped identifiers across rename and distinguish identical names in two authorities.
 - [ ] #2 E2 - Verify successful continuation and local factor checks, and confirm no session on refusal, disabled directory identity or provider unavailability.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+S01 / PR #132 (partial). Backend k6 E2E: required. The OpenLDAP reference path uses the compiled Web application, the public gateway, IAM, OAuthConnect and WorkConnect. The auth-work-ldap case requires explicit association, a real local factor and independent Hive decisions on one session. Check the [PR qualification record](https://github.com/Djoe-Denne/IAMRusty/pull/132) for the exact revision and verdict. Unverified by this slice: AD, live rename, identical names across two directory authorities, disabled directory identity and a deployed directory outage. Keep both acceptance criteria open.
+<!-- SECTION:NOTES:END -->

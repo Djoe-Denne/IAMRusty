@@ -427,6 +427,7 @@
         "link-keeps-account": "functional",
         "real-factor-enrollment": "functional",
         "prior-session-ended": "cleanup",
+        "wrong-password-no-session": "functional",
         "separate-revocable-entry": "functional",
         "revocation-after-provider": "functional",
         "revoked-mfa-no-session": "functional",

@@ -140,12 +140,13 @@ async function signedOut(context) {
   return !(await context.cookies()).some((cookie) => cookie.name === '__Host-oodhive_session');
 }
 
-async function directory(page, cancel = false) {
+async function directory(page, attempt = 'login') {
   if (!await until(page, (expected) => location.href.startsWith(`${expected}/authorize?`)
       && Boolean(document.querySelector('#password')), issuer)) throw new Error('LDAP_FORM_MISSING');
+  const cancel = attempt === 'cancel';
   if (!cancel) {
     await page.locator('#user').fill('alex');
-    await page.locator('#password').fill(fixture.directory_password);
+    await page.locator('#password').fill(attempt === 'wrong-password' ? 'invalid' : fixture.directory_password);
   }
   await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click({ timeout: 15000 });
 }
@@ -184,15 +185,31 @@ async function activate(page) {
   return reference.value;
 }
 
-async function refusal(entry, cancel) {
+// A generic alert could also mean that discovery or the exchange failed.
+// Check the single IAM response without exporting its body or callback URL.
+function observeFailure(page, operation) {
+  const responses = [];
+  page.on('response', (response) => {
+    if (response.url() === `${origin}/iam/api/browser/${operation}`) responses.push(response);
+  });
+  return async (status, code) => {
+    if (responses.length !== 1 || responses[0].status() !== status) return false;
+    const body = await responses[0].json().catch(() => null);
+    return body?.error?.code === code && !body.registration_token;
+  };
+}
+
+async function refusal(entry, attempt) {
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
+    const failure = observeFailure(page, 'complete');
+    const expected = attempt === 'unlinked' ? 'provider_authentication_failed' : 'provider_cancelled';
     await page.goto(`${origin}/login?entry=${entry}`);
     await press(page, 'Annuaire Orion');
-    await directory(page, cancel);
+    await directory(page, attempt);
     const refused = await ready(page, `${origin}/login/complete?method=work`, 'main [role="alert"]');
-    expect(cancel ? 'cancel-no-session' : 'unlinked-no-session', refused && await signedOut(context));
+    expect(`${attempt}-no-session`, refused && await failure(400, expected) && await signedOut(context));
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -273,10 +290,7 @@ async function revokeDuringMfa(operator, factor) {
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
-    let mfaStatus;
-    page.on('response', (response) => {
-      if (response.url() === `${origin}/iam/api/browser/mfa`) mfaStatus = response.status();
-    });
+    const failure = observeFailure(page, 'mfa');
     await page.goto(`${origin}/login?entry=${attempt.entry}`);
     await press(page, 'Annuaire Orion');
     await directory(page);
@@ -288,7 +302,7 @@ async function revokeDuringMfa(operator, factor) {
       && json(revoked)?.reference_id === key && json(revoked)?.status === 'revoked');
     await submitFactor(page, factor);
     const refused = await until(page, (selector) => Boolean(document.querySelector(selector)), 'main [role=alert]');
-    expect('revoked-mfa-no-session', refused && mfaStatus === 409 && await signedOut(context));
+    expect('revoked-mfa-no-session', refused && await failure(409, 'flow_unavailable') && await signedOut(context));
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -297,14 +311,15 @@ export default async function () {
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   const reference = await administer();
-  await refusal(reference.entry, true);
-  await refusal(reference.entry, false);
+  await refusal(reference.entry, 'cancel');
+  await refusal(reference.entry, 'unlinked');
   // Independent, real password login in the existing k6 API client. Never
   // import its session into the browser under test.
   const operator = await browserSession(origin);
   expect('independent-admin-session', identity(await operator.password(fixture.owner, 'operator-password'),
     fixture.owner, true) && Boolean(operator.sessionCookie()));
   const factor = await prepare(reference);
+  await refusal(reference.entry, 'wrong-password');
   await revokeDuringMfa(operator, factor);
   expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
   const context = await browser.newContext();

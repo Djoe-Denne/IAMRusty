@@ -4,7 +4,7 @@ title: Decide the enterprise sign-in boundary owned by oodhive
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:50Z'
-updated_date: '2026-12-12T18:08:04Z'
+updated_date: '2026-12-18T14:08:27Z'
 labels:
   - enterprise
   - technical
@@ -76,4 +76,6 @@ Record which cases were observed, simulated or unverified. Compare protocol cove
 At 7f04f28d, ADR 0419 compares direct adapters and WorkConnect. The user requested the study followed by the RustyCog bridge described in docs/contracts/work-connect.md. Backend k6 E2E: required for the implemented E1 journeys (gateway, browser, IAM and OAuthConnect); deployed verification pending. E2 design findings are not performance measurements.
 
 E1: ADR 0419 traces IAM, OAuthConnect, WorkConnect and Hive ownership at 7f04f28d and distinguishes missing and unverified paths. Native protocols tests verified LDAP and SAML through the real OAuthConnect client, PostgreSQL single-use redemption and the separate Dex discovery/authorization control. E2: ADR 0419 compares both designs and records open choices; no matched cost benchmark. The additional service delivery remains in progress: gateway/IAM Chromium verification is blocked by the GitHub-only browser operation. The isolated pilot is not hosted proof.
+
+S01 / PR #132: the isolated WorkConnect pilot passed all 25 named checks against real OpenLDAP and SimpleSAMLphp in [hosted run 50282283408](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50282283408), repeated in [50287489496](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50287489496). This covers the bridge, not an IAM session. Backend k6 E2E: required. The platform gate is the separate auth-work-ldap case with the compiled Web bundle, local MFA and effective access. Neither pilot ratifies ADR 0419 or establishes direct OIDC or a cost comparison.
 <!-- SECTION:NOTES:END -->
