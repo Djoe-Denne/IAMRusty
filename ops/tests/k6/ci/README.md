@@ -189,7 +189,10 @@ and confirmed with a manually supplied unverified address. The new user
 has no access until the owner explicitly adds a read-only membership.
 The parent verifies that principal's exact read grant, observes its published
 event and Sentinel receipt, and the same session must read the organization
-successfully but cannot suspend Orion. Fourteen k6 HTTP requests belong to
+successfully but cannot suspend Orion. The disposable Hive instance sets
+`HIVE_OPENFGA__CACHE_TTL_SECONDS=0` so the earlier denial cannot replace
+the fresh decision on the projected grant. The campaign does not measure
+production cache expiry. Fourteen k6 HTTP requests belong to
 the separate client and seven single-use loopback requests synchronize
 the Test-only writer observation, membership and directory phases with the
 parent. Browser traffic is observed through Chromium. The same session must be allowed in the first
