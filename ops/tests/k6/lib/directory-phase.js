@@ -2,7 +2,7 @@
 // Web page, attach the operator's cookies, or follow a redirect with the body.
 import http from 'k6/http';
 
-const phases = ['membership', 'rename', 'disable', 'enable', 'outage', 'restore'];
+const phases = ['administration', 'membership', 'rename', 'disable', 'enable', 'outage', 'restore'];
 
 export function directoryPhase(fixture, phase) {
   const index = phases.indexOf(phase);

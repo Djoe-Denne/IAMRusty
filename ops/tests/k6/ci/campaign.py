@@ -980,6 +980,23 @@ class Campaign:
         users = int(self.sql("SELECT count(*) FROM users", database))
         previous = int(self.sql(grants, database + "_hive"))
         require(previous > 0, "E2E_WORK_MISSING_GRANT")
+        started = self.sql("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint", database)
+        require(started.isdecimal(), "E2E_WORK_CLOCK")
+
+        def verify_test_only():
+            # Before any Link, Signup or operator API login, only the one
+            # legitimate administrator session may have been created.
+            observe = partial(self.sql, record_stage=False)
+            effects = strict_json(observe(f"""SELECT json_build_object(
+                'users', (SELECT count(*) FROM users),
+                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
+                'sessions', count(*),
+                'administrator', count(*) FILTER (WHERE user_id='{subject}' AND terminated))
+                FROM iam_browser_states WHERE kind='session'
+                AND extract(epoch FROM created_at) * 1000000 >= {started}""", database))
+            require(effects == dict(users=users, work_links=0, sessions=1, administrator=1)
+                    and int(observe(grants, database + "_hive")) == previous, "E2E_WORK_TEST_SIDE_EFFECT")
+
         def verify_membership():
             observe = partial(self.sql, record_stage=False)
             nova = observe("SELECT p.user_id::text FROM provider_tokens p JOIN user_emails e ON e.user_id=p.user_id "
@@ -994,7 +1011,7 @@ class Campaign:
             require(grant == "organization:read", "E2E_WORK_NOVA_PERMISSION")
             self.require_projection(organization, "member_joined")
 
-        with directory_phases(self, verify_membership) as phases:
+        with directory_phases(self, verify_test_only, verify_membership) as phases:
             write_json(path, dict(run_id=run, owner=owner, organization=organization, other=other,
                                   directory_password=password, directory_phases=phases, **slot))
             self.scenario(evidence.LDAP_CASE)

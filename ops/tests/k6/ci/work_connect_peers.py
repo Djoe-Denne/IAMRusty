@@ -27,7 +27,7 @@ SAML_ORIGIN = f"https://localhost:{SAML_PORT}"
 BASE = "/simplesaml/"
 MAX_METADATA = 128 * 1024
 ATTEMPTS = 15
-DIRECTORY_PHASES = ("membership", "rename", "disable", "enable", "outage", "restore")
+DIRECTORY_PHASES = ("administration", "membership", "rename", "disable", "enable", "outage", "restore")
 NOVA = "nova-ldap"
 DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,)}
 DIRECTORY_FILES = "/container/services/openldap/assets/certs/"
@@ -381,7 +381,7 @@ class _Directory:
 
 
 @contextmanager
-def directory_phases(campaign, verify_membership):
+def directory_phases(campaign, verify_test_only, verify_membership):
     """Single-use k6 rendezvous. No arbitrary commands, targets or browser privileges."""
     directory = _Directory(campaign)
     nova = _Directory(campaign, NOVA)
@@ -411,7 +411,9 @@ def directory_phases(campaign, verify_membership):
                 return
             try:
                 phase = DIRECTORY_PHASES[completed]
-                if phase == "membership":
+                if phase == "administration":
+                    verify_test_only()
+                elif phase == "membership":
                     verify_membership()
                 else:
                     directory.apply(phase)

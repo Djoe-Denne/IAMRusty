@@ -160,9 +160,11 @@ foreign mutation denial, stale version rejection, receipt recovery, failed
 candidate isolation, restoration as an untested draft and suspension. A
 successful Test before suspension cannot authorize resumption. A fresh Test
 must restore the choice. The parent requires three successful Orion Test results,
-one Orion failure and one successful Nova Test. Terminal revocation removes only
-the Orion choice and
-preserves the established account session. The sign-in checks cover
+one Orion failure and one successful Nova Test. Before any Link or Signup,
+the parent verifies that only the administrator session was created and
+ended, with no new user, work identity or owner grant. Terminal revocation
+removes only the Orion choice and preserves the established account session.
+The sign-in checks cover
 cancelled and unlinked sign-in, explicit Link, actual TOTP enrollment, LDAP
 return through MFA and current account identity. Chromium also submits a
 wrong directory password after Link. Refusals require the exact IAM error,
@@ -175,7 +177,10 @@ renames the linked entry, verifies the same `entryUUID`, denies password
 authentication by directory policy and restores it, then withdraws and
 restores the Service endpoint using the disposable peer's readiness gate.
 A disabled bind must be refused with the correct password. An outage must
-end at a bridge-local 503 without an IAM callback. Final sign-in uses the
+end at a bridge-local 503 without an IAM callback. While the directory is
+still unavailable, the same browser must use the existing password and a
+fresh local code, recover the same account and retain its organization
+access boundaries. After restoration, final sign-in uses the
 renamed entry without relinking. Two tabs must reach MFA independently;
 only the first successful finalization can keep the browser session.
 Before renaming Orion, the same login at the separate Nova directory
@@ -184,10 +189,10 @@ and confirmed with a manually supplied unverified address. The new user
 has no access until the owner explicitly adds a read-only membership.
 The parent verifies that principal's exact read grant, observes its published
 event and Sentinel receipt, and the same session must read the organization
-successfully but cannot suspend Orion. Fourteen k6 HTTP requests belong to the separate
-client and six single-use loopback requests synchronize membership and directory phases
-with the parent; browser traffic is observed
-through Chromium. The same session must be allowed in the first
+successfully but cannot suspend Orion. Fourteen k6 HTTP requests belong to
+the separate client and seven single-use loopback requests synchronize
+the Test-only writer observation, membership and directory phases with the
+parent. Browser traffic is observed through Chromium. The same session must be allowed in the first
 organization and denied in the second. The parent correlates
 private writer counts for links, delegated credentials, Test, factors,
 sessions, grants, users and outstanding bridge transactions. Only counts

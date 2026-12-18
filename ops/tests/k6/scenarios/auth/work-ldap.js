@@ -341,7 +341,7 @@ async function refusal(entry, attempt, user = 'alex') {
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
-async function outage(entry) {
+async function outage(entry, factor) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const posts = [];
@@ -360,16 +360,27 @@ async function outage(entry) {
     const body = await posts[0]?.json().catch(() => null);
     expect('outage-no-session', failed && posts.length === 1 && posts[0].status() === 503
       && body?.error === 'temporarily_unavailable' && callbacks === 0 && await signedOut(context));
+    // Keep the directory unavailable throughout the independent password
+    // journey. Only the established password and a fresh local code may win.
+    expect('outage-password-requires-factor', await passwordPage(page, true) && await signedOut(context));
+    await submitFactor(page, factor);
+    expect('outage-password-same-account', await ready(page, settings, 'main h1') && await account(page));
+    const allowed = await bound(page, 'GET', scope, null);
+    const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
+    expect('outage-password-preserves-scope', allowed.status === 200 && allowed.value?.id === fixture.organization
+      && denied.status === 403 && !denied.value?.id);
+    const logout = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+    expect('outage-password-logout', logout.status === 204 && logout.private);
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
-async function exerciseDirectory(entry) {
+async function exerciseDirectory(entry, factor) {
   expect('directory-renamed', directoryPhase(fixture, 'rename'));
   expect('directory-disabled', directoryPhase(fixture, 'disable'));
   await refusal(entry, 'disabled', 'sam');
   expect('directory-enabled', directoryPhase(fixture, 'enable'));
   expect('directory-outage', directoryPhase(fixture, 'outage'));
-  await outage(entry);
+  await outage(entry, factor);
   expect('directory-restored', directoryPhase(fixture, 'restore'));
 }
 
@@ -457,7 +468,7 @@ async function associate(page, entry) {
   return { secret, step };
 }
 
-async function passwordPage(page) {
+async function passwordPage(page, requiresFactor = false) {
   const response = await page.goto(`${origin}/login?return_to=%2Faccount%2Fsettings`);
   const rendered = response.status() === 200 && await until(page, (count) =>
     document.querySelectorAll('main select option').length === count && Boolean(document.querySelector('input[name=email]')), 3);
@@ -465,6 +476,9 @@ async function passwordPage(page) {
   await page.locator('input[name="email"]').fill(fixture.owner.email);
   await page.locator('input[name="password"]').fill(fixture.owner.password);
   await press(page, 'Se connecter');
+  if (requiresFactor) {
+    return until(page, (selector) => Boolean(document.querySelector(selector)), 'main input[name=code]');
+  }
   return ready(page, settings, 'main h1');
 }
 
@@ -570,6 +584,7 @@ export default async function () {
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   const reference = await administer();
+  expect('test-only-writer-effects', directoryPhase(fixture, 'administration'));
   await refusal(reference.entry, 'cancel');
   await refusal(reference.entry, 'unlinked');
   // Independent, real password login in the existing k6 API client. Never
@@ -582,7 +597,7 @@ export default async function () {
   await explicitSignup(reference.entry, operator);
   await refusal(reference.entry, 'wrong-password');
   await revokeDuringMfa(operator, factor);
-  await exerciseDirectory(reference.entry);
+  await exerciseDirectory(reference.entry, factor);
   expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
   const context = await browser.newContext();
   const page = await context.newPage();

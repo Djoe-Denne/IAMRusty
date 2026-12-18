@@ -200,7 +200,7 @@ class ShippedScenarioTests(unittest.TestCase):
                 fixture = directory / "work-ldap-fixture.json"
                 fixture.write_text(json.dumps({
                     "run_id": RUN, "directory_password": "a" * 43,
-                    "directory_phases": {"port": 40000, "tickets": [key * 43 for key in "bcdefh"]},
+                    "directory_phases": {"port": 40000, "tickets": [key * 43 for key in "bcdefhi"]},
                     "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion",
                     "second": {
                         "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/nova",
