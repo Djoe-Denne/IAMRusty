@@ -389,10 +389,18 @@ fn setup_iam_identity_stack(
     config: &AppConfig,
     db_pool: &DbConnectionPool,
     signing_registry: Arc<SeaOrmSigningKeyRegistry>,
+    fixture_idp: Option<(Provider, HttpIdpConnector)>,
 ) -> Result<IamIdentityStack> {
     let repos = setup_repositories(db_pool, config.jwt.platform_issuer(), signing_registry);
     let idp = Arc::new(config.idp.clone());
-    let oauth_clients = setup_oauth_clients(config)?;
+    let mut oauth_clients = setup_oauth_clients(config)?;
+    if let Some((provider, client)) = fixture_idp {
+        let configured = oauth_clients
+            .by_slug
+            .get_mut(&provider)
+            .ok_or_else(|| anyhow::anyhow!("missing fixture provider"))?;
+        *configured = Arc::new(client);
+    }
     let password_service = Arc::new(PasswordService::new());
     let password_service_adapter = Arc::new(PasswordServiceAdapter::new(password_service.clone()));
     Ok((
@@ -560,6 +568,7 @@ where
         queue_transport,
         signing_keys,
         None,
+        None,
     )
     .await
 }
@@ -592,9 +601,57 @@ where
         None,
         &[],
         Some(&mut pools),
+        None,
     )
     .await?;
     Ok((app, pools))
+}
+
+/// Route a single approved connector to the isolated HTTP fixture. The
+/// catalogue, browser policy, OAuth service and all writers remain real.
+///
+/// # Errors
+/// Refuses non-fixture deployments, unregistered names and non-loopback hosts.
+#[cfg(feature = "test-idp-transport")]
+#[doc(hidden)]
+pub async fn build_with_fixture_idp<EP>(
+    config: AppConfig,
+    publisher: Arc<EP>,
+    slug: &str,
+    fixture_port: u16,
+) -> Result<IAMRustyApp>
+where
+    EP: EventPublisher<DomainError> + Send + Sync + 'static,
+{
+    anyhow::ensure!(
+        config.security.mode == SecurityMode::IsolatedTest
+            && matches!(config.database.host.as_str(), "localhost" | "127.0.0.1")
+            && fixture_port != 0,
+        "IdP fixture requires isolated loopback services"
+    );
+    let provider = Provider::parse_slug(slug)?;
+    let entry = config
+        .idp
+        .connector(slug)
+        .ok_or_else(|| anyhow::anyhow!("unknown fixture provider"))?;
+    let client = HttpIdpConnector::with_security_mode(
+        format!(
+            "http://127.0.0.1:{fixture_port}/oauth-connect/{}",
+            provider.as_str()
+        ),
+        &entry.hmac_secret,
+        config.security.mode,
+    )?;
+    Box::pin(build_iam_app(
+        config,
+        publisher,
+        ComponentStatus::Injected,
+        None,
+        &[],
+        None,
+        Some((provider, client)),
+    ))
+    .await
 }
 
 async fn build_iam_app<EP>(
@@ -604,6 +661,7 @@ async fn build_iam_app<EP>(
     queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
     signing_keys: &[iam_domain::entity::signing_key::SigningKey],
     fallback_probe: Option<&mut Option<(PgPool, PgPool)>>,
+    fixture_idp: Option<(Provider, HttpIdpConnector)>,
 ) -> Result<IAMRustyApp>
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
@@ -623,7 +681,7 @@ where
     } = open_iam_signing_pool(&config, event_publisher.clone(), signing_keys).await?;
 
     let (repos, idp, oauth_clients, password_service, password_service_adapter) =
-        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone())?;
+        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone(), fixture_idp)?;
 
     let (http_verifier_auth, _inline_jwks, token_service, registration_token_service, signer_ctx) =
         setup_jwt(&config, db_write.clone(), signing_registry.clone()).await?;
@@ -678,12 +736,7 @@ where
     )?);
     let app_state = setup_iam_http_app_state(&config, usecases, http_verifier_auth).await?;
 
-    let readiness = Arc::new(
-        ReadinessProbe::new("iam")
-            .with_database(db_write)
-            .with_publisher(queue_status, queue_transport),
-    );
-
+    let readiness = iam_readiness(db_write, queue_status, queue_transport);
     Ok(IAMRustyApp::new(IAMRustyAppParts {
         reset_delivery_authority,
         app_state,
@@ -697,6 +750,18 @@ where
         security: http_security,
         oauth_cleanup,
     }))
+}
+
+fn iam_readiness(
+    writer: Arc<sea_orm::DatabaseConnection>,
+    status: ComponentStatus,
+    transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+) -> Arc<ReadinessProbe> {
+    Arc::new(
+        ReadinessProbe::new("iam")
+            .with_database(writer)
+            .with_publisher(status, transport),
+    )
 }
 
 fn setup_browser_http_security(

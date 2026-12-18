@@ -31,29 +31,27 @@ use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn catalogue() -> anyhow::Result<(Arc<WorkConnectionCatalogue>, Uuid, Uuid)> {
-    let mut config = AppConfig::default();
-    config.jwt.public_base_url = ORIGIN.into();
+pub(super) fn register(config: &mut AppConfig, slug: &str) -> (Uuid, Uuid) {
     let org = Uuid::new_v4();
     let connection_id = Uuid::new_v4();
-    config.idp.connectors = vec![IdpConnectorConfig {
-        id: "research".into(),
-        base_url: "https://connect.example/oauth-connect/research".into(),
-        hmac_secret: Uuid::new_v4().simple().to_string(),
+    config.idp.connectors.push(IdpConnectorConfig {
+        id: slug.into(),
+        base_url: format!("https://connect.example/oauth-connect/{slug}"),
+        hmac_secret: crate::fixtures::idp_connect::resources::TEST_HMAC_SECRET.into(),
         pkce_supported: true,
         redirect_uris: ["callback", "test-callback"]
-            .map(|p| format!("{ORIGIN}/iam/api/auth/research/{p}"))
+            .map(|p| format!("{ORIGIN}/iam/api/auth/{slug}/{p}"))
             .into(),
-    }];
+    });
     config.work_connections = vec![WorkConnectionConfig {
         organization_id: org,
         registration_id: Uuid::new_v4(),
         connection_id,
         authority_id: Uuid::new_v4(),
-        slug: "research".into(),
-        issuer: "https://work.example/work-connect/research".into(),
+        slug: slug.into(),
+        issuer: format!("https://work.example/work-connect/{slug}"),
         namespace: "directory-a".into(),
-        client_id: "research".into(),
+        client_id: slug.into(),
         protocol: WorkProtocol::Ldap,
         default_version: 1,
         versions: vec![WorkConnectionVersion {
@@ -62,6 +60,14 @@ fn catalogue() -> anyhow::Result<(Arc<WorkConnectionCatalogue>, Uuid, Uuid)> {
             deployed_fingerprint: [1; 32],
         }],
     }];
+    (org, connection_id)
+}
+
+fn catalogue() -> anyhow::Result<(Arc<WorkConnectionCatalogue>, Uuid, Uuid)> {
+    let mut config = AppConfig::default();
+    config.jwt.public_base_url = ORIGIN.into();
+    config.idp.connectors.clear();
+    let (org, connection_id) = register(&mut config, "research");
     Ok((
         Arc::new(WorkConnectionCatalogue::from_config(&config)?),
         org,

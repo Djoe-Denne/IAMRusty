@@ -13,6 +13,7 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use iam_application::command::work_connection::administration::WorkAdministration;
 use iam_configuration::{BrowserSessionConfig, SessionFallbackConfig};
 use iam_domain::port::browser_session::BrowserOperation;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
@@ -24,12 +25,15 @@ use uuid::Uuid;
 const SESSION: &str = "__Host-oodhive_session";
 const OAUTH: &str = "__Host-iam-oauth-browser";
 
+#[path = "browser_work_http.rs"]
+mod work;
+
 async fn app(
     pg: &LogicalPostgres,
     witness: &Witness,
     replay_password: &str,
     connector: &str,
-) -> anyhow::Result<Router> {
+) -> anyhow::Result<(Router, WorkAdministration, Uuid, Uuid)> {
     let mut config = common::writer_config(&pg.writer_url(), None)?;
     config.jwt.public_base_url = ORIGIN.into();
     config.jwt.issuer = config.jwt.platform_issuer();
@@ -55,6 +59,10 @@ async fn app(
     for redirect in &mut github.redirect_uris {
         *redirect = format!("{ORIGIN}{}", url::Url::parse(redirect)?.path());
     }
+    let (organization, connection) = super::work::register(&mut config, "orion");
+    let port = url::Url::parse(connector)?
+        .port()
+        .context("missing fixture port")?;
 
     let token_env = format!("IAM_LINK_FALLBACK_{}", Uuid::new_v4().simple());
     config.session_fallback = Some(SessionFallbackConfig {
@@ -70,18 +78,19 @@ async fn app(
     });
     let _keys = common::create_fixture_pem_files(&mut config)?;
     std::env::set_var(&token_env, Uuid::new_v4().simple().to_string());
-    let app = Box::pin(iam_setup::app::build_app_state_with_event_publisher(
+    let app = Box::pin(iam_setup::app::build_with_fixture_idp(
         config,
         common::mock_publisher(Arc::new(common::MockEventPublisher::new())),
-        readiness::ComponentStatus::Injected,
-        None,
+        "orion",
+        port,
     ))
     .await;
     std::env::remove_var(&token_env);
     let app = app.map_err(|_| anyhow::anyhow!("could not build Link fixture IAM app"))?;
-    Ok(iam_http_server::browser_session::for_tls_listener(
+    let router = iam_http_server::browser_session::for_tls_listener(
         Router::new().nest("/iam", app.router()),
-    ))
+    );
+    Ok((router, app.work_administration(), organization, connection))
 }
 
 struct LinkBrowser<'a> {
@@ -93,13 +102,11 @@ struct LinkBrowser<'a> {
 
 impl LinkBrowser<'_> {
     async fn operation(&self, action: BrowserOperation) -> anyhow::Result<Response> {
-        let path = match action {
-            BrowserOperation::GithubLinkStart => "/iam/api/browser/github/link/start",
-            BrowserOperation::GithubLinkComplete => "/iam/api/browser/github/link/complete",
-            BrowserOperation::GithubLinkConfirm => "/iam/api/browser/github/link/confirm",
-            BrowserOperation::Renew => "/iam/api/browser/renew",
-            _ => anyhow::bail!("unexpected Link fixture proof operation"),
-        };
+        self.post(action, json!({})).await
+    }
+
+    async fn post(&self, action: BrowserOperation, body: Value) -> anyhow::Result<Response> {
+        let path = format!("/iam/api/browser/{}", action.route());
         let proof =
             self.witness
                 .signer
@@ -115,7 +122,7 @@ impl LinkBrowser<'_> {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::COOKIE, cookie)
             .header("dpop", proof)
-            .body(Body::from("{}"))?;
+            .body(Body::from(body.to_string()))?;
         self.send(request).await
     }
 
@@ -376,7 +383,8 @@ pub(super) async fn exercise(
     idp.mock_authorize_browser_github().await;
     idp.mock_complete_success("github", authentication.tokens, authentication.profile)
         .await;
-    let router = Box::pin(app(pg, witness, replay_password, &idp.base_url())).await?;
+    let (router, administration, organization, connection) =
+        Box::pin(app(pg, witness, replay_password, &idp.base_url())).await?;
     let issuer = format!("{ORIGIN}/iam");
     let mut browser = LinkBrowser {
         router,
@@ -424,5 +432,14 @@ pub(super) async fn exercise(
         idp.endpoint_counts().await == [1, 0, 0, 0, 0],
         "a provider URL that downgrades HTTPS must stop before authentication exchange"
     );
-    Ok(())
+    browser.session = seed_session_for_issuer(witness, false, "localadmin", &issuer).await?;
+    browser.oauth_cookie = None;
+    Box::pin(work::exercise(
+        browser,
+        &idp,
+        administration,
+        organization,
+        connection,
+    ))
+    .await
 }
