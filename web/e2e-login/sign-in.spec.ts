@@ -42,6 +42,33 @@ test("UI-login-direct: direct visit and reload expose the labeled sign-in form",
   await expectSignInSurface(page);
 });
 
+test("UI-login-work: an organization link adds scoped professional choices", async ({ page }, testInfo) => {
+  const entry = "A".repeat(43);
+  const connection_id = "f1088db5-45c5-4bb4-97a5-dfe364cb09e6";
+  let lookups = 0;
+  await page.route("**/iam/api/browser/enterprise/connections", async (route) => {
+    lookups += 1;
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ entry });
+    await route.fulfill({ json: { connections: [{ connection_id, label: "Annuaire Recherche" }] } });
+  });
+  await page.goto("/login");
+  const work = page.getByRole("group", { name: "Compte professionnel" });
+  await expect(work).toHaveCount(0);
+  expect(lookups).toBe(0);
+
+  await page.goto(`/login?entry=${entry}`);
+  await expectSignInSurface(page);
+  await expect(work.getByRole("button", { name: "Annuaire Recherche" })).toBeVisible();
+  expect(lookups).toBe(1);
+  if (process.env.OODHIVE_UI_PREVIEW === "1") {
+    await page.screenshot({ path: testInfo.outputPath("work-sign-in.png"), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(work.getByRole("button", { name: "Annuaire Recherche" })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("work-sign-in-narrow.png"), fullPage: true });
+  }
+});
+
 test("UI-login-keyboard: the public sign-in link opens the form with Enter", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveTitle("oodhive");

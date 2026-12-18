@@ -3,7 +3,7 @@ import { BindingUnavailable, browserBinding, forgetBrowserBinding, newBrowserBin
 import { invalidNewPasswordCodes } from "./passwordRecoveryClient";
 import type { SignInState } from "./SignInView";
 
-type SignInOperation = "password" | "github_start" | "complete" | "mfa";
+type SignInOperation = "password" | "github_start" | "enterprise_start" | "complete" | "mfa";
 type SignupOperation = "signup" | "signup_complete";
 type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
@@ -24,9 +24,14 @@ export type SignInResult =
   | { kind: "authenticated"; userId: string; returnTo: string }
   | { kind: "verification" }
   | { kind: "provider"; authorizationUrl: string };
+export interface WorkConnectionChoice {
+  connection_id: string;
+  label: string;
+}
 const paths: Record<Operation, string> = {
   password: "/iam/api/browser/password",
   github_start: "/iam/api/browser/github/start",
+  enterprise_start: "/iam/api/browser/enterprise/start",
   complete: "/iam/api/browser/complete",
   mfa: "/iam/api/browser/mfa",
   authenticator: "/iam/api/browser/authenticator",
@@ -296,7 +301,7 @@ async function boundOperation(
   const waitsForRevocation = operation === "logout" || ((operation === "mfa" || operation === "authenticator")
     && body.action === "confirm");
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitsForRevocation ? 10_000 : 5_000)]);
-  const starting = operation === "password" || operation === "github_start" || operation === "signup"
+  const starting = operation === "password" || operation === "github_start" || operation === "enterprise_start" || operation === "signup"
     || operation === "github_signup_start";
   const created = starting ? await newBrowserBinding(deadline) : undefined;
   try { deadline.throwIfAborted(); }
@@ -354,7 +359,7 @@ export async function browserSignIn(
   guidedExisting = false,
 ): Promise<SignInResult> {
   const result = await boundOperation(operation, body, signal, undefined, guidedExisting);
-  if (operation === "github_start") {
+  if (operation === "github_start" || operation === "enterprise_start") {
     if (result.status !== 200) return invalidResponse();
     return { kind: "provider", authorizationUrl: parseProviderUrl(result.value) };
   }
@@ -364,6 +369,24 @@ export async function browserSignIn(
     recommendation = object(result.value).recommend_totp === true ? result.keyId : undefined;
   }
   return parsed;
+}
+
+export async function browserWorkConnections(entry: string, signal: AbortSignal): Promise<WorkConnectionChoice[]> {
+  if (!publicIdentifier.test(entry)) return [];
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  const result = await requestJson("/iam/api/browser/enterprise/connections", "POST", { entry }, deadline);
+  deadline.throwIfAborted();
+  if (result.status !== 200) return invalidResponse();
+  const { connections } = object(result.value);
+  if (!Array.isArray(connections)) return invalidResponse();
+  const seen = new Set<string>();
+  return connections.map((choice: unknown) => {
+    const { connection_id, label } = object(choice);
+    if (typeof connection_id !== "string" || !uuid.test(connection_id) || seen.has(connection_id)
+      || typeof label !== "string" || label.length === 0 || label.length > 128) return invalidResponse();
+    seen.add(connection_id);
+    return { connection_id, label };
+  });
 }
 
 /** Registration continues with its pending key and never opens a browser session. */

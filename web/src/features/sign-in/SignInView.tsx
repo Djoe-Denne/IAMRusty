@@ -20,15 +20,16 @@ import { UiAppearanceSurface } from "../../shared/ui/UiAppearanceProvider";
 import { formValue } from "../../shared/forms/formValue";
 
 import { VerificationResend } from "./VerificationResend";
+import type { WorkConnectionChoice } from "./browserClient";
 
 export type SignInState = (
   | { kind: "credentials" }
-  | { kind: "verification"; source: "password" | "github" }
+  | { kind: "verification"; source: "password" | "github" | "enterprise" }
   | { kind: "confirmation" }
 ) & {
   pending?: boolean;
   navigating?: boolean;
-  error?: "rejected" | "provider-rejected" | "expired" | "throttled" | "unavailable"
+  error?: "rejected" | "provider-rejected" | "work-provider-rejected" | "expired" | "throttled" | "unavailable"
     | "secure-session-unavailable" | "registration_incomplete" | "email_not_verified";
 };
 
@@ -41,6 +42,8 @@ export interface SignInViewProps {
   onVerification: (code: string) => void | Promise<void>;
   onRecoverApp?: () => void;
   onGitHub: () => void | Promise<void>;
+  workConnections?: readonly WorkConnectionChoice[] | undefined;
+  onWorkConnection?: ((connection: string) => void | Promise<void>) | undefined;
   onConfirmAccount: () => void | Promise<void>;
   onRestart: () => void;
 }
@@ -70,6 +73,8 @@ function SignInPanel({
   onVerification,
   onRecoverApp,
   onGitHub,
+  workConnections,
+  onWorkConnection,
   onConfirmAccount,
   onRestart,
 }: SignInViewProps) {
@@ -95,6 +100,7 @@ function SignInPanel({
       ? "La vérification est momentanément indisponible. Vous pouvez réessayer sans saisir de nouveau vos identifiants."
       : "La connexion est momentanément indisponible. Réessayez dans quelques instants.",
     "provider-rejected": "La connexion avec GitHub n’a pas abouti. Réessayez ou utilisez votre adresse e-mail.",
+    "work-provider-rejected": "La connexion avec votre compte professionnel n’a pas abouti. Réessayez avec votre lien d’organisation.",
     expired: "Cette tentative de connexion n’est plus valide. Recommencez la connexion.",
     throttled: "Trop de tentatives de connexion. Patientez avant de réessayer.",
     registration_incomplete: "Terminez votre inscription en choisissant un nom d’utilisateur.",
@@ -342,6 +348,25 @@ function SignInPanel({
                 >
                   Continuer avec GitHub
                 </ActionButton>
+                {workConnections && workConnections.length > 0 && onWorkConnection && (
+                  <Stack spacing={1} role="group" aria-labelledby={`${id}-work`}>
+                    <Typography id={`${id}-work`} variant="body2" color="text.secondary">
+                      Compte professionnel
+                    </Typography>
+                    {workConnections.map(({ connection_id, label }) => (
+                      <ActionButton
+                        key={connection_id}
+                        emphasis="secondary"
+                        size="large"
+                        fullWidth
+                        disabled={busy}
+                        onClick={() => { void run(() => onWorkConnection(connection_id)); }}
+                      >
+                        {label}
+                      </ActionButton>
+                    ))}
+                  </Stack>
+                )}
                 <Link href="/signup" sx={{ textAlign: "center" }}>Créer un compte</Link>
               </Stack>
             )}
