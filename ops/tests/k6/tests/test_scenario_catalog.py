@@ -170,7 +170,9 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("work-connect-browser", cases)
         bridge = cases["work-connect-browser"]
         self.assertEqual((bridge["phase"], bridge["requests"]), ("Chromium", 6))
-        expected = {"browser-version", "cancel-origin", "cancel-return", "cancel-no-code",
+        expected = {"browser-version", "cancel-origin", "cancel-click", "cancel-post",
+                    "cancel-redirect", "cancel-redirect-target", "cancel-callback-response",
+                    "cancel-return", "cancel-no-code",
                     "directory-origin", "separate-authorities"}
         for slug in ("northwind", "northwindsso"):
             expected.update(f"{slug}-{step}" for step in

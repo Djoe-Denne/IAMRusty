@@ -1,7 +1,7 @@
 // Isolated bridge qualification. The test is the OIDC client, never a platform user.
 import { browser } from 'k6/browser';
 import { scenarioContract } from '../../lib/case-contract.js';
-import { asciiBytes } from '../../lib/browser-key.js';
+import { asciiBytes, rsaPublicSpki } from '../../lib/browser-key.js';
 import encoding from 'k6/encoding';
 import http from 'k6/http';
 
@@ -40,9 +40,11 @@ async function verify(token, issuer, slug, nonce, keys) {
   const header = decode(parts[0]);
   const key = keys.find((candidate) => candidate.kid === header.kid);
   expect(`${slug}-public-key`, parts.length === 3 && header.alg === 'RS256'
-    && key && key.kty === 'RSA' && !key.d);
+    && key && key.kty === 'RSA' && !key.d
+    && (key.alg === undefined || key.alg === 'RS256')
+    && (key.use === undefined || key.use === 'sig'));
   const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-  const publicKey = await crypto.subtle.importKey('jwk', key, algorithm, false, ['verify']);
+  const publicKey = await crypto.subtle.importKey('spki', rsaPublicSpki(key), algorithm, false, ['verify']);
   const valid = await crypto.subtle.verify(algorithm, publicKey,
     encoding.b64decode(parts[2], 'rawurl'), asciiBytes(`${parts[0]}.${parts[1]}`));
   expect(`${slug}-signature`, valid);
@@ -54,36 +56,94 @@ async function verify(token, issuer, slug, nonce, keys) {
   return claims.sub;
 }
 
+function observeReturn(page, issuer, callback, cancel) {
+  const observed = {
+    postCount: 0, postStatus: null, redirectMatches: false, callbackResponses: 0,
+  };
+  const locationReads = [];
+  const returned = new Promise((resolve) => {
+    page.on('response', (response) => {
+      const url = response.url();
+      const request = response.request();
+      if (cancel && url === `${issuer}/ldap` && request.method() === 'POST') {
+        observed.postCount += 1;
+        observed.postStatus = response.status();
+        locationReads.push(response.headerValue('location').then((location) => {
+          observed.redirectMatches = typeof location === 'string' && location.startsWith(`${callback}?`);
+        }));
+      }
+      if (url.startsWith(`${callback}?`) && request.method() === 'GET' && request.isNavigationRequest()
+          && response.status() === 200) {
+        observed.callbackResponses += 1;
+        resolve(url);
+      }
+    });
+  });
+  return { returned, observed, locationReads };
+}
+
+async function waitForReturn(returned) {
+  let timer;
+  try {
+    return await Promise.race([
+      returned,
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 15000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function returnFields(url, callback) {
+  return url.slice(callback.length + 1).split('&').map((pair) => {
+    const separator = pair.indexOf('=');
+    if (separator < 1) throw new Error('WORK_RETURN_FIELDS_INVALID');
+    return [decodeURIComponent(pair.slice(0, separator)), decodeURIComponent(pair.slice(separator + 1))];
+  });
+}
+
 async function journey(slug, cancel) {
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
     const issuer = `${target.origin}/work-connect/${slug}`;
     const callback = `${target.origin}/fixture/${slug}/callback`;
+    // Observe Chromium's own navigation. The callback page deliberately
+    // has a restrictive CSP and is never scripted by this scenario.
+    const observation = observeReturn(page, issuer, callback, cancel);
     const nonce = random(), state = random(), verifier = random();
     const challenge = encoding.b64encode(await crypto.subtle.digest('SHA-256', asciiBytes(verifier)), 'rawurl');
     const query = `client_id=${slug}&response_type=code&scope=openid&state=${state}&nonce=${nonce}`
       + `&redirect_uri=${encodeURIComponent(callback)}&code_challenge=${challenge}&code_challenge_method=S256`;
-    await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
-    const returned = new RegExp(`/fixture/${slug}/callback\\?`);
+    const entry = await page.goto(`${issuer}/authorize?${query}`, { timeout: 15000 });
+    let clicked = true;
     if (slug === 'northwind') {
-      expect(cancel ? 'cancel-origin' : 'directory-origin', page.url().startsWith(`${issuer}/authorize?`));
+      expect(cancel ? 'cancel-origin' : 'directory-origin',
+        entry?.status() === 200 && page.url().startsWith(`${issuer}/authorize?`));
       if (!cancel) {
         await page.locator('#user').fill('alex');
         await page.locator('#password').fill(fixture.password);
       }
-      await Promise.all([page.waitForURL(returned, { timeout: 15000 }),
-        page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click()]);
-    } else {
-      await page.waitForURL(returned, { timeout: 15000 });
+      clicked = await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`)
+        .click({ timeout: 15000 }).then(() => true, () => false);
     }
-    const result = await page.evaluate(() => ({
-      endpoint: location.origin + location.pathname,
-      fields: Array.from(new URLSearchParams(location.search).entries()),
-    }));
-    const fields = Object.fromEntries(result.fields);
-    expect(cancel ? 'cancel-return' : `${slug}-return`, result.endpoint === callback
-      && fields.state === state && result.fields.length === 2);
+    const returned = clicked && await waitForReturn(observation.returned);
+    if (cancel) {
+      await Promise.allSettled(observation.locationReads);
+      if (!contract.check({ clicked, ...observation.observed }, {
+        'cancel-click': (result) => result.clicked,
+        'cancel-post': (result) => result.postCount === 1,
+        'cancel-redirect': (result) => result.postStatus === 303,
+        'cancel-redirect-target': (result) => result.redirectMatches,
+        'cancel-callback-response': (result) => result.callbackResponses === 1,
+      })) {
+        throw new Error('WORK_CANCEL_SUBMISSION_FAILED');
+      }
+    }
+    if (!returned) throw new Error('WORK_BROWSER_RETURN_FAILED');
+    const pairs = returnFields(returned, callback);
+    const fields = Object.fromEntries(pairs);
+    expect(cancel ? 'cancel-return' : `${slug}-return`, fields.state === state && pairs.length === 2);
     if (cancel) {
       expect('cancel-no-code', fields.error === 'access_denied' && !fields.code);
       return null;
