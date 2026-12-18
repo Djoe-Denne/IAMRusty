@@ -32,6 +32,8 @@ pub struct Connection {
     pub client_id: String,
     /// Registered IAM callback.
     pub redirect_uri: String,
+    /// Optional exact callback for the administrator's LDAP verification.
+    pub test_redirect_uri: Option<String>,
 }
 
 /// Parameters held for a single browser authorization.
@@ -57,11 +59,17 @@ pub struct Authorization {
 }
 
 impl Connection {
+    /// A callback must match one of the registered URI strings exactly.
+    #[must_use]
+    pub fn allows_callback(&self, uri: &str) -> bool {
+        uri == self.redirect_uri || self.test_redirect_uri.as_deref() == Some(uri)
+    }
+
     /// Whether this request can start a login on the connection.
     #[must_use]
     pub fn accepts(&self, request: &Authorization) -> bool {
         request.client_id == self.client_id
-            && request.redirect_uri == self.redirect_uri
+            && self.allows_callback(&request.redirect_uri)
             && request.response_type == "code"
             && request.scope == "openid"
             && valid_state(&request.state)

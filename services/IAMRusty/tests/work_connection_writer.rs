@@ -158,6 +158,20 @@ fn configure_registry(config: &mut AppConfig) -> Registration {
     target
 }
 
+fn configure_ldap_registry(config: &mut AppConfig) -> Registration {
+    let target = configure_registry(config);
+    config.work_connections[0].protocol = WorkProtocol::Ldap;
+    config
+        .idp
+        .connectors
+        .iter_mut()
+        .find(|provider| provider.id == "research")
+        .unwrap()
+        .redirect_uris
+        .retain(|uri| !uri.ends_with("/signup-callback"));
+    target
+}
+
 async fn registry_app(config: AppConfig) -> iam_setup::app::IAMRustyApp {
     Box::pin(iam_setup::app::build_app_state_with_event_publisher(
         config,
@@ -263,7 +277,7 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
     let writer = SeaOrmWorkConnectionRepository::new(db.clone());
     let mut config = common::fixture_config(&fixture).unwrap();
     let _keys = common::create_fixture_pem_files(&mut config).unwrap();
-    let target = configure_registry(&mut config);
+    let target = configure_ldap_registry(&mut config);
     let other = registration(53);
     add_slot(&mut config, "finance", other);
     add_slot(
@@ -1203,8 +1217,7 @@ async fn enterprise_browser_writer_refuses_callback_after_entry_revocation() {
     let db = fixture.db();
     let writer = SeaOrmWorkConnectionRepository::new(db.clone());
     let mut config = common::fixture_config(&fixture).unwrap();
-    let target = configure_registry(&mut config);
-    config.work_connections[0].protocol = WorkProtocol::Ldap;
+    let target = configure_ldap_registry(&mut config);
     let origin = config.jwt.public_base_url.clone();
     let issuer = config.jwt.platform_issuer();
     let catalogue = Arc::new(WorkConnectionCatalogue::from_config(&config).unwrap());
@@ -1478,8 +1491,7 @@ async fn revocation_between_factor_debit_and_session_commit_blocks_enterprise_lo
     let db = fixture.db();
     let writer = SeaOrmWorkConnectionRepository::new(db.clone());
     let mut config = common::fixture_config(&fixture).unwrap();
-    let target = configure_registry(&mut config);
-    config.work_connections[0].protocol = WorkProtocol::Ldap;
+    let target = configure_ldap_registry(&mut config);
     let issuer = config.jwt.platform_issuer();
     let catalogue = Arc::new(WorkConnectionCatalogue::from_config(&config).unwrap());
     let org = target.organization_id;

@@ -729,7 +729,12 @@ fn setup_browser_http_security(
         limiter.clone(),
     )
     .map_err(anyhow::Error::msg)?
-    .with_enterprise_sign_in(!config.work_connections.is_empty());
+    .with_enterprise_sign_in(
+        config
+            .work_connections
+            .iter()
+            .any(|entry| entry.protocol == iam_configuration::WorkProtocol::Ldap),
+    );
     let browser = if edge {
         browser.with_replicated_account()
     } else {

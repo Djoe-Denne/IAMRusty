@@ -6,6 +6,7 @@ fn connection() -> Connection {
         issuer: "https://work.example.org/work-connect/east".into(),
         client_id: "east".into(),
         redirect_uri: "https://app.example.org/callback".into(),
+        test_redirect_uri: None,
     }
 }
 

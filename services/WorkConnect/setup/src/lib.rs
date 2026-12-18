@@ -117,6 +117,7 @@ impl AppBuilder {
                 organization: item.organization,
                 client_id: item.client_id,
                 redirect_uri: item.redirect_uri,
+                test_redirect_uri: item.test_redirect_uri,
             };
             entries.push((
                 item.slug,

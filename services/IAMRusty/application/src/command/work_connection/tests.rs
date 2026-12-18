@@ -368,6 +368,11 @@ async fn material_rotation_preserves_authority_but_namespace_client_and_protocol
     for change in changes {
         let mut next = config.clone();
         change(&mut next.work_connections[0]);
+        if next.work_connections[0].protocol == WorkProtocol::Ldap {
+            next.idp.connectors[0]
+                .redirect_uris
+                .retain(|uri| !uri.ends_with("/signup-callback"));
+        }
         let candidate = selected(&next).await;
         assert_ne!(
             candidate.authority_fingerprint,

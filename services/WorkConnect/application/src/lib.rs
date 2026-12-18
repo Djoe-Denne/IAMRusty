@@ -116,6 +116,16 @@ impl Bridge {
         self.client.subject(&format!("{phase}:{reference}"))
     }
 
+    fn code_key(&self, callback: &str, code: &str) -> String {
+        // A wrong registered callback must not consume the other flow's code.
+        let phase = if self.client.test_redirect_uri.as_deref() == Some(callback) {
+            "test-code"
+        } else {
+            "code"
+        };
+        self.key(phase, code)
+    }
+
     /// # Errors
     /// Refuse invalid requests before contacting a provider or writing state.
     /// A request rejected only after its exact registered client and callback
@@ -156,7 +166,7 @@ impl Bridge {
     /// rejected at admission.
     fn authorize_rejection(&self, request: &Authorization) -> Option<Url> {
         if request.client_id != self.client.client_id
-            || request.redirect_uri != self.client.redirect_uri
+            || !self.client.allows_callback(&request.redirect_uri)
         {
             return None;
         }
@@ -173,7 +183,7 @@ impl Bridge {
         } else {
             return None;
         };
-        let mut target = Url::parse(&self.client.redirect_uri).ok()?;
+        let mut target = Url::parse(&request.redirect_uri).ok()?;
         target
             .query_pairs_mut()
             .append_pair("state", &request.state);
@@ -201,7 +211,7 @@ impl Bridge {
         if !self.client.accepts(&request) {
             return Err(Failure::Denied);
         }
-        let mut target = Url::parse(&self.client.redirect_uri).map_err(|_| Failure::Unavailable)?;
+        let mut target = Url::parse(&request.redirect_uri).map_err(|_| Failure::Unavailable)?;
         target
             .query_pairs_mut()
             .append_pair("state", &request.state);
@@ -226,7 +236,7 @@ impl Bridge {
         let subject = self.client.subject(&stable);
         self.store
             .insert(
-                &self.key("code", &code),
+                &self.code_key(&request.redirect_uri, &code),
                 Transaction::Approved { request, subject },
             )
             .await?;
@@ -248,7 +258,7 @@ impl Bridge {
         if id != self.client.client_id || !bool::from(valid_secret) {
             return Err(Failure::InvalidClient);
         }
-        if callback != self.client.redirect_uri || !is_digest(code) {
+        if !self.client.allows_callback(callback) || !is_digest(code) {
             return Err(Failure::Denied);
         }
         let _slot = self
@@ -256,11 +266,14 @@ impl Bridge {
             .try_acquire()
             .map_err(|_| Failure::Unavailable)?;
         let Transaction::Approved { request, subject } =
-            self.store.take(&self.key("code", code)).await?
+            self.store.take(&self.code_key(callback, code)).await?
         else {
             return Err(Failure::Denied);
         };
-        if !self.client.accepts(&request) || !request.matches_verifier(verifier) {
+        if request.redirect_uri != callback
+            || !self.client.accepts(&request)
+            || !request.matches_verifier(verifier)
+        {
             return Err(Failure::Denied);
         }
         let access_token = random()?;

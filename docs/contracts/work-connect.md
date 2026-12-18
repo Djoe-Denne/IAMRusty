@@ -6,8 +6,15 @@ The user requested a RustyCog service following the comparison in STORY-024.01.
 ## Trust and routing
 
 One immutable connection binds one organization, a unique lowercase instance
-slug, a protocol, an HTTPS issuer, a confidential client and one exact IAM
-callback. Never reuse an issuer or provider slug for a different authority.
+slug, a protocol, an HTTPS issuer, a confidential client and an exact IAM
+callback. On 2026-12-18 the owner authorized an optional second, exact
+`test_redirect_uri` for LDAP connection verification. When configured, the
+two callbacks must be the same IAM origin's `/iam/api/auth/{instance}/callback`
+and `/iam/api/auth/{instance}/test-callback`. Authorization, cancellation and
+error redirects preserve the selected URI. A code is redeemable only with
+that URI. The test return is for IAM's administrator-bound verification
+only, never for a session, link or grant. No wildcard or user-defined return
+target is accepted. Never reuse an issuer or provider slug for a different authority.
 Publish the whole validated catalogue or fail startup. Do not select upstream
 addresses from browser input. Configure each issuer as a distinct OIDC
 instance in OAuthConnect. Native enterprise OIDC uses that client directly.

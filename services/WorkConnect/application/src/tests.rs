@@ -90,6 +90,7 @@ fn bridge(store: Arc<Pending>, org: u128) -> Bridge {
             issuer: "https://work.example.org/test".into(),
             client_id: "client".into(),
             redirect_uri: CALLBACK.into(),
+            test_redirect_uri: None,
         },
         "synthetic",
         Arc::new(TestPeer),
@@ -113,6 +114,46 @@ fn request() -> Authorization {
 
 fn proof(user: &str) -> Evidence {
     Evidence::Directory(user.into(), "valid".into())
+}
+
+#[tokio::test]
+async fn login_and_test_codes_are_bound_to_the_selected_callback() {
+    let mut bridge = bridge(Arc::default(), 1);
+    let test = "https://app.example.org/test-callback";
+    bridge.client.test_redirect_uri = Some(test.to_owned());
+    for (selected, other) in [(test, CALLBACK), (CALLBACK, test)] {
+        let start = || Authorization {
+            redirect_uri: selected.to_owned(),
+            ..request()
+        };
+        let Ok(pending) = bridge.begin(start()).await else {
+            panic!("registered callback was rejected");
+        };
+        let returned = bridge
+            .finish(&pending.handle, Some(proof("alex")))
+            .await
+            .unwrap();
+        assert_eq!(returned.as_str().split('?').next(), Some(selected));
+        let code = returned.query_pairs().find(|(k, _)| k == "code").unwrap().1;
+        assert!(matches!(
+            bridge
+                .redeem("client", "synthetic", other, &code, VERIFIER)
+                .await,
+            Err(Failure::Denied),
+        ));
+        assert!(bridge
+            .redeem("client", "synthetic", selected, &code, VERIFIER)
+            .await
+            .is_ok());
+        let Ok(cancel) = bridge.begin(start()).await else {
+            panic!("registered callback was rejected");
+        };
+        let denied = bridge.finish(&cancel.handle, None).await.unwrap();
+        assert_eq!(denied.as_str().split('?').next(), Some(selected));
+        assert!(denied
+            .query_pairs()
+            .any(|(k, v)| k == "error" && v == "access_denied"));
+    }
 }
 
 fn service(

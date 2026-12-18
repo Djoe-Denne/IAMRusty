@@ -45,6 +45,8 @@ pub struct Instance {
     pub signing_key_file: PathBuf,
     /// Exact, absolute IAM callback.
     pub redirect_uri: String,
+    /// Dedicated, exact IAM Test callback for LDAP registrations.
+    pub test_redirect_uri: Option<String>,
     /// Upstream protocol, never supplied by a browser.
     pub provider: Provider,
 }
@@ -98,7 +100,20 @@ impl Config {
         let mut slugs = HashSet::new();
         let mut clients = HashSet::new();
         for item in &self.connections {
-            endpoint(&item.redirect_uri, "https")?;
+            let callback = endpoint(&item.redirect_uri, "https")?;
+            if let Some(test_uri) = item.test_redirect_uri.as_deref() {
+                let expected = format!(
+                    "{}/iam/api/auth/{}/",
+                    callback.origin().ascii_serialization(),
+                    item.slug
+                );
+                if !matches!(item.provider, Provider::Ldap { .. })
+                    || item.redirect_uri != format!("{expected}callback")
+                    || test_uri != format!("{expected}test-callback")
+                {
+                    return Err(invalid());
+                }
+            }
             if item.organization.is_nil()
                 || !(1..=50).contains(&item.slug.len())
                 || !item.slug.bytes().all(|b| b.is_ascii_lowercase())
@@ -161,6 +176,27 @@ impl HasLoggingConfig for Config {
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn ldap_test_callback_is_exact_and_pinned_to_the_login_authority() {
+        let mut config: Config = toml::from_str(include_str!("../../config/example.toml")).unwrap();
+        let expected = "https://work.example.org/iam/api/auth/northwind/test-callback";
+        config.connections[0].test_redirect_uri = Some(expected.into());
+        assert!(config.validate().is_ok());
+        for invalid in [
+            expected.replace("work.example.org", "other.example.org"),
+            expected.replace("northwind", "southwind"),
+            expected.replace("test-callback", "callback"),
+            format!("{expected}?extra=true"),
+        ] {
+            config.connections[0].test_redirect_uri = Some(invalid);
+            assert!(config.validate().is_err());
+        }
+        config.connections[0].test_redirect_uri = None;
+        config.connections[1].test_redirect_uri =
+            Some(expected.replace("northwind", "northwindsso"));
+        assert!(config.validate().is_err());
+    }
 
     #[test]
     fn reject_ambiguous_or_untrusted_catalogues_before_io() -> Result<(), Box<dyn std::error::Error>>

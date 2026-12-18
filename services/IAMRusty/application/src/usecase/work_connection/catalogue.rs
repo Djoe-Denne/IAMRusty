@@ -39,7 +39,11 @@ impl WorkConnectionCatalogue {
         connection: Uuid,
     ) -> Result<(ApprovedSlot<'_>, &Provider), Refusal> {
         let approved = self.resolve(organization, WorkConnectionTarget::Connection(connection))?;
-        let provider = &self.slots[&approved.registration.registration_id].provider;
+        let slot = &self.slots[&approved.registration.registration_id];
+        if slot.protocol != WorkProtocol::Ldap {
+            return Err(Refusal::WrongRegistration);
+        }
+        let provider = &slot.provider;
         Ok((approved, provider))
     }
 
@@ -85,6 +89,18 @@ impl WorkConnectionCatalogue {
 
     pub(super) fn approved(&self, organization: Uuid) -> Option<&BTreeMap<Uuid, Registration>> {
         self.by_organization.get(&organization)
+    }
+
+    pub(super) fn browser_choices(&self, organization: Uuid) -> Vec<ApprovedSlot<'_>> {
+        self.approved(organization)
+            .into_iter()
+            .flat_map(|entries| entries.keys())
+            .filter_map(|&id| {
+                self.browser_slot(organization, id)
+                    .ok()
+                    .map(|(slot, _)| slot)
+            })
+            .collect()
     }
 
     pub(super) fn choices(
@@ -239,7 +255,11 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
         return Err(Refusal::InvalidConfiguration);
     }
     let prefix = format!("{}iam/api/auth/{id}", origin.as_str());
-    let callbacks = ["callback", "signup-callback", "test-callback"];
+    let callbacks: &[&str] = if entry.protocol == WorkProtocol::Ldap {
+        &["callback", "test-callback"]
+    } else {
+        &["callback", "signup-callback", "test-callback"]
+    };
     if connector.redirect_uris.len() != callbacks.len()
         || callbacks.iter().any(|suffix| {
             !connector

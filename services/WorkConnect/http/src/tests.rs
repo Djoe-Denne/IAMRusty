@@ -212,6 +212,7 @@ fn router() -> Router {
             issuer: "https://login.example/east".into(),
             client_id: "client".into(),
             redirect_uri: CALLBACK.into(),
+            test_redirect_uri: None,
         },
         "synthetic",
         Arc::new(Peer),

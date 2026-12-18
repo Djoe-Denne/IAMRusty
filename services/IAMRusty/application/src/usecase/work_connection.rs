@@ -246,16 +246,7 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
         let Some(organization) = self.writer.organization_for_entry_reference(digest).await? else {
             return Ok(Vec::new());
         };
-        let Some(approved) = self.catalogue.approved(organization) else {
-            return Ok(Vec::new());
-        };
-        let slots = approved
-            .keys()
-            .map(|&connection| {
-                self.catalogue
-                    .resolve(organization, WorkConnectionTarget::Connection(connection))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let slots = self.catalogue.browser_choices(organization);
         self.writer
             .visible_entry_connections(organization, digest, &slots)
             .await
