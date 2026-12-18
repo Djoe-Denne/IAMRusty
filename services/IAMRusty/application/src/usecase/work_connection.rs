@@ -96,7 +96,7 @@ pub struct WorkConnectionUseCaseImpl {
     writer: Arc<dyn WorkConnectionRepository>,
 }
 
-fn entry_digest(entry: &str) -> Option<[u8; 32]> {
+pub(crate) fn entry_digest(entry: &str) -> Option<[u8; 32]> {
     if entry.len() != 43
         || !URL_SAFE_NO_PAD
             .decode(entry)

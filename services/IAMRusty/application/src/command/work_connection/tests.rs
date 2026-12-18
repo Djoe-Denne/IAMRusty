@@ -69,13 +69,13 @@ fn config() -> AppConfig {
 #[derive(Clone, Copy)]
 struct Target {
     organization_id: Uuid,
-    registration_id: Uuid,
+    registration: Uuid,
     connection_id: Uuid,
 }
 
 impl Target {
     const fn registration(self) -> WorkConnectionTarget {
-        WorkConnectionTarget::Registration(self.registration_id)
+        WorkConnectionTarget::Registration(self.registration)
     }
 
     const fn connection(self) -> WorkConnectionTarget {
@@ -87,7 +87,7 @@ fn target(config: &AppConfig) -> Target {
     let entry = &config.work_connections[0];
     Target {
         organization_id: entry.organization_id,
-        registration_id: entry.registration_id,
+        registration: entry.registration_id,
         connection_id: entry.connection_id,
     }
 }
@@ -487,12 +487,12 @@ async fn disabled_denied_foreign_and_malformed_targets_never_reach_the_writer() 
     };
     let unknown = Target {
         connection_id: Uuid::new_v4(),
-        registration_id: Uuid::new_v4(),
+        registration: Uuid::new_v4(),
         ..target
     };
     let malformed = Target {
         connection_id: Uuid::nil(),
-        registration_id: Uuid::nil(),
+        registration: Uuid::nil(),
         ..target
     };
     let mut invalid_actor = actor.clone();

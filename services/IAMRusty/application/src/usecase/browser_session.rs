@@ -469,12 +469,19 @@ impl BrowserSessionUseCase {
         &self,
         reference: &str,
         proof: &str,
-        selection: EnterpriseSelection,
+        entry: &str,
+        connection_id: uuid::Uuid,
         return_to: Option<&str>,
     ) -> Result<EnterpriseStart, BrowserSessionError> {
+        let entry_digest = super::work_connection::entry_digest(entry)
+            .ok_or(BrowserSessionError::FlowUnavailable)?;
         let grant = self
             .consume(BrowserOperation::EnterpriseStart, reference, proof)
             .await?;
+        let selection = EnterpriseSelection {
+            connection_id,
+            entry_digest,
+        };
         writer_budget(
             self.store
                 .start_enterprise(&grant, selection, return_target(return_to)),

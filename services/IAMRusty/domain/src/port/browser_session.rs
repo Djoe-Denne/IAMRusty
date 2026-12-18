@@ -141,7 +141,6 @@ pub struct BrowserGrant {
 
 #[derive(Clone, Copy)]
 pub struct EnterpriseSelection {
-    pub organization_id: Uuid,
     pub connection_id: Uuid,
     pub entry_digest: [u8; 32],
 }

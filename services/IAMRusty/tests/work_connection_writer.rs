@@ -310,17 +310,28 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
         serde_json::to_value(choices).unwrap(),
         serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
     );
-    let (status, response) =
-        discover_over_browser_http(&app, &entry, "https://platform.example").await;
+    let (status, response) = post_browser_http(
+        &app,
+        "/api/browser/enterprise/connections",
+        serde_json::json!({"entry": entry}),
+        "https://platform.example",
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(
         response["connections"],
         serde_json::json!([{"connection_id": target.connection_id, "label": "Research"}])
     );
-    let (status, rejected) =
-        discover_over_browser_http(&app, &entry, "https://foreign.example").await;
+    let (status, rejected) = post_browser_http(
+        &app,
+        "/api/browser/enterprise/connections",
+        serde_json::json!({"entry": entry}),
+        "https://foreign.example",
+    )
+    .await;
     assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
     assert!(rejected.get("connections").is_none());
+    assert_enterprise_proof_required(&app, &entry, target.connection_id).await;
     assert!(matches!(
         manage_work_entry_reference(
             &commands,
@@ -344,9 +355,10 @@ async fn entry_discovery_exposes_only_eligible_choices_of_its_organization() {
 
 // The in-process TLS marker exercises router and origin admission; it is not
 // evidence of the deployed TLS or gateway configuration.
-async fn discover_over_browser_http(
+async fn post_browser_http(
     app: &iam_setup::app::IAMRustyApp,
-    entry: &str,
+    path: &str,
+    body: serde_json::Value,
     origin: &str,
 ) -> (axum::http::StatusCode, serde_json::Value) {
     use axum::{
@@ -356,11 +368,11 @@ async fn discover_over_browser_http(
     };
     use tower::ServiceExt as _;
 
-    let mut request = Request::post("/api/browser/enterprise/connections")
+    let mut request = Request::post(path)
         .header(header::ORIGIN, origin)
         .header("sec-fetch-site", "same-origin")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::json!({"entry": entry}).to_string()))
+        .body(Body::from(body.to_string()))
         .unwrap();
     request
         .extensions_mut()
@@ -376,6 +388,36 @@ async fn discover_over_browser_http(
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn assert_enterprise_proof_required(
+    app: &iam_setup::app::IAMRustyApp,
+    entry: &str,
+    connection_id: Uuid,
+) {
+    let origin = "https://platform.example";
+    let (status, challenge) = post_browser_http(
+        app,
+        "/api/browser/challenge",
+        serde_json::json!({
+            "operation": "enterprise_start",
+            "public_jwk": serde_json::from_str::<serde_json::Value>(&fixture_jwk()).unwrap(),
+        }),
+        origin,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(challenge["nonce"].is_string());
+    let (status, response) = post_browser_http(
+        app,
+        "/api/browser/enterprise/start",
+        serde_json::json!({"entry": entry, "connection_id": connection_id}),
+        origin,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    assert_eq!(response["error"]["code"], "session_unavailable");
+    assert!(response.get("authorization_url").is_none());
 }
 
 #[tokio::test]
@@ -479,7 +521,7 @@ async fn full_registry_recovers_only_the_exact_committed_draft_after_material_re
 
 fn add_slot(config: &mut AppConfig, slug: &str, registration: Registration) {
     let mut connector = config.idp.connector("research").unwrap().clone();
-    connector.id = slug.to_owned();
+    slug.clone_into(&mut connector.id);
     connector.base_url = connector.base_url.replace("research", slug);
     for callback in &mut connector.redirect_uris {
         *callback = callback.replace("research", slug);
@@ -1188,7 +1230,6 @@ async fn enterprise_browser_writer_refuses_callback_after_entry_revocation() {
     let (reference, _, started) = start_enterprise_attempt(
         &store,
         EnterpriseSelection {
-            organization_id: target.organization_id,
             connection_id: target.connection_id,
             entry_digest: digest,
         },
@@ -1385,7 +1426,6 @@ async fn revocation_between_factor_debit_and_session_commit_blocks_enterprise_lo
             .unwrap());
     }
     let select = |entry_digest| EnterpriseSelection {
-        organization_id: org,
         connection_id: target.connection_id,
         entry_digest,
     };

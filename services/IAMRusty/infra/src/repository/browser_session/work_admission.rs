@@ -3,8 +3,9 @@ use iam_domain::{
     port::browser_session::{
         BrowserGrant, BrowserOperation, BrowserSessionError, EnterpriseSelection, EnterpriseStart,
     },
+    port::repository::work_connection::WorkConnectionRepository,
 };
-use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use uuid::Uuid;
 
 use super::{decode_hash, statement, unavailable, PostgresBrowserSessionStore, StateRow};
@@ -24,8 +25,13 @@ impl PostgresBrowserSessionStore {
             .work_connections
             .as_ref()
             .ok_or(BrowserSessionError::FlowUnavailable)?;
+        let organization = SeaOrmWorkConnectionRepository::new(self.writer.clone())
+            .organization_for_entry_reference(selection.entry_digest)
+            .await
+            .map_err(|_| BrowserSessionError::Unavailable)?
+            .ok_or(BrowserSessionError::FlowUnavailable)?;
         let (slot, provider) = catalogue
-            .browser_slot(selection.organization_id, selection.connection_id)
+            .browser_slot(organization, selection.connection_id)
             .map_err(|_| BrowserSessionError::FlowUnavailable)?;
         let tx = self.transaction().await?;
         let pending = self
@@ -53,7 +59,7 @@ impl PostgresBrowserSessionStore {
              VALUES ($1,$2,$3,$4,$5)",
             vec![
                 pending.reference_hash.clone().into(),
-                selection.organization_id.into(),
+                organization.into(),
                 admission.reference_id.into(),
                 selection.connection_id.into(),
                 snapshot.into(),
