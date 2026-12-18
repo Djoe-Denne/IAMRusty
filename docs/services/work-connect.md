@@ -25,10 +25,10 @@ and [protocol contract](../contracts/work-connect.md).
    operator files outside Git, read-only and readable only by the service.
    Use separate listener TLS material. No provider data belongs in logs,
    access-log query strings or trace headers.
-4. LDAP: use a verified `ldaps://` host, its PEM CA bundle, and the parent
+4. OpenLDAP: use a verified `ldaps://` host, its PEM CA bundle, and the parent
    DN of `uid` entries. The user must be able to read their own `entryUUID`.
-   No subtree discovery, group import, `objectGUID` conversion or plaintext
-   fallback is attempted. A changed login name must keep the same UUID.
+   A changed login name must keep the same UUID. For Microsoft directories
+   use the [separate AD DS profile](#directory-profiles-and-recovery).
 5. SAML: import signed metadata with the expected IdP entity ID and pinned
    metadata signer. Register the connection issuer as SP entity ID and its
    `/acs` as the POST endpoint. Accept SP-initiated Redirect requests and
@@ -60,15 +60,45 @@ PKCE enabled, `client_secret_basic`, verified TLS, the same callback and
 keys and token exchange. Route the exact prefix without rewriting it. Limit
 `/token` to trusted workloads, enforce HTTPS and request budgets at ingress,
 and keep the form POST on its own origin. Exclude credentials and assertions
-from telemetry. A correlation cookie lasts five minutes. It is not a platform
-session. One outstanding browser attempt per slug is supported.
+from telemetry. Each LDAP form has a separate short-lived HttpOnly cookie.
+Completing or cancelling one form clears only its binding. The cookie
+does not authorize platform operations.
 
-IAM's browser operations at the study revision are GitHub-specific.
-Registering an OIDC instance does not authorize an enterprise callback.
-Keep public enterprise entry disabled until an organization-bound operation
-and callback have been admitted and verified. Do not alias a connection to
-`github`. IAM alone may link identities and issue browser sessions; Hive and
-OpenFGA determine effective access.
+Register the same organization, slug, issuer and approved return URIs across
+the gateway, IAM, OAuthConnect and WorkConnect. Check the actual deployment's
+route allowlist; a successful hosted test does not configure another mesh.
+On the IAM HTTPS origin use `/iam/api/auth/{slug}/callback` for Login and
+Link, `/iam/api/auth/{slug}/test-callback` for Test and, only when enabled,
+`/iam/api/auth/{slug}/signup-callback` for Signup. Signup requires Test.
+Do not alias an enterprise registration to `github`. IAM owns links,
+local MFA and browser sessions. Hive and OpenFGA determine effective access.
+
+## Directory profiles and recovery
+
+OpenLDAP was qualified through the public gateway. Microsoft AD DS is
+implemented but has **not** been qualified against a Microsoft environment.
+Neither interactive profile imports groups or provisions accounts on login.
+
+For AD DS use IAM `protocol = "ad"` and WorkConnect `type = "ad_ds"`.
+Follow the [reader configuration](../../services/WorkConnect/README.md#microsoft-ad-ds-not-qualified).
+Use verified LDAPS to one controller, a dedicated read-only account per
+connection and a narrowly scoped people subtree. A UPN or `sAMAccountName`
+must select exactly one enabled person. The GUID bind, authenticated SID
+and second lookup must agree. A name-only `DOMAIN\name` response is
+insufficient. Do not substitute an OpenLDAP bind or disable TLS verification.
+
+To rotate the reader password, suspend admission and drain requests. Rotate
+the directory credential, replace its private mounted file, then restart
+every instance before a new Test, Finish and activation. A changed file
+without restart fails closed. Salted Argon2id verifies the file in memory;
+the reader still needs the actual mounted secret for the LDAPS bind.
+Keep the file out of TOML, logs and support bundles.
+
+If Test succeeds but users cannot sign in, check Finish, activation, entry
+validity and the user's explicit link separately. If a candidate fails,
+keep the active version and review its exact callback, CA and directory
+scope. See [user and administrator steps](../functional/work-sign-in.md)
+and the [admission contract](../contracts/organization-connections.md).
 
 ## Metrics
 

@@ -1,5 +1,8 @@
 # Parcours identité (IAMRusty)
 
+[Work sign-in](work-sign-in.md) explains when to sign in, link an existing
+account or explicitly create one through an organization directory.
+
 IAM est le seul émetteur de JWT et le compte utilisateur unique. Les scénarios exécutables vivent dans [`services/IAMRusty/qa/scenarii/`](../../services/IAMRusty/qa/scenarii/) — cette page les indexe.
 
 Préfixe : `/iam`. Compose : port 8080.

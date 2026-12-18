@@ -40,6 +40,9 @@ workflow is not implemented.
 - [**OAuthConnect**](docs/services/oauth-connect.md): a standalone
   federated sign-in service with GitHub OAuth and GitLab OIDC profiles.
   IAMRusty still owns platform accounts and issues platform tokens.
+- [**WorkConnect**](docs/services/work-connect.md): optional enterprise
+  authentication bridge. See [Work sign-in](docs/functional/work-sign-in.md)
+  for OpenLDAP login, signup, account linking and connection administration.
 - [**sentinel-sync**](workers/sentinel-sync/README.md): a separate worker that
   projects domain events into OpenFGA authorization relationships.
 

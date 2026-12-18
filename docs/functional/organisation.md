@@ -1,5 +1,8 @@
 # Parcours organisation (Hive)
 
+[Manage a work connection](work-sign-in.md#manage-a-connection) covers
+testing, activation, recovery and suspension. Membership is a separate decision.
+
 Hive gère les organisations, l’appartenance, les invitations et les jobs de sync vers un provider externe. Préfixe `/hive`. Compose : 8082.
 
 Auth : Bearer IAM. AuthZ : type OpenFGA `organization`. Visibilité **par défaut Private** (GET org authentifié + `Read`).

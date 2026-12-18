@@ -45,6 +45,9 @@ Documentation d’implémentation et de parcours métier pour ce workspace. Le v
 
 ## Parcours métier
 
+- [Work sign-in](functional/work-sign-in.md) — LDAP login, signup, account linking,
+  connection administration and [operator setup](services/work-connect.md).
+
 - [functional/identite.md](functional/identite.md) — IAM (index des scénarios QA)
 - [functional/organisation.md](functional/organisation.md) — Hive
 - [functional/projet.md](functional/projet.md) — Manifesto

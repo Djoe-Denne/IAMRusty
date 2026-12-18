@@ -3,6 +3,7 @@ title: Wiki Log
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/references/session-workconnect-ldap-20261219.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/references/session-story-closeout-handoff-20261210.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
@@ -14,10 +15,12 @@ provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # Wiki Log
+
+- [2026-12-19] SCOPED_INGEST source="projects/aiforall/references/session-workconnect-ldap-20261219.md" source_commit=00beac70 root_sessions=1 direct_children=19 further_descendants=0 native_messages=2026 visible_records=161 pages_created=1 pages_updated=5 scope="PR #142 OpenLDAP delivery, AD DS limits, review findings, k6 provenance and STORY-029.02 handoff" taxonomy="no local taxonomy; reused existing tags"
 
 - [2026-12-18] SCOPED_INGEST source="projects/aiforall/references/session-workconnect-s01-20261218.md" source_commit=c4916e8a root_sessions=1 direct_children=10 further_descendants=0 native_messages=2266 visible_records=169 pages_created=2 pages_updated=4 scope="WorkConnect S01, LDAP authority, review findings, hosted k6 and PR #132 closeout" taxonomy="no local taxonomy; reused existing tags"
 

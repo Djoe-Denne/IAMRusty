@@ -1,13 +1,28 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1395,
-                  "total_pages":  354,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-18 including two S01 pages.",
+                  "total_sources_ingested":  1396,
+                  "total_pages":  355,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-19 including the PR 142 record.",
                   "last_commit_synced":  "2473baa7a54595931a4eff76a33431f56776db20"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261219_workconnect_ldap": {
+                                          "at": "2026-12-19",
+                                          "source_commit": "00beac70912c9ac949ab85b5b592c1f0ded74133",
+                                          "root_session": "ses_d75d4a8acffeSKA0bbd4n5LAKy",
+                                          "boundary_message": "msg_28b6de131001MkVGWiqhXfMPWm",
+                                          "sessions_captured": 20,
+                                          "direct_children": 19,
+                                          "further_descendants": 0,
+                                          "native_messages": 2026,
+                                          "visible_records": 161,
+                                          "distillation": "projects/aiforall/references/session-workconnect-ldap-20261219.md",
+                                          "private_projections_published": false,
+                                          "raw_tool_logs_published": false,
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261218_workconnect_s01": {
                                           "at": "2026-12-18",
                                           "source_commit": "c4916e8ab26fcc76d26f0a10a6a72669ebef0fa7",
@@ -209,6 +224,7 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/references/session-workconnect-ldap-20261219.md",
                                                              "projects/aiforall/references/session-workconnect-s01-20261218.md",
                                                              "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
                                                              "projects/aiforall/references/session-iac-k6-qa-20261112.md",
@@ -270,6 +286,18 @@
                                   }
                  },
     "sources":  {
+                    "projects/aiforall/references/session-workconnect-ldap-20261219.md": {
+                        "ingested_at": "2026-12-19",
+                        "source_type": "opencode-session-distillation",
+                        "project": "aiforall",
+                        "sessions_captured": 20,
+                        "boundary_message": "msg_28b6de131001MkVGWiqhXfMPWm",
+                        "size_bytes": 10491,
+                        "modified_at": "2026-12-18T23:18:04.882Z",
+                        "content_hash": "sha256:f44c49b2772dd89d954298040452cd02008cbf36e956c1c362c81548996c605f",
+                        "pages_created": ["projects/aiforall/references/session-workconnect-ldap-20261219.md"],
+                        "pages_updated": ["projects/aiforall/aiforall.md", "projects/aiforall/concepts/enterprise-ldap-sign-in.md", "projects/aiforall/skills/testing-k6-fixture-first.md", "index.md", "log.md"]
+                    },
                     "projects/aiforall/references/session-workconnect-s01-20261218.md": {
                         "ingested_at": "2026-12-18",
                         "source_type": "opencode-session-distillation",
@@ -26857,5 +26885,5 @@
                                                                                                                                                                         ]
                                                                                                                                                   }
                 },
-    "last_updated":  "2026-12-18"
+    "last_updated":  "2026-12-19"
 }

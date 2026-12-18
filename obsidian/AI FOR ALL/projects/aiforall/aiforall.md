@@ -6,6 +6,7 @@ tags: [platform, microservices, rust, visibility/internal]
 sources:
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
+  - projects/aiforall/references/session-workconnect-ldap-20261219.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
@@ -37,7 +38,7 @@ provenance:
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # oodhive
@@ -99,6 +100,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 ## Recent history
 
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01]] — PR #132 delivered the first LDAP journey through the compiled Web application. The same session passed MFA and demonstrated both an allowed and a denied organization read.
+- [[projects/aiforall/references/session-workconnect-ldap-20261219|OpenLDAP delivery and provisioning handoff]] — PR #142 verified signup, administration and competing logins. Directory import, effective withdrawal and Microsoft qualification remain separate work.
 
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery from provider linking to password recovery, with 37 child agent contributions and separate runtime and CI evidence.
 

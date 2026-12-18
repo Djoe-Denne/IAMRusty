@@ -5,6 +5,7 @@ category: skills
 tags: [testing, ops, security]
 sources:
   - projects/aiforall/references/session-workconnect-s01-20261218.md
+  - projects/aiforall/references/session-workconnect-ldap-20261219.md
   - docs/contracts/k6-scenario-registration.md
   - ops/tests/k6/ci/README.md
   - .agents/skills/aiforall-k6/SKILL.md
@@ -19,7 +20,7 @@ provenance:
   inferred: 0.02
   ambiguous: 0.0
 created: 2026-11-12
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # k6 : IaC et fixtures d'abord
@@ -33,6 +34,14 @@ Use the [hosted runbook](https://github.com/Djoe-Denne/IAMRusty/blob/c4916e8a/op
 3. Distinguish the pilot from the [[projects/aiforall/concepts/enterprise-ldap-sign-in|IAM journey]]. The pilot has a different issuer, callback and pod role. Check the directory form binding, native POST, Origin, HTTP status, returned code, IAM callback and settings landing independently. Keep raw credentials, headers, URLs and proofs out of reports.
 4. On failure, inspect the case in `processes.json`. A callback status of `0` means no response was observed. In S01 a directory `503` with an empty bridge proof store pointed upstream of IAM. Compare the OpenLDAP ingress selectors with the **actual** bridge pod labels. The fix admitted `work-connect` and `work-orion` only for that run, namespace and LDAPS port.
 5. Accept a case only with the declared check and request counts, its own browser receipt where applicable, writer correlation, restoration and cleanup. The [[projects/aiforall/references/session-workconnect-s01-20261218|S01 record]] shows why passing a bridge pilot or a simulated browser check is insufficient.
+
+### When a targeted CI retry invalidates packaging
+
+The latest producer attempt must contain all five matching bundles. A targeted retry can turn CI green without republishing them. Dispatch is not acquisition. Keep the attempt fixed through qualification. If admission fails before execution, record zero scenarios, then obtain a complete producer set. Never mix attempts. Report the packaging attempt separately from the final CI verdict.
+
+For browser refusals, observe the exact POST after [requestfinished](https://grafana.com/docs/k6/latest/javascript-api/k6-browser/page/on/). Check browser return, response count, HTTP status, parseable envelope, exact reason and absence of a session separately. Do not resubmit to collect evidence or publish the payload. A projection receipt is not a permission check: exercise both an allowed read and a denied write. Reconcile directory fixture state even if the mutation acknowledgement was lost.
+
+See [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142: failed attempts and final producer provenance]].
 
 ## Historical Windows campaign (November 2026)
 

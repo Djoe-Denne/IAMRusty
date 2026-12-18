@@ -3,6 +3,14 @@
 **Proposed, partially implemented.** [ADR-0421](../adr/0421-organization-connections.md),
 STORY-024.02 E1–E3. These are expected outcomes, not qualification results.
 
+**Evidence since S01.** [PR #142](https://github.com/Djoe-Denne/IAMRusty/pull/142)
+extended the [deployed OpenLDAP journey](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50403352576)
+to explicit signup, separate account linking, two authorities, concurrent
+MFA completion and connection lifecycle changes. The test organization
+used uncached Hive decisions. This does not measure production cache expiry,
+qualify Microsoft AD DS or establish E3 withdrawal of prior access.
+See [work sign-in](../functional/work-sign-in.md) for user-facing steps.
+
 ## E1 — Control one organization (01–08, 64)
 
 **Trust.** Derive IAM, OAuthConnect, bridge and gateway registrations from one

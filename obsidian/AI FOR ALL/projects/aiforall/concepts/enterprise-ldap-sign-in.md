@@ -4,19 +4,20 @@ title: >-
 category: concepts
 tags: [iam, architecture, security]
 sources:
+  - projects/aiforall/references/session-workconnect-ldap-20261219.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - docs/contracts/organization-connections.md
   - docs/contracts/work-connect.md
   - docs/adr/0417-browser-only-platform-user-access.md
   - https://github.com/Djoe-Denne/IAMRusty/pull/132
 summary: >-
-  How an organization entry, a verified LDAP connection and an explicit account link lead to an IAM session without creating a membership or granting access.
+  Distinguish Test, Signup, Link and Login. Learn why a second MFA completion cannot replace a session and why connection revocation differs from organization withdrawal.
 provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
 created: 2026-12-18
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # Enterprise LDAP sign-in: what each service can decide
@@ -30,11 +31,19 @@ An LDAP bind proves control of a directory identity. **It does not select an IAM
 - **WorkConnect** authenticates against the directory over verified LDAPS. It derives a stable directory-scoped identity from `entryUUID`, then issues a single-use authorization code. It keeps the password out of IAM. **OAuthConnect** validates the provider exchange. Neither bridge assigns a role.
 - **Hive and OpenFGA** decide what the authenticated principal can actually do. The deployed proof checked an allowed and a denied read using the **same** IAM session and fresh browser proofs.
 
-## Three operations that must stay separate
+## Four operations that must stay separate
 
 1. **Test a candidate.** An administrator selects an operator-approved registration. The exact Test callback binds the initiating session, candidate, revision and expiry. A successful Test authorizes a later activation decision. It creates neither a link nor a new session. Suspension requires another successful Test and Finish before re-enabling.
 2. **Link an identity.** A recent local session and fresh provider proof prepare an encrypted preview. Only explicit confirmation of that attempt writes the association. Matching email never selects an account. Cancellation discards the preparation; a stale cancellation cannot discard its replacement. LDAP links retain no delegated access or refresh token.
 3. **Sign in.** A fresh browser selects the connection through a valid entry. The normal provider callback resolves an existing link. IAM requires the local factor when applicable, returns to the requested page and binds the session to the browser. The public gateway requires a cookie reference and a fresh proof for each protected operation.
+
+4. **Create an account.** Signup requires its own registered callback. Preview, confirm or cancel the association. An absent provider address is not proof of a manually supplied address. An existing account requires its own established sign-in and explicit Link.
+
+## What survives a second attempt?
+
+Each LDAP form has a separate cookie. Web Locks protect cold browser initialization, not the entire sign-in. The IAM writer arbitrates one Login generation across password, GitHub and enterprise attempts. The first valid completion wins; a late completion must leave the winning session usable. A retained cookie after logout is not itself proof of a live session.
+
+OpenLDAP uses `entryUUID`. The separate AD DS profile authenticates by GUID and requires the authenticated SID and repeated lookup to agree. Do not infer Microsoft compatibility from the [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142 OpenLDAP qualification]].
 
 ## What immediate revocation means
 
