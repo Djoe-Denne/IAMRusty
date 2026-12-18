@@ -5,6 +5,7 @@ pub mod organization_signer;
 pub mod organizations;
 pub mod roles;
 pub mod sync_jobs;
+pub(crate) mod work_connections;
 
 // Re-export for convenience
 pub use external_links::*;

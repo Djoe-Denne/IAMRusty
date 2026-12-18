@@ -1,3 +1,9 @@
+use hive_application::command::work_connection::WorkAdministrationHandler;
+use hive_domain::port::work_connection::IamWorkConnectionClient;
+use hive_infra::{
+    iam::work_connection::HttpWorkConnectionClient,
+    repository::work_administration::WriterAdministration,
+};
 use std::sync::Arc;
 
 use axum::Router;
@@ -96,6 +102,7 @@ pub type IamSignerClient = Arc<dyn hive_domain::port::service::IamOrganizationSi
 /// Host-injected outbound adapters for Hive (ADR-0104). `Default` = HTTP clients.
 #[derive(Clone, Default)]
 pub struct HiveOutboundOverrides {
+    pub iam_work_connections: Option<Arc<dyn IamWorkConnectionClient>>,
     /// IAM organization-signer client. `None` → HTTP (ADR-0306).
     pub iam_organization_signer: Option<IamSignerClient>,
 }
@@ -132,6 +139,16 @@ impl Application {
         // Setup database connection
         let db = setup_database(&config).await?;
         let db_write = db.get_write_connection();
+        let raw_checker: Arc<dyn PermissionChecker> = Arc::new(
+            OpenFgaPermissionChecker::new(config.openfga.clone())
+                .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration: {e}"))?,
+        );
+        let work_administration = WorkAdministrationHandler {
+            iam: work_client(&config, overrides.iam_work_connections)?,
+            writer: Arc::new(WriterAdministration(db_write.clone())),
+            uncached: raw_checker.clone(),
+            policy: principal_policy.clone(),
+        };
 
         // Setup event publisher for Telegraph + sentinel-sync communication
         let signaled = create_signaled_multi_queue_event_publisher(
@@ -150,17 +167,7 @@ impl Application {
             OutboxConfig::default(),
         ));
 
-        // Setup use cases
-        let (
-            organization_usecase,
-            member_usecase,
-            invitation_usecase,
-            external_link_usecase,
-            sync_job_usecase,
-            role_usecase,
-            iam_signer_client,
-            organization_repo,
-        ) = setup_application(
+        let use_cases = setup_application(
             db,
             &config,
             event_publisher,
@@ -168,23 +175,7 @@ impl Application {
             principal_policy,
         )?;
 
-        // Setup command registry
-        let command_registry = HiveCommandRegistryFactory::create_hive_registry(
-            HiveCommandRegistryParams {
-                organization_usecase,
-                member_usecase,
-                invitation_usecase,
-                external_link_usecase,
-                sync_job_usecase,
-                role_usecase,
-                iam_signer_client,
-                organization_repo,
-            },
-            &config.command,
-        );
-
-        // Create command service
-        let command_service = Arc::new(GenericCommandService::new(Arc::new(command_registry)));
+        let command_service = setup_commands(&config, use_cases, work_administration);
 
         // Centralized permission checker (OpenFGA). Built once and shared
         // across every request through `AppState`. The checker chain is:
@@ -197,22 +188,7 @@ impl Application {
         // that need to observe a freshly re-arranged decision (or a
         // wildcard subject from `optional_permission_middleware`) are not
         // masked by a stale cached entry.
-        let raw_checker: Arc<dyn PermissionChecker> = Arc::new(
-            OpenFgaPermissionChecker::new(config.openfga.clone())
-                .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration: {e}"))?,
-        );
-        let cache_ttl_seconds = config.openfga.cache_ttl_seconds.unwrap_or(15);
-        let metered_inner: Arc<dyn PermissionChecker> = if cache_ttl_seconds == 0 {
-            raw_checker
-        } else {
-            Arc::new(CachedPermissionChecker::new(
-                raw_checker,
-                Duration::from_secs(cache_ttl_seconds),
-                10_000,
-            ))
-        };
-        let permission_checker: Arc<dyn PermissionChecker> =
-            Arc::new(MetricsPermissionChecker::new(metered_inner));
+        let permission_checker = metered_checker(raw_checker, config.openfga.cache_ttl_seconds);
 
         // Create application state
         let state = AppState::new(command_service, user_id_extractor, permission_checker);
@@ -486,6 +462,70 @@ fn setup_domain(
     ))
 }
 
+fn setup_commands(
+    config: &AppConfig,
+    use_cases: ApplicationUseCases,
+    work_administration: WorkAdministrationHandler,
+) -> Arc<GenericCommandService> {
+    let (
+        organization_usecase,
+        member_usecase,
+        invitation_usecase,
+        external_link_usecase,
+        sync_job_usecase,
+        role_usecase,
+        iam_signer_client,
+        organization_repo,
+    ) = use_cases;
+    let registry = HiveCommandRegistryFactory::create_hive_registry(
+        HiveCommandRegistryParams {
+            work_administration,
+            organization_usecase,
+            member_usecase,
+            invitation_usecase,
+            external_link_usecase,
+            sync_job_usecase,
+            role_usecase,
+            iam_signer_client,
+            organization_repo,
+        },
+        &config.command,
+    );
+    Arc::new(GenericCommandService::new(Arc::new(registry)))
+}
+
+fn metered_checker(
+    checker: Arc<dyn PermissionChecker>,
+    ttl: Option<u64>,
+) -> Arc<dyn PermissionChecker> {
+    let seconds = ttl.unwrap_or(15);
+    let inner: Arc<dyn PermissionChecker> = if seconds == 0 {
+        checker
+    } else {
+        Arc::new(CachedPermissionChecker::new(
+            checker,
+            Duration::from_secs(seconds),
+            10_000,
+        ))
+    };
+    Arc::new(MetricsPermissionChecker::new(inner))
+}
+
+fn work_client(
+    config: &AppConfig,
+    injected: Option<Arc<dyn IamWorkConnectionClient>>,
+) -> Result<Option<Arc<dyn IamWorkConnectionClient>>, Error> {
+    if !config.work_administration_enabled {
+        return Ok(None);
+    }
+    if let Some(client) = injected {
+        return Ok(Some(client));
+    }
+    Ok(Some(Arc::new(
+        HttpWorkConnectionClient::from_config(config).map_err(Error::msg)?,
+    )))
+}
+
 /// Resolve IAM organization-signer client (ADR-0306).
 ///
 /// Without injection → HTTP adapter. With setter → injected capability (`InProcess`).
@@ -627,6 +667,7 @@ impl AppBuilder {
             config,
             overrides: HiveOutboundOverrides {
                 iam_organization_signer: None,
+                iam_work_connections: None,
             },
         }
     }

@@ -1,3 +1,6 @@
+use super::work_connection::{
+    AdministerWorkConnections, WorkAdministrationHandler, WorkAdministrationMapper,
+};
 use super::{
     external_link::{
         CreateExternalLinkCommand, CreateExternalLinkCommandHandler, ExternalLinkErrorMapper,
@@ -50,6 +53,7 @@ pub struct HiveCommandRegistryParams {
     pub sync_job_usecase: Arc<dyn SyncJobUseCase>,
     pub role_usecase: Arc<dyn RoleUseCase>,
     pub iam_signer_client: Arc<dyn IamOrganizationSignerClient>,
+    pub work_administration: WorkAdministrationHandler,
     pub organization_repo: Arc<dyn OrganizationRepository>,
 }
 
@@ -71,6 +75,7 @@ impl HiveCommandRegistryFactory {
             sync_job_usecase,
             role_usecase,
             iam_signer_client,
+            work_administration,
             organization_repo,
         } = params;
         let builder = CommandRegistryBuilder::with_config(RegistryConfig::from_retry_config(
@@ -84,7 +89,13 @@ impl HiveCommandRegistryFactory {
         let builder = register_sync_job_commands(builder, sync_job_usecase);
         let builder =
             register_organization_signer_commands(builder, iam_signer_client, organization_repo);
-        builder.build()
+        builder
+            .register::<AdministerWorkConnections, _>(
+                AdministerWorkConnections::KEY.to_owned(),
+                Arc::new(work_administration),
+                Arc::new(WorkAdministrationMapper),
+            )
+            .build()
     }
 }
 

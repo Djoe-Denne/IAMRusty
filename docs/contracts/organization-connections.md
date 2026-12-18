@@ -27,6 +27,23 @@ admin permission, including owner, on **organization_id**, not the nested UUID.
 Check the organization block and reject stale cached allows. Membership alone
 is insufficient. Check again on test finish, enable and receipt reads.
 
+**S01 directory authority (owner decision, 2026-12-18).** Hive records the
+absence of a managed directory only when it creates a new organization, in
+the same writer transaction as the initial membership and outbox event.
+Existing organizations have unknown status; do not backfill them from member
+status or editable settings. For work administration require a fresh OpenFGA
+allow and an active organization-scoped owner or administrator grant for the
+same issuer and subject on the writer. Deny managed and unknown organizations
+until authoritative block enforcement is available under STORY-031.01. A
+sign-in connection is not a provisioning source. Future directory enrollment
+must fence this local-only status before taking ownership.
+
+Standalone deployment requires `work_administration_enabled` in Hive and
+`work_administration_hive_san` in IAM. Hive uses the configured HTTPS IAM
+origin, its TLS identity and workload credential. IAM checks the verified
+client certificate against that exact DNS SAN in addition to the credential.
+The monolith injects the equivalent in-process capability.
+
 - `GET B` lists scoped registration choices and connections. `POST B` with
   `{registration_id,label}` creates an inactive connection and draft (`201`).
 - For `C = B/{connection_id}`, `GET C` returns current policy, redacted revision
@@ -47,7 +64,9 @@ is insufficient. Check again on test finish, enable and receipt reads.
   historical configuration into a **new draft** (`201`); test and enable again.
 
 **Ordering and recovery.** Require an operation ID on each mutation and
-`If-Match` on existing connections. Serialize creation by organization and
+`If-Match` on existing connections. Send one `Idempotency-Key` header
+containing a non-nil UUID, and one strong `If-Match: "3"` style validator
+using the returned decimal version. Serialize creation by organization and
 registration. IAM compares the expected version, organization, actor scope,
 transition and candidate in one writer transaction. Advance the ETag for every
 committed change. A later draft or test supersedes prior candidate evidence,
@@ -76,6 +95,11 @@ authority or uncertain commit. Never report an uncertain change as successful.
 Hive verifies current organization administration authority before issuing or
 revoking an organization sign-in reference. IAM owns the reference, stores
 only its digest, and serializes revocation with admission on its writer.
+`POST B/references` takes `{expires_at}` in Unix seconds. The idempotency
+key identifies the reference. `POST B/references/{reference_id}/revoke`
+uses that same key and an empty body. Neither operation changes a connection
+version. An opaque `entry` may be used for `/login?entry=…` or, from an
+established session, `/account/settings#work=…`.
 Return the opaque reference only on initial issuance. An identical retry
 acknowledges the prior issue without returning the secret or restoring a
 revoked reference. The retry is scoped to the issuing organization and actor;
@@ -230,10 +254,10 @@ a previously granted principal blocked after alternate login while unrelated
 access survives. A nonmember denial or queued withdrawal is insufficient.
 
 **Backend test boundary.** Use the existing [k6 campaign](../../ops/tests/k6/ci/README.md)
-and [scenario catalogue](../../ops/tests/k6/scenarios/catalog.json). No oodhive
-Web build or separate test harness is required. Follow `auth-oauth-browser`:
-use the qualification shell, headless Chromium via `k6/browser`, browser-side
-`fetch` through the gateway and real provider redirects. Use `k6/http` for
-HTTP cases. Verify backend responses, session state and effective authorization
+and [scenario catalogue](../../ops/tests/k6/scenarios/catalog.json). For S01,
+exercise the compiled Web application through the gateway with headless
+Chromium via `k6/browser` and real provider redirects. The qualification shell
+can prove backend protocol behavior only. Use `k6/http` for HTTP cases.
+Verify backend responses, session state and effective authorization
 with independent observations, sandbox, restoration and cleanup evidence.
 Keep the bridge-only pilot separate from IAM acceptance.

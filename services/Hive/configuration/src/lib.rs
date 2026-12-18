@@ -85,6 +85,9 @@ pub struct AppConfig {
     pub database: DatabaseConfig,
     /// IAM service configuration
     pub iam_service: IamServiceConfig,
+    /// Opt in only with the IAM work administration capability available.
+    #[serde(default)]
+    pub work_administration_enabled: bool,
     /// External Provider service configuration
     pub external_provider_service: ExternalProviderServiceConfig,
     /// Logging configuration

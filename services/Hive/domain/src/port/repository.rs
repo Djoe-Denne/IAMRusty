@@ -8,6 +8,16 @@ use crate::entity::{
 };
 use rustycog::core::error::DomainError;
 
+/// One current, issuer-qualified decision on the authoritative writer.
+#[async_trait]
+pub trait WorkAdministrationRepository: Send + Sync {
+    async fn local_admin(
+        &self,
+        organization: Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<bool, DomainError>;
+}
+
 /// Read operations for Organization entities
 #[async_trait]
 pub trait OrganizationReadRepository: Send + Sync {

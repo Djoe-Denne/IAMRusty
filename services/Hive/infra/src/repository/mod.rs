@@ -13,6 +13,7 @@ pub mod permission_repository;
 pub mod resource_repository;
 pub mod role_permission_repository;
 pub mod sync_job_repository;
+pub mod work_administration;
 
 use rustycog::core::error::DomainError;
 use sea_orm::TryIntoModel;

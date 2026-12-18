@@ -6607,6 +6607,7 @@ dependencies = [
  "manifesto-setup",
  "readiness",
  "rustycog-framework",
+ "serde_json",
  "telegraph-configuration",
  "telegraph-domain",
  "telegraph-http_server",

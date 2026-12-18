@@ -526,7 +526,7 @@ async fn unresolved_legacy_owner_cannot_be_deleted_or_projected() {
 #[tokio::test]
 #[serial]
 async fn create_organization_happy_path() {
-    let (fixture, server_url, client, _openfga) = setup_test_server().await.unwrap();
+    let (fixture, server_url, client, openfga) = setup_test_server().await.unwrap();
     let owner_id = Uuid::new_v4();
     let token = owner_id;
 
@@ -554,6 +554,85 @@ async fn create_organization_happy_path() {
         .unwrap()
         .unwrap();
     assert_eq!(org.name, created_org.name);
+    let resource = ResourceRef::new("organization", org.id);
+    let endpoint = format!("{server_url}/api/organizations/{}/work-connections", org.id);
+    let nested = format!("{endpoint}/{}/test", Uuid::new_v4());
+    let request = || {
+        client
+            .post(&nested)
+            .browser_as(owner_id)
+            .header("idempotency-key", Uuid::new_v4().to_string())
+            .header("if-match", "\"1\"")
+            .json(&serde_json::json!({"revision":1}))
+    };
+    assert_eq!(
+        request().send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    openfga
+        .allow(
+            common::browser_subject(owner_id),
+            Permission::Admin,
+            resource,
+        )
+        .await
+        .unwrap();
+    let forged = client
+        .post(&nested)
+        .browser_as(owner_id)
+        .header("idempotency-key", Uuid::new_v4().to_string())
+        .header("if-match", "\"1\"")
+        .json(&serde_json::json!({"revision":1, "passed":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), StatusCode::BAD_REQUEST);
+    // The test deployment has no IAM workload capability. A valid request
+    // must reach this refusal rather than being mistaken for a committed Test.
+    assert_eq!(
+        request().send().await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_local_administration(&fixture, org.id, owner_id).await;
+    assert_eq!(
+        request().send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+async fn assert_local_administration(fixture: &common::HiveTestFixture, org: Uuid, owner: Uuid) {
+    use hive_domain::port::repository::WorkAdministrationRepository;
+    use hive_infra::repository::work_administration::WriterAdministration;
+    use rustycog::permission::PrincipalRef;
+    let db = fixture.db();
+    let writer = WriterAdministration(db.clone());
+    let actor = PrincipalRef::new(common::PLATFORM_ISSUER, owner).unwrap();
+    let foreign = PrincipalRef::new("https://another.example.invalid/iam", owner).unwrap();
+    assert!(writer.local_admin(org, &actor).await.unwrap());
+    assert!(!writer.local_admin(org, &foreign).await.unwrap());
+    assert!(!writer.local_admin(Uuid::new_v4(), &actor).await.unwrap());
+    // The existing OpenFGA tuple remains allowed throughout these changes.
+    for managed in [Some(true), None, Some(false)] {
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE organizations SET directory_managed=$1 WHERE id=$2",
+            [managed.into(), org.into()],
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            writer.local_admin(org, &actor).await.unwrap(),
+            managed == Some(false)
+        );
+    }
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE organization_members SET status='suspended' WHERE organization_id=$1",
+        [org.into()],
+    ))
+    .await
+    .unwrap();
+    assert!(!writer.local_admin(org, &actor).await.unwrap());
 }
 
 #[tokio::test]
@@ -857,8 +936,13 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
         let mut versions: Vec<_> = reset["seaql_migrations"].as_array().unwrap().iter()
             .map(|row| row["version"].as_str().unwrap()).collect();
         versions.sort_unstable();
-        assert_eq!(versions, vec!["m20240101_000001_initial_schema", "m20261028_000002_owner_issuer"],
-            "both actual Hive migrations must be recorded after reset");
+        assert_eq!(versions, vec!["m20240101_000001_initial_schema", "m20261028_000002_owner_issuer",
+            "m20261218_000001_directory_authority"], "all Hive migrations must be recorded after reset");
+        let directory = reset["columns"].as_array().unwrap().iter()
+            .find(|column| column["table_name"] == "organizations" && column["column_name"] == "directory_managed")
+            .expect("reset must reapply directory authority");
+        assert_eq!(directory["is_nullable"], "YES");
+        assert!(directory["column_default"].is_null(), "unknown must not default to unmanaged");
         assert_eq!(role_permission_scope_indexes(db.as_ref()).await,
             vec![String::from("idx_role_permissions_org_unique_combo")]);
         descriptor.run_migrations_up(db.as_ref()).await.expect("generic fixture up after fresh");

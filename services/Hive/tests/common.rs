@@ -121,7 +121,7 @@ impl ServiceTestDescriptor<HiveTestFixture> for HiveTestDescriptor {
     ) -> anyhow::Result<()> {
         // This descriptor receives only the fixtures' owned disposable PG.
         // Reset isolation without invoking the forbidden production authority
-        // downgrade; fresh reapplies both migrations before the generic up step.
+        // downgrade; fresh reapplies all migrations before the generic up step.
         println!("Resetting disposable Hive fixture schema");
         Migrator::fresh(connection).await?;
         Ok(())

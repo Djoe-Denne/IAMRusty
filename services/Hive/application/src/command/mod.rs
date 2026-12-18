@@ -6,6 +6,7 @@ pub mod organization;
 pub mod organization_signer;
 pub mod role;
 pub mod sync_job;
+pub mod work_connection;
 
 // Re-export all command types and handlers
 pub use external_link::*;
