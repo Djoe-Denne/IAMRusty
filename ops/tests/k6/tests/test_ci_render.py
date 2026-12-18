@@ -231,7 +231,20 @@ class CiRenderTests(unittest.TestCase):
     def test_upstreams_keep_verified_mtls_and_fixture_iam_remap(self):
         config = self.config()
         clusters = {cluster["name"]: cluster for cluster in config["static_resources"]["clusters"]}
-        self.assertEqual(set(clusters), {"iam", "ext_authz", "browser_check"})
+        self.assertEqual(set(clusters), {"iam", "ext_authz", "browser_check", "web"})
+        web = clusters.pop("web")
+        self.assertEqual(web["type"], "STATIC")
+        self.assertEqual(web["load_assignment"], {"cluster_name": "web", "endpoints": [
+            {"lb_endpoints": [{"endpoint": {"address": {"socket_address": {
+                "address": "127.0.0.1", "port_value": 8085}}}}]}]})
+        manager = config["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"]
+        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+        pages = [route for route in routes if route.get("route", {}).get("cluster") == "web"]
+        self.assertEqual(len(pages), 3)
+        for route in pages:
+            self.assertEqual(route["match"]["headers"], [{"name": ":method", "string_match": {"exact": "GET"}}])
+            self.assertEqual(set(route["request_headers_to_remove"]),
+                             {"cookie", "authorization", "dpop", "x-iam-internal-token"})
         for name, cluster in clusters.items():
             tls = cluster["transport_socket"]["typed_config"]
             self.assertIn("tls_certificates", tls["common_tls_context"])
