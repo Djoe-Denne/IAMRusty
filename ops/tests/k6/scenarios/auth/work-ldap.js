@@ -317,12 +317,21 @@ async function activate(page, context) {
 function observeFailure(page, operation) {
   const responses = [];
   page.on('response', (response) => {
-    if (response.url() === `${origin}/iam/api/browser/${operation}`) responses.push(response);
+    if (response.url() === `${origin}/iam/api/browser/${operation}` && response.request().method() === 'POST') {
+      responses.push(response);
+    }
   });
   return async (status, code) => {
-    if (responses.length !== 1 || responses[0].status() !== status) return false;
-    const body = await responses[0].json().catch(() => null);
-    return body?.error?.code === code && !body.registration_token;
+    // DOM and network events are independent observations. Wait for the
+    // event without resubmitting a challenge, proof or provider request.
+    const deadline = Date.now() + 5000;
+    while (!responses.length && Date.now() < deadline) await delay(50);
+    const body = await responses[0]?.json().catch(() => null);
+    return {
+      single: responses.length === 1,
+      status: responses[0]?.status() === status,
+      reason: body?.error?.code === code && !body.registration_token,
+    };
   };
 }
 
@@ -336,8 +345,16 @@ async function refusal(entry, attempt, user = 'alex') {
     await page.goto(`${origin}/login?entry=${entry}`);
     await press(page, other ? 'Annuaire Nova' : 'Annuaire Orion');
     await directory(page, attempt, user, other ? fixture.second : fixture);
-    const refused = await ready(page, `${origin}/login/complete?method=work`, 'main [role="alert"]');
-    expect(`${attempt}-no-session`, refused && await failure(400, expected) && await signedOut(context));
+    const returned = await ready(page, `${origin}/login/complete?method=work`, 'main [role="alert"]');
+    const result = await failure(400, expected);
+    const anonymous = await signedOut(context);
+    if (!contract.check(result, {
+      [`${attempt}-browser-return`]: () => returned,
+      [`${attempt}-one-completion`]: (r) => r.single,
+      [`${attempt}-iam-status`]: (r) => r.status,
+      [`${attempt}-iam-reason`]: (r) => r.reason,
+      [`${attempt}-no-session`]: () => anonymous,
+    })) throw new Error('LDAP_REFUSAL_FAILED');
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -539,7 +556,8 @@ async function revokeDuringMfa(operator, factor) {
       && json(revoked)?.reference_id === key && json(revoked)?.status === 'revoked');
     await submitFactor(page, factor);
     const refused = await until(page, (selector) => Boolean(document.querySelector(selector)), 'main [role=alert]');
-    expect('revoked-mfa-no-session', refused && await failure(409, 'flow_unavailable') && await signedOut(context));
+    const result = await failure(409, 'flow_unavailable');
+    expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && await signedOut(context));
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
