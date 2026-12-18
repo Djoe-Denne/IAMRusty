@@ -27,6 +27,105 @@ struct Operator {
 }
 
 impl Operator {
+    async fn preview(&self, browser: &mut LinkBrowser<'_>) -> anyhow::Result<(Uuid, Value)> {
+        let reference_id = Uuid::new_v4();
+        let WorkReply::Reference {
+            entry: Some(entry), ..
+        } = self
+            .call(WorkRequest::IssueReference {
+                reference_id,
+                expires_at: chrono::Utc::now().timestamp() + 300,
+            })
+            .await?
+        else {
+            anyhow::bail!("missing organization entry")
+        };
+        round_trip(
+            browser,
+            BrowserOperation::EnterpriseLinkStart,
+            json!({"connection_id":self.connection,"entry":entry}),
+            false,
+        )
+        .await?;
+        let preview = response_json(
+            browser
+                .operation(BrowserOperation::EnterpriseLinkComplete)
+                .await?,
+            StatusCode::OK,
+        )
+        .await?;
+        ensure!(preview["label"] == "Orion" && preview["state"] == "link_confirmation_required");
+        Ok((reference_id, json!({"attempt_id":preview["attempt_id"]})))
+    }
+
+    async fn retire(&self) -> anyhow::Result<()> {
+        let connection_id = self.connection;
+        let WorkReply::Detail(live) = self.call(WorkRequest::Get { connection_id }).await? else {
+            anyhow::bail!("missing active policy")
+        };
+        let version = live.connection.version;
+        ensure!(live.connection.active_revision == Some(1));
+        self.call(WorkRequest::Draft {
+            operation_id: Uuid::new_v4(),
+            connection_id,
+            expected_version: version,
+            configuration_version: 1,
+            label: "Candidate".into(),
+        })
+        .await?;
+        let stale = self
+            .capability
+            .execute(
+                self.organization,
+                &self.actor,
+                Uuid::new_v4(),
+                WorkRequest::Revoke {
+                    operation_id: Uuid::new_v4(),
+                    connection_id,
+                    expected_version: version,
+                },
+            )
+            .await;
+        ensure!(matches!(stale, Err(AdministrationError::Conflict)));
+        self.call(WorkRequest::Rollback {
+            operation_id: Uuid::new_v4(),
+            connection_id,
+            expected_version: version + 1,
+            revision: 1,
+        })
+        .await?;
+        let WorkReply::Detail(rolled) = self.call(WorkRequest::Get { connection_id }).await? else {
+            anyhow::bail!("missing rolled-back policy")
+        };
+        ensure!(
+            rolled.connection.label == "Orion"
+                && rolled.connection.revision == 3
+                && rolled.connection.active_revision == Some(1),
+            "rollback must stage a new draft"
+        );
+        self.call(WorkRequest::Suspend {
+            operation_id: Uuid::new_v4(),
+            connection_id,
+            expected_version: version + 2,
+        })
+        .await?;
+        self.call(WorkRequest::Revoke {
+            operation_id: Uuid::new_v4(),
+            connection_id,
+            expected_version: version + 3,
+        })
+        .await?;
+        let WorkReply::Detail(retired) = self.call(WorkRequest::Get { connection_id }).await?
+        else {
+            anyhow::bail!("missing retired policy")
+        };
+        ensure!(
+            retired.connection.active_revision.is_none()
+                && retired.connection.generation > live.connection.generation
+        );
+        Ok(())
+    }
+
     async fn create(&self) -> anyhow::Result<()> {
         let WorkReply::List(list) = self.call(WorkRequest::List).await? else {
             anyhow::bail!("missing registration list")
@@ -260,37 +359,23 @@ pub(super) async fn exercise(
         snapshot(&browser.witness.writer, owner).await? == before,
         "Test mutated the account"
     );
-    let WorkReply::Reference {
-        entry: Some(entry), ..
-    } = operator
-        .call(WorkRequest::IssueReference {
-            reference_id: Uuid::new_v4(),
-            expires_at: chrono::Utc::now().timestamp() + 300,
-        })
-        .await?
-    else {
-        anyhow::bail!("missing organization entry")
-    };
-    round_trip(
-        &mut browser,
-        BrowserOperation::EnterpriseLinkStart,
-        json!({"connection_id":connection,"entry":entry}),
-        false,
-    )
-    .await?;
-    let preview = response_json(
+    let (reference_id, first) = operator.preview(&mut browser).await?;
+    operator
+        .call(WorkRequest::RevokeReference { reference_id })
+        .await?;
+    let refused = response_json(
         browser
-            .operation(BrowserOperation::EnterpriseLinkComplete)
+            .post(BrowserOperation::EnterpriseLinkConfirm, first)
             .await?,
-        StatusCode::OK,
+        StatusCode::CONFLICT,
     )
     .await?;
-    ensure!(preview["label"] == "Orion" && preview["state"] == "link_confirmation_required");
+    ensure!(refused["error"]["code"] == "flow_unavailable");
+    let (_, confirm) = operator.preview(&mut browser).await?;
     ensure!(
         snapshot(&browser.witness.writer, owner).await? == before,
         "preview changed the account"
     );
-    let confirm = json!({"attempt_id":preview["attempt_id"]});
     let result = response_json(
         browser
             .post(BrowserOperation::EnterpriseLinkConfirm, confirm)
@@ -304,6 +389,11 @@ pub(super) async fn exercise(
         after.0 == before.0 && after.1 != before.1,
         "Link must change only the methods"
     );
-    ensure!(idp.endpoint_counts().await == [3, 2, 0, 0, 0]);
+    ensure!(idp.endpoint_counts().await == [4, 3, 0, 0, 0]);
+    operator.retire().await?;
+    ensure!(
+        snapshot(&browser.witness.writer, owner).await? == after,
+        "retiring a connection must not revoke a committed account session or relink a subject"
+    );
     Ok(())
 }

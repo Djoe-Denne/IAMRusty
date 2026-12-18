@@ -153,7 +153,12 @@ and prior volume identity. The browser does not receive service credentials.
 The case uses the Web image's built assets and server, fresh Chromium contexts
 and a non-exportable session key. It checks Test and explicit activation,
 cancelled and unlinked sign-in, explicit Link, actual TOTP enrollment, LDAP
-return through MFA and current account identity. One session must be allowed
+return through MFA and current account identity. A separate authenticated
+API client revokes a second entry after LDAP returns to the MFA screen.
+Submitting a valid code must yield a conflict and no session. A fresh
+browser uses the unaffected reference as the positive control. The eight
+k6 HTTP requests belong to the separate client; browser traffic is observed
+through Chromium. One session must be allowed
 in the first organization and denied in the second. The parent correlates
 private writer counts for links, delegated credentials, Test, factors,
 sessions, grants, users and outstanding bridge transactions. Only counts

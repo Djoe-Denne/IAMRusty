@@ -21,6 +21,8 @@ struct TestPki {
     server_cert_path: String,
     server_key_path: String,
     client_ca_path: String,
+    client_cert_path: String,
+    client_key_path: String,
     client_identity_pem: Vec<u8>,
     foreign_identity_pem: Vec<u8>,
 }
@@ -79,7 +81,7 @@ fn generate_pki() -> TestPki {
         vec!["127.0.0.1".into(), "localhost".into()],
         "rustycog-test-server",
         ExtendedKeyUsagePurpose::ServerAuth,
-        None,
+        Some((&ca_cert, &ca_key)),
     );
     let (client_cert, client_key) = new_end_entity(
         vec!["mtls-client.test".into()],
@@ -99,6 +101,8 @@ fn generate_pki() -> TestPki {
     let client_ca_path = write_pem(&dir.path().join("client-ca.crt"), &ca_cert.pem());
 
     TestPki {
+        client_cert_path: write_pem(&dir.path().join("client.crt"), &client_cert.pem()),
+        client_key_path: write_pem(&dir.path().join("client.key"), &client_key.serialize_pem()),
         server_cert_path,
         server_key_path,
         client_ca_path,
@@ -242,4 +246,121 @@ async fn dual_bind_http_and_optional_mtls() {
     }
 
     handle.abort();
+}
+
+fn administration_client_config(
+    pki: &TestPki,
+    server: &ServerConfig,
+) -> hive_configuration::AppConfig {
+    let mut config = hive_configuration::AppConfig::default();
+    config.iam_service.api_key = uuid::Uuid::new_v4().simple().to_string();
+    config.server.clone_from(server);
+    config
+        .server
+        .tls_cert_path
+        .clone_from(&pki.client_cert_path);
+    config.server.tls_key_path.clone_from(&pki.client_key_path);
+    config
+}
+
+#[tokio::test]
+async fn administration_transport_preserves_issuer_and_never_redirects_credentials() {
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        response::{IntoResponse, Redirect},
+        routing::post,
+        Extension, Json, Router,
+    };
+    use hive_domain::port::work_connection::{
+        Fact, IamWorkConnectionClient, WorkError, WorkReply, WorkRequest,
+    };
+    use hive_infra::iam::work_connection::HttpWorkConnectionClient;
+    use rustycog::{http::PeerClientCertificate, permission::PrincipalRef};
+    use serde_json::{json, Value};
+
+    install_crypto();
+    let pki = generate_pki();
+    let tls_port = ephemeral_port();
+    let mut server = dual_bind_config(&pki, ephemeral_port(), tls_port, pki.client_ca_path.clone());
+    server.tls_require_client_cert = true;
+    let mut config = administration_client_config(&pki, &server);
+    assert!(
+        HttpWorkConnectionClient::from_config(&config).is_err(),
+        "HTTP is not a workload transport"
+    );
+    config.iam_service.base_url = format!("https://127.0.0.1:{tls_port}");
+    let organization = uuid::Uuid::new_v4();
+    let connection = uuid::Uuid::new_v4();
+    let operation = uuid::Uuid::new_v4();
+    let correlation = uuid::Uuid::new_v4();
+    let actor =
+        PrincipalRef::new("https://platform.example.invalid/iam", uuid::Uuid::new_v4()).unwrap();
+    let expected = json!({
+        "actor":{"issuer":actor.issuer,"subject":actor.subject}, "correlation_id":correlation,
+        "request":{"kind":"test","operation_id":operation,"connection_id":connection,
+                   "revision":1,"expected_version":3}
+    });
+    let token = config.iam_service.api_key.clone();
+    let rpc = format!("/iam/internal/organizations/{organization}/work-connections/v1");
+    let peer = Router::new()
+        .route("/health", axum::routing::get(|| async { "ready" }))
+        .route(
+            "/unexpected",
+            axum::routing::any(|| async { StatusCode::CONFLICT }),
+        )
+        .route(
+            &rpc,
+            post(
+                move |Extension(_cert): Extension<PeerClientCertificate>,
+                      headers: HeaderMap,
+                      Json(body): Json<Value>| async move {
+                    if headers.contains_key("authorization")
+                        || headers.contains_key("cookie")
+                        || headers
+                            .get("x-iam-internal-token")
+                            .is_none_or(|value| value != token.as_str())
+                    {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    if body["request"]["kind"] == "list" {
+                        return Redirect::temporary("/unexpected").into_response();
+                    }
+                    if body != expected {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    Json(
+                        json!({"connection_id":connection,"operation_id":operation,"generation":0,
+                "version":4,"revision":1,"at":5,"fact":"test_started",
+                "test_id":uuid::Uuid::new_v4(),"expires_at":605}),
+                    )
+                    .into_response()
+                },
+            ),
+        );
+    let cleartext = format!("http://127.0.0.1:{}/health", server.port);
+    let handle = tokio::spawn(async move { serve_router(peer, server).await });
+    wait_until_ready(&handle, &http_client(), &cleartext).await;
+    let client = HttpWorkConnectionClient::from_config(&config).unwrap();
+    let request = WorkRequest::Test {
+        operation_id: operation,
+        connection_id: connection,
+        expected_version: 3,
+        revision: 1,
+    };
+    let reply = client
+        .dispatch(organization, &actor, correlation, &request)
+        .await;
+    let redirect = client
+        .dispatch(organization, &actor, correlation, &WorkRequest::List)
+        .await;
+    handle.abort();
+    let _ = handle.await;
+    assert!(
+        matches!(reply, Ok(WorkReply::Receipt(result)) if result.connection_id == connection
+        && result.operation_id == operation && result.version == 4 && matches!(result.fact, Fact::TestStarted { .. }))
+    );
+    assert!(
+        matches!(redirect, Err(WorkError::Unavailable)),
+        "a followed redirect would return a conflict"
+    );
 }

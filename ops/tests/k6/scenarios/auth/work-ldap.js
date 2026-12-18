@@ -4,6 +4,7 @@ import { browser } from 'k6/browser';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { codeAt } from '../../lib/totp.js';
+import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 
 const CASE = 'auth-work-ldap';
 const contract = scenarioContract(CASE);
@@ -253,6 +254,44 @@ async function prepare(reference) {
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
+async function submitFactor(page, factor) {
+  // Enrollment consumes the current step. Use a valid new code for the
+  // negative case as well as the independent positive control.
+  const remaining = (factor.step + 1) * 30000 + 1000 - Date.now();
+  if (remaining > 0) await delay(remaining);
+  await page.locator('input[name="code"]').fill(codeAt(factor.secret, Math.floor(Date.now() / 30000)));
+  await press(page, 'Vérifier le code');
+}
+
+async function revokeDuringMfa(operator, factor) {
+  const key = crypto.randomUUID();
+  const path = `${admin}/references`;
+  const result = await operator.workReference(path, { expires_at: Math.floor(Date.now() / 1000) + 600 }, 'issue-mfa', key);
+  const attempt = json(result);
+  expect('separate-revocable-entry', result.status === 201 && noStore(result)
+    && attempt?.reference_id === key && /^[\w-]{43}$/.test(attempt?.entry));
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    let mfaStatus;
+    page.on('response', (response) => {
+      if (response.url() === `${origin}/iam/api/browser/mfa`) mfaStatus = response.status();
+    });
+    await page.goto(`${origin}/login?entry=${attempt.entry}`);
+    await press(page, 'Annuaire Orion');
+    await directory(page);
+    if (!await ready(page, `${origin}/login/complete?method=work`, 'input[name=code]')) {
+      throw new Error('LDAP_REVOCATION_MFA_MISSING');
+    }
+    const revoked = await operator.workReference(`${path}/${key}/revoke`, {}, 'revoke-mfa', key);
+    expect('revocation-after-provider', revoked.status === 200 && noStore(revoked)
+      && json(revoked)?.reference_id === key && json(revoked)?.status === 'revoked');
+    await submitFactor(page, factor);
+    const refused = await until(page, (selector) => Boolean(document.querySelector(selector)), 'main [role=alert]');
+    expect('revoked-mfa-no-session', refused && mfaStatus === 409 && await signedOut(context));
+  } finally { try { await page.close(); } finally { await context.close(); } }
+}
+
 export default async function () {
   contract.start();
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
@@ -260,7 +299,14 @@ export default async function () {
   const reference = await administer();
   await refusal(reference.entry, true);
   await refusal(reference.entry, false);
+  // Independent, real password login in the existing k6 API client. Never
+  // import its session into the browser under test.
+  const operator = await browserSession(origin);
+  expect('independent-admin-session', identity(await operator.password(fixture.owner, 'operator-password'),
+    fixture.owner, true) && Boolean(operator.sessionCookie()));
   const factor = await prepare(reference);
+  await revokeDuringMfa(operator, factor);
+  expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -272,11 +318,7 @@ export default async function () {
     await directory(page);
     expect('ldap-return', await ready(page, `${origin}/login/complete?method=work`, 'input[name=code]'));
     expect('mfa-before-session', await signedOut(context));
-    // The enrollment step is consumed. Wait for a new TOTP step, not a replay.
-    const remaining = (factor.step + 1) * 30000 + 1000 - Date.now();
-    if (remaining > 0) await delay(remaining);
-    await page.locator('input[name="code"]').fill(codeAt(factor.secret, Math.floor(Date.now() / 30000)));
-    await press(page, 'Vérifier le code');
+    await submitFactor(page, factor);
     expect('requested-page', await ready(page, settings, 'main h1'));
     expect('iam-account', !await signedOut(context) && await account(page));
     const allowed = await bound(page, 'GET', scope, null);

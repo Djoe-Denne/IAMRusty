@@ -50,7 +50,8 @@ CASES = {
 }
 ADDITIONAL_FILES = ("ci/campaign_browser.py", "ci/runtime.py", "ci/artifacts.py", CASES[OAUTH].script, CASES[WORK].script,
                       "lib/summary.js", "lib/campaign-target.js", "lib/case-contract.js", "lib/browser-oauth.js",
-                    "lib/browser-key.js", "scenarios/catalog.json", CASES[LDAP].script, "lib/totp.js")
+                    "lib/browser-key.js", "scenarios/catalog.json", CASES[LDAP].script,
+                    "lib/browser-session.js", "lib/totp.js")
 RESULT_FIELDS = {"qualification", "run_id", "exit", "cleanup", "sandbox", "renderer_observed",
                  "witnesses", "diagnostic", "process_security", "startup"}
 STARTUP_CAUSES = {"NO_USABLE_SANDBOX", "NAMESPACE_DENIED", "SUID_HELPER", "CRASHPAD", "LIBRARY_LOAD",
