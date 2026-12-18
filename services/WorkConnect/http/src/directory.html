@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Work sign-in · oodhive</title>
-  <script>try{const id=localStorage.getItem("oodhive.appearance");if(["forge","agora","origine"].includes(id))document.documentElement.dataset.appearance=id}catch{}</script>
+  <script>try{const id=localStorage.getItem("oodhive.appearance");if(id==="forge"||id==="agora")document.documentElement.dataset.appearance=id}catch{}</script>
   <style>
     /* Standalone, pre-session rendering of web/src/shared/ui/appearance.ts. */
     :root {
@@ -21,11 +21,6 @@
       --paper:#f7effa; --surface:#fff9fc; --ink:#33233d; --muted:#644d6a; --outline:#855a7a;
       --accent:#8b2864; --on-accent:#fff9fc; --focus:#895010; --radius:12px; --control:14px 5px 14px 5px;
       --display:"Trebuchet MS","Segoe UI",sans-serif;
-    }
-    [data-appearance="origine"] {
-      --paper:#19151e; --surface:#261e2b; --ink:#f8eaea; --muted:#d0bbca; --outline:#92728d;
-      --accent:#ffa187; --on-accent:#201721; --focus:#f3dfb2; --radius:2px; --control:0;
-      --display:"Trebuchet MS","Segoe UI",sans-serif; color-scheme:dark;
     }
     * { box-sizing: border-box }
     body { margin: 0; min-height: 100svh; padding: 1.25rem; display: grid; place-items: center;
