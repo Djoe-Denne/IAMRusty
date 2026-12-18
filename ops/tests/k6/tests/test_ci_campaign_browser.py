@@ -318,6 +318,37 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(r.state["work_connect_browser"]["result"]["diagnostic"], "BROWSER_EXECUTION_FAILED")
             self.assertFalse((root / "public/cases" / (WORK + ".json")).exists())
 
+    def test_failed_ldap_return_reports_only_current_status_and_closed_proof_phase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "private/cases" / c.LDAP
+            (output / "private").mkdir(parents=True)
+            for hop, run in (("directory", RUN), ("callback", "stale")):
+                path = output / f"private/summary.json.ldap-{hop}.json"
+                path.write_text(json.dumps(dict(case=c.LDAP, run_id=run, status=400)), encoding="utf-8")
+            r = runtime(root)
+            r.cli = Mock()
+            r.state.update(tools={role: dict(path="/unexecuted/" + role, sha256="hash", version="pinned")
+                                  for role in ("k6", "chromium")}, values={"database": "k6_" + RUN},
+                           completed_cases=[WORK], process_evidence={})
+            parent = campaign.Campaign(r)
+            parent.publish = Mock()
+            parent.sql = Mock(return_value="pending")
+
+            def failure(*_, **kwargs):
+                r.state["ldap_browser"] = {"result": dict(result(), exit=99)}
+                raise b.Refused("E2E_BROWSER_CONTAINER_FAILED")
+
+            with patch.object(campaign, "new_output", return_value=output), \
+                 patch.object(campaign, "sha", side_effect=fixture_sha), patch.object(campaign.browser_profile, "trust"), \
+                 patch.object(c, "execute", side_effect=failure), self.assertRaises(b.Refused):
+                parent.scenario(c.LDAP)
+            observed = r.state["process_evidence"][c.LDAP]
+            self.assertEqual(observed["test_directory_status"], 400)
+            self.assertNotIn("test_callback_status", observed)
+            self.assertEqual(observed["bridge_proof_phase"], "pending")
+            self.assertEqual(r.state["completed_cases"], [WORK])
+
     def test_threshold_exit_keeps_partial_counts_without_publishing_success(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

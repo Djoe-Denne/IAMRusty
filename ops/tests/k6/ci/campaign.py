@@ -631,6 +631,26 @@ class Campaign:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:
                         process["san_response"] = observed
+                if case == evidence.LDAP_CASE and child.cleanup is True:
+                    for hop in ("directory", "callback"):
+                        receipt = read_response_receipt(output / f"private/summary.json.ldap-{hop}.json",
+                                                        self.state["run_id"], case, set())
+                        if receipt is not None:
+                            process[f"test_{hop}_status"] = receipt["status"]
+                    # Correlate a lost browser response with the actual bridge
+                    # transition. Neither the proof nor its identifier leaves SQL.
+                    try:
+                        phase = self.sql(
+                            "SELECT CASE WHEN count(*) = 0 THEN 'empty' "
+                            "WHEN count(*) <> 1 THEN 'multiple' "
+                            "WHEN bool_and(payload::jsonb ? 'Pending') THEN 'pending' "
+                            "WHEN bool_and(payload::jsonb ? 'Approved') THEN 'approved' ELSE 'other' END "
+                            "FROM work_connect_proofs WHERE payload IS NOT NULL",
+                            self.state["values"]["database"] + "_orion", record_stage=False)
+                        if phase in ("empty", "multiple", "pending", "approved", "other"):
+                            process["bridge_proof_phase"] = phase
+                    except (OSError, Refused, subprocess.SubprocessError):
+                        process["bridge_proof_phase"] = "unavailable"
                 if case == "auth-browser-totp" and child.cleanup is True:
                     checks = process.get("failed_summary", {}).get("checks", {})
                     if checks.get("existing-session-survives-activation", {}).get("fails"):

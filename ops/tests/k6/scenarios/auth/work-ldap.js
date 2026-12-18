@@ -1,6 +1,7 @@
 // One disposable tenant pair. The Web application creates its own keys and
 // sessions. No browser receives an IAM token, a fixture cookie or an OAuth code.
 import { browser } from 'k6/browser';
+import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { codeAt } from '../../lib/totp.js';
@@ -13,6 +14,8 @@ const origin = target.origin;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const issuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion';
 const settings = `${origin}/account/settings`;
+const directoryStatus = new Gauge('ldap_test_directory_status');
+const callbackStatus = new Gauge('ldap_test_callback_status');
 
 function inputs() {
   try {
@@ -151,7 +154,7 @@ async function directory(page, attempt = 'login') {
   await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click({ timeout: 15000 });
 }
 
-async function activate(page) {
+async function activate(page, context) {
   const list = await bound(page, 'GET', admin, null);
   expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 1
     && list.value.registrations[0].registration_id === fixture.registration && list.value.connections.length === 0);
@@ -168,19 +171,37 @@ async function activate(page) {
   if (start.status !== 200 || !start.value?.authorization_url?.startsWith(`${issuer}/authorize?`)) {
     throw new Error('LDAP_TEST_START');
   }
-  const posts = [];
-  const callbacks = [];
+  const callback = `${origin}/iam/api/auth/orion/test-callback?`;
+  const requests = [], posts = [], callbacks = [];
+  page.on('request', (req) => {
+    if (req.url() === `${issuer}/ldap` && req.method() === 'POST') {
+      requests.push({ navigation: req.isNavigationRequest(), origin: req.headerValue('origin').catch(() => null) });
+    }
+  });
   page.on('response', (res) => {
-    if (res.url() === `${issuer}/ldap` && res.request().method() === 'POST') posts.push(res.status());
-    if (res.url().startsWith(`${origin}/iam/api/auth/orion/test-callback?`)
+    if (res.url() === `${issuer}/ldap` && res.request().method() === 'POST') posts.push(res);
+    if (res.url().startsWith(callback)
         && res.request().method() === 'GET' && res.request().isNavigationRequest()) callbacks.push(res.status());
   });
   await page.goto(start.value.authorization_url);
+  const binding = (await context.cookies()).filter((cookie) => cookie.name === '__Host-work-orion');
   await directory(page);
   const returned = await ready(page, settings, 'main h1');
-  expect('test-directory-redirect', posts.length === 1 && posts[0] === 303);
-  expect('test-callback', callbacks.length === 1 && callbacks[0] === 303);
-  expect('test-settings-return', returned);
+  // Keep the entire chain observable even when an early hop fails. Only
+  // booleans and status codes leave the browser; never export the Location.
+  const postOrigin = await requests[0]?.origin;
+  const location = await posts[0]?.headerValue('location').catch(() => null);
+  directoryStatus.add(posts[0]?.status() ?? 0);
+  callbackStatus.add(callbacks[0] ?? 0);
+  if (!contract.check({ returned }, {
+    'test-directory-binding': () => binding.length === 1 && binding[0].secure && binding[0].httpOnly,
+    'test-directory-post': () => requests.length === 1 && requests[0].navigation,
+    'test-directory-origin': () => postOrigin === issuer.split('/work-connect/')[0],
+    'test-directory-redirect': () => posts.length === 1 && posts[0].status() === 303,
+    'test-directory-code': () => typeof location === 'string' && location.startsWith(callback) && /[?&]code=[^&]+/.test(location),
+    'test-callback': () => callbacks.length === 1 && callbacks[0] === 303,
+    'test-settings-return': (result) => result.returned,
+  })) throw new Error('LDAP_TEST_RETURN');
   expect('test-owner-unchanged', await account(page));
   const finish = await change(`${connection}/tests/${test.value.test_id}/finish`, {}, test.etag);
   expect('verified-candidate', finish.status === 200 && finish.etag === '"3"' && finish.value?.status === 'verified');
@@ -259,7 +280,7 @@ async function administer() {
   try {
     expect('public-web-login', await passwordPage(page));
     expect('established-owner', await account(page));
-    const reference = await activate(page);
+    const reference = await activate(page, context);
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('administrator-session-ended', ended.status === 204 && ended.private);
     return reference;
@@ -357,4 +378,13 @@ export default async function () {
   contract.finish();
 }
 
-export function handleSummary(data) { return contract.summary(data); }
+export function handleSummary(data) {
+  const summary = contract.summary(data);
+  for (const hop of ['directory', 'callback']) {
+    const status = data.metrics[`ldap_test_${hop}_status`]?.values?.value;
+    if (Number.isInteger(status)) {
+      summary[`${__ENV.K6_SUMMARY_PATH}.ldap-${hop}.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
+    }
+  }
+  return summary;
+}
