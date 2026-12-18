@@ -339,6 +339,11 @@ class RestorationTests(unittest.TestCase):
 
         parent.run_work_connect = Mock(side_effect=bridge)
         parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
+        def ldap(owner):
+            self.assertEqual(owner, {"email": "auth-browser-logout"})
+            order.append(c.evidence.LDAP_CASE)
+            return c.evidence.LDAP_CORRELATION
+        parent.run_work_ldap = Mock(side_effect=ldap)
 
         def link_email(owners):
             self.assertEqual(owners, {profile: {"email": f"owner-{profile}"} for profile in c.LINK_PROFILES})

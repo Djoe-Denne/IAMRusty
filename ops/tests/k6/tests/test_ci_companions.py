@@ -88,8 +88,16 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual({call.args[0] for call in campaign.sql.call_args_list},
                              {f'CREATE DATABASE "{campaign.state["values"]["database"]}_{service}";'
                               for service in COMPANIONS})
-            campaign.r.cli.assert_called_once_with(
-                "kind", ["load", "docker-image", "--name", "fixture", "verified-recovery"], timeout=240)
+            # The gateway needs this image before the companion deployments.
+            # Bootstrap loads it once, alongside the other admitted images.
+            campaign.r.cli.assert_not_called()
+            edge = {"spec": {"template": {"spec": {"containers": [{"name": "envoy"}]}}}}
+            recovery_mesh.attach_web(edge, "verified-recovery")
+            web = edge["spec"]["template"]["spec"]["containers"][1]
+            self.assertEqual(web["image"], "verified-recovery")
+            self.assertEqual(web["command"], ["/app/bin/aiforall-web"])
+            self.assertEqual(web["volumeMounts"], [])
+            self.assertIn({"name": "AIFORALL_WEB_BIND", "value": "127.0.0.1:8085"}, web["env"])
             deployments = [call.args[0] for call in campaign.create.call_args_list
                            if call.args[0]["kind"] == "Deployment"]
             self.assertEqual(len(deployments), 3)

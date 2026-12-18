@@ -47,7 +47,9 @@ def public_fixture(root):
     dump(root, "correlation.json", r.CORRELATION)
     dump(root, "processes.json", {case: dict(exit=0, cleanup=True) for case in e.CASES})
     bridge = dict(browser_result(), qualification="WORK_CONNECT_BROWSER_EXECUTION")
+    ldap = dict(browser_result(), qualification="LDAP_BROWSER_EXECUTION")
     dump(root, "browser.json", dict(result=browser_result(), container_exit=0, cleanup="PASS",
+                                   ldap=dict(result=ldap, container_exit=0, cleanup="PASS"),
                                    work_connect=dict(result=bridge, container_exit=0, cleanup="PASS")))
     for case, (phase, checks, requests) in e.CASES.items():
         dump(root / "cases", case + ".json", dict(version=1, run_id=RUN, phase=phase, cases=[case], expected=1,
@@ -84,7 +86,8 @@ def results(root):
 
 class ReportingTests(unittest.TestCase):
     def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
-        for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean"):
+        for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
+                        "bridge-for-ldap", "extra-grant", "retained-credential"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source = root / "source"
@@ -102,6 +105,12 @@ class ReportingTests(unittest.TestCase):
                     correlation.pop("work_connect")
                 elif failure == "one-reservation":
                     correlation["work_connect"]["reservations"] = 1
+                elif failure == "bridge-for-ldap":
+                    browser["ldap"] = browser["work_connect"]
+                elif failure == "extra-grant":
+                    correlation["ldap"]["grants_delta"] = 1
+                elif failure == "retained-credential":
+                    correlation["ldap"]["credentials"] = 1
                 else:
                     correlation["work_connect"]["outstanding"] = False
                 dump(source, "browser.json", browser)
@@ -479,7 +488,7 @@ class WorkflowTests(unittest.TestCase):
     def test_e2e_runs_after_build_alongside_not_after_coverage_and_pages_is_separate(self):
         value = yaml.load((b.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         job = value["jobs"]["k6-e2e"]
-        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz", "build-monolith"])
+        self.assertEqual(job["needs"], ["build-iam", "build-oauth", "build-ext-authz", "build-monolith", "web"])
         self.assertEqual(job["uses"], "./.github/workflows/k6-e2e.yml")
         self.assertIn("'push'", job["if"])
         self.assertIn("refs/heads/master", job["if"])

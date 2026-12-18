@@ -354,6 +354,7 @@
         "separate-organization-created": "functional",
         "second-owner-logout": "cleanup",
         "first-owner-authenticated": "functional",
+        "owner-read-authorized": "functional",
         "first-owner-projected": "functional",
         "first-owner-admin-admitted": "functional",
         "other-organization-forbidden": "functional",
@@ -396,6 +397,44 @@
         "northwindsso-signature": "functional",
         "northwindsso-identity": "functional",
         "separate-authorities": "functional"
+      }
+    },
+    {
+      "id": "auth-work-ldap",
+      "script": "auth/work-ldap.js",
+      "phase": "Chromium",
+      "lifecycle": "work-ldap",
+      "timeout_seconds": 240,
+      "requests": 0,
+      "checks": {
+        "browser-version": "functional",
+        "public-web-login": "functional",
+        "established-owner": "functional",
+        "approved-registration": "functional",
+        "inactive-draft": "functional",
+        "candidate-test": "functional",
+        "test-callback": "functional",
+        "verified-candidate": "functional",
+        "enabled-connection": "functional",
+        "organization-entry": "functional",
+        "administrator-session-ended": "cleanup",
+        "cancel-no-session": "functional",
+        "unlinked-no-session": "functional",
+        "link-owner-reauthenticated": "functional",
+        "link-confirmation-required": "functional",
+        "explicit-link": "functional",
+        "link-keeps-account": "functional",
+        "real-factor-enrollment": "functional",
+        "prior-session-ended": "cleanup",
+        "work-choice-rendered": "functional",
+        "ldap-return": "functional",
+        "mfa-before-session": "functional",
+        "requested-page": "functional",
+        "iam-account": "functional",
+        "permitted-organization": "functional",
+        "forbidden-organization": "functional",
+        "reference-revoked": "cleanup",
+        "ldap-logout": "cleanup"
       }
     }
   ]

@@ -130,6 +130,13 @@ jobs:
             --output /dev/null http://127.0.0.1:18085/iam/.well-known/jwks.json
       - name: Check the delivered site through Envoy
         run: npm --prefix web run test:e2e
+      - name: Capture the exact Web server and assets exercised by the smoke test
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp/k6-web/dist
+          docker compose -f ops/tests/web/compose.yaml cp web:/app/aiforall-web .tmp/k6-web/aiforall-web
+          docker compose -f ops/tests/web/compose.yaml cp web:/app/dist/. .tmp/k6-web/dist/
+          git rev-parse HEAD > .tmp/k6-web/source-revision
       - name: Collect smoke logs on failure
         if: failure()
         run: docker compose -f ops/tests/web/compose.yaml logs --no-color
@@ -138,6 +145,13 @@ jobs:
         run: docker compose -f ops/tests/web/compose.yaml down
       - name: Check the login interface in Chromium
         run: npm --prefix web run test:login
+      - name: Retain the tested Web runtime for this attempt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k6-binaries-web-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/k6-web/
+          if-no-files-found: error
+          retention-days: 7
 
   dependency-review:
     name: Review introduced dependencies
@@ -418,7 +432,7 @@ jobs:
 
   k6-e2e:
     name: E2E health / OAuth browser / TLS SAN
-    needs: [build-iam, build-oauth, build-ext-authz, build-monolith]
+    needs: [build-iam, build-oauth, build-ext-authz, build-monolith, web]
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     permissions:
       contents: read

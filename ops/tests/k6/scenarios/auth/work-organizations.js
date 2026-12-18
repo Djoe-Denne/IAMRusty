@@ -73,7 +73,8 @@ export default async function () {
   record(contract, 'first-owner-authenticated',
     identity(await first.password(owner, 'first-password'), owner, true) && Boolean(first.sessionCookie()), true);
   const allowed = await first.resource('GET', `${orgs}/${organization}`, undefined, 'owner-organization');
-  record(contract, 'first-owner-projected', allowed.status === 200 && json(allowed)?.id === organization
+  record(contract, 'owner-read-authorized', allowed.status === 200, true);
+  record(contract, 'first-owner-projected', json(allowed)?.id === organization
     && json(allowed)?.owner_user_id === owner.id && tokenless(allowed), true);
   const list = await first.resource('GET', admin, undefined, 'owner-administration');
   record(contract, 'first-owner-admin-admitted', list.status === 200 && tokenless(list) && noStore(list)

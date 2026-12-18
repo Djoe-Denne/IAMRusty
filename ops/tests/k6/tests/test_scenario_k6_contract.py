@@ -196,6 +196,19 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
+            if case["id"] == "auth-work-ldap":
+                fixture = directory / "work-ldap-fixture.json"
+                fixture.write_text(json.dumps({
+                    "run_id": RUN, "directory_password": "a" * 43,
+                    "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion",
+                    "owner": {"id": "00000000-0000-4000-8000-000000000001",
+                              "email": f"{RUN}-auth-browser-logout@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
+                    **{name: f"00000000-0000-4000-8000-{index:012d}" for index, name in
+                       enumerate(("organization", "other", "connection", "registration"), start=2)},
+                }), encoding="utf-8")
+                fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
+                                 "-e", f"K6_ORIGIN={self.target['origin']}",
+                                 "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
             if case["id"] == "auth-work-organizations":
                 fixture = directory / "work-organizations.json"
                 fixture.write_text(json.dumps({

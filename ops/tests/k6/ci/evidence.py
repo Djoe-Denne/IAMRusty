@@ -17,6 +17,9 @@ SUMMARY_LIMIT = 65536
 IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 WORK_CONNECT_CASE = "work-connect-browser"
 WORK_CONNECT_CORRELATION = dict(outstanding=0, reservations=2)
+LDAP_CASE = "auth-work-ldap"
+LDAP_CORRELATION = dict(links=1, credentials=0, tests=1, factors=1, users_delta=0,
+                        grants_delta=0, open_sessions=0, outstanding=0)
 
 
 def strict_json(raw):
@@ -61,6 +64,7 @@ def load_catalog(path):
         special = {"auth-envoy-san-" + phase: "san" for phase in ("good", "bad", "restored")}
         special["auth-oauth-browser"] = "oauth"
         special[WORK_CONNECT_CASE] = "work-connect"
+        special[LDAP_CASE] = "work-ldap"
         for record in document["cases"]:
             if (not isinstance(record, dict) or record.keys() != {
                     "id", "script", "phase", "lifecycle", "timeout_seconds", "requests", "checks"}):
@@ -71,7 +75,7 @@ def load_catalog(path):
                 raise EvidenceError("CATALOG_ID")
             lifecycle = special.get(case, "standard")
             if (record["lifecycle"] != lifecycle
-                    or record["phase"] != ("Chromium" if lifecycle in ("oauth", "work-connect") else "HTTP")
+                    or record["phase"] != ("Chromium" if lifecycle in ("oauth", "work-connect", "work-ldap") else "HTTP")
                     or not integer(record["timeout_seconds"]) or not 1 <= record["timeout_seconds"] <= 600
                     or not integer(record["requests"]) or record["requests"] > 65535):
                 raise EvidenceError("CATALOG_EXECUTION")
@@ -86,7 +90,8 @@ def load_catalog(path):
                 raise EvidenceError("CATALOG_SCRIPT")
             if ((lifecycle == "san" and script != "auth/envoy-san.js")
                     or (lifecycle == "oauth" and script != "auth/oauth-browser.js")
-                    or (lifecycle == "work-connect" and script != "pilots/work-connect.js")):
+                    or (lifecycle == "work-connect" and script != "pilots/work-connect.js")
+                    or (lifecycle == "work-ldap" and script != "auth/work-ldap.js")):
                 raise EvidenceError("CATALOG_SPECIAL_SCRIPT")
             target = path.parent / script
             if (not target.is_file() or target.is_symlink()

@@ -319,7 +319,7 @@ class ArtifactTrustTests(unittest.TestCase):
     def test_exact_attempt_builds_succeed_even_when_overall_ci_is_not_complete(self):
         value = {**run(), "status": "in_progress", "conclusion": None}
         a.validate_run(value, "owner/repo", 123, 456, 789, 1, SHA)
-        a.validate_jobs([dict(name=name, status="completed", conclusion="success") for name in b.ROLES.values()])
+        a.validate_jobs([dict(name=name, status="completed", conclusion="success") for name in (*b.ROLES.values(), a.WEB_JOB)])
         self.assertEqual(set(a.select_artifacts(artifacts(), 789, 1, SHA)), set(b.ROLES))
 
     def test_foreign_pr_fork_attempt_workflow_and_sha_are_refused(self):
@@ -331,7 +331,7 @@ class ArtifactTrustTests(unittest.TestCase):
                 a.validate_run({**run(), **changed}, "owner/repo", 123, 456, 789, 1, SHA)
 
     def test_missing_failed_duplicate_and_running_build_jobs_are_refused(self):
-        jobs = [dict(name=name, status="completed", conclusion="success") for name in b.ROLES.values()]
+        jobs = [dict(name=name, status="completed", conclusion="success") for name in (*b.ROLES.values(), a.WEB_JOB)]
         for invalid in (jobs[:-1], jobs + [jobs[0]], [{**jobs[0], "conclusion": "failure"}, *jobs[1:]],
                         [{**jobs[0], "status": "in_progress"}, *jobs[1:]]):
             with self.assertRaises(b.Refused):
@@ -416,6 +416,16 @@ class PackagingTests(unittest.TestCase):
             selected = dict(schema="aiforall.k6-selection/v1", **{key: EXPECTED[key] for key in
                             ("repository", "repository_id", "workflow_id", "run_id", "run_attempt", "source_sha")},
                             artifacts={role: {"id": index + 1} for index, role in enumerate(b.ROLES)})
+            web = acquired / "web.zip"
+            with zipfile.ZipFile(web, "w") as archive:
+                archive.writestr("source-revision", SHA + "\n")
+                archive.writestr("aiforall-web", executable())
+                archive.writestr("dist/index.html", "<html>fixture</html>")
+                archive.writestr("dist/assets/index-fixture.js", "export {}")
+            selected["web"] = dict(name=f"k6-binaries-web-{selected['run_id']}-{selected['run_attempt']}",
+                                   digest="sha256:" + b.sha(web), size_in_bytes=web.stat().st_size)
+            with self.assertRaisesRegex(b.Refused, "WEB_SOURCE_REVISION"):
+                p.unpack_web(web, root / "wrong-source", {**selected, "source_sha": "1" * 40})
             (acquired / "selection.json").write_text(json.dumps(selected))
             for role in b.ROLES:
                 value = manifest()
@@ -439,7 +449,8 @@ class PackagingTests(unittest.TestCase):
                     archive.addfile(member, io.BytesIO(raw))
             def unpack(*args):
                 return b.unpack(*args, inspect=lambda path: ELF)
-            with patch.object(p, "command", side_effect=[SHA, SDK, "e" * 40]), patch.object(p, "unpack", side_effect=unpack):
+            with patch.object(p, "command", side_effect=[SHA, SDK, "e" * 40]), \
+                    patch.object(p, "unpack", side_effect=unpack), patch.object(p, "elf", return_value=ELF):
                 result = p.prepare(acquired, source, root / "context")
             self.assertEqual(result["harness_sha"], "e" * 40)
             self.assertEqual(result["target_sha"], SHA)
@@ -449,7 +460,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual((root / "context/release/source-revision").read_text().strip(), SHA)
             self.assertEqual(len(list((root / "context/release").iterdir())), 8)
             self.assertEqual({path.name for path in (root / "context/release/recovery").iterdir()},
-                             set(b.inventory(source, b.RECOVERY_ROLE).values()))
+                             set(b.inventory(source, b.RECOVERY_ROLE).values()) | {"aiforall-web", "dist"})
 
     def test_runtime_and_packaging_are_compile_free(self):
         lock = p.runtime_lock()

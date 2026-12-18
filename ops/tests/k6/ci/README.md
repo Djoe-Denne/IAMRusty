@@ -139,12 +139,37 @@ run-specific Hive certificate identity and service credential. The reference
 is never part of a public report. This HTTP case qualifies the prerequisites;
 it does not assert an LDAP-authenticated IAM session.
 
+### LDAP session qualification
+
+After the independent bridge pilot, `auth-work-ldap` binds an operator
+registration to the actual Hive organization returned by the earlier API
+case. The directory uses the existing disposable OpenLDAP user. The bridge
+has a separate issuer, cookie host and PostgreSQL writer. OAuthConnect uses
+the in-cluster HTTPS authority; the browser resolves the same authority to a
+loopback forward exposing only the interactive routes. IAM and OAuthConnect
+restart with new run-owned configuration volumes, guarded by deployment UID
+and prior volume identity. The browser does not receive service credentials.
+
+The case uses the Web image's built assets and server, fresh Chromium contexts
+and a non-exportable session key. It checks Test and explicit activation,
+cancelled and unlinked sign-in, explicit Link, actual TOTP enrollment, LDAP
+return through MFA and current account identity. One session must be allowed
+in the first organization and denied in the second. The parent correlates
+private writer counts for links, delegated credentials, Test, factors,
+sessions, grants, users and outstanding bridge transactions. Only counts
+enter reports. These checks do not qualify managed directory withdrawal.
+
 ## Run the complete campaign on a PR
 
 1. Wait for **Build (IAMRusty)**, **Build (OAuthConnect)**, **Build (Ext Authz)**,
-   and **Build (Monolith)** in the current PR's ordinary `CI` run to finish successfully. They save
-   `k6-binaries-<role>-<run_id>-<attempt>` for seven days. They are the usual
-   debug Linux executables, not LLVM coverage outputs.
+   **Build (Monolith)** and **Web (build and Envoy smoke)** in the current PR's
+   ordinary `CI` run to finish successfully. They save
+   `k6-binaries-<role>-<run_id>-<attempt>` for seven days. The four Rust
+   service bundles contain ordinary Linux debug executables. The Web artifact
+   contains the release server and static assets copied from the tested image,
+   and the exact checkout revision. The packager validates its API digest,
+   revision, bounded file set and executable before inclusion in the recovery
+   image. The gateway serves the Web runtime over pod-local loopback.
 2. On an open, same-repository PR targeting `master`, an authorized repository
    writer posts exactly:
 
@@ -166,7 +191,7 @@ build, expired artifact, mismatched merge or digest, or a PR updated during
 the campaign fails the request. There is no lookup of older attempts, Cargo
 fallback, or substitution from `master`. Run or wait for the ordinary builds
 to produce a coherent current attempt before trying again; a rerun of failed
-jobs alone may not republish all four bundles.
+jobs alone may not republish all five bundles.
 
 The comment listener must first exist on `master`. For pre-merge validation of
 changes to the listener or harness, a writer can run the existing reusable

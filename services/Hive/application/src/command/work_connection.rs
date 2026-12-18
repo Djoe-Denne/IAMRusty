@@ -20,7 +20,7 @@ pub struct AdministerWorkConnections {
 }
 
 impl AdministerWorkConnections {
-    pub(super) const KEY: &'static str = "administer_work_connections";
+    pub(super) const KEY: &str = "administer_work_connections";
 
     #[must_use]
     pub fn new(organization: Uuid, actor: PrincipalRef, request: WorkRequest) -> Self {

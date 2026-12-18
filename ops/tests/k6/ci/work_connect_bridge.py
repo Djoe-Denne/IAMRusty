@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from http.client import HTTPSConnection
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -21,6 +22,11 @@ PROXY = "/run/pilot"
 PROXY_PORT = 9443
 LANDING = "<!doctype html><meta charset=utf-8><title>WorkConnect pilot return</title>"
 SLUGS = ("northwind", "northwindsso")
+LDAP_ROLE = "work-orion"
+LDAP_HOST = f"{LDAP_ROLE}.{NS}.svc.cluster.local"
+LDAP_PORT = 18448
+LDAP_ORIGIN = f"https://{LDAP_HOST}:{LDAP_PORT}"
+PLATFORM = "https://127.0.0.1:18443"
 PEER_FIELDS = {"ldap_endpoint", "ldap_ca", "saml_metadata", "saml_certificate", "saml_entity_id"}
 
 
@@ -80,17 +86,19 @@ signing_key_file = "{MOUNT}/{slug}.pem"
     return config
 
 
-def _material(pki, cli):
+def _material(pki, cli, *, enterprise=False):
     require(pki.resolve() == pki and all(
         path.is_file() and not path.is_symlink() for path in (pki / "ca.crt", pki / "ca.key")),
         "E2E_WORK_PKI")
-    root = pki / ROLE
+    root = pki / (LDAP_ROLE if enterprise else ROLE)
+    slugs = ("orion",) if enterprise else SLUGS
     require(not root.exists() and not root.is_symlink(), "E2E_WORK_PKI_COLLISION")
     root.mkdir(mode=0o700)
     extension = root / "tls.ext"
+    san = "IP:127.0.0.1" + (f",DNS:{LDAP_HOST}" if enterprise else "")
     extension.write_text("basicConstraints=critical,CA:FALSE\n"
                          "keyUsage=critical,digitalSignature,keyEncipherment\n"
-                         "extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n", encoding="ascii")
+                         f"extendedKeyUsage=serverAuth\nsubjectAltName={san}\n", encoding="ascii")
     for leaf in ("tls", "pilot"):
         cli("openssl", ["req", "-new", "-newkey", "rsa:2048", "-noenc", "-sha256",
                         "-subj", "/CN=work-connect-" + leaf, "-keyout", str(root / (leaf + ".key")),
@@ -99,11 +107,11 @@ def _material(pki, cli):
                         "-CA", str(pki / "ca.crt"), "-CAkey", str(pki / "ca.key"),
                         "-set_serial", "0x" + secrets.token_hex(16), "-extfile", str(extension),
                         "-out", str(root / (leaf + ".crt"))])
-    for slug in SLUGS:
+    for slug in slugs:
         cli("openssl", ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072",
                         "-out", str(root / (slug + ".pem"))])
     files = {"ca.crt": (pki / "ca.crt").read_bytes()}
-    for name in ("tls.crt", "tls.key", "pilot.crt", "pilot.key", *(slug + ".pem" for slug in SLUGS)):
+    for name in ("tls.crt", "tls.key", "pilot.crt", "pilot.key", *(slug + ".pem" for slug in slugs)):
         path = root / name
         require(path.is_file() and not path.is_symlink() and path.stat().st_size, "E2E_WORK_PKI")
         path.chmod(0o600)
@@ -152,7 +160,7 @@ def _pilot_routes():
     return routes
 
 
-def _envoy_config(port):
+def _envoy_config(port, *, enterprise=False):
     def address(number):
         return {"socket_address": {"address": "127.0.0.1", "port_value": number}}
 
@@ -161,13 +169,23 @@ def _envoy_config(port):
             "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3." + kind,
             "common_tls_context": context}}
 
+    host = LDAP_HOST if enterprise else "127.0.0.1"
+    public = _pilot_routes()
+    if enterprise:
+        # Discovery, keys and redemption are available to the in-cluster
+        # OAuthConnect client, never through the browser port forward.
+        public = [public[0], *[
+            {"match": {"path": "/work-connect/orion/" + action,
+                       "headers": [{"name": ":method", "string_match": {"exact": method}}]},
+             "route": {"cluster": ROLE}}
+            for method, action in (("GET", "authorize"), ("POST", "ldap"))]]
     # No admin listener, access logs, wildcard host, rewrite, external DNS or fallback route.
     manager = {
         "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
         "stat_prefix": "work_pilot", "normalize_path": False, "merge_slashes": False,
         "path_with_escaped_slashes_action": "REJECT_REQUEST",
         "route_config": {"name": "pilot", "virtual_hosts": [
-            {"name": "bridge", "domains": [f"127.0.0.1:{port}"], "routes": _pilot_routes()}]},
+            {"name": "bridge", "domains": [f"{host}:{port}"], "routes": public}]},
         "http_filters": [{"name": "envoy.filters.http.router", "typed_config": {
             "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}],
     }
@@ -191,8 +209,9 @@ def _envoy_config(port):
     return json.dumps({"static_resources": {"listeners": [listener], "clusters": [cluster]}})
 
 
-def _deployment(name, run_id, image, envoy, files, port):
-    labels = {"aiforall.dev/k6-run": run_id, "aiforall.dev/k6-role": ROLE}
+def _deployment(name, run_id, image, envoy, files, port, *, enterprise=False):
+    host = LDAP_HOST if enterprise else "127.0.0.1"
+    labels = {"aiforall.dev/k6-run": run_id, "aiforall.dev/k6-role": LDAP_ROLE if enterprise else ROLE}
     main = container(ROLE, image, [BINARY],
                      [{"name": "WORK_CONNECT_CONFIG", "value": MOUNT + "/work-connect.toml"}],
                      [{"name": "config", "mountPath": MOUNT, "readOnly": True}])
@@ -202,8 +221,8 @@ def _deployment(name, run_id, image, envoy, files, port):
     main["readinessProbe"] = {
         "exec": {"command": ["curl", "--silent", "--fail", "--max-time", "3", "--noproxy", "*",
                              "--cacert", MOUNT + "/ca.crt", "--connect-to",
-                             f"127.0.0.1:{port}:127.0.0.1:{PROXY_PORT}",
-                             f"https://127.0.0.1:{port}/work-connect/ready"]},
+                             f"{host}:{port}:127.0.0.1:{PROXY_PORT}",
+                             f"https://{host}:{port}/work-connect/ready"]},
         "periodSeconds": 3, "timeoutSeconds": 5,
     }
     proxy = container("pilot", envoy, ["/usr/local/bin/envoy", "-c", PROXY + "/envoy.json",
@@ -300,3 +319,131 @@ def create_bridge(campaign, *, bridge_origin: str, peers: dict, clients: dict) -
     campaign.rollout(name)
     campaign.forward(ROLE, port, PROXY_PORT)
     _admit(pki / "ca.crt", port)
+
+
+def _activate_config(campaign, role, original, extra):
+    """Mount a new, run-owned immutable configuration on the exact deployment."""
+    require(role in ("iam", "oauth"), "E2E_WORK_CONFIG_ROLE")
+    deployment = campaign.receipt("Deployment", campaign.state["name"] + "-" + role)
+    old = deployment["name"] + "-config"
+    campaign.receipt("Secret", old)
+    source = dict(original)
+    for key in ("development.toml", "k6.toml"):
+        source[key] += "\n" + extra
+    name = old + "-orion"
+    campaign.secret(name, source)
+    # Identify the existing named volume without reading Secret contents.
+    volumes = strict_json(campaign.r.k(["get", "deployment", deployment["name"],
+        "-o", "jsonpath={.spec.template.spec.volumes}"]))
+    index, = [index for index, volume in enumerate(volumes) if volume["name"] == "config"]
+    prefix = f"/spec/template/spec/volumes/{index}"
+    patch = [{"op": "test", "path": "/metadata/uid", "value": deployment["uid"]},
+             {"op": "test", "path": prefix + "/name", "value": "config"},
+             {"op": "test", "path": prefix + "/secret/secretName", "value": old},
+             {"op": "replace", "path": prefix + "/secret/secretName", "value": name}]
+    campaign.r.k(["patch", "deployment", deployment["name"], "--type=json", "-p", json.dumps(patch), "-o", "name"])
+    campaign.rollout(deployment["name"])
+
+
+def create_enterprise(campaign, peers, organization, iam, oauth):
+    """Deploy the same verified bridge image under a distinct IAM-only registration."""
+    state = campaign.state
+    run = state["run_id"]
+    require(re.fullmatch(r"[a-f0-9]{32}", run) and state["name"] == "k6-" + run
+            and state["values"]["database"] == "k6_" + run and str(uuid.UUID(organization)) == organization,
+            "E2E_WORK_ORGANIZATION_SCOPE")
+    recovery = state["images"]["roles"][RECOVERY_ROLE]
+    require(recovery["abi"]["resolution"] == "PASS" and BINARY in recovery["abi"]["paths"],
+            "E2E_WORK_IMAGE")
+    name = state["name"] + "-" + LDAP_ROLE
+    gateway = strict_json(Path(__file__).with_name("fixtures.lock.json").read_bytes())["envoy"]
+    require(re.fullmatch(r"envoyproxy/envoy:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}", gateway),
+            "E2E_WORK_ENVOY_PIN")
+    files = _material(campaign.root / "private/pki", campaign.r.cli, enterprise=True)
+    callback = PLATFORM + "/iam/api/auth/orion/"
+    client = secrets.token_urlsafe(32)
+    registration, connection, authority = (str(uuid.uuid4()) for _ in range(3))
+    connector = secrets.token_hex(32)
+    config = f"""origin = "{LDAP_ORIGIN}"
+database_url_file = "{MOUNT}/writer-url"
+[server]
+host = "0.0.0.0"
+port = 0
+tls_enabled = true
+tls_port = 8443
+tls_cert_path = "{MOUNT}/tls.crt"
+tls_key_path = "{MOUNT}/tls.key"
+[[connections]]
+organization = "{organization}"
+slug = "orion"
+client_id = "orion"
+redirect_uri = "{callback}callback"
+test_redirect_uri = "{callback}test-callback"
+client_secret_file = "{MOUNT}/orion-client"
+signing_key_file = "{MOUNT}/orion.pem"
+[connections.provider]
+type = "ldap"
+endpoint = {json.dumps(peers["ldap_endpoint"])}
+people_dn = "dc=example,dc=org"
+ca_file = "{MOUNT}/directory-ca.pem"
+"""
+    files.update({"work-connect.toml": config, "envoy.json": _envoy_config(LDAP_PORT, enterprise=True),
+                  "directory-ca.pem": peers["ldap_ca"], "orion-client": client,
+                  "writer-url": _writer(campaign, state["values"]["database"] + "_orion")})
+    deployment = _deployment(name, run, recovery["tag"], gateway, files, LDAP_PORT, enterprise=True)
+    campaign.secret(name, files)
+    campaign.create({"apiVersion": "v1", "kind": "Service", "metadata": {"name": LDAP_ROLE},
+                     "spec": {"selector": deployment["spec"]["selector"]["matchLabels"],
+                              "ports": [{"name": "https", "port": LDAP_PORT, "targetPort": 8443}]}})
+    campaign.create(deployment)
+    campaign.rollout(name)
+    campaign.forward(LDAP_ROLE, LDAP_PORT, PROXY_PORT)
+    issuer = LDAP_ORIGIN + "/work-connect/orion"
+    redirects = json.dumps([callback + "callback", callback + "test-callback"])
+    vendor = f"""[[providers]]
+id = "orion"
+client_id = "orion"
+client_secret = "{client}"
+hmac_secret = "{connector}"
+redirect_uris = {redirects}
+scopes = ["openid"]
+pkce_supported = true
+secrets_mode = "direct"
+transport_security = "verified"
+ca_cert_file = "/app/certs/ca.crt"
+token_auth_method = "client_secret_basic"
+[providers.profile]
+kind = "oidc"
+issuer = "{issuer}"
+allowed_endpoint_origins = ["{LDAP_ORIGIN}"]
+"""
+    _activate_config(campaign, "oauth", oauth, vendor)
+    # The approved fixture material is the exact tenant-specific deployment,
+    # not a caller-submitted version or an external verification result.
+    fingerprint = list(hashlib.sha256(config.encode() + vendor.encode() + peers["ldap_ca"].encode()
+                                       + files["orion.pem"]).digest())
+    policy = f"""[[idp.connectors]]
+id = "orion"
+base_url = "https://{state['name']}-oauth.{NS}.svc.cluster.local:8443/oauth-connect/orion"
+hmac_secret = "{connector}"
+pkce_supported = true
+redirect_uris = {redirects}
+[[work_connections]]
+organization_id = "{organization}"
+registration_id = "{registration}"
+connection_id = "{connection}"
+authority_id = "{authority}"
+slug = "orion"
+protocol = "ldap"
+issuer = "{issuer}"
+namespace = "orion-{run}"
+client_id = "orion"
+default_version = 1
+[[work_connections.versions]]
+version = 1
+approved_fingerprint = {fingerprint}
+deployed_fingerprint = {fingerprint}
+"""
+    _activate_config(campaign, "iam", iam, policy)
+    campaign.wait_endpoint()
+    return {"registration": registration, "connection": connection, "issuer": issuer}

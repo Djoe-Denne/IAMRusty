@@ -19,7 +19,7 @@ CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS"
                      browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,
                      browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
                      link_email=evidence.LINK_EMAIL_CORRELATION,
-                     work_connect=evidence.WORK_CONNECT_CORRELATION)
+                     work_connect=evidence.WORK_CONNECT_CORRELATION, ldap=evidence.LDAP_CORRELATION)
 K6_THRESHOLDS_FAILED = 99
 
 
@@ -95,7 +95,7 @@ def browser_passed(browser, run_id, *, case):
         observed = browser["result"]
         uid = observed["witnesses"][0]["uid"]
         raw = json.dumps(observed).encode()
-        if case == evidence.WORK_CONNECT_CASE:
+        if case in (evidence.WORK_CONNECT_CASE, evidence.LDAP_CASE):
             observed = accept_result(raw, run_id, uid, case=case)
         else:
             observed = accept_result(raw, run_id, uid)
@@ -135,10 +135,12 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
     cleanup = read(source / "cleanup.json") or {}
     browser = read(source / "browser.json") or {}
     browser_ok = (browser_passed(browser, run_id, case="auth-oauth-browser")
-                  and browser_passed(browser.get("work_connect"), run_id, case=evidence.WORK_CONNECT_CASE))
+                  and browser_passed(browser.get("work_connect"), run_id, case=evidence.WORK_CONNECT_CASE)
+                  and browser_passed(browser.get("ldap"), run_id, case=evidence.LDAP_CASE))
     correlation = read(source / "correlation.json")
     correlation_ok = (correlation == CORRELATION
                       and all(evidence.integer(value) for value in correlation["work_connect"].values())
+                      and all(evidence.integer(value) for value in correlation["ldap"].values())
                       and all(evidence.integer(value) for value in correlation["browser_logout"].values())
                       and all(evidence.integer(value) for value in correlation["link_email"].values()))
     all_cases_accepted = source_ok and len(accepted) == len(evidence.CASES)

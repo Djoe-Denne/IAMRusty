@@ -91,6 +91,23 @@ def container(name, image, command, environment, mounts):
                           "limits": {"cpu": "2", "memory": "512Mi"}}}
 
 
+def attach_web(edge, image):
+    """Use only the smoke-tested Web artifact, on the gateway's loopback."""
+    spec = edge["spec"]["template"]["spec"]
+    require([item["name"] for item in spec["containers"]] == ["envoy"], "E2E_WEB_TARGET")
+    web = container("web", image, ["/app/bin/aiforall-web"], [
+        {"name": "AIFORALL_WEB_DIST", "value": "/app/bin/dist"},
+        {"name": "AIFORALL_WEB_BIND", "value": "127.0.0.1:8085"},
+    ], [])
+    web["securityContext"]["readOnlyRootFilesystem"] = True
+    web["readinessProbe"] = {
+        "exec": {"command": ["curl", "--silent", "--fail", "--output", "/dev/null",
+                             "--max-time", "2", "http://127.0.0.1:8085/login"]},
+        "periodSeconds": 3, "timeoutSeconds": 3,
+    }
+    spec["containers"].append(web)
+
+
 def projection_queue(values):
     return f"""[queue]
 type = "sqs"
@@ -208,7 +225,6 @@ max_retries = 0
             "organization_created", "organization_updated", "organization_deleted",
             "member_joined", "member_removed", "member_roles_updated"))
     campaign.secret(name + "-hive", {"k6.toml": hive_config})
-    campaign.r.cli("kind", ["load", "docker-image", "--name", campaign.state["cluster"], image], timeout=240)
     root = campaign.root / "private/pki"
     for service in COMPANIONS:
         role = "mesh-" + service
