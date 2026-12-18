@@ -33,10 +33,19 @@ use work_connect_domain::{
 };
 
 #[test]
-fn only_the_directory_form_keeps_the_origin_for_native_posts() {
-    let mut page = directory_form(String::new());
+fn only_the_directory_form_keeps_the_origin_for_native_posts() -> Result<(), &'static str> {
+    let mut page =
+        directory_form(String::new(), CALLBACK).map_err(|_| "registered callback rejected")?;
     protect_response(&mut page);
     assert_eq!(page.headers()[header::REFERRER_POLICY], "strict-origin");
+    for unsafe_source in [
+        "http://app.example/callback",
+        "https://*.example/callback",
+        "https://app.example/cb; script-src *",
+        "https://app.example/cb,https://other.example",
+    ] {
+        assert!(directory_form(String::new(), unsafe_source).is_err());
+    }
     for mut response in [
         Redirect::to("https://client.example/callback").into_response(),
         Rejection::InvalidRequest.into_response(),
@@ -55,6 +64,7 @@ fn only_the_directory_form_keeps_the_origin_for_native_posts() {
     }
     headers.append(header::ORIGIN, HeaderValue::from_static(origin));
     assert!(!same_origin(&headers, origin));
+    Ok(())
 }
 
 #[test]
@@ -346,13 +356,16 @@ async fn authorize_error_redirects_only_to_the_registered_callback() {
 }
 
 #[tokio::test]
-async fn authorize_never_redirects_to_unvalidated_targets() {
+async fn authorize_never_redirects_to_unvalidated_targets() -> Result<(), header::ToStrError> {
     let server = server();
     let evil = authorize_path("opaque1", "code", "https%3A%2F%2Fevil.example%2Fcallback");
     let response = server.get(&evil).await;
     assert_eq!(response.status_code(), StatusCode::BAD_REQUEST);
     assert!(response.headers().get(header::LOCATION).is_none());
     assert!(response.headers().get(header::SET_COOKIE).is_none());
+    assert!(!response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()?
+        .contains("evil.example"));
     let body: serde_json::Value = response.json();
     assert_eq!(body["error"], "invalid_request");
 
@@ -371,6 +384,10 @@ async fn authorize_never_redirects_to_unvalidated_targets() {
     assert_eq!(response.status_code(), StatusCode::OK);
     assert!(response.headers().get(header::SET_COOKIE).is_some());
     assert!(response.text().contains("Work username"));
+    let csp = response.headers()[header::CONTENT_SECURITY_POLICY].to_str()?;
+    assert!(csp.contains("form-action 'self' https://app.example.org/callback;"));
+    assert!(!csp.contains("opaque1"));
+    Ok(())
 }
 
 #[tokio::test]

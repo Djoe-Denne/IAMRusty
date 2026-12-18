@@ -102,20 +102,22 @@ fn protect_response(response: &mut Response) {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::CONTENT_SECURITY_POLICY, POLICY.clone());
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(
+            "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+        ));
 }
 
-static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
+static SCRIPT_HASH: LazyLock<String> = LazyLock::new(|| {
     let html = include_str!("directory.html");
     let script = html
         .split_once("<script>")
         .and_then(|(_, s)| s.split_once("</script>"))
         .map_or("", |(script, _)| script);
-    let hash = work_connect_domain::digest(script)
+    work_connect_domain::digest(script)
         .replace('-', "+")
-        .replace('_', "/");
-    HeaderValue::from_str(&format!("default-src 'none'; script-src 'sha256-{hash}='; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"))
-        .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"))
+        .replace('_', "/")
 });
 
 type Endpoint = State<Arc<Endpoints>>;
@@ -166,10 +168,13 @@ async fn authorize(
         BeginOutcome::Started(start) => start,
         BeginOutcome::Redirect(url) => return Ok(Redirect::to(url.as_str()).into_response()),
     };
-    let (page, same_site) = start.location.map_or_else(
-        || (directory_form(state.form.clone()), "Strict"),
-        |location| (Redirect::to(&location).into_response(), "None"),
-    );
+    let (page, same_site) = match start.location {
+        None => (
+            directory_form(state.form.clone(), &start.callback)?,
+            "Strict",
+        ),
+        Some(location) => (Redirect::to(&location).into_response(), "None"),
+    };
     let cookie = format!(
         "{}={}; HttpOnly; Secure; Path=/; Max-Age=300; SameSite={same_site}",
         state.cookie, start.handle
@@ -177,9 +182,32 @@ async fn authorize(
     Ok(([(header::SET_COOKIE, cookie)], page).into_response())
 }
 
-fn directory_form(html: String) -> Response {
+fn directory_form(html: String, callback: &str) -> Result<Response, Rejection> {
+    // Chromium checks form-action again on the 303 GET. Only the callback
+    // accepted by Begin may accompany 'self', never a second CSP source.
+    if !callback.starts_with("https://")
+        || callback
+            .bytes()
+            .any(|b| !b.is_ascii_graphic() || b";,*'\"?#".contains(&b))
+    {
+        return Err(Rejection::Unavailable);
+    }
+    let policy = HeaderValue::from_str(&format!(
+        "default-src 'none'; script-src 'sha256-{}='; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self' {callback}; base-uri 'none'",
+        *SCRIPT_HASH,
+    )).map_err(|_| Rejection::Unavailable)?;
     // Fetch nulls Origin on native POST under no-referrer. Never send the authorize query.
-    ([(header::REFERRER_POLICY, "strict-origin")], Html(html)).into_response()
+    Ok((
+        [
+            (
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("strict-origin"),
+            ),
+            (header::CONTENT_SECURITY_POLICY, policy),
+        ],
+        Html(html),
+    )
+        .into_response())
 }
 
 fn same_origin(headers: &HeaderMap, expected: &str) -> bool {

@@ -32,6 +32,8 @@ pub struct Begin {
     pub handle: String,
     /// SAML redirect or, if absent, local LDAP form.
     pub location: Option<String>,
+    /// Exact registered callback accepted for this transaction, without state or code.
+    pub callback: String,
 }
 
 /// Authorization-start rejection, closed over protocol meaning.
@@ -147,13 +149,19 @@ impl Bridge {
             None => (None, None),
             Some(start) => (Some(start.location), Some(start.pending)),
         };
+        // `accepts` matched the entire URI against this client's registration.
+        let callback = request.redirect_uri.clone();
         self.store
             .insert(
                 &self.key("browser", &handle),
                 Transaction::Pending { request, saml },
             )
             .await?;
-        Ok(Begin { handle, location })
+        Ok(Begin {
+            handle,
+            location,
+            callback,
+        })
     }
 
     /// RFC 6749 §4.1.2.1 error redirect target for a parsed request whose exact

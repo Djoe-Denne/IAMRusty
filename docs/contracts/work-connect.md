@@ -46,7 +46,11 @@ client authentication over TLS. Publish no role, membership or account events.
   directory form uses `Referrer-Policy: strict-origin` so native submissions
   carry an exact `Origin` without the authorization query. Require a single
   matching origin for login and cancellation. Redirects and all other
-  responses use `no-referrer`. LDAP busy (51) and unavailable (52) during
+  responses use `no-referrer`. The form posts credentials only to the local
+  `ldap` route. Chromium also applies `form-action` to the subsequent 303
+  navigation. The form's policy therefore names only `'self'` and the exact
+  HTTPS callback accepted for this transaction. Never add a wildcard, an
+  arbitrary request value, state or code. LDAP busy (51) and unavailable (52) during
   bind or search return HTTP 503 locally, not a user refusal.
 - `POST /acs` accepts only a response to this connection's outstanding SAML
   request. Check trusted metadata, signature coverage, time, issuer,

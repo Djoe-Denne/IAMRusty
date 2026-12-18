@@ -168,13 +168,20 @@ async function activate(page) {
   if (start.status !== 200 || !start.value?.authorization_url?.startsWith(`${issuer}/authorize?`)) {
     throw new Error('LDAP_TEST_START');
   }
-  let callback = 0;
+  const posts = [];
+  const callbacks = [];
   page.on('response', (res) => {
-    if (res.url().startsWith(`${origin}/iam/api/auth/orion/test-callback?`) && res.status() === 303) callback++;
+    if (res.url() === `${issuer}/ldap` && res.request().method() === 'POST') posts.push(res.status());
+    if (res.url().startsWith(`${origin}/iam/api/auth/orion/test-callback?`)
+        && res.request().method() === 'GET' && res.request().isNavigationRequest()) callbacks.push(res.status());
   });
   await page.goto(start.value.authorization_url);
   await directory(page);
-  expect('test-callback', await ready(page, settings, 'main h1') && callback === 1 && await account(page));
+  const returned = await ready(page, settings, 'main h1');
+  expect('test-directory-redirect', posts.length === 1 && posts[0] === 303);
+  expect('test-callback', callbacks.length === 1 && callbacks[0] === 303);
+  expect('test-settings-return', returned);
+  expect('test-owner-unchanged', await account(page));
   const finish = await change(`${connection}/tests/${test.value.test_id}/finish`, {}, test.etag);
   expect('verified-candidate', finish.status === 200 && finish.etag === '"3"' && finish.value?.status === 'verified');
   const enabled = await change(`${connection}/enable`, { revision: 1 }, finish.etag);
