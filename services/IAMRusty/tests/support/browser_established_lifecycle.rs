@@ -67,6 +67,18 @@ impl Signer {
         }
     }
 
+    pub(super) fn signup_proof(&self, nonce: &str, route: &str) -> anyhow::Result<String> {
+        Ok(jsonwebtoken::encode(
+            &self.header,
+            &json!({
+                "htm": "POST", "htu": format!("{ORIGIN}/iam/api/browser/{route}"),
+                "iat": Utc::now().timestamp(), "jti": Uuid::new_v4().simple().to_string(),
+                "nonce": nonce,
+            }),
+            &self.key,
+        )?)
+    }
+
     pub(super) fn proof(
         &self,
         challenge_key: &ChallengeKey,

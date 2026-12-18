@@ -33,6 +33,7 @@ async fn app(
     witness: &Witness,
     replay_password: &str,
     connector: &str,
+    signup: bool,
 ) -> anyhow::Result<(Router, WorkAdministration, Uuid, Uuid)> {
     let mut config = common::writer_config(&pg.writer_url(), None)?;
     config.jwt.public_base_url = ORIGIN.into();
@@ -60,6 +61,16 @@ async fn app(
         *redirect = format!("{ORIGIN}{}", url::Url::parse(redirect)?.path());
     }
     let (organization, connection) = super::work::register(&mut config, "orion");
+    if signup {
+        config
+            .idp
+            .connectors
+            .iter_mut()
+            .find(|entry| entry.id == "orion")
+            .context("missing work connector")?
+            .redirect_uris
+            .push(format!("{ORIGIN}/iam/api/auth/orion/signup-callback"));
+    }
     let port = url::Url::parse(connector)?
         .port()
         .context("missing fixture port")?;
@@ -384,7 +395,7 @@ pub(super) async fn exercise(
     idp.mock_complete_success("github", authentication.tokens, authentication.profile)
         .await;
     let (router, administration, organization, connection) =
-        Box::pin(app(pg, witness, replay_password, &idp.base_url())).await?;
+        Box::pin(app(pg, witness, replay_password, &idp.base_url(), false)).await?;
     let issuer = format!("{ORIGIN}/iam");
     let mut browser = LinkBrowser {
         router,

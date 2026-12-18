@@ -1,7 +1,7 @@
 //! Browser delivery for linked provider sign-in. Callbacks only stage results.
 
 use super::{
-    browser_body, cookies, finalized, guard::BrowserHttpContext, object_body, unavailable,
+    browser_body, cookies, finalize_attempt, guard::BrowserHttpContext, object_body, unavailable,
     BrowserOperation, BrowserRejection, BrowserSessionError, BrowserSessionUseCase, EmptyBody,
 };
 use crate::{
@@ -146,7 +146,7 @@ pub(super) async fn complete(
     let result = service
         .complete_github(&state.command_service, &reference, proof)
         .await?;
-    finalized(result)
+    finalize_attempt(result, Some(headers))
 }
 
 pub async fn callback(
@@ -166,9 +166,9 @@ pub async fn callback(
     }
     let headers = &request.headers;
     cookies::validate(headers)?;
-    let reference = cookies::read(headers, cookies::ReferenceKind::Pending)?
-        .ok_or(BrowserSessionError::FlowUnavailable)?;
     let return_path = if consumed.provider().as_str() == "github" {
+        let reference = cookies::read(headers, cookies::ReferenceKind::Pending)?
+            .ok_or(BrowserSessionError::FlowUnavailable)?;
         context
             .service
             .github_callback(
@@ -182,6 +182,7 @@ pub async fn callback(
             .await?;
         "/login/complete"
     } else if context.enterprise_sign_in() {
+        let reference = cookies::callback_attempt(headers, flow_hash)?;
         context
             .service
             .enterprise_callback(

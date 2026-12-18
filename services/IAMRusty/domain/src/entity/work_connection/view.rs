@@ -57,6 +57,8 @@ pub struct HistoryEntry {
 pub struct ConnectionDetail {
     #[serde(flatten)]
     pub connection: ConnectionSummary,
+    /// Currently approved choices for a new draft, independent of historical revisions.
+    pub configuration_versions: Vec<u64>,
     /// Latest committed versions, oldest first, including the current head.
     pub history: Vec<HistoryEntry>,
 }

@@ -43,6 +43,8 @@ struct StateRow {
     terminated: bool,
     guided_existing: bool,
     work_bound: bool,
+    login_generation: Option<String>,
+    enterprise_login: bool,
 }
 
 #[derive(FromQueryResult)]
@@ -169,6 +171,18 @@ impl PostgresBrowserSessionStore {
         operation: BrowserOperation,
     ) -> Result<(), BrowserSessionError> {
         let now = Utc::now();
+        if row.kind == "pending"
+            && (row.enterprise_login != (operation == BrowserOperation::EnterpriseStart)
+                || (row.login_generation.is_some()
+                    && !matches!(
+                        operation,
+                        BrowserOperation::EnterpriseStart
+                            | BrowserOperation::Password
+                            | BrowserOperation::GithubStart
+                    )))
+        {
+            return Err(BrowserSessionError::FlowUnavailable);
+        }
         if row.issuer != self.issuer
             || row.terminated
             || now >= row.expires_at
@@ -186,6 +200,7 @@ impl PostgresBrowserSessionStore {
                 | BrowserOperation::GithubStart
                 | BrowserOperation::EnterpriseStart
                 | BrowserOperation::Signup
+                | BrowserOperation::EnterpriseSignupStart
                 | BrowserOperation::GithubSignupStart,
                 "pending",
             )
@@ -193,6 +208,20 @@ impl PostgresBrowserSessionStore {
             | (
                 BrowserOperation::GithubSignupComplete | BrowserOperation::GithubSignupConfirm,
                 "github_signup_ready" | "github_signup_failed",
+            )
+            | (
+                BrowserOperation::EnterpriseSignupComplete,
+                "enterprise_signup_ready"
+                | "enterprise_signup_preview"
+                | "enterprise_signup_failed",
+            )
+            | (BrowserOperation::EnterpriseSignupConfirm, "enterprise_signup_preview")
+            | (
+                BrowserOperation::EnterpriseSignupCancel,
+                "enterprise_signup_pending"
+                | "enterprise_signup_ready"
+                | "enterprise_signup_preview"
+                | "enterprise_signup_failed",
             )
             | (BrowserOperation::Complete, "provider_ready" | "provider_failed")
             | (BrowserOperation::Mfa, "factor" | "provider_factor")
@@ -272,9 +301,16 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::GithubSignupStart
             | BrowserOperation::GithubSignupComplete
             | BrowserOperation::GithubSignupConfirm
+            | BrowserOperation::EnterpriseSignupStart
+            | BrowserOperation::EnterpriseSignupComplete
+            | BrowserOperation::EnterpriseSignupConfirm
+            | BrowserOperation::EnterpriseSignupCancel
             | BrowserOperation::Complete => {
                 let row = self.state(tx, reference_hash, true).await?;
                 self.check_state(&row, operation)?;
+                if row.login_generation.is_some() && !row.enterprise_login {
+                    self.lock_login_generation(tx, &row).await?;
+                }
                 Ok(row)
             }
         }
@@ -339,7 +375,9 @@ impl PostgresBrowserSessionStore {
                 "SELECT COUNT(*) AS count FROM iam_browser_states
              WHERE kind IN ('pending', 'factor', 'provider_pending', 'provider_ready',
                              'provider_failed', 'provider_factor', 'signup_working', 'signup_pending',
-                             'github_signup_pending','github_signup_ready','github_signup_failed') AND expires_at > $1",
+                             'github_signup_pending','github_signup_ready','github_signup_failed',
+                             'enterprise_signup_pending','enterprise_signup_ready',
+                             'enterprise_signup_preview','enterprise_signup_failed') AND expires_at > $1",
                 vec![Utc::now().into()],
             ))
             .await
@@ -417,6 +455,7 @@ impl PostgresBrowserSessionStore {
                 .map_err(|_| BrowserSessionError::Unavailable)?,
             server_time: now.timestamp(),
             flow_reference,
+            new_generation: None,
         })
     }
 
@@ -436,6 +475,9 @@ impl PostgresBrowserSessionStore {
             }
             match self.state(tx, &hash(reference), true).await {
                 Ok(old) => {
+                    if old.enterprise_login {
+                        return Err(BrowserSessionError::FlowUnavailable);
+                    }
                     guided_existing |= old.guided_existing;
                     let old_key = BrowserPublicKey::parse(&old.public_jwk)
                         .map_err(|_| BrowserSessionError::Unavailable)?;
@@ -450,7 +492,9 @@ impl PostgresBrowserSessionStore {
                          password_hash=NULL,provider_subject=NULL WHERE reference_hash=$1 AND issuer=$2
                          AND kind IN ('pending','factor','provider_pending','provider_ready',
                                        'provider_failed','provider_factor','signup_working','signup_pending',
-                                       'github_signup_pending','github_signup_ready','github_signup_failed')",
+                                       'github_signup_pending','github_signup_ready','github_signup_failed',
+                                       'enterprise_signup_pending','enterprise_signup_ready',
+                                       'enterprise_signup_preview','enterprise_signup_failed')",
                         vec![old.reference_hash.into(), self.issuer.clone().into()],
                     ))
                     .await
@@ -473,12 +517,14 @@ impl PostgresBrowserSessionStore {
 mod tests;
 
 mod authenticator;
+mod enterprise_signup;
 mod established;
 mod evidence;
 #[path = "browser_session_factor.rs"]
 mod factor;
 mod github_signup;
 mod link;
+mod login_generation;
 pub(crate) mod preparation;
 mod provider;
 mod signup;
@@ -486,6 +532,76 @@ mod work_admission;
 
 #[async_trait]
 impl BrowserSessionStore for PostgresBrowserSessionStore {
+    async fn require_inactive_signup_session(
+        &self,
+        reference: &str,
+    ) -> Result<(), BrowserSessionError> {
+        self.verify_retained_signup_session(reference).await
+    }
+
+    async fn start_enterprise_signup(
+        &self,
+        grant: &BrowserGrant,
+        selection: EnterpriseSelection,
+        return_to: &str,
+    ) -> Result<EnterpriseStart, BrowserSessionError> {
+        self.begin_enterprise_signup(grant, selection, return_to)
+            .await
+    }
+
+    async fn check_enterprise_signup(
+        &self,
+        reference: &str,
+        flow_hash: [u8; 32],
+        provider: &Provider,
+    ) -> Result<(), BrowserSessionError> {
+        self.pending_enterprise_signup(reference, flow_hash, provider)
+            .await?
+            .commit()
+            .await
+            .map_err(unavailable)
+    }
+
+    async fn record_enterprise_signup(
+        &self,
+        reference: &str,
+        consumed: &iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction,
+        browser_hash: [u8; 32],
+        result: iam_domain::port::browser_session::EnterpriseSignupResult,
+    ) -> Result<(), BrowserSessionError> {
+        self.stage_enterprise_signup(reference, consumed, browser_hash, result)
+            .await
+    }
+
+    async fn enterprise_signup_metadata(
+        &self,
+        grant: &BrowserGrant,
+        reference: &str,
+        browser_hash: [u8; 32],
+    ) -> Result<iam_domain::port::browser_session::BrowserSignupMetadata, BrowserSessionError> {
+        self.preview_enterprise_signup(grant, reference, browser_hash)
+            .await
+    }
+
+    async fn confirm_enterprise_signup(
+        &self,
+        grant: &BrowserGrant,
+        reference: &str,
+        browser_hash: [u8; 32],
+        username: String,
+        email: Option<String>,
+    ) -> Result<BrowserPasswordOutcome, BrowserSessionError> {
+        self.finalize_enterprise_signup(grant, reference, browser_hash, username, email)
+            .await
+    }
+
+    async fn cancel_enterprise_signup(
+        &self,
+        grant: &BrowserGrant,
+    ) -> Result<(), BrowserSessionError> {
+        self.discard_enterprise_signup(grant).await
+    }
+
     async fn start_github_signup(
         &self,
         grant: &BrowserGrant,
@@ -604,6 +720,13 @@ impl BrowserSessionStore for PostgresBrowserSessionStore {
             session_reference,
         )
         .await
+    }
+
+    async fn challenge_login(
+        &self,
+        bootstrap: iam_domain::port::browser_session::BrowserLoginBootstrap<'_>,
+    ) -> Result<BrowserChallenge, BrowserSessionError> {
+        self.issue_login_challenge(bootstrap).await
     }
 
     async fn consume(
@@ -1013,6 +1136,9 @@ impl PostgresBrowserSessionStore {
         return_to: &str,
         local_factor_enrollment_id: Option<Uuid>,
     ) -> Result<(String, DateTime<Utc>), BrowserSessionError> {
+        if row.login_generation.is_some() {
+            self.claim_login_generation(tx, row).await?;
+        }
         let reference = random_reference()?;
         let now = Utc::now();
         tx.execute_raw(statement(

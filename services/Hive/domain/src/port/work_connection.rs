@@ -93,6 +93,8 @@ pub struct Connection {
     pub active_revision: Option<u64>,
     pub test_status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub configuration_versions: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<Revision>>,
 }
 

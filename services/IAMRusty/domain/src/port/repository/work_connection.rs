@@ -51,6 +51,7 @@ pub enum WriteError {
 pub struct VisibleWorkConnection {
     pub connection_id: Uuid,
     pub label: String,
+    pub signup_available: bool,
 }
 
 #[async_trait]

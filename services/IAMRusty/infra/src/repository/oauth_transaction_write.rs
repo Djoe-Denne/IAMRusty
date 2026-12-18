@@ -45,11 +45,30 @@ impl OAuthTransactionWriteRepository for SeaOrmOAuthTransactionWriteRepository {
         if !(1..=1000).contains(&batch_size) {
             return Err(OAuthTransactionError::InvalidTransaction);
         }
-        // One autocommit statement: locks and delete share a short atomic operation.
-        // Include consumed AND unconsumed rows; valid rows retain their replay marker.
+        // The scheduled OAuth sweep also bounds abandoned work flows when no
+        // new browser visits trigger cleanup. Each set has an independent cap.
+        // The command count still reports only expired OAuth transactions.
         let result = self.writer.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "WITH expired AS (SELECT id FROM oauth_transactions WHERE expires_at<=clock_timestamp() ORDER BY expires_at,id LIMIT $1 FOR UPDATE SKIP LOCKED) DELETE FROM oauth_transactions WHERE id IN (SELECT id FROM expired)",
+            "WITH browser_gate AS MATERIALIZED (
+                 SELECT pg_try_advisory_xact_lock(4151205) AS acquired
+             ), abandoned AS (
+                 DELETE FROM iam_browser_states WHERE reference_hash IN (
+                     SELECT reference_hash FROM iam_browser_states
+                     WHERE (SELECT acquired FROM browser_gate) AND kind <> 'session'
+                         AND expires_at <= CURRENT_TIMESTAMP
+                     ORDER BY expires_at,reference_hash LIMIT $1 FOR UPDATE SKIP LOCKED)
+             ), unbound AS (
+                 DELETE FROM iam_browser_login_generations WHERE generation_hash IN (
+                     SELECT generation_hash FROM iam_browser_login_generations g
+                     WHERE (SELECT acquired FROM browser_gate)
+                         AND expires_at <= CURRENT_TIMESTAMP AND NOT EXISTS (
+                         SELECT 1 FROM iam_browser_states s WHERE s.login_generation=g.generation_hash)
+                     ORDER BY expires_at,generation_hash LIMIT $1 FOR UPDATE SKIP LOCKED)
+             ), expired AS (
+                 SELECT id FROM oauth_transactions WHERE expires_at<=clock_timestamp()
+                 ORDER BY expires_at,id LIMIT $1 FOR UPDATE SKIP LOCKED)
+             DELETE FROM oauth_transactions WHERE id IN (SELECT id FROM expired)",
             vec![i64::from(batch_size).into()],
         )).await.map_err(storage_error)?;
         Ok(result.rows_affected())

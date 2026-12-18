@@ -152,6 +152,8 @@ pub(super) async fn get(
     }
     Ok(Some(ConnectionDetail {
         connection,
+        // Only the application catalogue knows which versions are still approved.
+        configuration_versions: Vec::new(),
         history,
     }))
 }

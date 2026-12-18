@@ -114,6 +114,18 @@ impl PostgresBrowserSessionStore {
         tx.commit().await.map_err(unavailable)
     }
 
+    async fn verified_login_provider(
+        &self,
+        tx: &DatabaseTransaction,
+        row: &StateRow,
+    ) -> Result<Option<Provider>, BrowserSessionError> {
+        let provider = self.verified_work_provider(tx, row).await?;
+        if row.work_bound || row.login_generation.is_some() {
+            self.lock_login_generation(tx, row).await?;
+        }
+        Ok(provider)
+    }
+
     async fn check_callback_provider(
         &self,
         tx: &DatabaseTransaction,
@@ -121,7 +133,7 @@ impl PostgresBrowserSessionStore {
         provider: Option<&Provider>,
     ) -> Result<(), BrowserSessionError> {
         if state.work_bound != provider.is_some()
-            || self.verified_work_provider(tx, state).await?.as_ref() != provider
+            || self.verified_login_provider(tx, state).await?.as_ref() != provider
         {
             return Err(BrowserSessionError::FlowUnavailable);
         }
@@ -257,7 +269,7 @@ impl PostgresBrowserSessionStore {
         user: &users::Model,
         details: &ProviderResult,
     ) -> Result<(), BrowserSessionError> {
-        let provider = self.verified_work_provider(tx, row).await?;
+        let provider = self.verified_login_provider(tx, row).await?;
         validate_linked_provider_account(
             tx,
             row,
@@ -324,7 +336,7 @@ async fn reject_completed_provider(
     let row = store
         .locked_state(&tx, &grant.reference_hash, BrowserOperation::Complete)
         .await?;
-    store.verified_work_provider(&tx, &row).await?;
+    store.verified_login_provider(&tx, &row).await?;
     let details = provider_result(&tx, &row.reference_hash).await?;
     let error = match details.provider_error.as_deref() {
         Some("cancelled") => BrowserSessionError::ProviderCancelled,

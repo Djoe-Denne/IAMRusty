@@ -9,8 +9,8 @@ use chrono::{Duration, Utc};
 use iam_domain::{
     port::{
         browser_session::{
-            BrowserGrant, BrowserOperation, BrowserPasswordOutcome, BrowserSessionError,
-            BrowserSessionStore,
+            BrowserGrant, BrowserLoginBootstrap, BrowserOperation, BrowserPasswordOutcome,
+            BrowserSessionError, BrowserSessionStore,
         },
         totp::VerifiedTotpStep,
     },
@@ -61,6 +61,8 @@ fn pending() -> BTreeMap<String, Value> {
         ("terminated".into(), false.into()),
         ("guided_existing".into(), false.into()),
         ("work_bound".into(), false.into()),
+        ("login_generation".into(), Option::<String>::None.into()),
+        ("enterprise_login".into(), false.into()),
     ])
 }
 
@@ -190,6 +192,209 @@ fn public_key() -> String {
         "y": URL_SAFE_NO_PAD.encode(&point[33..65]),
     })
     .to_string()
+}
+
+#[tokio::test]
+async fn mixed_login_claim_is_atomic_for_password_github_enterprise_and_mfa() {
+    for (kind, enterprise, factor) in [
+        ("pending", false, false),
+        ("factor", false, true),
+        ("provider_ready", false, false),
+        ("provider_factor", false, true),
+        ("provider_ready", true, false),
+        ("provider_factor", true, true),
+    ] {
+        for won in [false, true] {
+            let mut work = pending();
+            work.insert("work_bound".into(), enterprise.into());
+            work.insert("enterprise_login".into(), enterprise.into());
+            work.insert("login_generation".into(), "d".repeat(64).into());
+            let enrollment = factor.then(Uuid::new_v4);
+            work.insert("kind".into(), kind.into());
+            let mut claim = exec();
+            claim.rows_affected = u64::from(won);
+            let db = Arc::new(
+                MockDatabase::new(DbBackend::Postgres)
+                    .append_exec_results([exec(), claim, exec(), exec()])
+                    .append_query_results([vec![work]])
+                    .into_connection(),
+            );
+            let store = store(db.clone());
+            let tx = store.transaction().await.unwrap();
+            let row = store.state(&tx, &"f".repeat(64), true).await.unwrap();
+            let outcome = store
+                .insert_session_with_factor(&tx, &row, Uuid::new_v4(), 1, "/", enrollment)
+                .await;
+            if won {
+                assert!(outcome.is_ok());
+                tx.commit().await.unwrap();
+            } else {
+                assert!(matches!(outcome, Err(BrowserSessionError::FlowUnavailable)));
+                tx.rollback().await.unwrap();
+            }
+            drop(store);
+            let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+            let fence = log
+                .find("UPDATE iam_browser_login_generations SET claimed=TRUE")
+                .unwrap();
+            assert!(log.contains("AND NOT claimed"));
+            assert!(log.contains("expires_at>clock_timestamp()"));
+            if won {
+                let session = log.find("INSERT INTO iam_browser_states").unwrap();
+                assert!(fence < session && session < log.find("COMMIT").unwrap());
+            } else {
+                assert!(
+                    log.contains("ROLLBACK") && !log.contains("INSERT INTO iam_browser_states")
+                );
+                assert!(!log.contains("kind='consumed'"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn enterprise_keys_never_replace_a_pending_tab_or_reopen_a_closed_generation() {
+    let generation = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    let key = public_key();
+    for (open, duplicate) in [(true, false), (true, true), (false, false)] {
+        let count = BTreeMap::<String, Value>::from([("count".into(), 1_i64.into())]);
+        let mut state = pending();
+        state.insert("public_jwk".into(), key.clone().into());
+        let mut bound = exec();
+        bound.rows_affected = u64::from(!duplicate);
+        let current = BTreeMap::<String, Value>::from([
+            ("generation_hash".into(), super::hash(&generation).into()),
+            ("guided_existing".into(), true.into()),
+            (
+                "expires_at".into(),
+                (Utc::now() + Duration::minutes(5)).into(),
+            ),
+            ("claimed".into(), (!open).into()),
+        ]);
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_exec_results([
+                    exec(),
+                    exec(),
+                    exec(),
+                    exec(),
+                    exec(),
+                    exec(),
+                    bound,
+                    exec(),
+                ])
+                .append_query_results([
+                    vec![count.clone()],
+                    vec![count.clone()],
+                    vec![state],
+                    vec![current],
+                    vec![count],
+                ])
+                .into_connection(),
+        );
+        let store = store(db.clone());
+        let outcome = store
+            .challenge_login(BrowserLoginBootstrap {
+                operation: BrowserOperation::EnterpriseStart,
+                public_jwk: &key,
+                generation: Some(&generation),
+                pending: None,
+                session: None,
+                guided_existing: false,
+            })
+            .await;
+        if open && !duplicate {
+            let challenge = outcome.unwrap();
+            assert!(challenge.new_generation.is_none());
+            assert_ne!(challenge.flow_reference.unwrap(), generation);
+        } else {
+            assert!(matches!(outcome, Err(BrowserSessionError::FlowUnavailable)));
+        }
+        drop(store);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+        assert!(log.contains("RETURNING generation_hash,expires_at,guided_existing,claimed"));
+        assert!(!log.contains("terminated=TRUE") && !log.contains("kind='consumed'"));
+        assert_eq!(
+            log.contains("INSERT INTO iam_browser_challenges"),
+            open && !duplicate
+        );
+        assert_eq!(log.contains("ROLLBACK"), !open || duplicate);
+    }
+}
+
+#[tokio::test]
+async fn expired_generation_rotates_without_reviving_the_old_cookie() {
+    let stale = URL_SAFE_NO_PAD.encode([9_u8; 32]);
+    for operation in [
+        BrowserOperation::Password,
+        BrowserOperation::GithubStart,
+        BrowserOperation::EnterpriseStart,
+    ] {
+        let key = public_key();
+        let count = BTreeMap::<String, Value>::from([("count".into(), 1_i64.into())]);
+        let mut state = pending();
+        state.insert("public_jwk".into(), key.clone().into());
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_exec_results((0..9).map(|_| exec()))
+                .append_query_results([
+                    vec![count.clone()],
+                    vec![count.clone()],
+                    vec![state],
+                    Vec::new(),
+                    vec![count],
+                ])
+                .into_connection(),
+        );
+        let store = store(db.clone());
+        let challenge = store
+            .challenge_login(BrowserLoginBootstrap {
+                operation,
+                public_jwk: &key,
+                generation: Some(&stale),
+                pending: None,
+                session: None,
+                guided_existing: false,
+            })
+            .await
+            .unwrap();
+        let fresh = challenge.new_generation.unwrap();
+        assert!(valid_reference(&fresh) && fresh != stale);
+        assert_ne!(challenge.flow_reference.unwrap(), fresh);
+        drop(store);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+        assert!(log.contains("expires_at>clock_timestamp()"));
+        assert!(log.contains("INSERT INTO iam_browser_login_generations"));
+        assert!(log.contains(&super::hash(&fresh)) && !log.contains(&fresh));
+        assert!(log.contains("expires_at=LEAST(expires_at,$6)"));
+    }
+}
+
+#[tokio::test]
+async fn ordinary_login_loser_stops_before_password_or_provider_issuance() {
+    for operation in [BrowserOperation::Password, BrowserOperation::Complete] {
+        let mut state = pending();
+        if operation == BrowserOperation::Complete {
+            state.insert("kind".into(), "provider_ready".into());
+        }
+        state.insert("login_generation".into(), "e".repeat(64).into());
+        let db = Arc::new(
+            MockDatabase::new(DbBackend::Postgres)
+                .append_exec_results([exec()])
+                .append_query_results([vec![state], Vec::new()])
+                .into_connection(),
+        );
+        let store = store(db.clone());
+        let tx = store.transaction().await.unwrap();
+        let result = store.locked_state(&tx, &"f".repeat(64), operation).await;
+        assert!(matches!(result, Err(BrowserSessionError::FlowUnavailable)));
+        tx.rollback().await.unwrap();
+        drop(store);
+        let log = format!("{:?}", Arc::try_unwrap(db).unwrap().into_transaction_log());
+        assert!(log.contains("FROM iam_browser_login_generations"));
+        assert!(log.contains("AND NOT claimed") && log.contains("expires_at>clock_timestamp()"));
+        assert!(!log.contains("INSERT INTO") && !log.contains("UPDATE iam_browser_states"));
+    }
 }
 
 #[tokio::test]

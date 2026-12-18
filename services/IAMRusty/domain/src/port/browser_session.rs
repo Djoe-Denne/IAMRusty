@@ -24,6 +24,10 @@ pub enum BrowserOperation {
     GithubSignupStart,
     GithubSignupComplete,
     GithubSignupConfirm,
+    EnterpriseSignupStart,
+    EnterpriseSignupComplete,
+    EnterpriseSignupConfirm,
+    EnterpriseSignupCancel,
     GithubLinkStart,
     GithubLinkComplete,
     GithubLinkConfirm,
@@ -52,6 +56,10 @@ impl BrowserOperation {
             Self::GithubSignupStart => "github_signup_start",
             Self::GithubSignupComplete => "github_signup_complete",
             Self::GithubSignupConfirm => "github_signup_confirm",
+            Self::EnterpriseSignupStart => "enterprise_signup_start",
+            Self::EnterpriseSignupComplete => "enterprise_signup_complete",
+            Self::EnterpriseSignupConfirm => "enterprise_signup_confirm",
+            Self::EnterpriseSignupCancel => "enterprise_signup_cancel",
             Self::GithubLinkStart => "github_link_start",
             Self::GithubLinkComplete => "github_link_complete",
             Self::GithubLinkConfirm => "github_link_confirm",
@@ -80,6 +88,10 @@ impl BrowserOperation {
             Self::GithubSignupStart => "github/signup/start",
             Self::GithubSignupComplete => "github/signup/complete",
             Self::GithubSignupConfirm => "github/signup/confirm",
+            Self::EnterpriseSignupStart => "enterprise/signup/start",
+            Self::EnterpriseSignupComplete => "enterprise/signup/complete",
+            Self::EnterpriseSignupConfirm => "enterprise/signup/confirm",
+            Self::EnterpriseSignupCancel => "enterprise/signup/cancel",
             Self::GithubLinkStart => "github/link/start",
             Self::GithubLinkComplete => "github/link/complete",
             Self::GithubLinkConfirm => "github/link/confirm",
@@ -150,6 +162,18 @@ pub struct BrowserChallenge {
     pub key_id: String,
     pub server_time: i64,
     pub flow_reference: Option<String>,
+    /// Only returned when a new Login generation was created, never on a retry.
+    pub new_generation: Option<String>,
+}
+
+/// Cookie hints are not authority. The writer creates and closes Login generations.
+pub struct BrowserLoginBootstrap<'a> {
+    pub operation: BrowserOperation,
+    pub public_jwk: &'a str,
+    pub generation: Option<&'a str>,
+    pub pending: Option<&'a str>,
+    pub session: Option<&'a str>,
+    pub guided_existing: bool,
 }
 
 /// A consumed proof, still requiring a final writer fence.
@@ -214,6 +238,22 @@ pub enum BrowserSignupProviderResult {
     Unavailable,
 }
 
+/// Only identity evidence crosses the enterprise preparation boundary.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct EnterpriseSignupProfile {
+    pub subject: String,
+    pub username: String,
+    pub email: Option<String>,
+    pub email_verified: bool,
+}
+
+pub enum EnterpriseSignupResult {
+    Authenticated(EnterpriseSignupProfile),
+    Cancelled,
+    Rejected,
+    Unavailable,
+}
+
 pub enum BrowserFactorAttempt {
     Password(PreparedPasswordAuthentication),
     Github,
@@ -237,6 +277,56 @@ pub enum AuthenticatorResult {
 
 #[async_trait]
 pub trait BrowserSessionStore: Send + Sync {
+    /// A retained cookie is safe for Signup only after the writer confirms
+    /// that it refers to a terminated or expired session of this issuer.
+    async fn require_inactive_signup_session(
+        &self,
+        reference: &str,
+    ) -> Result<(), BrowserSessionError>;
+
+    async fn start_enterprise_signup(
+        &self,
+        grant: &BrowserGrant,
+        selection: EnterpriseSelection,
+        return_to: &str,
+    ) -> Result<EnterpriseStart, BrowserSessionError>;
+
+    async fn check_enterprise_signup(
+        &self,
+        reference: &str,
+        flow_hash: [u8; 32],
+        provider: &Provider,
+    ) -> Result<(), BrowserSessionError>;
+
+    async fn record_enterprise_signup(
+        &self,
+        reference: &str,
+        consumed: &crate::entity::oauth_transaction::ConsumedOAuthTransaction,
+        browser_hash: [u8; 32],
+        result: EnterpriseSignupResult,
+    ) -> Result<(), BrowserSessionError>;
+
+    async fn enterprise_signup_metadata(
+        &self,
+        grant: &BrowserGrant,
+        reference: &str,
+        browser_hash: [u8; 32],
+    ) -> Result<BrowserSignupMetadata, BrowserSessionError>;
+
+    async fn confirm_enterprise_signup(
+        &self,
+        grant: &BrowserGrant,
+        reference: &str,
+        browser_hash: [u8; 32],
+        username: String,
+        email: Option<String>,
+    ) -> Result<BrowserPasswordOutcome, BrowserSessionError>;
+
+    async fn cancel_enterprise_signup(
+        &self,
+        grant: &BrowserGrant,
+    ) -> Result<(), BrowserSessionError>;
+
     async fn start_github_signup(
         &self,
         _grant: &BrowserGrant,
@@ -345,6 +435,12 @@ pub trait BrowserSessionStore: Send + Sync {
         }
         self.challenge(operation, reference, public_jwk).await
     }
+
+    /// Fence competing password, GitHub and enterprise attempts in one browser.
+    async fn challenge_login(
+        &self,
+        bootstrap: BrowserLoginBootstrap<'_>,
+    ) -> Result<BrowserChallenge, BrowserSessionError>;
 
     async fn consume(
         &self,

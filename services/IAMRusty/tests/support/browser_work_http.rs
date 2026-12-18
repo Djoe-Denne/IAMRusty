@@ -19,6 +19,9 @@ use rustycog::permission::PrincipalRef;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+#[path = "enterprise_signup_http.rs"]
+mod signup;
+
 struct Operator {
     capability: WorkAdministration,
     actor: PrincipalRef,

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub mod browser;
+pub(crate) mod enterprise;
 
 // Only serialized into an AEAD buffer. The preparation handle is the per-attempt
 // key and only its digest is persisted; database access alone cannot open it.
@@ -31,12 +32,18 @@ fn storage(_: DbErr) -> Error {
     Error::Storage
 }
 
+struct SignupAccount<'a> {
+    email: &'a str,
+    verified: bool,
+    avatar: Option<&'a str>,
+}
+
 async fn insert_signup_account(
     tx: &DatabaseTransaction,
     user_id: Uuid,
     username: &str,
     issuer: &str,
-    pending: &PendingSignup,
+    pending: SignupAccount<'_>,
     timestamp: chrono::NaiveDateTime,
     on_error: fn(DbErr) -> Error,
 ) -> Result<(), Error> {
@@ -45,7 +52,7 @@ async fn insert_signup_account(
         [
             user_id.into(),
             username.into(),
-            pending.avatar.clone().into(),
+            pending.avatar.map(str::to_owned).into(),
             timestamp.into(),
         ],
     ))
@@ -70,7 +77,7 @@ async fn insert_signup_account(
         [
             Uuid::new_v4().into(),
             user_id.into(),
-            pending.email.as_str().into(),
+            pending.email.into(),
             pending.verified.into(),
             timestamp.into(),
         ],

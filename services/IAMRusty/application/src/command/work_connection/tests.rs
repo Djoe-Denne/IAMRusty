@@ -66,6 +66,33 @@ fn config() -> AppConfig {
     config
 }
 
+#[test]
+fn signup_requires_exact_third_ldap_callback_without_changing_login_only_profiles() {
+    let mut profile = config();
+    let provider = iam_domain::entity::provider::Provider::parse_slug("research").unwrap();
+    let enabled = |config: &AppConfig| {
+        WorkConnectionCatalogue::from_config(config)
+            .unwrap()
+            .signup_provider(&provider)
+    };
+    assert!(!enabled(&profile));
+    profile.work_connections[0].protocol = WorkProtocol::Ldap;
+    assert!(enabled(&profile));
+    let callbacks = &mut profile.idp.connectors[0].redirect_uris;
+    let signup = callbacks.remove(1);
+    assert!(!enabled(&profile));
+    for invalid in [
+        format!("{signup}/"),
+        format!("{signup}?extra=1"),
+        signup.replace("research", "other"),
+        signup.replace("signup-callback", "callback"),
+    ] {
+        let mut bad = profile.clone();
+        bad.idp.connectors[0].redirect_uris.push(invalid);
+        assert!(WorkConnectionCatalogue::from_config(&bad).is_err());
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Target {
     organization_id: Uuid,
