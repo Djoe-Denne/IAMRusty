@@ -6,9 +6,11 @@ use iam_domain::entity::oauth_transaction::ConsumedOAuthTransaction;
 use iam_domain::port::{
     browser_link::{
         BrowserLinkError as Error, BrowserLinkPreview, BrowserLinkRecency, BrowserLinkStart,
-        BrowserLinkStore,
+        BrowserLinkStore, WorkLinkPreview, WorkLinkStage,
     },
-    browser_session::{BrowserOperation, BrowserSessionError, ProviderAuthentication},
+    browser_session::{
+        BrowserOperation, BrowserSessionError, EnterpriseSelection, ProviderAuthentication,
+    },
 };
 use sea_orm::{DatabaseTransaction, DbErr};
 use uuid::Uuid;
@@ -17,6 +19,7 @@ mod attempt;
 mod business;
 mod crypto;
 mod session;
+mod work;
 
 struct Context {
     tx: DatabaseTransaction,
@@ -42,6 +45,67 @@ const fn session_error(error: &BrowserSessionError) -> Error {
 
 #[async_trait]
 impl BrowserLinkStore for PostgresBrowserSessionStore {
+    async fn start_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        selection: EnterpriseSelection,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(BrowserLinkStart, iam_domain::entity::provider::Provider), Error> {
+        self.begin_work_link(reference, proof, selection, policy)
+            .await
+    }
+
+    async fn check_work_link(
+        &self,
+        reference: &str,
+        consumed: &ConsumedOAuthTransaction,
+        browser_hash: [u8; 32],
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(), Error> {
+        let context = self.link_context(reference, policy, None).await?;
+        let attempt = attempt::callback(&context, consumed, browser_hash).await?;
+        self.verify_work_link(&context, &attempt).await?;
+        self.commit_link_context(context).await
+    }
+
+    async fn finish_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        browser_hash: [u8; 32],
+        stage: WorkLinkStage,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<WorkLinkPreview, Error> {
+        let operation = match stage {
+            WorkLinkStage::Preview => BrowserOperation::EnterpriseLinkComplete,
+            WorkLinkStage::Confirm { .. } => BrowserOperation::EnterpriseLinkConfirm,
+        };
+        let context = self
+            .authorized_link_context(operation, reference, proof, policy)
+            .await?;
+        let attempt = attempt::ready(&context, browser_hash, true).await?;
+        let preview = self.verify_work_link(&context, &attempt).await?;
+        let connection = preview.connection_id;
+        let prepared: work::PreparedWorkLink = crypto::open(&attempt, reference)?;
+        if prepared.connection_id != connection || prepared.provider != attempt.provider {
+            return Err(Error::FlowUnavailable);
+        }
+        business::check_work(&context, &attempt.provider, &prepared.subject).await?;
+        if let WorkLinkStage::Confirm { attempt_id } = stage {
+            if attempt.id != attempt_id {
+                return Err(Error::FlowUnavailable);
+            }
+            business::insert_work(&context, &attempt.provider, prepared.subject, connection)
+                .await?;
+            attempt::consume(&context, attempt.id).await?;
+        } else if Utc::now() >= attempt.expires_at {
+            return Err(Error::FlowUnavailable);
+        }
+        self.commit_link_context(context).await?;
+        Ok(preview)
+    }
+
     async fn start_link(
         &self,
         reference: &str,
@@ -84,6 +148,20 @@ impl BrowserLinkStore for PostgresBrowserSessionStore {
     ) -> Result<(), Error> {
         let context = self.link_context(reference, policy, None).await?;
         let attempt = attempt::callback(&context, consumed, browser_hash).await?;
+        if attempt.work_admission.is_some() {
+            return self
+                .prepare_work_link(
+                    context,
+                    &attempt,
+                    reference,
+                    consumed.id(),
+                    authentication.profile.id,
+                )
+                .await;
+        }
+        if attempt.provider != "github" {
+            return Err(Error::FlowUnavailable);
+        }
         authentication.profile.email = authentication
             .profile
             .email
@@ -124,7 +202,7 @@ impl BrowserLinkStore for PostgresBrowserSessionStore {
                 policy,
             )
             .await?;
-        let attempt = attempt::ready(&context, browser_hash).await?;
+        let attempt = attempt::ready(&context, browser_hash, false).await?;
         let authentication = crypto::open(&attempt, reference)?;
         business::check(&context, &authentication).await?;
         let preview = BrowserLinkPreview {
@@ -154,7 +232,7 @@ impl BrowserLinkStore for PostgresBrowserSessionStore {
                 policy,
             )
             .await?;
-        let attempt = attempt::ready(&context, browser_hash).await?;
+        let attempt = attempt::ready(&context, browser_hash, false).await?;
         let authentication = crypto::open(&attempt, reference)?;
         business::insert(&context, authentication).await?;
         attempt::consume(&context, attempt.id).await?;

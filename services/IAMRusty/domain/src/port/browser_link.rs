@@ -1,6 +1,7 @@
 //! Validated Link recency input, not a grant of linking authority.
-use super::browser_session::ProviderAuthentication;
+use super::browser_session::{EnterpriseSelection, ProviderAuthentication};
 use crate::entity::oauth_transaction::ConsumedOAuthTransaction;
+use crate::entity::provider::Provider;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::{num::NonZeroU32, time::Duration};
@@ -53,6 +54,34 @@ impl std::fmt::Debug for BrowserLinkPreview {
 /// Callback preparation requires the committed, explicitly staged Link context.
 #[async_trait]
 pub trait BrowserLinkStore: Send + Sync {
+    /// Begin an explicit LDAP association from the proved current session.
+    async fn start_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        selection: EnterpriseSelection,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(BrowserLinkStart, Provider), BrowserLinkError>;
+
+    /// Check that the bound work Link is still current before caller I/O.
+    async fn check_work_link(
+        &self,
+        reference: &str,
+        consumed: &ConsumedOAuthTransaction,
+        browser_hash: [u8; 32],
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(), BrowserLinkError>;
+
+    /// Preview or commit the identity-only association with a fresh proof.
+    async fn finish_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        browser_hash: [u8; 32],
+        stage: WorkLinkStage,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<WorkLinkPreview, BrowserLinkError>;
+
     /// Begin only after consuming an exact established START proof.
     ///
     /// # Errors
@@ -112,6 +141,18 @@ pub trait BrowserLinkStore: Send + Sync {
         browser_hash: [u8; 32],
         policy: Option<BrowserLinkRecency>,
     ) -> Result<(), BrowserLinkError>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkLinkStage {
+    Preview,
+    Confirm { attempt_id: Uuid },
+}
+
+pub struct WorkLinkPreview {
+    pub connection_id: Uuid,
+    pub attempt_id: Uuid,
+    pub label: String,
 }
 
 /// A checked deployment policy supplies the age for the writer to enforce.

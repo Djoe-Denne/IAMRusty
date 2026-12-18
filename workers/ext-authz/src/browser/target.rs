@@ -13,6 +13,9 @@ const MAX_TARGET_BYTES: usize = 1800;
 const LINK_START: &str = "/iam/api/browser/github/link/start";
 const LINK_COMPLETE: &str = "/iam/api/browser/github/link/complete";
 const LINK_CONFIRM: &str = "/iam/api/browser/github/link/confirm";
+const WORK_START: &str = "/iam/api/browser/enterprise/link/start";
+const WORK_COMPLETE: &str = "/iam/api/browser/enterprise/link/complete";
+const WORK_CONFIRM: &str = "/iam/api/browser/enterprise/link/confirm";
 
 pub(super) enum ChallengeRequest {
     Account,
@@ -22,6 +25,9 @@ pub(super) enum ChallengeRequest {
     GithubLinkStart,
     GithubLinkComplete,
     GithubLinkConfirm,
+    EnterpriseLinkStart,
+    EnterpriseLinkComplete,
+    EnterpriseLinkConfirm,
     Request { method: String, target: String },
 }
 
@@ -67,6 +73,9 @@ impl ChallengeRequest {
             ("github_link_start", None, None) => Ok(Self::GithubLinkStart),
             ("github_link_complete", None, None) => Ok(Self::GithubLinkComplete),
             ("github_link_confirm", None, None) => Ok(Self::GithubLinkConfirm),
+            ("enterprise_link_start", None, None) => Ok(Self::EnterpriseLinkStart),
+            ("enterprise_link_complete", None, None) => Ok(Self::EnterpriseLinkComplete),
+            ("enterprise_link_confirm", None, None) => Ok(Self::EnterpriseLinkConfirm),
             ("request", Some(method), Some(target)) => Ok(Self::Request { method, target }),
             _ => Err(StatusCode::BAD_REQUEST),
         }
@@ -94,6 +103,9 @@ impl ChallengeRequest {
             Self::GithubLinkStart => Target::link(LINK_START).ok_or(DENIED)?,
             Self::GithubLinkComplete => Target::link(LINK_COMPLETE).ok_or(DENIED)?,
             Self::GithubLinkConfirm => Target::link(LINK_CONFIRM).ok_or(DENIED)?,
+            Self::EnterpriseLinkStart => Target::link(WORK_START).ok_or(DENIED)?,
+            Self::EnterpriseLinkComplete => Target::link(WORK_COMPLETE).ok_or(DENIED)?,
+            Self::EnterpriseLinkConfirm => Target::link(WORK_CONFIRM).ok_or(DENIED)?,
         })
     }
 }
@@ -156,6 +168,9 @@ impl<'a> Target<'a> {
             LINK_START => ("github_link_start", LINK_START),
             LINK_COMPLETE => ("github_link_complete", LINK_COMPLETE),
             LINK_CONFIRM => ("github_link_confirm", LINK_CONFIRM),
+            WORK_START => ("enterprise_link_start", WORK_START),
+            WORK_COMPLETE => ("enterprise_link_complete", WORK_COMPLETE),
+            WORK_CONFIRM => ("enterprise_link_confirm", WORK_CONFIRM),
             _ => return None,
         };
         Some(Target {
@@ -266,6 +281,18 @@ mod tests {
         for (operation, path) in [
             ("github_link_start", "/iam/api/browser/github/link/start"),
             (
+                "enterprise_link_start",
+                "/iam/api/browser/enterprise/link/start",
+            ),
+            (
+                "enterprise_link_complete",
+                "/iam/api/browser/enterprise/link/complete",
+            ),
+            (
+                "enterprise_link_confirm",
+                "/iam/api/browser/enterprise/link/confirm",
+            ),
+            (
                 "github_link_complete",
                 "/iam/api/browser/github/link/complete",
             ),
@@ -299,6 +326,9 @@ mod tests {
             "github_link_start",
             "github_link_complete",
             "github_link_confirm",
+            "enterprise_link_start",
+            "enterprise_link_complete",
+            "enterprise_link_confirm",
         ] {
             for injected in [
                 serde_json::json!({

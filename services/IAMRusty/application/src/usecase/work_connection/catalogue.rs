@@ -29,6 +29,13 @@ pub struct WorkConnectionCatalogue {
 }
 
 impl WorkConnectionCatalogue {
+    #[must_use]
+    pub fn ldap_provider(&self, provider: &Provider) -> bool {
+        self.slots
+            .values()
+            .any(|slot| slot.protocol == WorkProtocol::Ldap && slot.provider == *provider)
+    }
+
     /// Select the approved authority under the organization found by the writer.
     ///
     /// # Errors

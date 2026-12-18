@@ -27,6 +27,9 @@ pub enum BrowserOperation {
     GithubLinkStart,
     GithubLinkComplete,
     GithubLinkConfirm,
+    EnterpriseLinkStart,
+    EnterpriseLinkComplete,
+    EnterpriseLinkConfirm,
 }
 
 impl BrowserOperation {
@@ -50,6 +53,9 @@ impl BrowserOperation {
             Self::GithubLinkStart => "github_link_start",
             Self::GithubLinkComplete => "github_link_complete",
             Self::GithubLinkConfirm => "github_link_confirm",
+            Self::EnterpriseLinkStart => "enterprise_link_start",
+            Self::EnterpriseLinkComplete => "enterprise_link_complete",
+            Self::EnterpriseLinkConfirm => "enterprise_link_confirm",
         }
     }
 
@@ -73,6 +79,9 @@ impl BrowserOperation {
             Self::GithubLinkStart => "github/link/start",
             Self::GithubLinkComplete => "github/link/complete",
             Self::GithubLinkConfirm => "github/link/confirm",
+            Self::EnterpriseLinkStart => "enterprise/link/start",
+            Self::EnterpriseLinkComplete => "enterprise/link/complete",
+            Self::EnterpriseLinkConfirm => "enterprise/link/confirm",
             _ => self.name(),
         }
     }
@@ -88,6 +97,9 @@ impl BrowserOperation {
                 | Self::GithubLinkStart
                 | Self::GithubLinkComplete
                 | Self::GithubLinkConfirm
+                | Self::EnterpriseLinkStart
+                | Self::EnterpriseLinkComplete
+                | Self::EnterpriseLinkConfirm
         )
     }
 }

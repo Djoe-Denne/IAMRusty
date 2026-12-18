@@ -267,6 +267,20 @@ impl ConsumedOAuthTransaction {
         repository: &dyn OAuthTransactionWriteRepository,
         input: ConsumeOAuthTransaction,
     ) -> Result<Self, OAuthTransactionError> {
+        if input.provider.as_str() != "github" {
+            return Err(OAuthTransactionError::InvalidTransaction);
+        }
+        Self::consume_registered_link(repository, input).await
+    }
+
+    /// Consume an exact, staged Link for a registered browser provider.
+    ///
+    /// # Errors
+    /// Rejects unbound links, other intents, mismatched transactions and replay.
+    pub async fn consume_registered_link(
+        repository: &dyn OAuthTransactionWriteRepository,
+        input: ConsumeOAuthTransaction,
+    ) -> Result<Self, OAuthTransactionError> {
         let mut tx = repository
             .consume(&input)
             .await?
@@ -276,7 +290,6 @@ impl ConsumedOAuthTransaction {
             .take()
             .ok_or(OAuthTransactionError::InvalidTransaction)?;
         if tx.consumed_at.is_none()
-            || tx.provider.as_str() != "github"
             || !matches!(tx.operation, OAuthOperation::Link { .. })
             || !tx.matches(&input)
             || !tx

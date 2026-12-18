@@ -203,7 +203,10 @@ impl PostgresBrowserSessionStore {
                 | BrowserOperation::Logout
                 | BrowserOperation::GithubLinkStart
                 | BrowserOperation::GithubLinkComplete
-                | BrowserOperation::GithubLinkConfirm,
+                | BrowserOperation::GithubLinkConfirm
+                | BrowserOperation::EnterpriseLinkStart
+                | BrowserOperation::EnterpriseLinkComplete
+                | BrowserOperation::EnterpriseLinkConfirm,
                 "session",
             ) => Ok(()),
             _ if operation.uses_pending_reference() => Err(BrowserSessionError::FlowUnavailable),
@@ -249,7 +252,12 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::Logout
             | BrowserOperation::GithubLinkStart
             | BrowserOperation::GithubLinkComplete
-            | BrowserOperation::GithubLinkConfirm => self.lock_session(tx, reference_hash).await,
+            | BrowserOperation::GithubLinkConfirm
+            | BrowserOperation::EnterpriseLinkStart
+            | BrowserOperation::EnterpriseLinkComplete
+            | BrowserOperation::EnterpriseLinkConfirm => {
+                self.lock_session(tx, reference_hash).await
+            }
             BrowserOperation::Mfa => self
                 .lock_factor(tx, reference_hash)
                 .await

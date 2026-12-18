@@ -42,9 +42,10 @@ fn write_error(error: &DbErr) -> Error {
         if let Some(error) = error.as_database_error() {
             if error.code().as_deref() == Some("23505") {
                 return match error.constraint() {
-                    Some("idx_provider_tokens_provider_user_unique") => {
-                        Error::ProviderAlreadyLinked
-                    }
+                    Some(
+                        "idx_provider_tokens_provider_user_unique"
+                        | "idx_work_link_account_connection",
+                    ) => Error::ProviderAlreadyLinked,
                     Some("idx_user_emails_email_unique") => Error::ProviderEmailConflict,
                     _ => Error::Unavailable,
                 };
@@ -52,6 +53,52 @@ fn write_error(error: &DbErr) -> Error {
         }
     }
     Error::Unavailable
+}
+
+pub(super) async fn check_work(
+    context: &Context,
+    provider: &str,
+    subject: &str,
+) -> Result<(), Error> {
+    if subject.is_empty() || subject.len() > 255 {
+        return Err(Error::InvalidRequest);
+    }
+    let linked = context
+        .tx
+        .query_one_raw(statement(
+            "SELECT 1 FROM provider_tokens
+         WHERE provider=$1 AND (user_id=$2 OR provider_user_id=$3) LIMIT 1",
+            vec![provider.into(), context.user_id.into(), subject.into()],
+        ))
+        .await
+        .map_err(storage)?;
+    if linked.is_some() {
+        return Err(Error::ProviderAlreadyLinked);
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_work(
+    context: &Context,
+    provider: &str,
+    subject: String,
+    connection: Uuid,
+) -> Result<(), Error> {
+    context
+        .tx
+        .execute_raw(statement(
+            "INSERT INTO provider_tokens (user_id, provider, provider_user_id, work_connection_id)
+         VALUES ($1, $2, $3, $4)",
+            vec![
+                context.user_id.into(),
+                provider.into(),
+                subject.into(),
+                connection.into(),
+            ],
+        ))
+        .await
+        .map_err(|error| write_error(&error))?;
+    Ok(())
 }
 
 pub(super) async fn insert(

@@ -1,5 +1,5 @@
 use iam_domain::{
-    entity::work_connection::{ApprovedSlot, EntryAdmission, Refusal},
+    entity::work_connection::{ApprovedSlot, EntryAdmission, Policy, Refusal},
     port::repository::work_connection::VisibleWorkConnection,
 };
 use sea_orm::{
@@ -24,7 +24,9 @@ impl SeaOrmWorkConnectionRepository {
         slot: ApprovedSlot<'_>,
         digest: [u8; 32],
     ) -> Result<Option<EntryAdmission>, WriteError> {
-        locked_admission(tx, slot, ReferenceKey::Digest(digest)).await
+        Ok(locked_admission(tx, slot, ReferenceKey::Digest(digest))
+            .await?
+            .map(|(admission, _)| admission))
     }
 
     /// Recheck the same reference and policy inside the transaction that
@@ -38,12 +40,22 @@ impl SeaOrmWorkConnectionRepository {
         slot: ApprovedSlot<'_>,
         captured: EntryAdmission,
     ) -> Result<bool, WriteError> {
+        Ok(Self::admitted_policy(tx, slot, captured).await?.is_some())
+    }
+
+    pub(crate) async fn admitted_policy(
+        tx: &DatabaseTransaction,
+        slot: ApprovedSlot<'_>,
+        captured: EntryAdmission,
+    ) -> Result<Option<Policy>, WriteError> {
         if captured.policy.registration() != slot.registration {
-            return Ok(false);
+            return Ok(None);
         }
         Ok(
-            locked_admission(tx, slot, ReferenceKey::Id(captured.reference_id)).await?
-                == Some(captured),
+            locked_admission(tx, slot, ReferenceKey::Id(captured.reference_id))
+                .await?
+                .filter(|(admission, _)| *admission == captured)
+                .map(|(_, policy)| policy),
         )
     }
 
@@ -111,7 +123,7 @@ async fn locked_admission(
     tx: &DatabaseTransaction,
     slot: ApprovedSlot<'_>,
     key: ReferenceKey,
-) -> Result<Option<EntryAdmission>, WriteError> {
+) -> Result<Option<(EntryAdmission, Policy)>, WriteError> {
     let registration = slot.registration;
     let Some(reference) = lock_reference(tx, registration.organization_id, key).await? else {
         return Ok(None);
@@ -120,13 +132,18 @@ async fn locked_admission(
     if reference.expires_at <= writer_time(tx).await? {
         return Ok(None);
     }
-    Ok(history::load(tx, registration, Lookup::Current)
-        .await?
-        .and_then(|entry| entry.policy.admission(slot))
-        .map(|policy| EntryAdmission {
-            reference_id: reference.id,
-            policy,
-        }))
+    let Some(entry) = history::load(tx, registration, Lookup::Current).await? else {
+        return Ok(None);
+    };
+    Ok(entry.policy.admission(slot).map(|policy| {
+        (
+            EntryAdmission {
+                reference_id: reference.id,
+                policy,
+            },
+            entry.policy,
+        )
+    }))
 }
 
 async fn lock_reference(

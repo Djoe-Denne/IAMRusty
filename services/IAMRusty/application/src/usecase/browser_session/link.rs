@@ -5,12 +5,59 @@ use iam_domain::{
     port::{
         browser_link::{
             BrowserLinkError as Error, BrowserLinkPreview, BrowserLinkStart, BrowserLinkStore,
+            WorkLinkPreview, WorkLinkStage,
         },
-        browser_session::ProviderAuthentication,
+        browser_session::{EnterpriseSelection, ProviderAuthentication},
     },
 };
 
 impl BrowserSessionUseCase {
+    /// # Errors
+    /// Refuses unapproved connections, invalid references, or stale account proofs.
+    pub async fn start_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        entry: &str,
+        connection_id: uuid::Uuid,
+    ) -> Result<(BrowserLinkStart, iam_domain::entity::provider::Provider), Error> {
+        let selection = EnterpriseSelection {
+            connection_id,
+            entry_digest: crate::usecase::work_connection::entry_digest(entry)
+                .ok_or(Error::FlowUnavailable)?,
+        };
+        self.link_writer()?
+            .start_work_link(reference, proof, selection, self.link_recency)
+            .await
+    }
+
+    /// # Errors
+    /// Refuses stale or mismatched callbacks before provider exchange.
+    pub async fn check_work_link(
+        &self,
+        reference: &str,
+        consumed: &ConsumedOAuthTransaction,
+        browser_hash: [u8; 32],
+    ) -> Result<(), Error> {
+        self.link_writer()?
+            .check_work_link(reference, consumed, browser_hash, self.link_recency)
+            .await
+    }
+
+    /// # Errors
+    /// Requires a fresh proof and current admission for preview and confirmation.
+    pub async fn finish_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        browser_hash: [u8; 32],
+        stage: WorkLinkStage,
+    ) -> Result<WorkLinkPreview, Error> {
+        self.link_writer()?
+            .finish_work_link(reference, proof, browser_hash, stage, self.link_recency)
+            .await
+    }
+
     fn link_writer(&self) -> Result<&dyn BrowserLinkStore, Error> {
         self.link_store.as_deref().ok_or(Error::Unavailable)
     }

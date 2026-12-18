@@ -19,7 +19,7 @@ use iam_domain::{
         provider::Provider,
     },
     port::{
-        browser_link::{BrowserLinkError, BrowserLinkRecency, BrowserLinkStore},
+        browser_link::{BrowserLinkError, BrowserLinkRecency, BrowserLinkStart, BrowserLinkStore},
         browser_session::BrowserOperation,
     },
 };
@@ -35,6 +35,8 @@ use uuid::Uuid;
 
 #[path = "browser_link_http.rs"]
 mod http_witness;
+#[path = "browser_work_link.rs"]
+mod work;
 
 const SECRET: [u8; 32] = [0x73; 32];
 const SECONDARY: &str = "secondary-linkwriter@example.invalid";
@@ -179,6 +181,15 @@ async fn bind_callback(
         .store
         .start_link(&session.reference, &proof, Some(witness.policy))
         .await?;
+    bind_selected_provider(witness, session, &start, Provider::parse_slug("github")?).await
+}
+
+async fn bind_selected_provider(
+    witness: &Witness,
+    session: &Session,
+    start: &BrowserLinkStart,
+    provider: Provider,
+) -> anyhow::Result<(ConsumedOAuthTransaction, [u8; 32])> {
     ensure!(
         start.user_id == session.owner,
         "START must select the established session owner"
@@ -188,11 +199,11 @@ async fn bind_callback(
         nonce_hash: hash_oauth_bytes(Uuid::new_v4().as_bytes()),
         state_hash: hash_oauth_bytes(Uuid::new_v4().as_bytes()),
         browser_nonce_hash: hash_oauth_bytes(Uuid::new_v4().as_bytes()),
-        provider: Provider::parse_slug("github")?,
+        provider: provider.clone(),
         operation: OAuthOperation::Link {
             user_id: session.owner,
         },
-        redirect_uri: format!("{ORIGIN}/iam/api/auth/github/callback"),
+        redirect_uri: format!("{ORIGIN}/iam/api/auth/{}/callback", provider.as_str()),
         expires_at: (Utc::now() + Duration::minutes(5)).timestamp(),
     };
     OAuthTransaction::begin(
@@ -214,13 +225,17 @@ async fn bind_callback(
         .store
         .bind_link(
             &session.reference,
-            &start,
+            start,
             input.state_hash,
             Some(witness.policy),
         )
         .await?;
     let browser_hash = input.browser_nonce_hash;
-    let consumed = ConsumedOAuthTransaction::consume_browser_link(&repository, input).await?;
+    let consumed = if provider.as_str() == "github" {
+        ConsumedOAuthTransaction::consume_browser_link(&repository, input).await?
+    } else {
+        ConsumedOAuthTransaction::consume_registered_link(&repository, input).await?
+    };
     Ok((consumed, browser_hash))
 }
 
@@ -407,7 +422,8 @@ async fn exercise(pg: &mut LogicalPostgres) -> anyhow::Result<()> {
     let witness = witness(pg, &password).await?;
     Box::pin(http_witness::exercise(&witness, pg, &password)).await?;
     stale_authentication(&witness).await?;
-    guided_requires_preexisting_verified_address(&witness).await
+    guided_requires_preexisting_verified_address(&witness).await?;
+    Box::pin(work::exercise(witness)).await
 }
 
 #[tokio::test]

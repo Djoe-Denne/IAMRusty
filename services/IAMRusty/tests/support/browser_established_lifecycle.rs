@@ -85,6 +85,15 @@ impl Signer {
                 ("github_link_complete", "github/link/complete")
             }
             BrowserOperation::GithubLinkConfirm => ("github_link_confirm", "github/link/confirm"),
+            BrowserOperation::EnterpriseLinkStart => {
+                ("enterprise_link_start", "enterprise/link/start")
+            }
+            BrowserOperation::EnterpriseLinkComplete => {
+                ("enterprise_link_complete", "enterprise/link/complete")
+            }
+            BrowserOperation::EnterpriseLinkConfirm => {
+                ("enterprise_link_confirm", "enterprise/link/confirm")
+            }
             _ => panic!("established writer witness received an unsupported operation"),
         };
         let uri = format!("{ORIGIN}/iam/api/browser/{route}");

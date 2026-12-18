@@ -951,6 +951,7 @@ type IamIdentityStack = (
 );
 
 struct OauthDeps {
+    work_catalogue: Arc<WorkConnectionCatalogue>,
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     clients: OauthClients,
     identity_repo: Arc<dyn iam_domain::port::repository::IdentityRepository<Error = DomainError>>,
@@ -989,6 +990,7 @@ struct IamUsecasesDeps<EP> {
 
 fn setup_oauth(db_pool: &DbConnectionPool, deps: OauthDeps) -> Arc<dyn OAuthUseCase> {
     let OauthDeps {
+        work_catalogue,
         oauth_transaction_writer,
         clients,
         identity_repo,
@@ -1013,6 +1015,7 @@ fn setup_oauth(db_pool: &DbConnectionPool, deps: OauthDeps) -> Arc<dyn OAuthUseC
     );
     Arc::new(
         OAuthUseCaseImpl::new(Arc::new(oauth_service), identity_repo, platform_issuer)
+            .with_work_catalogue(work_catalogue)
             .with_oauth_transaction_writer(oauth_transaction_writer),
     )
 }
@@ -1173,6 +1176,7 @@ where
     let oauth = setup_oauth(
         db_pool,
         OauthDeps {
+            work_catalogue: work_connections.clone(),
             oauth_transaction_writer,
             clients,
             identity_repo: identity_repo.clone(),

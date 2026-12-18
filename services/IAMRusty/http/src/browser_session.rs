@@ -141,13 +141,14 @@ pub(crate) async fn response_policy(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let browser = path.starts_with("/api/browser/")
         || path.starts_with("/iam/api/browser/")
-        || matches!(
-            path,
-            "/api/auth/github/callback"
-                | "/iam/api/auth/github/callback"
-                | "/api/auth/github/signup-callback"
-                | "/iam/api/auth/github/signup-callback"
-        );
+        || path
+            .strip_prefix("/iam")
+            .unwrap_or(path)
+            .strip_prefix("/api/auth/")
+            .and_then(|route| route.split_once('/'))
+            .is_some_and(|(_, action)| {
+                matches!(action, "callback" | "signup-callback" | "test-callback")
+            });
     let mut response = next.run(request).await;
     if browser {
         no_store(&mut response);
@@ -200,6 +201,15 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
             .route(
                 "/api/browser/enterprise/start",
                 any(provider::start_enterprise),
+            )
+            .route("/api/browser/enterprise/link/start", any(link::start_work))
+            .route(
+                "/api/browser/enterprise/link/complete",
+                any(link::finish_work),
+            )
+            .route(
+                "/api/browser/enterprise/link/confirm",
+                any(link::finish_work),
             );
     }
     router
