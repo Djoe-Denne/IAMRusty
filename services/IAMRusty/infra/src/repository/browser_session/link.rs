@@ -46,6 +46,30 @@ const fn session_error(error: &BrowserSessionError) -> Error {
 
 #[async_trait]
 impl BrowserLinkStore for PostgresBrowserSessionStore {
+    async fn cancel_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        browser_hash: [u8; 32],
+        attempt_id: Uuid,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(), Error> {
+        let context = self
+            .authorized_link_context(
+                BrowserOperation::EnterpriseLinkCancel,
+                reference,
+                proof,
+                policy,
+            )
+            .await?;
+        let attempt = attempt::ready(&context, browser_hash, true).await?;
+        if attempt.id != attempt_id {
+            return Err(Error::FlowUnavailable);
+        }
+        session::invalidate(&context).await?;
+        self.commit_link_context(context).await
+    }
+
     async fn start_work_test(
         &self,
         reference: &str,

@@ -7,7 +7,7 @@ type SignInOperation = "password" | "github_start" | "enterprise_start" | "compl
 type SignupOperation = "signup" | "signup_complete";
 type GithubSignupOperation = "github_signup_start" | "github_signup_complete" | "github_signup_confirm";
 type GithubLinkOperation = "github_link_start" | "github_link_complete" | "github_link_confirm";
-type WorkLinkOperation = "enterprise_link_start" | "enterprise_link_complete" | "enterprise_link_confirm";
+type WorkLinkOperation = "enterprise_link_start" | "enterprise_link_complete" | "enterprise_link_confirm" | "enterprise_link_cancel";
 type Operation = SignInOperation | SignupOperation | GithubSignupOperation | GithubLinkOperation | WorkLinkOperation | "account" | "renew" | "logout" | "authenticator";
 type RequestMethod = "GET" | "POST" | "PATCH" | "DELETE";
 export interface BrowserAccount {
@@ -50,6 +50,7 @@ const paths: Record<Operation, string> = {
   enterprise_link_start: "/iam/api/browser/enterprise/link/start",
   enterprise_link_complete: "/iam/api/browser/enterprise/link/complete",
   enterprise_link_confirm: "/iam/api/browser/enterprise/link/confirm",
+  enterprise_link_cancel: "/iam/api/browser/enterprise/link/cancel",
 };
 const returnRoutes = new Set(["/", "/status", "/status/", "/account/settings"]);
 const projectReturnRoute = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -223,7 +224,7 @@ async function requestJson(path: string, method: RequestMethod, body: unknown, s
       return { status: response.status, value: undefined };
     }
   }
-  if ((path === paths.renew || path === paths.logout
+  if ((path === paths.renew || path === paths.logout || path === paths.enterprise_link_cancel
     || (totpResource && method === "DELETE"))
     && response.status === 204) {
     return { status: 204, value: undefined };
@@ -469,6 +470,11 @@ export async function previewWorkLink(signal: AbortSignal, keyId: string) {
     || typeof data.connection_id !== "string" || !uuid.test(data.connection_id)
     || typeof data.label !== "string" || !data.label || data.label.length > 128) return invalidResponse();
   return { attemptId: data.attempt_id, connection: data.connection_id, label: data.label };
+}
+
+export async function cancelWorkLink(attemptId: string, signal: AbortSignal, keyId: string) {
+  const result = await boundOperation("enterprise_link_cancel", { attempt_id: attemptId }, signal, keyId);
+  if (result.status !== 204) return invalidResponse();
 }
 
 export async function confirmWorkLink(

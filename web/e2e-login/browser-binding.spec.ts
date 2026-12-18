@@ -220,6 +220,7 @@ async function openAccountSettingsFixture(page: Page,
     ["enterprise_link_start", "/iam/api/browser/enterprise/link/start"],
     ["enterprise_link_complete", "/iam/api/browser/enterprise/link/complete"],
     ["enterprise_link_confirm", "/iam/api/browser/enterprise/link/confirm"],
+    ["enterprise_link_cancel", "/iam/api/browser/enterprise/link/cancel"],
   ]);
   const providerURL = "https://provider.example.invalid/link-fixture";
   let settingsURL = "";
@@ -382,6 +383,9 @@ async function openAccountSettingsFixture(page: Page,
         await route.fulfill({ json: {
           state: "link_confirmation_required", connection_id, label, attempt_id: workAttempt,
         } });
+      } else if (linkOperation === "enterprise_link_cancel") {
+        expect(request.postDataJSON()).toEqual({ attempt_id: workAttempt });
+        await route.fulfill({ status: 204 });
       } else {
         expect(linkOperation).toBe("enterprise_link_confirm");
         expect(request.postDataJSON()).toEqual({ attempt_id: workAttempt });
@@ -823,6 +827,20 @@ test("account settings read: authenticated entry displays saved profile with tex
 });
 
 for (const { id, accent, display } of profiles) {
+  test(`Work link: ${id} cancels the exact preview before returning to settings`, async ({ page }) => {
+    const fixture = await openAccountSettingsFixture(page, { workAppearance: id });
+    await page.goto(`/account/settings#work=${workEntry}`);
+    const panel = page.getByRole("region", { name: "Compte professionnel", exact: true });
+    await panel.getByRole("button", { name: "Lier Annuaire Recherche", exact: true }).click();
+    await panel.getByRole("button", { name: "Annuler", exact: true }).click();
+    await expect(page).toHaveURL(/\/account\/settings$/);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole("main")).toHaveAttribute("data-appearance", id);
+    expect(fixture.link.operations).toEqual(["enterprise_link_start", "enterprise_link_complete", "enterprise_link_cancel"]);
+    expect(fixture.link.challenges).toEqual(fixture.link.operations);
+    expect(fixture.link.confirmed).toBe(false);
+  });
+
   test(`Work link: ${id} survives the provider return and keeps separate session proofs`, async ({ page }, testInfo) => {
     const fixture = await openAccountSettingsFixture(page, { workAppearance: id });
     await page.goto(`/account/settings#work=${workEntry}`);

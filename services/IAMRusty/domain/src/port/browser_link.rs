@@ -62,6 +62,17 @@ impl std::fmt::Debug for BrowserLinkPreview {
 /// Callback preparation requires the committed, explicitly staged Link context.
 #[async_trait]
 pub trait BrowserLinkStore: Send + Sync {
+    /// Discard this exact preview and its encrypted preparation without
+    /// ending the established session or cancelling a later attempt.
+    async fn cancel_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        browser_hash: [u8; 32],
+        attempt_id: Uuid,
+        policy: Option<BrowserLinkRecency>,
+    ) -> Result<(), BrowserLinkError>;
+
     async fn start_work_test(
         &self,
         reference: &str,

@@ -74,6 +74,7 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::EnterpriseLinkStart
             | BrowserOperation::EnterpriseLinkComplete
             | BrowserOperation::EnterpriseLinkConfirm
+            | BrowserOperation::EnterpriseLinkCancel
             | BrowserOperation::EnterpriseTestStart => return Err(Error::InvalidRequest),
             BrowserOperation::Password
             | BrowserOperation::GithubStart

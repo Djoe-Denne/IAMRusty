@@ -30,6 +30,7 @@ pub enum BrowserOperation {
     EnterpriseLinkStart,
     EnterpriseLinkComplete,
     EnterpriseLinkConfirm,
+    EnterpriseLinkCancel,
     EnterpriseTestStart,
 }
 
@@ -57,6 +58,7 @@ impl BrowserOperation {
             Self::EnterpriseLinkStart => "enterprise_link_start",
             Self::EnterpriseLinkComplete => "enterprise_link_complete",
             Self::EnterpriseLinkConfirm => "enterprise_link_confirm",
+            Self::EnterpriseLinkCancel => "enterprise_link_cancel",
             Self::EnterpriseTestStart => "enterprise_test_start",
         }
     }
@@ -84,6 +86,7 @@ impl BrowserOperation {
             Self::EnterpriseLinkStart => "enterprise/link/start",
             Self::EnterpriseLinkComplete => "enterprise/link/complete",
             Self::EnterpriseLinkConfirm => "enterprise/link/confirm",
+            Self::EnterpriseLinkCancel => "enterprise/link/cancel",
             Self::EnterpriseTestStart => "enterprise/test/start",
             _ => self.name(),
         }
@@ -103,6 +106,7 @@ impl BrowserOperation {
                 | Self::EnterpriseLinkStart
                 | Self::EnterpriseLinkComplete
                 | Self::EnterpriseLinkConfirm
+                | Self::EnterpriseLinkCancel
                 | Self::EnterpriseTestStart
         )
     }

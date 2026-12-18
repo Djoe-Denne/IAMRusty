@@ -96,6 +96,24 @@ pub(super) async fn start_work(
     Ok((cookies, Json(json!({"authorization_url":url.as_str()}))).into_response())
 }
 
+pub(super) async fn cancel_work(
+    Extension(oauth): Extension<Arc<OAuthRouteContext>>,
+    Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,
+    request: Request,
+) -> Result<Response, BrowserRejection> {
+    let service = &context.as_ref().ok_or_else(unavailable)?.service;
+    let (headers, body) = browser_body(request).await?;
+    let input = object_body::<WorkLinkConfirmation>(&body)?;
+    let (reference, proof) = request_proof(&headers, BrowserOperation::EnterpriseLinkCancel)?;
+    let hash = oauth
+        .confirmation_browser_hash(&headers)
+        .map_err(|_| BrowserLinkError::FlowUnavailable)?;
+    service
+        .cancel_work_link(&reference, proof, hash, input.attempt_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 pub(super) async fn finish_work(
     Extension(oauth): Extension<Arc<OAuthRouteContext>>,
     Extension(context): Extension<Option<Arc<BrowserHttpContext>>>,

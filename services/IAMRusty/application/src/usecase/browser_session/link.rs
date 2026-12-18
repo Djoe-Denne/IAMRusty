@@ -13,6 +13,26 @@ use iam_domain::{
 
 impl BrowserSessionUseCase {
     /// # Errors
+    /// Refuses mismatched, expired or superseded previews and invalid session proofs.
+    pub async fn cancel_work_link(
+        &self,
+        reference: &str,
+        proof: &str,
+        browser_hash: [u8; 32],
+        attempt_id: uuid::Uuid,
+    ) -> Result<(), Error> {
+        self.link_writer()?
+            .cancel_work_link(
+                reference,
+                proof,
+                browser_hash,
+                attempt_id,
+                self.link_recency,
+            )
+            .await
+    }
+
+    /// # Errors
     /// Requires the initiating administrator's current session and exact Test.
     pub async fn start_work_test(
         &self,

@@ -207,6 +207,7 @@ impl PostgresBrowserSessionStore {
                 | BrowserOperation::EnterpriseLinkStart
                 | BrowserOperation::EnterpriseLinkComplete
                 | BrowserOperation::EnterpriseLinkConfirm
+                | BrowserOperation::EnterpriseLinkCancel
                 | BrowserOperation::EnterpriseTestStart,
                 "session",
             ) => Ok(()),
@@ -257,6 +258,7 @@ impl PostgresBrowserSessionStore {
             | BrowserOperation::EnterpriseLinkStart
             | BrowserOperation::EnterpriseLinkComplete
             | BrowserOperation::EnterpriseLinkConfirm
+            | BrowserOperation::EnterpriseLinkCancel
             | BrowserOperation::EnterpriseTestStart => self.lock_session(tx, reference_hash).await,
             BrowserOperation::Mfa => self
                 .lock_factor(tx, reference_hash)

@@ -97,6 +97,9 @@ impl Signer {
             BrowserOperation::EnterpriseLinkConfirm => {
                 ("enterprise_link_confirm", "enterprise/link/confirm")
             }
+            BrowserOperation::EnterpriseLinkCancel => {
+                ("enterprise_link_cancel", "enterprise/link/cancel")
+            }
             _ => panic!("established writer witness received an unsupported operation"),
         };
         let uri = format!("{ORIGIN}/iam/api/browser/{route}");

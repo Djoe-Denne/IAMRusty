@@ -69,7 +69,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/enterprise/link/(start|complete|confirm)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/browser/enterprise/link/(start|complete|confirm|cancel)$'}
                             headers: [{name: ':method', string_match: {exact: POST}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route

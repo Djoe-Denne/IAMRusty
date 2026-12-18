@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { ActionButton } from "../../shared/ui/ActionButton";
 import {
-  BrowserSignInError, browserWorkConnections, confirmWorkLink, previewWorkLink, startWorkLink,
+  BrowserSignInError, browserWorkConnections, cancelWorkLink, confirmWorkLink, previewWorkLink, startWorkLink,
   type WorkConnectionChoice,
 } from "./browserClient";
 
@@ -63,16 +63,19 @@ function WorkLinkPanel({ bindingKeyId, entry }: { bindingKeyId: string; entry: s
     return () => { active.current?.abort(); active.current = null; };
   }, [bindingKeyId, entry]);
 
-  async function submit(choice?: WorkConnectionChoice) {
+  async function submit(action: WorkConnectionChoice | "confirm" | "cancel") {
     if (active.current) return;
     const request = new AbortController();
     active.current = request;
     try {
       setStage({ kind: "loading" });
-      if (choice && entry) {
-        const url = await startWorkLink(entry, choice.connection_id, request.signal, bindingKeyId);
+      if (typeof action === "object" && entry) {
+        const url = await startWorkLink(entry, action.connection_id, request.signal, bindingKeyId);
         if (!request.signal.aborted) window.location.assign(url);
-      } else if (stage.kind === "confirm") {
+      } else if (stage.kind === "confirm" && action === "cancel") {
+        await cancelWorkLink(stage.preview.attemptId, request.signal, bindingKeyId);
+        if (!request.signal.aborted) await navigate("/account/settings", { replace: true });
+      } else if (stage.kind === "confirm" && action === "confirm") {
         await confirmWorkLink(stage.preview, request.signal, bindingKeyId);
         if (!request.signal.aborted) setStage({ kind: "linked" });
       }
@@ -100,8 +103,8 @@ function WorkLinkPanel({ bindingKeyId, entry }: { bindingKeyId: string; entry: s
             Utiliser <strong>{stage.preview.label}</strong> pour vous connecter à ce compte oodhive ?
             Vos autres méthodes de connexion et vos droits d’accès restent inchangés.
           </Typography>
-          <ActionButton onClick={() => { void submit(); }}>Confirmer la liaison</ActionButton>
-          <ActionButton emphasis="quiet" onClick={() => { void navigate("/account/settings", { replace: true }); }}>
+          <ActionButton onClick={() => { void submit("confirm"); }}>Confirmer la liaison</ActionButton>
+          <ActionButton emphasis="quiet" onClick={() => { void submit("cancel"); }}>
             Annuler
           </ActionButton>
         </>}

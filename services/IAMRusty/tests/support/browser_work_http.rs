@@ -371,7 +371,26 @@ pub(super) async fn exercise(
     )
     .await?;
     ensure!(refused["error"]["code"] == "flow_unavailable");
+    let (_, cancelled) = operator.preview(&mut browser).await?;
+    let discard = browser
+        .post(BrowserOperation::EnterpriseLinkCancel, cancelled.clone())
+        .await?;
+    ensure!(discard.status() == StatusCode::NO_CONTENT);
+    let stale = browser
+        .post(BrowserOperation::EnterpriseLinkConfirm, cancelled.clone())
+        .await?;
+    ensure!(
+        stale.status() == StatusCode::CONFLICT,
+        "cancelled preview could still be committed"
+    );
     let (_, confirm) = operator.preview(&mut browser).await?;
+    let stale_cancel = browser
+        .post(BrowserOperation::EnterpriseLinkCancel, cancelled)
+        .await?;
+    ensure!(
+        stale_cancel.status() == StatusCode::CONFLICT,
+        "stale cancellation accepted"
+    );
     ensure!(
         snapshot(&browser.witness.writer, owner).await? == before,
         "preview changed the account"
@@ -389,7 +408,7 @@ pub(super) async fn exercise(
         after.0 == before.0 && after.1 != before.1,
         "Link must change only the methods"
     );
-    ensure!(idp.endpoint_counts().await == [4, 3, 0, 0, 0]);
+    ensure!(idp.endpoint_counts().await == [5, 4, 0, 0, 0]);
     operator.retire().await?;
     ensure!(
         snapshot(&browser.witness.writer, owner).await? == after,

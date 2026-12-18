@@ -196,7 +196,10 @@ separate Signup or Link with a new START; no implicit account or transfer.
   `200 authenticated` and the bound session. Navigate to the stored allowlisted
   application path or `/`; the destination still checks access.
 - POST `/signup/complete` or `/link/complete` under the enterprise base previews
-  without mutation. Only the matching `/confirm` commits. Reuse the
+  without mutation. Only the matching `/confirm` commits. Signed `POST
+  /link/cancel` with the preview's `attempt_id` discards its preparation and
+  returns `204`. A stale cancellation cannot invalidate a newer preview.
+  Reuse the
   [signup and link rules](web-signup-account.md): fresh established-method
   authentication under ten minutes including required MFA for Link, existing
   verified address for guided linking, no replacement of methods or primary

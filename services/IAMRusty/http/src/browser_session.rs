@@ -204,6 +204,10 @@ pub fn router(state: AppState, context: Option<Arc<BrowserHttpContext>>) -> Rout
                 any(provider::start_enterprise),
             )
             .route("/api/browser/enterprise/link/start", any(link::start_work))
+            .route(
+                "/api/browser/enterprise/link/cancel",
+                any(link::cancel_work),
+            )
             .route("/api/browser/enterprise/test/start", any(work_test::start))
             .route(
                 "/api/browser/enterprise/link/complete",
