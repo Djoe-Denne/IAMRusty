@@ -244,8 +244,8 @@ class PeerMaterialTests(unittest.TestCase):
                     self.assertEqual(item["spec"]["ingress"], [{
                         "ports": [{"protocol": "TCP", "port": 6360}],
                         "from": [{"podSelector": {"matchLabels": {
-                            "aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": "work-connect",
-                        }}}],
+                            "aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": role,
+                        }}} for role in ("work-connect", "work-orion")],
                     }])
                 else:
                     self.assertEqual(item["spec"]["ingress"], [])

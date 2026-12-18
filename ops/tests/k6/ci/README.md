@@ -143,7 +143,9 @@ it does not assert an LDAP-authenticated IAM session.
 
 After the independent bridge pilot, `auth-work-ldap` binds an operator
 registration to the actual Hive organization returned by the earlier API
-case. The directory uses the existing disposable OpenLDAP user. The bridge
+case. The directory uses the existing disposable OpenLDAP user. Its ingress
+policy permits LDAPS on TCP 6360 only from the same run's two bridge roles:
+`work-connect` for the pilot and `work-orion` for the IAM journey. The bridge
 has a separate issuer, cookie host and PostgreSQL writer. OAuthConnect uses
 the in-cluster HTTPS authority; the browser resolves the same authority to a
 loopback forward exposing only the interactive routes. IAM and OAuthConnect

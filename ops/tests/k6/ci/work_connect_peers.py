@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from binaries import ROOT, Refused, require
 from runtime import NS
+from work_connect_bridge import LDAP_ROLE, ROLE as PILOT_ROLE
 
 
 FIXTURES = ROOT / "services/WorkConnect/tests/fixtures"
@@ -106,7 +107,9 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
     campaign.secret(name, files)
     ingress = []
     if role == "openldap":
-        ingress.append({"from": [{"podSelector": {"matchLabels": _labels(campaign, "work-connect")}}],
+        clients = [{"podSelector": {"matchLabels": _labels(campaign, bridge)}}
+                   for bridge in (PILOT_ROLE, LDAP_ROLE)]
+        ingress.append({"from": clients,
                         "ports": [{"protocol": "TCP", "port": port}]})
         campaign.create({"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
                          "spec": {"selector": labels, "ports": [{"name": "ldaps", "port": port}]}})
