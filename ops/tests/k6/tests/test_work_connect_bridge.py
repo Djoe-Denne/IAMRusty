@@ -240,6 +240,68 @@ class BridgeTests(unittest.TestCase):
             self.provision()
         self.campaign.secret.assert_called_once()
 
+    @patch("work_connect_peers.create_nova_directory")
+    def test_same_organization_has_two_isolated_authorities_and_exact_callbacks(self, provision_nova):
+        primary = dict(PEERS, ldap_endpoint=f"ldaps://{NAME}-openldap.{NS}.svc.cluster.local:6360")
+        nova = {"ldap_endpoint": f"ldaps://{NAME}-nova-ldap.{NS}.svc.cluster.local:6360", "ldap_ca": "second CA"}
+        provision_nova.return_value = (nova, "n" * 43)
+        tenant = "00000000-0000-4000-8000-000000000001"
+        campaign = self.campaign
+        campaign.work_directory = (primary, "a" * 43)
+        campaign.receipt.side_effect = lambda kind, name: {"name": name, "uid": "owned"}
+        campaign.r.k.return_value = b'[{"name":"config"}]'
+        base = {"development.toml": "", "k6.toml": ""}
+        slot = bridge.create_enterprise(campaign, primary, tenant, base, base)
+        self.assertEqual(set(slot), {"registration", "connection", "issuer", "second"})
+        self.assertEqual(set(slot["second"]), {"registration", "connection", "issuer", "directory_password"})
+        self.assertTrue(slot["second"]["directory_password"] == "n" * 43)
+        secrets = dict(c.args for c in campaign.secret.call_args_list)
+        material = secrets[NAME + "-work-orion"]
+        registrations = tomllib.loads(material["work-connect.toml"])["connections"]
+        iam = tomllib.loads(secrets[NAME + "-iam-config-orion"]["k6.toml"])
+        oauth = tomllib.loads(secrets[NAME + "-oauth-config-orion"]["k6.toml"])
+        self.assertEqual([entry["slug"] for entry in registrations], ["orion", "nova"])
+        policies = {entry["slug"]: entry for entry in iam["work_connections"]}
+        self.assertEqual(set(policies), {"orion", "nova"})
+        for field in ("authority_id", "namespace", "connection_id", "registration_id"):
+            self.assertNotEqual(policies["orion"][field], policies["nova"][field])
+        vendors = {entry["id"]: entry for entry in oauth["providers"]}
+        connectors = {entry["id"]: entry for entry in iam["idp"]["connectors"]}
+        for entry, directory, fixture in zip(registrations, (primary, nova), (slot, slot["second"]), strict=True):
+            slug = entry["slug"]
+            issuer = f"https://work-orion.{NS}.svc.cluster.local:18448/work-connect/{slug}"
+            provider, connector, policy = vendors[slug], connectors[slug], policies[slug]
+            self.assertEqual((fixture["issuer"], policy["issuer"], provider["profile"]["issuer"]), (issuer,) * 3)
+            self.assertEqual((entry["organization"], policy["organization_id"]), (tenant, tenant))
+            self.assertEqual((fixture["registration"], fixture["connection"]),
+                             (policy["registration_id"], policy["connection_id"]))
+            self.assertEqual((entry["client_id"], policy["client_id"], provider["client_id"]), (slug,) * 3)
+            callbacks = [f"https://127.0.0.1:18443/iam/api/auth/{slug}/{action}"
+                         for action in ("callback", "test-callback", "signup-callback")]
+            self.assertEqual([entry[key] for key in ("redirect_uri", "test_redirect_uri", "signup_redirect_uri")], callbacks)
+            self.assertEqual(provider["redirect_uris"], callbacks)
+            self.assertEqual(connector["redirect_uris"], callbacks)
+            self.assertTrue(provider["hmac_secret"] == connector["hmac_secret"])
+            self.assertTrue(provider["client_secret"] == material[Path(entry["client_secret_file"]).name])
+            self.assertEqual(entry["provider"]["endpoint"], directory["ldap_endpoint"])
+            self.assertEqual(material[Path(entry["provider"]["ca_file"]).name], directory["ldap_ca"])
+        for field in ("client_secret", "hmac_secret"):
+            self.assertTrue(vendors["orion"][field] != vendors["nova"][field])
+        self.assertEqual(len({material[Path(e["signing_key_file"]).name] for e in registrations}), 2)
+        self.assertNotEqual(policies["orion"]["versions"][0]["approved_fingerprint"],
+                            policies["nova"]["versions"][0]["approved_fingerprint"])
+        listener, = json.loads(material["envoy.json"])["static_resources"]["listeners"]
+        manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
+        host, = manager["route_config"]["virtual_hosts"]
+        self.assertEqual(host["domains"], [f"work-orion.{NS}.svc.cluster.local:18448"])
+        allowed = {(r["match"]["headers"][0]["string_match"]["exact"], r["match"]["path"]) for r in host["routes"]}
+        self.assertEqual(allowed, {("GET", "/work-connect/ready"), ("GET", "/work-connect/orion/authorize"),
+                                   ("POST", "/work-connect/orion/ldap"), ("GET", "/work-connect/nova/authorize"),
+                                   ("POST", "/work-connect/nova/ldap")})
+        public = json.dumps([campaign.state, [c.args for c in campaign.create.call_args_list]])
+        for private in ("n" * 43, "a" * 43, vendors["nova"]["client_secret"], connectors["nova"]["hmac_secret"]):
+            self.assertFalse(private in public)
+
     def test_refuse_before_provisioning(self):
         for origin in ("http://127.0.0.1:1234", "https://localhost:1234", ORIGIN + "/",
                        ORIGIN + "?q=1", "https://127.0.0.1:65536", "https://127.0.0.1:443"):

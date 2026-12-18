@@ -4,7 +4,7 @@ title: Manage organization connections and explicit account links
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
-updated_date: '2026-12-18T16:28:26Z'
+updated_date: '2026-12-18T18:24:18Z'
 labels:
   - enterprise
   - technical
@@ -44,4 +44,6 @@ References: [Account and trust domains](../../../../../../docs/adr/0305-account-
 S01 / PR #132 (partial). Backend k6 E2E: required for E1-E3. Native tests cover the IAM writer, candidate Test, explicit Link, withdrawal between preview and confirmation, exact cancellation and stale operation rejection. The composed IAM HTTP witness uses an isolated connector. Hive requires both current writer authority and a fresh OpenFGA check. See docs/contracts/organization-connections.md. Deployed gates: auth-work-organizations and auth-work-ldap on the exact candidate. Enterprise signup and organization-wide blocking after alternate sign-in remain Unverified; STORY-031.01 owns the latter. No implicit grant or account creation.
 
 S01 evidence - [hosted k6 50331972404](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50331972404) on 1df1c36b. Both organization projections and all 12 auth-work-organizations checks passed. Chromium verified an inactive draft, real candidate Test, activation, recent owner authentication, explicit Link, withdrawal during MFA and authorization in only the permitted organization. The writers confirmed no additional account or grant. This covers the LDAP slice. Full lifecycle and signup coverage, and blocking the same principal after alternate sign-in (STORY-031.01), remain open.
+
+LDAP continuation from 7fa50082 (partial). Backend k6 E2E: required for E1-E3. E1: Web organization administration, scoped choices after creation, Test return, independent activation, suspension, recovery, rollback and terminal revocation. E2: explicit LDAP Signup and guided Link, first-winner Login fencing and expiry cleanup. See docs/contracts/organization-connections.md and ops/tests/k6/scenarios/auth/work-ldap.js. Browser fixtures and native tests are not deployed evidence. Unverified pending exact-head hosted qualification and owner UI review. E3 remains blocked by STORY-031.01; member denial is not effective withdrawal. Do not mark Done.
 <!-- SECTION:NOTES:END -->

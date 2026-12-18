@@ -895,17 +895,21 @@ class Campaign:
         self.require_projection(result)
         return result
 
-    def require_projection(self, organization):
+    def require_projection(self, organization, event_type="organization_created"):
         database = self.state["values"]["database"]
-        event = self.sql("SELECT event_id::text FROM rustycog_outbox_events "
-                         f"WHERE aggregate_id='{organization}' AND event_type='organization_created'", database + "_hive")
+        require(event_type in ("organization_created", "member_joined"), "E2E_WORK_EVENT_TYPE")
+        # A browser phase may observe the event while the campaign owns its
+        # publication stage. Do not write to the parent's state from that thread.
+        observe = partial(self.sql, record_stage=False)
+        event = observe("SELECT event_id::text FROM rustycog_outbox_events "
+                        f"WHERE aggregate_id='{organization}' AND event_type='{event_type}'", database + "_hive")
         require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", event),
                 "E2E_WORK_OWNER_EVENT")
-        wait_for(lambda: self.sql(f"SELECT status FROM rustycog_outbox_events WHERE event_id='{event}'",
+        wait_for(lambda: observe(f"SELECT status FROM rustycog_outbox_events WHERE event_id='{event}'",
                                   database + "_hive") == "published", "E2E_WORK_OUTBOX_NOT_PUBLISHED", 30)
 
         def applied():
-            state = self.sql("SELECT CASE WHEN last_error='OPENFGA_WRITE_FAILED' AND status='failed' "
+            state = observe("SELECT CASE WHEN last_error='OPENFGA_WRITE_FAILED' AND status='failed' "
                              "THEN 'write_failed' ELSE status END FROM sentinel_sync_event_ledger "
                              f"WHERE event_id='{event}'", database + "_sentinel")
             require(state != "write_failed", "E2E_WORK_PROJECTION_WRITE")
@@ -959,6 +963,7 @@ class Campaign:
 
     def run_work_ldap(self, owner):
         from work_connect_bridge import create_enterprise
+        from work_connect_peers import directory_phases
 
         organization, other = self.work_tenants
         peers, password = self.work_directory
@@ -970,24 +975,51 @@ class Campaign:
         slot = create_enterprise(self, peers, organization, *self.enterprise_config)
         path = self.root / "private/work-ldap-fixture.json"
         require(not path.exists() and not path.is_symlink(), "E2E_WORK_LDAP_REPLAY")
-        write_json(path, dict(run_id=run, owner=owner, organization=organization, other=other,
-                              directory_password=password, **slot))
         grants = ("SELECT count(*) FROM organization_member_role_permissions g JOIN organization_members m "
                   f"ON g.member_id=m.id WHERE m.user_id='{subject}' AND m.issuer='https://127.0.0.1:18443/iam'")
         users = int(self.sql("SELECT count(*) FROM users", database))
         previous = int(self.sql(grants, database + "_hive"))
         require(previous > 0, "E2E_WORK_MISSING_GRANT")
-        self.scenario(evidence.LDAP_CASE)
+        def verify_membership():
+            observe = partial(self.sql, record_stage=False)
+            nova = observe("SELECT p.user_id::text FROM provider_tokens p JOIN user_emails e ON e.user_id=p.user_id "
+                           f"WHERE p.provider='nova' AND p.work_connection_id='{slot['second']['connection']}' "
+                           f"AND e.is_primary AND NOT e.is_verified AND e.email='{run}-nova@example.invalid'", database)
+            require(str(uuid.UUID(nova)) == nova and nova != subject, "E2E_WORK_NOVA_SUBJECT")
+            grant = observe("SELECT p.resource_id || ':' || p.permission_id FROM organization_members m "
+                            "JOIN organization_member_role_permissions g ON g.member_id=m.id "
+                            "JOIN role_permissions p ON p.id=g.role_permission_id AND p.organization_id=m.organization_id "
+                            f"WHERE m.organization_id='{organization}' AND m.user_id='{nova}' AND m.status='active' "
+                            "AND m.issuer='https://127.0.0.1:18443/iam'", database + "_hive")
+            require(grant == "organization:read", "E2E_WORK_NOVA_PERMISSION")
+            self.require_projection(organization, "member_joined")
+
+        with directory_phases(self, verify_membership) as phases:
+            write_json(path, dict(run_id=run, owner=owner, organization=organization, other=other,
+                                  directory_password=password, directory_phases=phases, **slot))
+            self.scenario(evidence.LDAP_CASE)
         observed = strict_json(self.sql(f"""SELECT json_build_object(
             'links', (SELECT count(*) FROM provider_tokens WHERE provider='orion'
                       AND work_connection_id='{slot["connection"]}' AND user_id='{subject}'),
-            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider='orion'
-                            AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
+            'nova_links', (SELECT count(*) FROM provider_tokens p JOIN user_emails e ON e.user_id=p.user_id
+                           WHERE p.provider='nova' AND p.work_connection_id='{slot["second"]["connection"]}'
+                           AND p.user_id<>'{subject}' AND e.email='{run}-nova@example.invalid'
+                           AND e.is_primary AND NOT e.is_verified),
+            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
+            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')
+                             AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
+            'nova_tests', (SELECT count(*) FROM iam_work_connection_test_results r
+                           JOIN iam_work_connection_history h USING(test_id)
+                           WHERE h.connection_id='{slot["second"]["connection"]}' AND r.passed),
             'tests', (SELECT count(*) FROM iam_work_connection_test_results r
                       JOIN iam_work_connection_history h USING(test_id)
-                      WHERE h.connection_id='{slot["connection"]}' AND r.passed),
+                       WHERE h.connection_id='{slot["connection"]}' AND r.passed),
+            'failed_tests', (SELECT count(*) FROM iam_work_connection_test_results r
+                             JOIN iam_work_connection_history h USING(test_id)
+                             WHERE h.connection_id='{slot["connection"]}' AND NOT r.passed),
             'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL),
-            'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE user_id='{subject}' AND kind='session' AND NOT terminated),
+            'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE kind='session' AND NOT terminated
+                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova'))),
             'users_delta', (SELECT count(*) FROM users) - {users})""", database))
         observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
         observed["outstanding"] = int(self.sql(

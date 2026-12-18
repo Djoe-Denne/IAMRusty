@@ -4,7 +4,7 @@ title: Integrate Active Directory and LDAP sign-in
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
-updated_date: '2026-12-18T16:28:34Z'
+updated_date: '2026-12-18T18:24:25Z'
 labels:
   - enterprise
   - technical
@@ -44,4 +44,6 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 S01 / PR #132 (partial). Backend k6 E2E: required. The OpenLDAP reference path uses the compiled Web application, the public gateway, IAM, OAuthConnect and WorkConnect. The auth-work-ldap case requires explicit association, a real local factor and independent Hive decisions on one session. Check the [PR qualification record](https://github.com/Djoe-Denne/IAMRusty/pull/132) for the exact revision and verdict. Unverified by this slice: AD, live rename, identical names across two directory authorities, disabled directory identity and a deployed directory outage. Keep both acceptance criteria open.
 
 S01 evidence - [auth-work-ldap, hosted k6 50331972404](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50331972404) passed all 41 checks on 1df1c36b. OpenLDAP sign-in returned to the requested page after local TOTP. Cancellation, wrong directory password, unlinked identity and revocation during MFA produced no session. The writer confirmed one link, one factor, no delegated credentials and no open session after logout. AD, rename, equal names across directory authorities, disabled identity and an outage during linked sign-in remain unverified.
+
+LDAP continuation from 7fa50082 (partial). Backend k6 E2E: required for E1-E2. The auth-work-ldap extension uses separate Orion and Nova OpenLDAP authorities with equal login names, live ModifyDN, disabled-account refusal, isolated endpoint withdrawal, restoration, and independent MFA attempts. Exact-head deployed result: Unverified. Native WorkConnect protocols passed for e2e612c2 source changes. Neither OpenLDAP fixture is Microsoft AD DS. A dedicated AD trust profile and approved isolated Microsoft environment remain required; do not close either criterion from LDAP alone.
 <!-- SECTION:NOTES:END -->

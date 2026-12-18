@@ -4,7 +4,7 @@ title: Sign in with my Active Directory or LDAP account
 status: Accepted intent
 assignee: []
 created_date: '2026-12-12T15:59:30Z'
-updated_date: '2026-12-12T16:00:12Z'
+updated_date: '2026-12-18T18:24:39Z'
 labels:
   - enterprise
   - business
@@ -37,3 +37,9 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 - [ ] #2 E2 - Renaming my directory account preserves my link. Matching names or emails in different directories never identify me automatically. First use requires explicit signup or linking under STORY-005 to STORY-007.
 - [ ] #3 E3 - If the directory denies sign-in or cannot confirm it, this attempt opens no session. A separately available method remains subject to its own rules and the organization's access restrictions.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+LDAP reconciliation, 2026-12-18. Backend k6 E2E: required for E1-E3. E1 was demonstrated on OpenLDAP at 1df1c36b only. E2 rename, cross-directory separation and explicit first use, and E3 refusal, outage and alternate sign-in must be verified on the new candidate. See STORY-025.01 for the separate AD DS requirement and STORY-031.01 for effective withdrawal. The S01 denial in an unrelated organization is not evidence of deactivation.
+<!-- SECTION:NOTES:END -->

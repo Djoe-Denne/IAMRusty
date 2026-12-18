@@ -43,9 +43,13 @@ the corresponding Sentinel Sync receipt. It never writes an OpenFGA tuple.
 `auth-work-ldap` uses the `work-ldap` lifecycle after this case and the
 bridge pilot. It requires the compiled Web bundle, its own Chromium receipt
 and a separate issuer for the actual IAM callbacks. Its HTTP request count
-covers the independent administrator client; Chromium traffic is verified
+covers the independent administrator client and ordered, single-use fixture
+phase requests to the local campaign parent. Only the parent can modify the
+isolated OpenLDAP entry or change readiness. Chromium traffic is verified
 by named checks. The parent verifies Link, Test, MFA and session effects on
-the writers, including zero new accounts, grants or delegated credentials.
+the writers. Only the explicit Nova signup creates an account. It must not
+grant access; the subsequent read-only membership is a separate owner action.
+Neither directory link stores delegated credentials.
 
 ## Standard scenario interface
 

@@ -4,6 +4,7 @@ import { browser } from 'k6/browser';
 import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
+import { directoryPhase } from '../../lib/directory-phase.js';
 import { codeAt } from '../../lib/totp.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 
@@ -13,6 +14,7 @@ const target = campaignTarget();
 const origin = target.origin;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const issuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion';
+const secondIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/nova';
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
@@ -23,8 +25,11 @@ function inputs() {
     if (!raw || raw.length > 4096 || __ENV.K6_ORIGIN !== origin || !__ENV.K6_SUMMARY_PATH
         || !target.secureCookie || __ENV.K6_RUN_ID !== target.run_id) throw new Error();
     const data = JSON.parse(raw);
-    const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection];
+    const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
+      data.second.registration, data.second.connection];
     if (data.run_id !== target.run_id || data.issuer !== issuer
+        || data.second.issuer !== secondIssuer || !/^[\w-]{43}$/.test(data.second.directory_password)
+        || data.second.directory_password === data.directory_password
         || data.owner.email !== `${target.run_id}-auth-browser-logout@example.invalid`
         || typeof data.owner.password !== 'string' || !data.owner.password.length
         || data.owner.password.length > 256 || !/^[\w-]{43}$/.test(data.directory_password)
@@ -143,28 +148,114 @@ async function signedOut(context) {
   return !(await context.cookies()).some((cookie) => cookie.name === '__Host-oodhive_session');
 }
 
-async function directory(page, attempt = 'login') {
+async function directory(page, attempt = 'login', user = 'alex', profile = fixture) {
   if (!await until(page, (expected) => location.href.startsWith(`${expected}/authorize?`)
-      && Boolean(document.querySelector('#password')), issuer)) throw new Error('LDAP_FORM_MISSING');
+      && Boolean(document.querySelector('#password')), profile.issuer)) throw new Error('LDAP_FORM_MISSING');
   const cancel = attempt === 'cancel';
   if (!cancel) {
-    await page.locator('#user').fill('alex');
-    await page.locator('#password').fill(attempt === 'wrong-password' ? 'invalid' : fixture.directory_password);
+    await page.locator('#user').fill(user);
+    await page.locator('#password').fill(attempt === 'wrong-password' ? 'invalid' : profile.directory_password);
   }
   await page.locator(`button[value="${cancel ? 'cancel' : 'login'}"]`).click({ timeout: 15000 });
 }
 
+function change(page, path, body, etag, id = crypto.randomUUID()) {
+  return bound(page, 'POST', path, body, 'request', {
+    'Idempotency-Key': id, ...(etag ? { 'If-Match': etag } : {}),
+  });
+}
+
+async function visible(page, entry, enabled, nova = false) {
+  const choices = await page.evaluate(async (entry) => {
+    const response = await fetch('/iam/api/browser/enterprise/connections', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entry }),
+    });
+    return response.status === 200 ? (await response.json()).connections : null;
+  }, entry);
+  return Array.isArray(choices) && choices.length === Number(enabled) + Number(nova)
+    && (!enabled || choices.some((c) => c.connection_id === fixture.connection && c.label === 'Annuaire Orion'))
+    && (!nova || choices.some((c) => c.connection_id === fixture.second.connection && c.label === 'Annuaire Nova'));
+}
+
+async function retest(page, revision, etag, attempt, profile = fixture) {
+  const path = `${admin}/${profile.connection}`;
+  const test = await change(page, `${path}/test`, { revision }, etag);
+  if (test.status !== 202 || !test.etag || !uuid.test(test.value?.test_id)) throw new Error('LDAP_RETEST');
+  const start = await bound(page, 'POST', '/iam/api/browser/enterprise/test/start',
+    { test_id: test.value.test_id }, 'enterprise_test_start');
+  if (start.status !== 200 || !start.value?.authorization_url?.startsWith(`${profile.issuer}/authorize?`)) {
+    throw new Error('LDAP_RETEST_START');
+  }
+  await page.goto(start.value.authorization_url);
+  await directory(page, attempt, 'alex', profile);
+  if (!await ready(page, settings, 'main h1') || !await account(page)) throw new Error('LDAP_RETEST_RETURN');
+  return change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
+}
+
+async function replacement(page, entry, enabled) {
+  const foreign = `/hive/api/organizations/${fixture.other}/work-connections/${fixture.connection}`;
+  const refused = await change(page, `${foreign}/suspend`, {}, enabled.etag);
+  expect('foreign-mutation-denied', refused.status === 403 && !refused.value?.connection_id);
+  const operation = crypto.randomUUID();
+  const draft = await change(page, `${connection}/revisions`,
+    { label: 'Orion candidat', configuration_version: 1 }, enabled.etag, operation);
+  expect('replacement-draft', draft.status === 201 && draft.value?.revision === 2
+    && draft.value.generation === enabled.value.generation && draft.etag === '"5"');
+  const stale = await change(page, `${connection}/suspend`, {}, enabled.etag);
+  const receipt = await bound(page, 'GET', `${admin}/operations/${operation}`, null);
+  expect('stale-write-preserves-winner', stale.status === 409 && receipt.status === 200
+    && receipt.value?.operation_id === operation && receipt.value.fact === 'drafted' && receipt.etag === draft.etag);
+  const failed = await retest(page, 2, draft.etag, 'wrong-password');
+  expect('failed-replacement-test', failed.status === 200 && failed.value?.status === 'failed'
+    && failed.value.reason === 'verification_failed' && failed.etag === '"7"');
+  const rejected = await change(page, `${connection}/enable`, { revision: 2 }, failed.etag);
+  const current = await bound(page, 'GET', connection, null);
+  expect('active-survives-failed-replacement', rejected.status === 409 && current.status === 200
+    && current.etag === failed.etag && current.value?.state === 'enabled' && current.value.active_revision === 1
+    && current.value.generation === enabled.value.generation && current.value.test_status === 'failed'
+    && current.value.configuration_versions?.length === 1 && current.value.configuration_versions[0] === 1
+    && current.value.history?.some((h) => h.version === 4 && h.active_revision === 1)
+    && await visible(page, entry, true));
+  const restored = await change(page, `${connection}/rollback`, { revision: 1 }, current.etag);
+  expect('restore-as-untested-draft', restored.status === 201 && restored.value?.fact === 'rolled_back'
+    && restored.value.revision === 3 && restored.etag === '"8"'
+    && (await change(page, `${connection}/enable`, { revision: 3 }, restored.etag)).status === 409);
+  return restored;
+}
+
+async function suspendAndResume(page, entry, draft) {
+  await page.goto(`${origin}/work-connections/${fixture.organization}`);
+  await press(page, 'Tester la connexion');
+  await directory(page);
+  expect('web-test-return', await ready(page, `${origin}/work-connections/test/complete`, 'main button'));
+  await press(page, 'Terminer le test');
+  const success = await until(page, (text) => document.querySelector('main [role=status]')?.textContent.includes(text),
+    'Test réussi');
+  const verified = await bound(page, 'GET', connection, null);
+  expect('restored-draft-verified', success && verified.status === 200 && verified.value?.test_status === 'verified'
+    && verified.value.revision === 3 && verified.value.active_revision === 1);
+  const suspended = await change(page, `${connection}/suspend`, {}, verified.etag);
+  expect('suspension-removes-choice', suspended.status === 200 && suspended.value?.fact === 'suspended'
+    && suspended.value.generation === draft.value.generation + 1 && await visible(page, entry, false));
+  const refused = await change(page, `${connection}/enable`, { revision: 3 }, suspended.etag);
+  expect('suspension-invalidates-test', refused.status === 409);
+  const fresh = await retest(page, 3, suspended.etag, 'login');
+  const resumed = await change(page, `${connection}/enable`, { revision: 3 }, fresh.etag);
+  expect('fresh-test-restores-choice', fresh.status === 200 && fresh.value?.status === 'verified'
+    && resumed.status === 200 && resumed.value?.fact === 'enabled' && resumed.value.revision === 3
+    && resumed.value.generation === suspended.value.generation + 1 && await visible(page, entry, true));
+}
+
 async function activate(page, context) {
   const list = await bound(page, 'GET', admin, null);
-  expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 1
-    && list.value.registrations[0].registration_id === fixture.registration && list.value.connections.length === 0);
-  const change = (path, body, etag) => bound(page, 'POST', path, body, 'request', {
-    'Idempotency-Key': crypto.randomUUID(), ...(etag ? { 'If-Match': etag } : {}),
-  });
-  const draft = await change(admin, { registration_id: fixture.registration, label: 'Annuaire Orion' });
+  expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 2
+    && [fixture, fixture.second].every((p) => list.value.registrations.some((r) => r.registration_id === p.registration))
+    && list.value.connections.length === 0);
+  const draft = await change(page, admin, { registration_id: fixture.registration, label: 'Annuaire Orion' });
   expect('inactive-draft', draft.status === 201 && draft.etag === '"1"' && draft.value?.connection_id === fixture.connection
     && draft.value.fact === 'created' && draft.value.generation === 0);
-  const test = await change(`${connection}/test`, { revision: 1 }, draft.etag);
+  const test = await change(page, `${connection}/test`, { revision: 1 }, draft.etag);
   expect('candidate-test', test.status === 202 && test.etag === '"2"' && uuid.test(test.value?.test_id));
   const start = await bound(page, 'POST', '/iam/api/browser/enterprise/test/start',
     { test_id: test.value.test_id }, 'enterprise_test_start');
@@ -184,7 +275,7 @@ async function activate(page, context) {
         && res.request().method() === 'GET' && res.request().isNavigationRequest()) callbacks.push(res.status());
   });
   await page.goto(start.value.authorization_url);
-  const binding = (await context.cookies()).filter((cookie) => cookie.name === '__Host-work-orion');
+  const binding = (await context.cookies()).filter((cookie) => /^__Host-work-orion\.[A-Za-z0-9_-]{43}$/.test(cookie.name));
   await directory(page);
   const returned = await ready(page, settings, 'main h1');
   // Keep the entire chain observable even when an early hop fails. Only
@@ -203,13 +294,21 @@ async function activate(page, context) {
     'test-settings-return': (result) => result.returned,
   })) throw new Error('LDAP_TEST_RETURN');
   expect('test-owner-unchanged', await account(page));
-  const finish = await change(`${connection}/tests/${test.value.test_id}/finish`, {}, test.etag);
+  const finish = await change(page, `${connection}/tests/${test.value.test_id}/finish`, {}, test.etag);
   expect('verified-candidate', finish.status === 200 && finish.etag === '"3"' && finish.value?.status === 'verified');
-  const enabled = await change(`${connection}/enable`, { revision: 1 }, finish.etag);
+  const enabled = await change(page, `${connection}/enable`, { revision: 1 }, finish.etag);
   expect('enabled-connection', enabled.status === 200 && enabled.value?.fact === 'enabled' && enabled.etag === '"4"');
-  const reference = await change(`${admin}/references`, { expires_at: Math.floor(Date.now() / 1000) + 600 });
+  const reference = await change(page, `${admin}/references`, { expires_at: Math.floor(Date.now() / 1000) + 600 });
   expect('organization-entry', reference.status === 201 && reference.private
     && uuid.test(reference.value?.reference_id) && /^[\w-]{43}$/.test(reference.value?.entry));
+  const restored = await replacement(page, reference.value.entry, enabled);
+  await suspendAndResume(page, reference.value.entry, restored);
+  const second = await change(page, admin, { registration_id: fixture.second.registration, label: 'Annuaire Nova' });
+  expect('different-directory-draft', second.status === 201 && second.value?.connection_id === fixture.second.connection);
+  const tested = await retest(page, 1, second.etag, 'login', fixture.second);
+  const activated = await change(page, `${admin}/${fixture.second.connection}/enable`, { revision: 1 }, tested.etag);
+  expect('separate-authorities', tested.status === 200 && tested.value?.status === 'verified'
+    && activated.status === 200 && activated.value?.fact === 'enabled' && await visible(page, reference.value.entry, true, true));
   return reference.value;
 }
 
@@ -227,17 +326,112 @@ function observeFailure(page, operation) {
   };
 }
 
-async function refusal(entry, attempt) {
+async function refusal(entry, attempt, user = 'alex') {
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
     const failure = observeFailure(page, 'complete');
-    const expected = attempt === 'unlinked' ? 'provider_authentication_failed' : 'provider_cancelled';
+    const other = attempt === 'same-name';
+    const expected = attempt === 'unlinked' || other ? 'provider_authentication_failed' : 'provider_cancelled';
     await page.goto(`${origin}/login?entry=${entry}`);
-    await press(page, 'Annuaire Orion');
-    await directory(page, attempt);
+    await press(page, other ? 'Annuaire Nova' : 'Annuaire Orion');
+    await directory(page, attempt, user, other ? fixture.second : fixture);
     const refused = await ready(page, `${origin}/login/complete?method=work`, 'main [role="alert"]');
     expect(`${attempt}-no-session`, refused && await failure(400, expected) && await signedOut(context));
+  } finally { try { await page.close(); } finally { await context.close(); } }
+}
+
+async function outage(entry) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const posts = [];
+  let callbacks = 0;
+  try {
+    page.on('request', (req) => {
+      if (req.url().startsWith(`${origin}/iam/api/auth/orion/callback`)) callbacks++;
+    });
+    page.on('response', (res) => {
+      if (res.url() === `${issuer}/ldap` && res.request().method() === 'POST') posts.push(res);
+    });
+    await page.goto(`${origin}/login?entry=${entry}`);
+    await press(page, 'Annuaire Orion');
+    await directory(page, 'login', 'sam');
+    const failed = await ready(page, `${issuer}/ldap`, 'body');
+    const body = await posts[0]?.json().catch(() => null);
+    expect('outage-no-session', failed && posts.length === 1 && posts[0].status() === 503
+      && body?.error === 'temporarily_unavailable' && callbacks === 0 && await signedOut(context));
+  } finally { try { await page.close(); } finally { await context.close(); } }
+}
+
+async function exerciseDirectory(entry) {
+  expect('directory-renamed', directoryPhase(fixture, 'rename'));
+  expect('directory-disabled', directoryPhase(fixture, 'disable'));
+  await refusal(entry, 'disabled', 'sam');
+  expect('directory-enabled', directoryPhase(fixture, 'enable'));
+  expect('directory-outage', directoryPhase(fixture, 'outage'));
+  await outage(entry);
+  expect('directory-restored', directoryPhase(fixture, 'restore'));
+}
+
+async function signupPage(page, entry) {
+  await page.goto(`${origin}/login?entry=${entry}&return_to=%2Faccount%2Fsettings`);
+  const opened = await until(page, (label) => {
+    const link = Array.from(document.querySelectorAll('main a')).find((a) =>
+      a.textContent.trim() === label && a.getAttribute('href') === '/signup');
+    if (!link || !document.querySelector('main [role=group]')?.textContent.includes('Annuaire Nova')) return false;
+    link.click();
+    return true;
+  }, 'Créer un compte');
+  if (!opened) throw new Error('LDAP_SIGNUP_UNAVAILABLE');
+  await press(page, 'Créer un compte avec Annuaire Nova');
+  await directory(page, 'login', 'alex', fixture.second);
+  return ready(page, `${origin}/signup/complete?method=work`, 'input[name=username]');
+}
+
+async function explicitSignup(entry, operator) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const email = `${target.run_id}-nova@example.invalid`;
+  try {
+    expect('signup-preview-only', await signupPage(page, entry) && await signedOut(context)
+      && await page.evaluate(() => Boolean(document.querySelector('input[name=email]:required'))));
+    const cancelled = [];
+    page.on('response', (res) => {
+      if (res.url() === `${origin}/iam/api/browser/enterprise/signup/cancel`) cancelled.push(res.status());
+    });
+    await press(page, 'Annuler l’inscription');
+    expect('signup-cancelled', await ready(page, `${origin}/signup`, 'main h1') && await signedOut(context)
+      && cancelled.length === 1 && cancelled[0] === 204);
+    expect('fresh-signup-preview', await signupPage(page, entry) && await signedOut(context));
+    await page.locator('input[name=username]').fill(`nova${target.run_id.slice(0, 10)}`);
+    await page.locator('input[name=email]').fill(email);
+    await press(page, 'Créer mon compte');
+    expect('signup-first-session', await ready(page, settings, 'main h1') && !await signedOut(context));
+    const created = await bound(page, 'GET', '/iam/api/browser/account', null, 'account');
+    expect('distinct-accounts', created.status === 200 && uuid.test(created.value?.id)
+      && created.value.id !== fixture.owner.id && created.value.email === email);
+    const denied = await bound(page, 'GET', scope, null);
+    expect('signup-grants-nothing', denied.status === 403 && !denied.value?.id);
+    const response = await operator.resource('POST', `${scope}/members`, {
+      user_id: created.value.id, issuer: `${origin}/iam`,
+      roles: [{ organization_id: fixture.organization, resource: 'organization', permissions: 'Read' }],
+    }, 'read-only-member');
+    const member = json(response);
+    expect('read-only-member-added', response.status === 200 && member?.status === 'active'
+      && member.organization_id === fixture.organization && member.user_id === created.value.id
+      && member.issuer === `${origin}/iam`);
+    expect('read-grant-projected', directoryPhase(fixture, 'membership'));
+    const permitted = await bound(page, 'GET', scope, null);
+    expect('member-read-authorized', permitted.status === 200 && permitted.value?.id === fixture.organization);
+    const before = await operator.resource('GET', connection, undefined, 'before-forbidden-write');
+    const version = json(before)?.version;
+    if (before.status !== 200 || !Number.isSafeInteger(version)) throw new Error('LDAP_ADMIN_READ');
+    const forbidden = await change(page, `${connection}/suspend`, {}, `"${version}"`);
+    const after = await operator.resource('GET', connection, undefined, 'after-forbidden-write');
+    expect('member-cannot-suspend', forbidden.status === 403 && after.status === 200
+      && json(after)?.version === version && json(after).state === 'enabled' && await visible(page, entry, true, true));
+    const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+    expect('signup-session-ended', ended.status === 204 && ended.private);
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -304,7 +498,8 @@ async function submitFactor(page, factor) {
   // negative case as well as the independent positive control.
   const remaining = (factor.step + 1) * 30000 + 1000 - Date.now();
   if (remaining > 0) await delay(remaining);
-  await page.locator('input[name="code"]').fill(codeAt(factor.secret, Math.floor(Date.now() / 30000)));
+  factor.step = Math.floor(Date.now() / 30000);
+  await page.locator('input[name="code"]').fill(codeAt(factor.secret, factor.step));
   await press(page, 'Vérifier le code');
 }
 
@@ -334,6 +529,42 @@ async function revokeDuringMfa(operator, factor) {
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
+async function concurrentLogin(page, context, login, factor) {
+  const other = await context.newPage();
+  const mfa = `${origin}/login/complete?method=work`;
+  try {
+    await Promise.all([page.goto(login), other.goto(login)]);
+    expect('work-choice-rendered', await until(page, (label) =>
+      document.querySelector('main [role=group]')?.textContent.includes(label), 'Annuaire Orion'));
+    await Promise.all([press(page, 'Annuaire Orion'), press(other, 'Annuaire Orion')]);
+    const forms = await Promise.all([page, other].map((tab) => until(tab, (url) =>
+      location.href.startsWith(url) && Boolean(document.querySelector('#password')), `${issuer}/authorize?`)));
+    const bindings = (await context.cookies()).filter((cookie) => /^__Host-work-orion\.[\w-]{43}$/.test(cookie.name));
+    expect('two-independent-forms', forms.every(Boolean) && bindings.length === 2
+      && bindings[0].name !== bindings[1].name && bindings.every((c) => c.httpOnly && c.secure));
+    await directory(other, 'login', 'sam');
+    expect('second-tab-mfa', await ready(other, mfa, 'input[name=code]') && await signedOut(context));
+    await directory(page, 'login', 'sam');
+    expect('ldap-return', await ready(page, mfa, 'input[name=code]'));
+    expect('mfa-before-session', await signedOut(context));
+    await submitFactor(page, factor);
+    expect('requested-page', await ready(page, settings, 'main h1'));
+    const winner = (await context.cookies()).find((c) => c.name === '__Host-oodhive_session');
+    expect('iam-account', Boolean(winner) && await account(page));
+    const conflicts = [];
+    other.on('response', (res) => {
+      if (res.status() === 409 && ['challenge', 'mfa'].some((op) =>
+        res.url() === `${origin}/iam/api/browser/${op}`)) conflicts.push(res);
+    });
+    await submitFactor(other, factor);
+    const alert = await ready(other, mfa, 'main [role=alert]');
+    const conflict = await conflicts[0]?.json().catch(() => null);
+    expect('competing-login-refused', alert && conflicts.length === 1 && conflict?.error?.code === 'flow_unavailable');
+    const sessions = (await context.cookies()).filter((c) => c.name === '__Host-oodhive_session');
+    expect('winning-session-preserved', sessions.length === 1 && sessions[0].value === winner.value && await account(page));
+  } finally { await other.close(); }
+}
+
 export default async function () {
   contract.start();
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
@@ -347,28 +578,28 @@ export default async function () {
   expect('independent-admin-session', identity(await operator.password(fixture.owner, 'operator-password'),
     fixture.owner, true) && Boolean(operator.sessionCookie()));
   const factor = await prepare(reference);
+  await refusal(reference.entry, 'same-name');
+  await explicitSignup(reference.entry, operator);
   await refusal(reference.entry, 'wrong-password');
   await revokeDuringMfa(operator, factor);
+  await exerciseDirectory(reference.entry);
   expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
     const login = `${origin}/login?entry=${reference.entry}&return_to=%2Faccount%2Fsettings`;
-    await page.goto(login);
-    expect('work-choice-rendered', await until(page, (label) =>
-      document.querySelector('main [role=group]')?.textContent.includes(label), 'Annuaire Orion'));
-    await press(page, 'Annuaire Orion');
-    await directory(page);
-    expect('ldap-return', await ready(page, `${origin}/login/complete?method=work`, 'input[name=code]'));
-    expect('mfa-before-session', await signedOut(context));
-    await submitFactor(page, factor);
-    expect('requested-page', await ready(page, settings, 'main h1'));
-    expect('iam-account', !await signedOut(context) && await account(page));
+    await concurrentLogin(page, context, login, factor);
     const allowed = await bound(page, 'GET', scope, null);
     expect('permitted-organization', allowed.status === 200 && allowed.value?.id === fixture.organization
       && allowed.value?.owner_user_id === fixture.owner.id);
     const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
     expect('forbidden-organization', denied.status === 403 && !denied.value?.id);
+    const detail = await bound(page, 'GET', connection, null);
+    const retired = await change(page, `${connection}/revoke`, {}, detail.etag);
+    expect('terminal-revocation', detail.status === 200 && detail.value?.active_revision === 3
+      && retired.status === 200 && retired.value?.fact === 'revoked' && await visible(page, reference.entry, false, true)
+      && (await change(page, `${connection}/test`, { revision: 3 }, retired.etag)).status === 409
+      && await account(page));
     const revoked = await bound(page, 'POST', `${admin}/references/${reference.reference_id}/revoke`, {},
       'request', { 'Idempotency-Key': reference.reference_id });
     expect('reference-revoked', revoked.status === 200 && revoked.value?.status === 'revoked');

@@ -1,6 +1,7 @@
 """Offline admission, restoration and cleanup boundaries of the hosted parent."""
 import copy
 import json
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -22,6 +23,34 @@ SHA, SDK, H = "a" * 40, "b" * 40, "c" * 40
 
 
 class EnvoyIngressTests(unittest.TestCase):
+    def test_enterprise_callbacks_require_an_exact_registered_get(self):
+        config = yaml.safe_load((CI / "config/envoy.yaml").read_text(encoding="utf-8"))
+        routes = c.recovery_mesh.routes(config, "ci_browser")
+
+        def admitted(method, path):
+            for route in routes:
+                match = route["match"]
+                if "safe_regex" in match:
+                    if not re.fullmatch(match["safe_regex"]["regex"], path):
+                        continue
+                elif not (path == match.get("path") or "prefix" in match and path.startswith(match["prefix"])):
+                    continue
+                if any(h["name"] == ":method" and h["string_match"].get("exact") != method
+                       for h in match.get("headers", [])):
+                    continue
+                return (route.get("route", {}).get("cluster") == "iam"
+                        and route.get("typed_per_filter_config", {}).get("envoy.filters.http.ext_authz", {}).get("disabled") is True)
+            return False
+
+        for action in ("callback", "test-callback", "signup-callback"):
+            for slug in ("orion", "nova"):
+                path = f"/iam/api/auth/{slug}/{action}"
+                self.assertTrue(admitted("GET", path))
+                for method in ("HEAD", "POST", "PUT"):
+                    self.assertFalse(admitted(method, path))
+                self.assertFalse(admitted("GET", path + "/another"))
+            self.assertFalse(admitted("GET", f"/iam/api/auth/unknown/{action}"))
+
     def test_gateway_supplies_the_transport_peer_without_trusting_incoming_hops(self):
         config = yaml.safe_load((CI / "config/envoy.yaml").read_text(encoding="utf-8"))
         listener, = (item for item in config["static_resources"]["listeners"] if item["name"] == "ci_browser")

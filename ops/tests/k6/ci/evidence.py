@@ -18,7 +18,8 @@ IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 WORK_CONNECT_CASE = "work-connect-browser"
 WORK_CONNECT_CORRELATION = dict(outstanding=0, reservations=2)
 LDAP_CASE = "auth-work-ldap"
-LDAP_CORRELATION = dict(links=1, credentials=0, tests=1, factors=1, users_delta=0,
+LDAP_CORRELATION = dict(links=1, nova_links=1, total_links=2, credentials=0,
+                         tests=3, failed_tests=1, nova_tests=1, factors=1, users_delta=1,
                         grants_delta=0, open_sessions=0, outstanding=0)
 
 

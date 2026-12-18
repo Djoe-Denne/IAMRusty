@@ -1,12 +1,16 @@
 """Disposable external protocol peers for the WorkConnect test relying party."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import HTTPSConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
 import secrets
 import ssl
 import time
+import uuid
 from xml.etree import ElementTree as ET
 
-from binaries import ROOT, Refused, require
+from binaries import ROOT, Refused, require, strict_json
 from runtime import NS
 from work_connect_bridge import LDAP_ROLE, ROLE as PILOT_ROLE
 
@@ -23,11 +27,25 @@ SAML_ORIGIN = f"https://localhost:{SAML_PORT}"
 BASE = "/simplesaml/"
 MAX_METADATA = 128 * 1024
 ATTEMPTS = 15
+DIRECTORY_PHASES = ("membership", "rename", "disable", "enable", "outage", "restore")
+NOVA = "nova-ldap"
+DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,)}
+DIRECTORY_FILES = "/container/services/openldap/assets/certs/"
+CONTROLLER = "cn=phase,dc=example,dc=org"
+# This 6x fragment precedes the image's 65-database-acl anonymous bind grant.
+# Disabling an account changes neither its password nor its entryUUID.
+DIRECTORY_POLICY = f"""olcAccess: to dn.exact="uid=sam,dc=example,dc=org" filter=(employeeType=disabled) attrs=userPassword by * none
+olcAccess: to dn.exact="dc=example,dc=org" attrs=children by dn.exact="{CONTROLLER}" write by * break
+olcAccess: to dn.exact="uid=alex,dc=example,dc=org" attrs=entry,uid by dn.exact="{CONTROLLER}" write by * break
+olcAccess: to dn.exact="uid=sam,dc=example,dc=org" attrs=entry,uid,employeeType by dn.exact="{CONTROLLER}" write by * break
+olcAccess: to dn.one="dc=example,dc=org" attrs=entryUUID by dn.exact="{CONTROLLER}" read by * break
+"""
 XML_NS = {"md": "urn:oasis:names:tc:SAML:2.0:metadata", "ds": "http://www.w3.org/2000/09/xmldsig#"}
 
 
-def _leaf(campaign, name, sans=None):
+def _leaf(campaign, name, sans=None, *, authority=None):
     pki = campaign.root / "private/pki"
+    authority = authority or pki
     stem = pki / "peers" / name
     key, csr, crt, ext = (stem.with_suffix(suffix) for suffix in (".key", ".csr", ".crt", ".ext"))
     usage = "keyUsage=critical,digitalSignature"
@@ -38,7 +56,7 @@ def _leaf(campaign, name, sans=None):
                                "-subj", "/CN=" + name, "-keyout", str(key), "-out", str(csr)])
     key.chmod(0o600)
     campaign.r.cli("openssl", ["x509", "-req", "-sha256", "-days", "1", "-in", str(csr),
-                               "-CA", str(pki / "ca.crt"), "-CAkey", str(pki / "ca.key"),
+                               "-CA", str(authority / "ca.crt"), "-CAkey", str(authority / "ca.key"),
                                "-set_serial", "0x" + secrets.token_hex(16), "-extfile", str(ext), "-out", str(crt)])
     return crt.read_text(encoding="ascii"), key.read_text(encoding="ascii")
 
@@ -106,9 +124,9 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
     labels = _labels(campaign, role)
     campaign.secret(name, files)
     ingress = []
-    if role == "openldap":
+    if role in DIRECTORY_CLIENTS:
         clients = [{"podSelector": {"matchLabels": _labels(campaign, bridge)}}
-                   for bridge in (PILOT_ROLE, LDAP_ROLE)]
+                   for bridge in DIRECTORY_CLIENTS[role]]
         ingress.append({"from": clients,
                         "ports": [{"protocol": "TCP", "port": port}]})
         campaign.create({"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
@@ -128,14 +146,15 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
                        for key in secret_env)
     capabilities = {"drop": ["ALL"]}
     container = {
-        "name": role, "image": IMAGES[role], "imagePullPolicy": "IfNotPresent",
+        "name": role, "image": IMAGES["openldap" if role in DIRECTORY_CLIENTS else role], "imagePullPolicy": "IfNotPresent",
         "ports": [{"containerPort": port}], "env": environment, "volumeMounts": bindings,
         "readinessProbe": {**readiness, "periodSeconds": 3, "timeoutSeconds": 3},
         "resources": {"requests": {"cpu": "50m", "memory": "96Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}},
         "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                             "capabilities": capabilities},
     }
-    if role == "openldap":
+    if role in DIRECTORY_CLIENTS:
+        environment.append({"name": "K6_DIRECTORY_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}})
         # Keep osixia's entrypoint: startup copies the built-ins and overlays
         # into these UID-owned directories before bootstrap reads them.
         container["args"] = ["--pre-startup-cmd",
@@ -161,20 +180,33 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
     campaign.rollout(name)
 
 
-def _directory(campaign, password, ca):
-    name = campaign.state["name"] + "-openldap"
+def _directory(campaign, password, ca, *, role="openldap", authority=None):
+    require(role in DIRECTORY_CLIENTS and (authority is not None) == (role == NOVA), "E2E_DIRECTORY_ROLE")
+    name = campaign.state["name"] + "-" + role
     host = f"{name}.{NS}.svc.cluster.local"
-    crt, key = _leaf(campaign, "openldap", f"DNS:{host},DNS:{name}")
+    crt, key = _leaf(campaign, role, f"DNS:{host},DNS:{name}", authority=authority)
     ldif = (FIXTURES / "openldap/resources/user.ldif").read_text(encoding="utf-8")
     require(ldif.count("{{password}}") == 1, "E2E_WORK_LDIF_TEMPLATE")
-    files = {"tls.crt": crt, "tls.key": key, "ca.crt": ca, "bind": password,
+    internal = {"ready": secrets.token_urlsafe(32)}
+    if role == "openldap":
+        internal["phase"] = secrets.token_urlsafe(32)
+    entries = [ldif.replace("{{password}}", password).strip()]
+    # Neither internal principal has a uid DN usable through WorkConnect.
+    for cn, key_material in internal.items():
+        entries.append(f"dn: cn={cn},dc=example,dc=org\nobjectClass: inetOrgPerson\n"
+                       f"cn: {cn}\nsn: Fixture\nuserPassword: {key_material}")
+    files = {"tls.crt": crt, "tls.key": key, "ca.crt": ca, "bind": password, **internal,
              "66-self.ldif": "olcAccess: to attrs=entryUUID by self read by * break\n",
-             "90-user.ldif": ldif.replace("{{password}}", password)}
-    certs = "/container/services/openldap/assets/certs/"
+             "90-user.ldif": "\n\n".join(entries) + "\n"}
+    certs = DIRECTORY_FILES
     bootstrap = "/container/services/openldap-bootstrap/assets/ldif/"
     mounts = {"tls.crt": certs + "tls.crt", "tls.key": certs + "tls.key", "ca.crt": certs + "ca.crt",
+              **{key: certs + key for key in internal},
               "66-self.ldif": bootstrap + "config/custom/66-self.ldif",
               "90-user.ldif": bootstrap + "data/custom/90-user.ldif", "bind": certs + "bind"}
+    if role == "openldap":
+        files["61-phase.ldif"] = DIRECTORY_POLICY
+        mounts["61-phase.ldif"] = bootstrap + "config/custom/61-phase.ldif"
     # Supplied, locked root hashes avoid the image's random password log.
     env = {"OPENLDAP_BOOTSTRAP_SUFFIX": "dc=example,dc=org", "OPENLDAP_BOOTSTRAP_ORGANIZATION": "WorkConnect test",
            "OPENLDAP_MODULES_DIR": "/run/ldap-modules", "OPENLDAP_SCHEMAS_DIR": "/run/ldap-schemas",
@@ -183,13 +215,235 @@ def _directory(campaign, password, ca):
            "OPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED": "{CRYPT}!",
            "LDAPTLS_CACERT": certs + "ca.crt", "LDAPTLS_REQCERT": "demand", "LDAPURI": f"ldaps://{name}:6360"}
     # The short name resolves via the Pod's own hostname before Service readiness.
-    probe = ('ldapsearch -LLL -x -H "$LDAPURI" -D uid=alex,dc=example,dc=org '
-             '-y /container/services/openldap/assets/certs/bind -b uid=alex,dc=example,dc=org '
+    probe = ('test ! -e /run/k6-offline; ldapsearch -LLL -x -H "$LDAPURI" -D cn=ready,dc=example,dc=org '
+             '-y /container/services/openldap/assets/certs/ready -b cn=ready,dc=example,dc=org '
              "-s base '(objectClass=*)' entryUUID | grep -Eq '^entryUUID: [0-9a-fA-F-]{36}$'")
-    _deploy(campaign, "openldap", 911, 6360, files, mounts,
+    _deploy(campaign, role, 911, 6360, files, mounts,
             ["/run", "/tmp", "/etc/openldap/slapd.d", "/var/lib/openldap/openldap-data", "/var/lib/openldap/run"],
-            env, {"exec": {"command": ["/bin/sh", "-ec", probe]}})
+            env, {"exec": {"command": ["/bin/sh", "-ec", probe]}, "failureThreshold": 1})
     return "ldaps://" + host + ":6360"
+
+
+def create_nova_directory(campaign):
+    """Provision a second private CA and backend, not an alias of the pilot."""
+    state = campaign.state
+    run = state["run_id"]
+    require(re.fullmatch(r"[a-f0-9]{32}", run) and state["name"] == "k6-" + run
+            and state["work_connect_peers"] == IMAGES, "E2E_NOVA_SCOPE")
+    base = campaign.root / "private/pki/peers"
+    root = base / "nova-root"
+    require(base.is_dir() and base.resolve() == base and not root.exists() and not root.is_symlink(),
+            "E2E_NOVA_PKI")
+    root.mkdir(mode=0o700)
+    campaign.r.cli("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-noenc", "-sha256", "-days", "1",
+                              "-subj", "/CN=Nova disposable directory", "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                              "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                              "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt")])
+    (root / "ca.key").chmod(0o600)
+    ca = (root / "ca.crt").read_text(encoding="ascii")
+    password = secrets.token_urlsafe(32)
+    original, primary_password = campaign.work_directory
+    require(ca != original["ldap_ca"] and password != primary_password, "E2E_NOVA_MATERIAL")
+    state["work_connect_peers"][NOVA] = IMAGES["openldap"]
+    campaign.r.save()
+    endpoint = _directory(campaign, password, ca, role=NOVA, authority=root)
+    return {"ldap_endpoint": endpoint, "ldap_ca": ca}, password
+
+
+class _Directory:
+    """Operate only on the original disposable peer, never on a replacement."""
+
+    def __init__(self, campaign, role="openldap"):
+        require(role in DIRECTORY_CLIENTS, "E2E_DIRECTORY_ROLE")
+        self.campaign = campaign
+        self.role = role
+        self.name = campaign.state["name"] + "-" + role
+        self.uri = f"ldaps://{self.name}:6360"
+        self.service_uid = campaign.receipt("Service", self.name)["uid"]
+        pod = campaign.pod(role)  # verifies Deployment → ReplicaSet → Pod
+        self.pod = pod["metadata"]["name"]
+        self.uid = pod["metadata"]["uid"]
+        self.ip = pod["status"]["podIP"]
+        self.offline = False
+        self._endpoint(True)
+        self.subject = self._subject("alex")
+
+    def _exec(self, *args, data=None, expected=0):
+        # A name alone is not an ownership proof. Check the downward API UID
+        # inside the same exec before any writes; never evaluate request data.
+        return self.campaign.r.k(["exec", *(["-i"] if data else []), self.pod, "-c", self.role, "--",
+                                  "/bin/sh", "-ec", 'test "$K6_DIRECTORY_UID" = "$1"; shift; exec "$@"',
+                                  "phase", self.uid, *args], stdin=data, expected=expected, timeout=8)
+
+    def _endpoint(self, ready):
+        service = strict_json(self.campaign.r.k(["get", "service", self.name, "-o", "json"], timeout=5))
+        require(service["metadata"]["uid"] == self.service_uid and not service["metadata"].get("deletionTimestamp")
+                and service["spec"]["selector"] == _labels(self.campaign, self.role)
+                and not service["spec"].get("publishNotReadyAddresses"), "E2E_DIRECTORY_SERVICE")
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            slices = strict_json(self.campaign.r.k(["get", "endpointslices", "--selector",
+                "kubernetes.io/service-name=" + self.name, "-o", "json"], timeout=5))["items"]
+            require(len(slices) == 1 and any(owner["kind"] == "Service" and owner["uid"] == self.service_uid
+                    for owner in slices[0]["metadata"]["ownerReferences"])
+                    and [port["port"] for port in slices[0]["ports"]] == [6360], "E2E_DIRECTORY_SLICE")
+            endpoints = slices[0]["endpoints"]
+            require(len(endpoints) == 1 and endpoints[0]["targetRef"]["uid"] == self.uid
+                    and endpoints[0]["addresses"] == [self.ip]
+                    and not endpoints[0]["conditions"].get("terminating"), "E2E_DIRECTORY_BACKEND")
+            if endpoints[0]["conditions"].get("ready") is ready:
+                return
+            time.sleep(0.25)
+        raise Refused("E2E_DIRECTORY_READINESS")
+
+    def _subject(self, user, *, disabled=False):
+        dn = f"uid={user},dc=example,dc=org"
+        search = ["ldapsearch", "-LLL", "-x", "-H", self.uri, "-D", dn, "-y", DIRECTORY_FILES + "bind",
+                  "-b", dn, "-s", "base", "(objectClass=*)", "entryUUID"]
+        if disabled:
+            # A transport failure, missing attribute or generic exec failure
+            # must not count as a refusal of the unchanged, valid password.
+            self._exec(*search, expected=49)
+            search = ["ldapsearch", "-LLL", "-x", "-H", self.uri, "-D", CONTROLLER, "-y", DIRECTORY_FILES + "phase",
+                      "-b", dn, "-s", "base", "(employeeType=disabled)", "entryUUID"]
+        ids = re.findall(rb"^entryUUID: ([0-9a-f-]{36})$", self._exec(*search), re.MULTILINE)
+        require(len(ids) == 1 and uuid.UUID(ids[0].decode()).int != 0, "E2E_DIRECTORY_SUBJECT")
+        return ids[0].decode()
+
+    def _location(self):
+        # A lost exec reply says nothing about commit. Use the existing phase
+        # principal even when the subject cannot bind, never a name-only lookup.
+        raw = self._exec("ldapsearch", "-LLL", "-x", "-H", self.uri, "-D", CONTROLLER,
+                         "-y", DIRECTORY_FILES + "phase", "-b", "dc=example,dc=org", "-s", "one",
+                         f"(entryUUID={self.subject})", "entryUUID", "employeeType")
+        lines = sorted(line for line in raw.splitlines() if line)
+        for user, disabled in (("alex", False), ("sam", False), ("sam", True)):
+            expected = [f"dn: uid={user},dc=example,dc=org".encode(), f"entryUUID: {self.subject}".encode()]
+            if disabled:
+                expected.append(b"employeeType: disabled")
+            if lines == sorted(expected):
+                return user, disabled
+        raise Refused("E2E_DIRECTORY_LOCATION")
+
+    def _modify(self, user, changes, *, require_enabled=False):
+        assertion = f"(entryUUID={self.subject})"
+        if require_enabled:
+            # The controller may only clear the marker at sam. Never move a
+            # still-disabled subject beyond that ACL if re-enabling failed.
+            assertion = f"(&{assertion}(!(employeeType=disabled)))"
+        self._exec("ldapmodify", "-x", "-H", self.uri, "-D", CONTROLLER, "-y", DIRECTORY_FILES + "phase",
+                   "-e", "!assert=" + assertion,
+                   data=f"dn: uid={user},dc=example,dc=org\nchangetype: {changes}\n".encode())
+
+    def _set_disabled(self, disabled):
+        operation = "add" if disabled else "delete"
+        self._modify("sam", f"modify\n{operation}: employeeType\nemployeeType: disabled\n-")
+
+    def apply(self, phase):
+        require(self.role == "openldap", "E2E_DIRECTORY_IMMUTABLE")
+        if phase == "rename":
+            self._modify("alex", "modrdn\nnewrdn: uid=sam\ndeleteoldrdn: 1")
+        elif phase in ("disable", "enable"):
+            self._set_disabled(phase == "disable")
+        else:
+            require(phase in ("outage", "restore"), "E2E_DIRECTORY_PHASE")
+            # Withhold the backend, not the bridge. No cluster patches, Pod
+            # replacement, process signals, or changes to network policy.
+            self.offline = True
+            self._exec("mkdir" if phase == "outage" else "rmdir", "/run/k6-offline")
+            self.offline = phase == "outage"
+        require(self._subject("sam", disabled=phase == "disable") == self.subject, "E2E_DIRECTORY_SUBJECT_CHANGED")
+        self._endpoint(not self.offline)
+
+    def restore(self):
+        require(self.role == "openldap", "E2E_DIRECTORY_IMMUTABLE")
+        errors = []
+
+        def attempt(action, *args, **kwargs):
+            try:
+                return action(*args, **kwargs)
+            except Exception as error:
+                errors.append(error)
+                return None
+
+        if self.offline:
+            attempt(self._exec, "/bin/sh", "-ec", "test ! -e /run/k6-offline || rmdir /run/k6-offline")
+        location = attempt(self._location)
+        if location == ("sam", True):
+            attempt(self._set_disabled, False)
+        if location and location[0] == "sam":
+            attempt(self._modify, "sam", "modrdn\nnewrdn: uid=alex\ndeleteoldrdn: 1", require_enabled=True)
+        original = attempt(self._subject, "alex")
+        attempt(self._endpoint, True)
+        if errors:
+            raise Refused("E2E_DIRECTORY_RESTORE_UNPROVEN") from errors[0]
+        require(original == self.subject, "E2E_DIRECTORY_SUBJECT_CHANGED")
+
+
+@contextmanager
+def directory_phases(campaign, verify_membership):
+    """Single-use k6 rendezvous. No arbitrary commands, targets or browser privileges."""
+    directory = _Directory(campaign)
+    nova = _Directory(campaign, NOVA)
+    require(nova.service_uid != directory.service_uid and nova.uid != directory.uid
+            and nova.ip != directory.ip and nova.subject != directory.subject, "E2E_DIRECTORY_NOT_DISTINCT")
+    tickets = [secrets.token_urlsafe(32) for _ in DIRECTORY_PHASES]
+    completed = 0
+    failure = None
+
+    class Rendezvous(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(2)
+            super().setup()
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            nonlocal completed, failure
+            if (failure or completed == len(tickets) or self.path != "/phase"
+                    or self.headers.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"]
+                    or self.headers.get_all("Content-Type") != ["application/octet-stream"]
+                    or self.headers.get_all("Content-Length") != ["43"]
+                    or "Transfer-Encoding" in self.headers or "Origin" in self.headers
+                    or not secrets.compare_digest(self.rfile.read(43), tickets[completed].encode())):
+                self.send_error(403)
+                return
+            try:
+                phase = DIRECTORY_PHASES[completed]
+                if phase == "membership":
+                    verify_membership()
+                else:
+                    directory.apply(phase)
+            except Exception as error:
+                failure = error
+                self.send_error(503)
+                return
+            completed += 1
+            self.send_response(204)
+            self.end_headers()
+
+    try:
+        with HTTPServer(("127.0.0.1", 0), Rendezvous) as server, ThreadPoolExecutor(max_workers=1) as worker:
+            listener = worker.submit(server.serve_forever, 0.1)
+            try:
+                yield {"port": server.server_port, "tickets": tickets}
+            finally:
+                server.shutdown()
+                listener.result()
+        if failure is not None:
+            raise failure
+        require(completed == len(tickets), "E2E_DIRECTORY_INCOMPLETE")
+        nova._endpoint(True)
+        require(nova._subject("alex") == nova.subject, "E2E_NOVA_SUBJECT_CHANGED")
+    except BaseException as primary:
+        try:
+            directory.restore()
+        except Exception as cleanup:
+            raise primary from cleanup
+        raise
+    else:
+        directory.restore()
 
 
 def _identity_provider(campaign, bridge_origin, saml_origin, ca):

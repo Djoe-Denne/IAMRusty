@@ -4,7 +4,7 @@ title: Configure work sign-in for my organization
 status: Accepted intent
 assignee: []
 created_date: '2026-12-12T15:59:30Z'
-updated_date: '2026-12-12T16:00:11Z'
+updated_date: '2026-12-18T18:24:32Z'
 labels:
   - enterprise
   - business
@@ -37,3 +37,9 @@ References: [Federated sign-in](../../../../../../docs/adr/0407-contrat-authn-fe
 - [ ] #2 E2 - When I enable a verified connection, eligible people can select it for this organization. Disabling it stops new sign-ins through that connection without changing another organization's options.
 - [ ] #3 E3 - A member without the required administrative permission cannot change the connection. Testing it neither links a personal account nor grants a role.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+LDAP reconciliation, 2026-12-18. Backend k6 E2E: required for E1-E3. STORY-024.01 is Done. STORY-024.02 adds the Web lifecycle; the S01 result covers only the first LDAP Test and activation. E1 failed replacement, E2 suspension and scope isolation, E3 active read-only member denial and side-effect-free Test require independent deployed evidence. User review remains open. Do not infer native OIDC or SAML completion from this work.
+<!-- SECTION:NOTES:END -->
