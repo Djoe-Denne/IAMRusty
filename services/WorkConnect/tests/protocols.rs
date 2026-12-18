@@ -129,6 +129,8 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
                 ca_file,
             } => {
                 address.clone_from(&endpoint);
+                item.test_redirect_uri =
+                    Some(item.redirect_uri.replace("/callback", "/test-callback"));
                 *people_dn = "dc=example,dc=org".into();
                 *ca_file = write(path, "directory-ca", &ca)?;
             }
@@ -165,11 +167,7 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
                 redirect,
                 secret,
             };
-            subjects.push(rp.login(&password, &peer).await?);
-            if rp.slug == "northwind" {
-                rp.directory_refusals(&password).await?;
-                rp.exchange_refusals(&password, &writer).await?;
-            }
+            subjects.push(rp.exercise_callbacks(&password, &peer, &writer).await?);
         }
         ensure!(
             subjects.len() == 2 && subjects[0] != subjects[1],
@@ -482,6 +480,13 @@ impl RelyingParty {
         .context("expired grant")?;
 
         let code = self.directory_code(&connector, password).await?;
+        let test_callback = self.redirect.replace("/callback", "/test-callback");
+        expect_error(
+            exchange(&code, &self.slug, &self.secret, &test_callback),
+            "invalid_grant",
+        )
+        .await
+        .context("registered Test callback cannot redeem a login grant")?;
         let other = format!("{}/other", self.redirect);
         expect_error(
             exchange(&code, &self.slug, &self.secret, &other),
@@ -515,6 +520,25 @@ impl RelyingParty {
             "invalid_request",
         )
         .await
+    }
+
+    async fn exercise_callbacks(
+        mut self,
+        password: &str,
+        peer: &Client,
+        writer: &str,
+    ) -> Result<String> {
+        let subject = self.login(password, peer).await?;
+        if self.slug == "northwind" {
+            self.directory_refusals(password).await?;
+            self.exchange_refusals(password, writer).await?;
+            self.redirect = self.redirect.replace("/callback", "/test-callback");
+            ensure!(
+                self.login(password, peer).await? == subject,
+                "LDAP authority changed"
+            );
+        }
+        Ok(subject)
     }
 
     async fn login(&self, password: &str, peer: &Client) -> Result<String> {
