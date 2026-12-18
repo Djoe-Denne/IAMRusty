@@ -6,7 +6,7 @@ postgres:
   initialize: false
   # The run-specific IAM database is created by the parent in the owned cluster.
 openfga: {create: true, initialize: false, inspect: false}
-localstack: {create: true, initialize: false, queues: [user-events]}
+localstack: {create: true, initialize: false, queues: [user-events, sentinel-sync-events]}
 redis: {create: false}
 openbao: {create: false}
 zot: {create: false}

@@ -72,7 +72,8 @@ class CompanionTests(unittest.TestCase):
             campaign.root = Path(tmp)
             campaign.state = {"name": "k6-" + "a" * 32, "run_id": "a" * 32, "cluster": "fixture",
                               "images": {"roles": {"recovery": {"tag": "verified-recovery"}}},
-                              "values": {"database": "k6_" + "a" * 32, "database_password": "b" * 64}}
+                              "values": {"database": "k6_" + "a" * 32, "database_password": "b" * 64,
+                                         "sqs_access_key": "d" * 64, "sqs_secret_key": "e" * 64}}
             campaign.session_replica.internal_service_token = "c" * 64
             pki = campaign.root / "private/pki"
             pki.mkdir(parents=True)
@@ -95,6 +96,10 @@ class CompanionTests(unittest.TestCase):
             common = campaign.secret.call_args_list[0].args[1]
             config = tomllib.loads(common["k6.toml"])
             self.assertEqual(config["queue"]["type"], "disabled")
+            hive_name, hive_files = campaign.secret.call_args_list[1].args
+            hive_config = tomllib.loads(hive_files["k6.toml"])
+            self.assertTrue(hive_config["work_administration_enabled"])
+            self.assertEqual(hive_config["queue"]["queues"]["organization_created"], ["sentinel-sync-events"])
             self.assertNotIn("platform-signing.pem", common)
             self.assertEqual(config["iam_service"]["base_url"],
                              "https://iam.aiforall-local-full.svc.cluster.local:8443")
@@ -102,6 +107,8 @@ class CompanionTests(unittest.TestCase):
                 spec = deployment["spec"]["template"]["spec"]
                 main, = spec["containers"]
                 service = main["name"]
+                mounted = next(v for v in spec["volumes"] if v["name"] == "config")
+                self.assertEqual(mounted["secret"]["secretName"] == hive_name, service == "hive")
                 self.assertEqual(main["image"], "verified-recovery")
                 self.assertEqual(main["command"], [f"/app/bin/{service}-service"])
                 self.assertFalse(spec["automountServiceAccountToken"])

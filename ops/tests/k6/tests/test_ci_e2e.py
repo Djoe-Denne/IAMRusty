@@ -338,6 +338,7 @@ class RestorationTests(unittest.TestCase):
             return c.evidence.WORK_CONNECT_CORRELATION
 
         parent.run_work_connect = Mock(side_effect=bridge)
+        parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
 
         def link_email(owners):
             self.assertEqual(owners, {profile: {"email": f"owner-{profile}"} for profile in c.LINK_PROFILES})
@@ -356,6 +357,7 @@ class RestorationTests(unittest.TestCase):
         parent.run_san.assert_called_once()
         parent.run_oauth.assert_called_once()
         parent.run_work_connect.assert_called_once()
+        parent.run_work_organizations.assert_called_once()
         parent.run_link_email.assert_called_once()
         self.assertEqual([call.kwargs["confirmed"] for call in parent.verify_address_record.call_args_list],
                          [False, True])

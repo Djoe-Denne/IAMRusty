@@ -122,6 +122,23 @@ The companion executables and migrations come from **Build (Monolith)** in
 the same CI attempt as IAM, OAuthConnect, and Ext Authz. Packaging verifies the
 revision, ABI, and digest; the hosted campaign does not invoke Cargo.
 
+### Work organization admission
+
+The `auth-work-organizations` case reuses the first organization created
+through Hive in the logout case. A different verified account creates the
+second through the same gateway. The parent correlates API effects with the
+two precise organization owners on Hive's writer. Only Hive publishes its
+organization events to the disposable `sentinel-sync-events` queue. The real
+Sentinel Sync worker projects to the campaign store and maintains its own
+PostgreSQL ledger. No tuple or administration result is injected.
+
+The first owner signs in with a new browser key, reads their organization,
+lists its work connections, receives a denial for the other organization,
+then issues, retries and revokes a sign-in reference. IAM requires the
+run-specific Hive certificate identity and service credential. The reference
+is never part of a public report. This HTTP case qualifies the prerequisites;
+it does not assert an LDAP-authenticated IAM session.
+
 ## Run the complete campaign on a PR
 
 1. Wait for **Build (IAMRusty)**, **Build (OAuthConnect)**, **Build (Ext Authz)**,

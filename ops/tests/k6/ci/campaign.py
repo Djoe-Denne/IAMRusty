@@ -45,6 +45,7 @@ from safety import Child, Rejected, child_environment, new_output, private_path
 HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
 BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
+WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
 PROFILE_CASES = (PROFILE_REQUEST_CASE, PROFILE_CONFIRM_CASE)
@@ -297,7 +298,7 @@ class Campaign:
         writer = self.state["values"]["database"]
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
-            allowed += (writer + "_manifesto", writer + "_work")
+            allowed += (writer + "_manifesto", writer + "_work", writer + "_hive")
         require(database in allowed, "E2E_SQL_DATABASE")
         if record_stage:
             self.state["stage"] = "sql:" + database
@@ -567,7 +568,8 @@ class Campaign:
         with attempt.open("x", encoding="ascii") as marker:
             marker.write("attempted")
         try:
-            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE, *PROFILE_CASES):
+            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE,
+                                                          WORK_ORGANIZATIONS, *PROFILE_CASES):
                 require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 fixture = output / "private/browser-account.json"
                 write_json(fixture, browser_account)
@@ -702,6 +704,7 @@ class Campaign:
                 leaf + ".crt": (root / (leaf + ".crt")).read_bytes(), leaf + ".key": (root / (leaf + ".key")).read_bytes()})
         iam_config = ('session_checkpoint_token_env = "K6_IAM_CHECKPOINT_TOKEN"\n'
                       'totp_key_file = "/app/config/totp.key"\n'
+                      f'work_administration_hive_san = "{pki.mesh_hostname(self.state["run_id"], "hive")}"\n'
                       f'internal_service_token = "{replica.internal_service_token}"\n'
                       + configs["iam"] + RESERVED_FALLBACK)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
@@ -750,6 +753,7 @@ class Campaign:
         for role in ("idp", "oauth", "iam"):
             self.rollout(self.state["name"] + "-" + role)
         recovery_mesh.create_companions(self)
+        recovery_mesh.create_projection(self)
         replica.subscribe(self.sql)
         for role in ("ext-authz", "browser-check", "late-check", "envoy"):
             self.rollout(self.state["name"] + "-" + role)
@@ -829,6 +833,10 @@ class Campaign:
                 owner = browser_accounts["owner-omitted"]
                 self.scenario(case, browser_account=owner)
                 self.verify_address_record(owner, confirmed=case == PROFILE_CONFIRM_CASE)
+            elif case == WORK_ORGANIZATIONS:
+                require(browser_accounts is not None and "auth-browser-logout" in self.state["completed_cases"],
+                        "E2E_BROWSER_FIXTURE_MISSING")
+                self.run_work_organizations(browser_accounts)
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":
@@ -841,6 +849,30 @@ class Campaign:
         require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
+
+    def work_organization(self, account, slug):
+        run = self.state["run_id"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and slug in (f"k6-browser-{run}-live", f"k6-work-{run}"),
+                "E2E_WORK_ORGANIZATION_SCOPE")
+        subject = str(uuid.UUID(account["id"]))
+        # Observe the actual API result; never insert memberships, roles or FGA tuples.
+        result = self.sql(
+            "SELECT id::text FROM organizations WHERE directory_managed IS FALSE "
+            f"AND slug='{slug}' AND owner_user_id='{subject}' "
+            "AND owner_issuer='https://127.0.0.1:18443/iam'", self.state["values"]["database"] + "_hive")
+        require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", result),
+                "E2E_WORK_ORGANIZATION_OWNER")
+        return result
+
+    def run_work_organizations(self, accounts):
+        run = self.state["run_id"]
+        owner, other = accounts["auth-browser-logout"], accounts["owner-attested"]
+        first = self.work_organization(owner, f"k6-browser-{run}-live")
+        self.scenario(WORK_ORGANIZATIONS, browser_account={
+            "run_id": run, "owner": owner, "other": other, "organization": first,
+        })
+        second = self.work_organization(other, f"k6-work-{run}")
+        require(first != second, "E2E_WORK_ORGANIZATION_ISOLATION")
 
     def run_work_connect(self):
         """Qualify the bridge and its peers independently of IAM account issuance."""

@@ -343,6 +343,27 @@
       }
     },
     {
+      "id": "auth-work-organizations",
+      "script": "auth/work-organizations.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 100,
+      "requests": 22,
+      "checks": {
+        "second-owner-authenticated": "functional",
+        "separate-organization-created": "functional",
+        "second-owner-logout": "cleanup",
+        "first-owner-authenticated": "functional",
+        "first-owner-projected": "functional",
+        "first-owner-admin-admitted": "functional",
+        "other-organization-forbidden": "functional",
+        "reference-issued-once": "functional",
+        "reference-replay-withholds-secret": "functional",
+        "reference-revoked": "cleanup",
+        "first-owner-logout": "cleanup"
+      }
+    },
+    {
       "id": "work-connect-browser",
       "script": "pilots/work-connect.js",
       "phase": "Chromium",
