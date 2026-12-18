@@ -272,7 +272,7 @@ impl AuthRateLimiter {
     }
 }
 
-fn peer_has_san(der: &[u8], expected: &str) -> bool {
+pub(crate) fn peer_has_san(der: &[u8], expected: &str) -> bool {
     if der.len() > 16 * 1024 {
         return false;
     }

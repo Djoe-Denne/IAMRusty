@@ -975,6 +975,9 @@ pub struct AppConfig {
     /// No organization connection is selectable without explicit operator slots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_connections: Vec<WorkConnectionConfig>,
+    /// Exact authenticated Hive client certificate DNS SAN for the private RPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_administration_hive_san: Option<String>,
     /// JWT configuration
     pub jwt: JwtConfig,
     /// Logging configuration
@@ -1125,6 +1128,7 @@ impl ConfigLoader<Self> for AppConfig {
             database: DatabaseConfig::default(),
             idp: IdpConfig::default(),
             work_connections: Vec::new(),
+            work_administration_hive_san: None,
             jwt: JwtConfig {
                 secret: SecretStorage::PlainText {
                     value: "your-256-bit-secret-key-change-this-in-production".to_string(),

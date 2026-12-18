@@ -195,6 +195,16 @@ impl IAMRustyApp {
         self.app_state.clone()
     }
 
+    /// Narrow host capability for the monolith's trusted Hive adapter.
+    #[must_use]
+    pub fn work_administration(
+        &self,
+    ) -> iam_application::command::work_connection::administration::WorkAdministration {
+        iam_application::command::work_connection::administration::WorkAdministration::new(
+            self.app_state.command_service.clone(),
+        )
+    }
+
     /// Organization-signer application façade (ADR-0306 `InProcess` injection).
     ///
     /// Present when JWT/signing registry was wired at build time. Callers in the
@@ -740,10 +750,10 @@ fn setup_browser_http_security(
     } else {
         browser
     };
-    Ok(
-        IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
-            .with_browser_sessions(browser),
-    )
+    IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
+        .with_browser_sessions(browser)
+        .with_work_administration(config)
+        .map_err(anyhow::Error::msg)
 }
 
 fn configure_browser_edge(

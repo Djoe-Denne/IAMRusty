@@ -98,6 +98,16 @@ pub fn create_router(
             "/internal/organizations/{org_id}/identities",
             create_organization_managed_identity,
         );
+    let builder = if let Some(peer) = security.hive_peer() {
+        builder.route(
+            "/internal/organizations/{org_id}/work-connections/v1",
+            post(handlers::work_administration::dispatch)
+                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(4096))
+                .layer(Extension(peer)),
+        )
+    } else {
+        builder
+    };
     let builder = internal_routes(builder, security.session_fallback())
         // Authenticated routes
         .route("/api/me", axum::routing::get(get_user).patch(patch_profile))

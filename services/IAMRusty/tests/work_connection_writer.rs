@@ -185,6 +185,95 @@ async fn registry_app(config: AppConfig) -> iam_setup::app::IAMRustyApp {
 
 #[tokio::test]
 #[serial]
+async fn private_admin_requires_both_hive_identity_and_credential_before_dispatch() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    let fixture = database().await;
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let _keys = common::create_fixture_pem_files(&mut config).unwrap();
+    let target = configure_ldap_registry(&mut config);
+    let actor = json!({"issuer":config.jwt.platform_issuer(),"subject":Uuid::new_v4()});
+    let token = Uuid::new_v4().simple().to_string();
+    config.server.tls_enabled = true;
+    config.server.tls_client_ca_path = "fixture-router-only".into();
+    config.work_administration_hive_san = Some("hive.example.invalid".into());
+    config.internal_service_token.clone_from(&token);
+    let app = registry_app(config).await;
+    let path = format!(
+        "/internal/organizations/{}/work-connections/v1",
+        target.organization_id
+    );
+    let reference = Uuid::new_v4();
+    let call = json!({
+        "actor":actor, "correlation_id":Uuid::new_v4(),
+        "request":{"kind":"issue_reference","reference_id":reference,
+                   "expires_at":chrono::Utc::now().timestamp()+300}
+    });
+    let hive = Some("hive.example.invalid");
+    for (peer, credential) in [
+        (None, token.as_str()),
+        (Some("envoy-mesh"), &token),
+        (hive, "wrong"),
+    ] {
+        let response = private_call(app.router(), &path, &call, peer, credential).await;
+        assert_eq!(response.0, StatusCode::FORBIDDEN);
+    }
+    let mut forged = call.clone();
+    forged["request"]["passed"] = json!(true);
+    assert_eq!(
+        private_call(app.router(), &path, &forged, hive, &token)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, first) = private_call(app.router(), &path, &call, hive, &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first["entry"].as_str().is_some_and(|s| s.len() == 43));
+    let (status, replay) = private_call(app.router(), &path, &call, hive, &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["status"], "already_issued");
+    assert!(replay.get("entry").is_none());
+}
+
+// Inject the marker that RustyCog installs after mTLS. This tests IAM's
+// peer and credential gate, not a handshake or a deployed Hive decision.
+async fn private_call(
+    app: axum::Router,
+    path: &str,
+    call: &serde_json::Value,
+    peer: Option<&str>,
+    token: &str,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Request},
+    };
+    use tower::ServiceExt as _;
+    let mut request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-iam-internal-token", token)
+        .body(Body::from(call.to_string()))
+        .unwrap();
+    if let Some(name) = peer {
+        let cert = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
+        request
+            .extensions_mut()
+            .insert(rustycog::http::PeerClientCertificate {
+                der: cert.cert.der().to_vec(),
+            });
+    }
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    if !status.is_success() {
+        return (status, serde_json::Value::Null);
+    }
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+#[serial]
 async fn reference_revocation_is_scoped_and_issue_replay_cannot_restore_it() {
     let fixture = database().await;
     let mut config = common::fixture_config(&fixture).unwrap();

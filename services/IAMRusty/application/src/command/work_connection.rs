@@ -3,6 +3,8 @@
 //! Only an authenticated Hive adapter may supply the fresh administration decision. No command
 //! accepts a serialized principal, catalogue entry or provider outcome.
 
+pub mod administration;
+
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
