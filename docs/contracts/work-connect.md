@@ -10,7 +10,10 @@ slug, a protocol, an HTTPS issuer, a confidential client and an exact IAM
 callback. On 2026-12-18 the owner authorized an optional second, exact
 `test_redirect_uri` for LDAP connection verification. When configured, the
 two callbacks must be the same IAM origin's `/iam/api/auth/{instance}/callback`
-and `/iam/api/auth/{instance}/test-callback`. Authorization, cancellation and
+and `/iam/api/auth/{instance}/test-callback`. Explicit LDAP signup additionally
+requires `signup_redirect_uri` with the same origin and exact path
+`/iam/api/auth/{instance}/signup-callback`. Login never initiates signup.
+Authorization, cancellation and
 error redirects preserve the selected URI. A code is redeemable only with
 that URI. The test return is for IAM's administrator-bound verification
 only, never for a session, link or grant. No wildcard or user-defined return
@@ -22,7 +25,10 @@ instance in OAuthConnect. Native enterprise OIDC uses that client directly.
 The same RustyCog router serves standalone and embedded deployments under
 `/work-connect`. Only the gateway exposes browser endpoints. WorkConnect
 neither consumes nor issues platform sessions. A transient browser correlation
-cookie has no authorization value. A workload exchanges codes with its own
+cookie has no authorization value. LDAP uses one short-lived HttpOnly
+cookie per form. Its hidden selector is a digest of the random handle;
+the selector alone cannot authorize or cancel a transaction. Completing
+one form clears only its matching binding. A workload exchanges codes with its own
 client authentication over TLS. Publish no role, membership or account events.
 
 ## Operations relative to `/work-connect/{instance}`

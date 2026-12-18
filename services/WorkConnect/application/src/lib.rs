@@ -122,6 +122,8 @@ impl Bridge {
         // A wrong registered callback must not consume the other flow's code.
         let phase = if self.client.test_redirect_uri.as_deref() == Some(callback) {
             "test-code"
+        } else if self.client.signup_redirect_uri.as_deref() == Some(callback) {
+            "signup-code"
         } else {
             "code"
         };

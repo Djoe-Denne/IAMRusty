@@ -47,6 +47,8 @@ pub struct Instance {
     pub redirect_uri: String,
     /// Dedicated, exact IAM Test callback for LDAP registrations.
     pub test_redirect_uri: Option<String>,
+    /// Dedicated IAM Signup callback for LDAP registrations that also support Test.
+    pub signup_redirect_uri: Option<String>,
     /// Upstream protocol, never supplied by a browser.
     pub provider: Provider,
 }
@@ -110,9 +112,15 @@ impl Config {
                 if !matches!(item.provider, Provider::Ldap { .. })
                     || item.redirect_uri != format!("{expected}callback")
                     || test_uri != format!("{expected}test-callback")
+                    || item
+                        .signup_redirect_uri
+                        .as_deref()
+                        .is_some_and(|uri| uri != format!("{expected}signup-callback"))
                 {
                     return Err(invalid());
                 }
+            } else if item.signup_redirect_uri.is_some() {
+                return Err(invalid());
             }
             if item.organization.is_nil()
                 || !(1..=50).contains(&item.slug.len())
@@ -176,6 +184,34 @@ impl HasLoggingConfig for Config {
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn signup_requires_an_exact_ldap_registration_with_a_separate_test_callback() {
+        let mut config: Config = toml::from_str(include_str!("../../config/example.toml")).unwrap();
+        let base = "https://work.example.org/iam/api/auth/northwind";
+        let signup = format!("{base}/signup-callback");
+        config.connections[0].signup_redirect_uri = Some(signup.clone());
+        assert!(config.validate().is_err());
+        config.connections[0].test_redirect_uri = Some(format!("{base}/test-callback"));
+        assert!(config.validate().is_ok());
+        for invalid in [
+            signup.replace("work.example.org", "other.example.org"),
+            signup.replace("https://", "https://user@"),
+            signup.replace("northwind", "southwind"),
+            format!("{base}/callback"),
+            format!("{base}/test-callback"),
+            format!("{signup}/"),
+            format!("{signup}?extra=true"),
+            format!("{signup}#fragment"),
+        ] {
+            config.connections[0].signup_redirect_uri = Some(invalid);
+            assert!(config.validate().is_err());
+        }
+        config.connections[0].signup_redirect_uri = None;
+        config.connections[1].signup_redirect_uri =
+            Some(signup.replace("northwind", "northwindsso"));
+        assert!(config.validate().is_err());
+    }
 
     #[test]
     fn ldap_test_callback_is_exact_and_pinned_to_the_login_authority() {

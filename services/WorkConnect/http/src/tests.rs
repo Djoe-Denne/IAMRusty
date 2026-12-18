@@ -193,8 +193,13 @@ impl Authenticator for Peer {
         Ok(None)
     }
 
-    async fn authenticate(&self, _: Option<String>, _: Evidence) -> Result<String, Failure> {
-        Err(Failure::Denied)
+    async fn authenticate(&self, _: Option<String>, proof: Evidence) -> Result<String, Failure> {
+        match proof {
+            Evidence::Directory(user, password) if user == "alex" && password == "synthetic" => {
+                Ok("directory-id".into())
+            }
+            _ => Err(Failure::Denied),
+        }
     }
 }
 
@@ -223,6 +228,7 @@ fn router() -> Router {
             client_id: "client".into(),
             redirect_uri: CALLBACK.into(),
             test_redirect_uri: None,
+            signup_redirect_uri: None,
         },
         "synthetic",
         Arc::new(Peer),
@@ -311,6 +317,121 @@ fn authorize_path(state: &str, response_type: &str, redirect_uri: &str) -> Strin
         digest("nonce"),
         digest("verifier")
     )
+}
+
+async fn directory_tab(server: &TestServer, state: &str) -> (String, String) {
+    let response = server
+        .get(&authorize_path(state, "code", ENCODED_CALLBACK))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    let html = response.text();
+    let attempt = html
+        .split_once(r#"type="hidden" name="attempt" value=""#)
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .expect("hidden directory attempt")
+        .0;
+    let binding = response.headers()[header::SET_COOKIE]
+        .to_str()
+        .expect("cookie");
+    let (cookie, attributes) = binding.split_once(';').expect("binding attributes");
+    let (name, handle) = cookie.split_once('=').expect("binding value");
+    assert_eq!(name, format!("__Host-work-east.{attempt}"));
+    assert!(work_connect_domain::is_digest(attempt));
+    assert!(!html.contains(handle));
+    for attribute in [
+        "HttpOnly",
+        "Secure",
+        "Path=/",
+        "Max-Age=300",
+        "SameSite=Strict",
+    ] {
+        assert!(attributes.split(';').any(|item| item.trim() == attribute));
+    }
+    (attempt.to_owned(), cookie.to_owned())
+}
+
+async fn directory_post(
+    server: &TestServer,
+    cookies: &str,
+    body: String,
+) -> axum_test::TestResponse {
+    server
+        .post("/east/ldap")
+        .add_header(header::ORIGIN, "https://login.example")
+        .add_header(header::COOKIE, cookies)
+        .content_type("application/x-www-form-urlencoded")
+        .bytes(axum::body::Bytes::from(body))
+        .await
+}
+
+#[tokio::test]
+async fn concurrent_directory_tabs_clear_only_their_own_binding() {
+    let server = server();
+    for cancel_first in [true, false] {
+        let (first, a) = directory_tab(&server, "first").await;
+        let (second, b) = directory_tab(&server, "second").await;
+        assert_ne!(first, second);
+        let both = format!("{b}; {a}");
+        for (state, attempt, cookies, cancel) in [
+            ("first", first, &both, cancel_first),
+            ("second", second, &b, !cancel_first),
+        ] {
+            let fields = if cancel {
+                "action=cancel"
+            } else {
+                "action=login&user=alex&password=synthetic"
+            };
+            let response =
+                directory_post(&server, cookies, format!("attempt={attempt}&{fields}")).await;
+            assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
+            let location = response.headers()[header::LOCATION]
+                .to_str()
+                .expect("callback");
+            if cancel {
+                assert_eq!(
+                    location,
+                    format!("{CALLBACK}?state={state}&error=access_denied")
+                );
+            } else {
+                assert!(location.starts_with(&format!("{CALLBACK}?state={state}&code=")));
+            }
+            let clears = response.headers().get_all(header::SET_COOKIE);
+            assert_eq!(clears.iter().count(), 1);
+            let clear = clears
+                .iter()
+                .next()
+                .expect("expiry")
+                .to_str()
+                .expect("cookie");
+            assert!(clear.starts_with(&format!("__Host-work-east.{attempt}=;")));
+            assert!(clear.contains("Max-Age=0"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_directory_binding_or_oversize_never_consumes_the_selected_tab() {
+    let server = server();
+    let (attempt, a) = directory_tab(&server, "first").await;
+    let (_, b) = directory_tab(&server, "second").await;
+    let (name, _) = a.split_once('=').expect("first binding");
+    let (_, other) = b.split_once('=').expect("second binding");
+    let fields = format!("action=cancel&attempt={attempt}&user=");
+    let exact = format!("{fields}{}", "x".repeat(8192 - fields.len()));
+    for (cookies, body) in [
+        (format!("{name}={other}"), fields.clone()),
+        (b, fields.clone()),
+        (format!("{a}; {a}"), fields),
+        (a.clone(), "action=cancel".to_owned()),
+        (a.clone(), format!("{exact}x")),
+    ] {
+        let response = directory_post(&server, &cookies, body).await;
+        assert_eq!(response.status_code(), StatusCode::BAD_REQUEST);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+        assert!(response.headers().get(header::LOCATION).is_none());
+    }
+    let response = directory_post(&server, &a, exact).await;
+    assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]

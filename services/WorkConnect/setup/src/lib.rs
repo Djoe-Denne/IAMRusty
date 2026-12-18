@@ -118,6 +118,7 @@ impl AppBuilder {
                 client_id: item.client_id,
                 redirect_uri: item.redirect_uri,
                 test_redirect_uri: item.test_redirect_uri,
+                signup_redirect_uri: item.signup_redirect_uri,
             };
             entries.push((
                 item.slug,

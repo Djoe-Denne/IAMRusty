@@ -91,6 +91,7 @@ fn bridge(store: Arc<Pending>, org: u128) -> Bridge {
             client_id: "client".into(),
             redirect_uri: CALLBACK.into(),
             test_redirect_uri: None,
+            signup_redirect_uri: None,
         },
         "synthetic",
         Arc::new(TestPeer),
@@ -117,11 +118,28 @@ fn proof(user: &str) -> Evidence {
 }
 
 #[tokio::test]
-async fn login_and_test_codes_are_bound_to_the_selected_callback() {
+async fn login_test_and_signup_codes_are_bound_to_the_selected_callback() {
     let mut bridge = bridge(Arc::default(), 1);
     let test = "https://app.example.org/test-callback";
+    let signup = "https://app.example.org/signup-callback";
     bridge.client.test_redirect_uri = Some(test.to_owned());
-    for (selected, other) in [(test, CALLBACK), (CALLBACK, test)] {
+    let invalid_signup = || Authorization {
+        redirect_uri: signup.to_owned(),
+        code_challenge_method: "plain".into(),
+        ..request()
+    };
+    assert!(matches!(
+        bridge.begin(invalid_signup()).await,
+        Err(BeginFailure::Denied)
+    ));
+    bridge.client.signup_redirect_uri = Some(signup.to_owned());
+    let error = format!("{signup}?state=opaque%3D1%26extra&error=invalid_request");
+    assert!(matches!(
+        bridge.begin(invalid_signup()).await,
+        Err(BeginFailure::Redirect(url)) if url.as_str() == error
+    ));
+    let callbacks = [CALLBACK, test, signup];
+    for selected in callbacks {
         let start = || Authorization {
             redirect_uri: selected.to_owned(),
             ..request()
@@ -135,12 +153,14 @@ async fn login_and_test_codes_are_bound_to_the_selected_callback() {
             .unwrap();
         assert_eq!(returned.as_str().split('?').next(), Some(selected));
         let code = returned.query_pairs().find(|(k, _)| k == "code").unwrap().1;
-        assert!(matches!(
-            bridge
-                .redeem("client", "synthetic", other, &code, VERIFIER)
-                .await,
-            Err(Failure::Denied),
-        ));
+        for other in callbacks.into_iter().filter(|uri| *uri != selected) {
+            assert!(matches!(
+                bridge
+                    .redeem("client", "synthetic", other, &code, VERIFIER)
+                    .await,
+                Err(Failure::Denied),
+            ));
+        }
         assert!(bridge
             .redeem("client", "synthetic", selected, &code, VERIFIER)
             .await

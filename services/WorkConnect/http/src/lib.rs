@@ -21,7 +21,7 @@ use work_connect_application::command::{
     BeginAuthorizationCommand, CompleteAuthenticationCommand, RedeemAuthorizationCodeCommand,
 };
 use work_connect_application::{BeginOutcome, WorkConnectMetrics};
-use work_connect_domain::{port::Evidence, Authorization, Failure};
+use work_connect_domain::{digest, is_digest, port::Evidence, Authorization, Failure};
 
 /// Shared standalone and monolith prefix.
 pub const SERVICE_PREFIX: &str = "/work-connect";
@@ -168,16 +168,26 @@ async fn authorize(
         BeginOutcome::Started(start) => start,
         BeginOutcome::Redirect(url) => return Ok(Redirect::to(url.as_str()).into_response()),
     };
-    let (page, same_site) = match start.location {
-        None => (
-            directory_form(state.form.clone(), &start.callback)?,
-            "Strict",
+    let (page, name, same_site) = match start.location {
+        None => {
+            // Only a one-way selector goes in the page. The random handle stays HttpOnly.
+            let attempt = digest(&start.handle);
+            let html = state.form.replace("{{attempt}}", &attempt);
+            (
+                directory_form(html, &start.callback)?,
+                format!("{}.{attempt}", state.cookie),
+                "Strict",
+            )
+        }
+        Some(location) => (
+            Redirect::to(&location).into_response(),
+            state.cookie.clone(),
+            "None",
         ),
-        Some(location) => (Redirect::to(&location).into_response(), "None"),
     };
     let cookie = format!(
-        "{}={}; HttpOnly; Secure; Path=/; Max-Age=300; SameSite={same_site}",
-        state.cookie, start.handle
+        "{name}={}; HttpOnly; Secure; Path=/; Max-Age=300; SameSite={same_site}",
+        start.handle
     );
     Ok(([(header::SET_COOKIE, cookie)], page).into_response())
 }
@@ -218,6 +228,7 @@ fn same_origin(headers: &HeaderMap, expected: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DirectoryForm {
+    attempt: String,
     user: Option<String>,
     password: Option<String>,
     action: String,
@@ -240,7 +251,7 @@ async fn ldap(
         )),
         _ => return Err(Failure::Denied.into()),
     };
-    finish(&state, &headers, proof).await
+    finish(&state, &headers, Some(&data.attempt), proof).await
 }
 
 #[derive(Deserialize)]
@@ -256,23 +267,31 @@ async fn acs(
     form: Result<Form<PostBinding>, axum::extract::rejection::FormRejection>,
 ) -> Result<Response, Rejection> {
     let Form(data) = form.map_err(|_| Failure::Denied)?;
-    finish(&state, &headers, Some(Evidence::Assertion(data.response))).await
+    let proof = Evidence::Assertion(data.response);
+    finish(&state, &headers, None, Some(proof)).await
 }
 
 async fn finish(
     state: &Endpoints,
     headers: &HeaderMap,
+    attempt: Option<&str>,
     proof: Option<Evidence>,
 ) -> Result<Response, Rejection> {
+    let (cookie, same_site) = match attempt {
+        Some(selector) if is_digest(selector) => (format!("{}.{selector}", state.cookie), "Strict"),
+        Some(_) => return Err(Failure::Denied.into()),
+        None => (state.cookie.clone(), "None"),
+    };
     let mut handles = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|line| line.split(';'))
         .filter_map(|item| item.trim().split_once('='))
-        .filter_map(|(name, value)| (name == state.cookie).then_some(value));
+        .filter_map(|(name, value)| (name == cookie).then_some(value));
     let handle = handles.next().ok_or(Failure::Denied)?;
-    if handles.next().is_some() {
+    // Reject a relabelled cookie before the command consumes its transaction.
+    if handles.next().is_some() || attempt.is_some_and(|selector| digest(handle) != selector) {
         return Err(Failure::Denied.into());
     }
     let command = CompleteAuthenticationCommand::new(state.slug.clone(), handle.to_owned(), proof);
@@ -280,10 +299,7 @@ async fn finish(
         .commands
         .execute_once(command, CommandContext::new())
         .await?;
-    let clear = format!(
-        "{}=; HttpOnly; Secure; Path=/; Max-Age=0; SameSite=None",
-        state.cookie
-    );
+    let clear = format!("{cookie}=; HttpOnly; Secure; Path=/; Max-Age=0; SameSite={same_site}");
     Ok(([(header::SET_COOKIE, clear)], Redirect::to(target.as_str())).into_response())
 }
 

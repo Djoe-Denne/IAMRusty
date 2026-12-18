@@ -124,6 +124,7 @@ mod tests {
             client_id: "north".into(),
             redirect_uri: "https://work.example.org/callback".into(),
             test_redirect_uri: None,
+            signup_redirect_uri: None,
         };
         let nonce = Nonce::new_random_len(32);
         let encoded = signer

@@ -11,6 +11,14 @@ connection. The [example](config/example.toml) uses reserved domains and file
 references, not usable credentials. It illustrates the callback the browser
 integration will need; deploying the bridge does not add that callback to IAM.
 
+For enterprise LDAP, register the exact Login/Link `redirect_uri` at
+`/iam/api/auth/{slug}/callback` and a separate `test_redirect_uri` at
+`/iam/api/auth/{slug}/test-callback`. To enable Signup, also set
+`signup_redirect_uri` to `/iam/api/auth/{slug}/signup-callback`. Use absolute
+HTTPS URIs on the same IAM origin. Signup requires Test; omitting Signup keeps
+it disabled. SAML continues to use only its original callback. Codes are
+bound to the selected callback and the S256 proof.
+
 ## Code and ownership
 
 - `domain`: validated authorization inputs, issuer-scoped subjects, protocol
