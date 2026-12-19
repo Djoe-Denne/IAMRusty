@@ -493,7 +493,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("'push'", job["if"])
         self.assertIn("refs/heads/master", job["if"])
         self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "pull-requests": "read"})
-        self.assertEqual(value["jobs"]["sonar"]["needs"], ["merge-coverage", "clippy", "plan", "web"])
+        self.assertEqual(value["jobs"]["sonar"]["needs"],
+                         ["merge-coverage", "clippy", "plan", "web", "web-coverage-admission"])
         stage, pages = (value["jobs"][name] for name in ("e2e-pages-stage", "e2e-pages"))
         self.assertEqual(stage["needs"], ["k6-e2e"])
         self.assertEqual(stage["permissions"], dict(contents="read", actions="read"))

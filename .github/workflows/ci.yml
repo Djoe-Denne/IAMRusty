@@ -82,13 +82,85 @@ jobs:
           python3 -B ops/ci/pr_scope.py plan --event "$EVENT_NAME" \
             --base "$BASE_SHA" --head "$HEAD_SHA" --tested "$TESTED_SHA" "${args[@]}"
 
+  web-coverage:
+    name: Web coverage (untrusted producer, no Sonar credentials)
+    needs: [plan]
+    if: needs.plan.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.web-coverage-raw-upload.outputs.artifact-id }}
+      report_attempt: ${{ github.run_attempt }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.13.1"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked Web dependencies for coverage
+        run: npm --prefix web ci --ignore-scripts
+      - name: Test Web code and produce independent LCOV
+        env:
+          AIFORALL_SONAR_PROJECT_ROOT: ${{ github.workspace }}
+        run: npm --prefix web run test:coverage
+      - name: Create Web coverage evidence
+        run: python3 -B ops/ci/web_coverage.py create --root . --report web/coverage/lcov.info --output target/sonar/web-coverage-raw
+      - name: Retain raw Web coverage evidence
+        id: web-coverage-raw-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-coverage-raw-${{ github.run_attempt }}
+          path: target/sonar/web-coverage-raw/
+          if-no-files-found: error
+          retention-days: 7
+
+  web-coverage-admission:
+    name: Web coverage admission (no Sonar credentials)
+    needs: [plan, web-coverage]
+    if: needs.plan.outputs.docs_only != 'true' && needs.web-coverage.result == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.web-lcov-upload.outputs.artifact-id }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.13.1"
+      - name: Download raw Web coverage from the same run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.web-coverage.outputs.artifact_id }}
+          digest-mismatch: error
+          path: target/sonar/web-coverage-raw
+      - name: Validate and admit Web coverage evidence
+        env:
+          PRODUCER_ATTEMPT: ${{ needs.web-coverage.outputs.report_attempt }}
+        run: python3 -B ops/ci/web_coverage.py admit --root . --source target/sonar/web-coverage-raw --output target/sonar/web-coverage --producer-attempt "$PRODUCER_ATTEMPT"
+      - name: Retain admitted Web coverage evidence
+        id: web-lcov-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-lcov-${{ github.run_attempt }}
+          path: target/sonar/web-coverage/
+          if-no-files-found: error
+          retention-days: 7
+
   web:
     name: Web (build and Envoy smoke)
     needs: [plan]
     if: fromJSON(needs.plan.outputs.selection).full
     runs-on: ubuntu-24.04
-    outputs:
-      artifact_id: ${{ steps.web-lcov-upload.outputs.artifact-id }}
     env:
       WEB_SMOKE_ENVOY: ${{ github.workspace }}/.tmp/aiforall-web-envoy.json
     steps:
@@ -106,18 +178,6 @@ jobs:
         run: npm --prefix web run lint
       - name: Type check
         run: npm --prefix web run typecheck
-      - name: Test Web code and produce independent LCOV
-        env:
-          AIFORALL_SONAR_PROJECT_ROOT: ${{ github.workspace }}
-        run: npm --prefix web run test:coverage
-      - name: Retain Web coverage evidence
-        id: web-lcov-upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-lcov-${{ github.run_attempt }}
-          path: web/coverage/lcov.info
-          if-no-files-found: error
-          retention-days: 7
       - name: Build the release image
         run: docker build --tag aiforall-web:ci --file runtime/web/Dockerfile .
       - name: Install Chromium
@@ -876,11 +936,12 @@ jobs:
   sonar:
     name: SonarCloud
     runs-on: ubuntu-24.04
-    needs: [merge-coverage, clippy, plan, web]
+    needs: [merge-coverage, clippy, plan, web, web-coverage-admission]
     # Scoped coverage intentionally skips unrelated lanes upstream.
     if: >-
       ${{ !cancelled() && needs.merge-coverage.result == 'success' &&
       needs.clippy.result == 'success' && needs.plan.result == 'success' &&
+      needs.web-coverage-admission.result == 'success' &&
       (needs.web.result == 'success' ||
       (needs.web.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).full)) &&
       (needs.merge-coverage.outputs.authoritative == 'true' ||
@@ -914,15 +975,14 @@ jobs:
           artifact-ids: ${{ needs.clippy.outputs.artifact_id }}
           digest-mismatch: error
           path: target/sonar
-      - name: Download Web coverage from the same run
-        if: needs.web.result == 'success'
+      - name: Download admitted Web coverage from the same run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
-          artifact-ids: ${{ needs.web.outputs.artifact_id }}
+          artifact-ids: ${{ needs.web-coverage-admission.outputs.artifact_id }}
           digest-mismatch: error
-          path: web/coverage
+          path: target/sonar/web-coverage
       - name: Admit only complete current-source reports for the selected scope
         env:
           CI_EXECUTION_SCOPE: ${{ needs.plan.outputs.selection }}
@@ -965,33 +1025,6 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: git checkout --detach "$HEAD_SHA"
-      - name: Set up Node for reduced-scope Web coverage
-        if: needs.web.result == 'skipped' && (github.event_name != 'pull_request' || steps.pr-source.outcome == 'success')
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.13.1"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install Web dependencies for reduced-scope coverage
-        if: needs.web.result == 'skipped' && (github.event_name != 'pull_request' || steps.pr-source.outcome == 'success')
-        run: npm --prefix web ci --ignore-scripts
-      - name: Generate Web coverage for reduced-scope Sonar
-        if: needs.web.result == 'skipped' && (github.event_name != 'pull_request' || steps.pr-source.outcome == 'success')
-        env:
-          AIFORALL_SONAR_PROJECT_ROOT: ${{ github.workspace }}
-        run: npm --prefix web run test:coverage
-      - name: Verify Web LCOV for the monorepo scan
-        if: github.event_name != 'pull_request' || steps.pr-source.outcome == 'success'
-        run: |
-          python3 -B - <<'PY'
-          from pathlib import Path
-          report = Path("web/coverage/lcov.info")
-          records = [line[3:] for line in report.read_text(encoding="utf-8").splitlines()
-                     if line.startswith("SF:")]
-          if not records or any(not path.startswith("web/src/") or not Path(path).is_file()
-                                for path in records):
-              raise SystemExit("Web LCOV must reference existing repository-relative web/src files")
-          PY
       - name: SonarCloud scan
         id: scan
         if: github.event_name != 'pull_request' || steps.pr-source.outcome == 'success'
@@ -1002,14 +1035,14 @@ jobs:
           args: >
             -Dsonar.qualitygate.wait=${{ github.event_name == 'pull_request' && 'true' || 'false' }}
             -Dsonar.rust.lcov.reportPaths=lcov.info
-            -Dsonar.javascript.lcov.reportPaths=web/coverage/lcov.info
+            -Dsonar.javascript.lcov.reportPaths=target/sonar/web-coverage/lcov.info
             -Dsonar.rust.clippyReport.reportPaths=${{ github.event_name != 'pull_request' && 'target/sonar/clippy.json' || (steps.pr-quality.outputs.has_clippy == 'true' && 'target/sonar/clippy-pr.json' || '') }}
 
   ci-status:
     name: CI scope and result
     if: always()
     runs-on: ubuntu-24.04
-    needs: [fmt, plan, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, build-work-connect, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
+    needs: [fmt, plan, web-coverage, web-coverage-admission, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, build-work-connect, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

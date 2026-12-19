@@ -6,9 +6,11 @@ rule decisions; it does not provision SonarCloud resources or change the
 Rust profile.
 
 Current delivery uses the canonical `Djoe-Denne_IAMRusty` monorepo project
-under ADR 0501 for Web TypeScript analysis and LCOV. ADR 0509 remains a
-proposed independent-project alternative; the promotion procedure below does
-not describe that current canonical-project wiring.
+under ADR 0501 for Web TypeScript analysis and LCOV. Separate no-token producer
+and admission jobs create and validate the evidence before the Sonar job
+downloads it. ADR 0509 remains a proposed independent-project alternative; the
+promotion procedure below does not describe that current canonical-project
+wiring.
 
 ## Qualification inventory
 
@@ -120,8 +122,10 @@ baseline and use Web LCOV from successful tests of the exact source. Use
 `web/` as the scanner project base for its `sonar-project.properties`, and
 bind the proposed `Djoe-Denne_IAMRusty_Web` key to the same repository. The
 current CI instead admits its attempt-specific LCOV artifact to the canonical
-monorepo gate; it does not admit that artifact to this proposed independent
-gate. Prove a missing, mismatched or empty artifact is rejected. Prove a
+monorepo gate after separate no-token production and admission jobs; it does
+not admit that artifact to this proposed independent gate. Receipts establish
+freshness and structural consistency, not honest execution by a malicious
+producer. Prove a missing, mismatched or empty artifact is rejected. Prove a
 failing Web gate, unchecked security hotspot, and insufficient coverage or
 duplication regression cannot pass even with green Rust. Verify same-repo,
 fork, Dependabot and unrelated PR behavior before turning on required
