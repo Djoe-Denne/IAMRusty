@@ -440,6 +440,9 @@ class LaunchTests(unittest.TestCase):
                            started=1, completed=None, iterations=1, requests=0,
                             checks={"registration-start": dict(passes=0, fails=1)})
             (output / "private/summary.json").write_text(json.dumps(partial), encoding="utf-8")
+            logout = dict(case=case, run_id=RUN, status=503, phase="final", no_store=False)
+            receipt = output / "private/summary.json.logout.json"
+            receipt.write_text(json.dumps(logout), encoding="utf-8")
             r = runtime(root)
             r.cli = Mock()
             r.state.update(tools={role: dict(path="/unexecuted/" + role, sha256="hash", version="pinned") for role in ("k6", "chromium")},
@@ -457,6 +460,14 @@ class LaunchTests(unittest.TestCase):
             observed = r.state["process_evidence"][case]
             self.assertEqual((observed["exit"], observed["summary_status"], observed["failed_summary"]),
                              (99, "captured", partial))
+            self.assertEqual(observed["logout_observation"],
+                             {key: value for key, value in logout.items() if key not in ("case", "run_id")})
+            for invalid in ({**logout, "run_id": "stale"}, {**logout, "phase": "unknown"},
+                            {**logout, "no_store": 1}, {**logout, "status": 42},
+                            {**logout, "extra": "SENTINEL"}):
+                with self.subTest(invalid=invalid):
+                    receipt.write_text(json.dumps(invalid), encoding="utf-8")
+                    self.assertIsNone(campaign.read_oauth_logout_observation(receipt, RUN, case))
             self.assertEqual(r.state["stage"], "scenario:" + case)
             self.assertEqual(r.state["completed_cases"], [])
             parent.publish.assert_called_once_with("processes.json", {case: observed})

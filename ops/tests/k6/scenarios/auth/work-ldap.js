@@ -7,6 +7,7 @@ import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
 import { codeAt } from '../../lib/totp.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
+import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
 const CASE = 'auth-work-ldap';
 const contract = scenarioContract(CASE);
@@ -18,10 +19,21 @@ const secondIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:1
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
-// Bounded diagnostics for refused browser operations. Only booleans, counters
-// and observed statuses leave the browser; keys and response bodies stay private.
-let revokedMfaObservation = null;
-let refusalObservation = null;
+// Bounded diagnostics cross the VU/handleSummary runtime boundary as gauges.
+// Only booleans, counters and observed statuses leave the browser; keys, URLs
+// and response bodies stay private.
+const refusalGauges = observationGauges('ldap_test_refusal', [
+  'attempt', 'key', 'ch_started', 'ch_failed', 'ch_finished', 'ch_status',
+  'co_started', 'co_failed', 'co_finished', 'status', 'oracle_status', 'returned',
+  'signed_out', 'single', 'envelope', 'reason',
+]);
+const revokedMfaGauges = observationGauges('ldap_test_revoked_mfa', [
+  'status', 'alert', 'started', 'failed', 'single', 'reason', 'signed_out',
+]);
+const refusalAttempts = { cancel: 1, unlinked: 2, 'same-name': 3, 'wrong-password': 4, disabled: 5 };
+const refusalAttemptNames = Object.fromEntries(
+  Object.entries(refusalAttempts).map(([name, value]) => [value, name]),
+);
 
 function inputs() {
   try {
@@ -407,7 +419,7 @@ async function refusal(entry, attempt, user = 'alex') {
     const key = await page.evaluate(() => window.__ldapKeyAtDocumentStart === true).catch(() => false);
     const result = await failure(400, expected);
     const anonymous = await signedOut(context);
-    refusalObservation = {
+    const observation = {
       attempt,
       key,
       ch_started: requests.challenge.started,
@@ -425,6 +437,7 @@ async function refusal(entry, attempt, user = 'alex') {
       envelope: Boolean(result.envelope),
       reason: Boolean(result.reason),
     };
+    recordObservation(refusalGauges, observation, { attempt: (value) => refusalAttempts[value] });
     if (!contract.check(result, {
       [`${attempt}-browser-return`]: () => returned,
       [`${attempt}-one-completion`]: (r) => r.single,
@@ -640,7 +653,7 @@ async function revokeDuringMfa(operator, factor) {
     const refused = await until(page, (selector) => Boolean(document.querySelector(selector)), 'main [role=alert]');
     const result = await failure(409, 'flow_unavailable');
     const anonymous = await signedOut(context);
-    revokedMfaObservation = {
+    const observation = {
       status: result.observed,
       alert: Boolean(refused),
       started: started.length,
@@ -649,6 +662,7 @@ async function revokeDuringMfa(operator, factor) {
       reason: Boolean(result.reason),
       signed_out: anonymous,
     };
+    recordObservation(revokedMfaGauges, observation);
     expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && anonymous);
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
@@ -738,11 +752,16 @@ export function handleSummary(data) {
       summary[`${__ENV.K6_SUMMARY_PATH}.ldap-${hop}.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
     }
   }
-  if (revokedMfaObservation) {
-    summary[`${__ENV.K6_SUMMARY_PATH}.revoked-mfa.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...revokedMfaObservation });
+  const revokedMfa = observationSummary(data, revokedMfaGauges, {},
+    ['alert', 'single', 'reason', 'signed_out']);
+  if (revokedMfa) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.revoked-mfa.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...revokedMfa });
   }
-  if (refusalObservation) {
-    summary[`${__ENV.K6_SUMMARY_PATH}.refusal.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...refusalObservation });
+  const refusal = observationSummary(data, refusalGauges,
+    { attempt: (value) => refusalAttemptNames[value] },
+    ['key', 'returned', 'signed_out', 'single', 'envelope', 'reason']);
+  if (refusal) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.refusal.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...refusal });
   }
   return summary;
 }

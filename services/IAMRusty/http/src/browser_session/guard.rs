@@ -22,7 +22,7 @@ pub struct BrowserHttpContext {
     replicated_account: bool,
     enterprise_sign_in: bool,
     pub(super) slots: Semaphore,
-    attempts: Mutex<HashMap<IpAddr, (Instant, u16)>>,
+    attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -139,20 +139,34 @@ impl BrowserHttpContext {
     }
 
     fn charge(&self, peer: IpAddr) -> Result<(), BrowserRejection> {
-        let now = Instant::now();
-        let mut attempts = self.attempts.lock().map_err(|_| unavailable())?;
-        attempts.retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(60));
-        if !attempts.contains_key(&peer) && attempts.len() >= 1024 {
-            return Err(BrowserSessionError::Throttled.into());
-        }
-        let (_, count) = attempts.entry(peer).or_insert((now, 0));
-        if *count >= 60 {
-            return Err(BrowserSessionError::Throttled.into());
-        }
-        *count += 1;
-        drop(attempts);
-        Ok(())
+        charge_attempts(
+            &self.attempts,
+            peer,
+            self.limiter.window(),
+            self.limiter.browser_challenge_limit(),
+        )
     }
+}
+
+fn charge_attempts(
+    attempts: &Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    peer: IpAddr,
+    window: Duration,
+    limit: u32,
+) -> Result<(), BrowserRejection> {
+    let now = Instant::now();
+    let mut attempts = attempts.lock().map_err(|_| unavailable())?;
+    attempts.retain(|_, (start, _)| now.duration_since(*start) < window);
+    if !attempts.contains_key(&peer) && attempts.len() >= 1024 {
+        return Err(BrowserSessionError::Throttled.into());
+    }
+    let (_, count) = attempts.entry(peer).or_insert((now, 0));
+    if *count >= limit {
+        return Err(BrowserSessionError::Throttled.into());
+    }
+    *count += 1;
+    drop(attempts);
+    Ok(())
 }
 
 fn secure_transport(origin: &str, extensions: &Extensions) -> bool {
@@ -283,5 +297,47 @@ mod tests {
         transport.insert(PeerClientCertificate { der: vec![] });
         assert!(secure_transport(origin, &transport));
         assert!(!secure_transport("http://iam.example.invalid", &transport));
+    }
+
+    #[test]
+    fn browser_challenge_charge_enforces_configured_limit() {
+        let peer: std::net::IpAddr = "198.51.100.10".parse().unwrap();
+        let limiter = crate::rate_limit::AuthRateLimiter::new(
+            iam_configuration::security::AuthRateLimitConfig {
+                browser_challenge_limit: 2,
+                ..iam_configuration::security::AuthRateLimitConfig::default()
+            },
+            iam_configuration::security::SecurityMode::Verified,
+        )
+        .unwrap();
+        let attempts = std::sync::Mutex::new(std::collections::HashMap::new());
+        assert_eq!(limiter.browser_challenge_limit(), 2);
+        assert_eq!(limiter.window(), std::time::Duration::from_secs(60));
+        assert!(super::charge_attempts(
+            &attempts,
+            peer,
+            limiter.window(),
+            limiter.browser_challenge_limit()
+        )
+        .is_ok());
+        assert!(super::charge_attempts(
+            &attempts,
+            peer,
+            limiter.window(),
+            limiter.browser_challenge_limit()
+        )
+        .is_ok());
+        assert!(matches!(
+            super::charge_attempts(
+                &attempts,
+                peer,
+                limiter.window(),
+                limiter.browser_challenge_limit()
+            ),
+            Err(BrowserRejection(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_attempts"
+            ))
+        ));
     }
 }

@@ -167,6 +167,16 @@ def read_factor_logout_response(path, run_id, case):
     return value
 
 
+def read_oauth_logout_observation(path, run_id, case):
+    """Project only the last bounded OAuth logout status and cache directive."""
+    fields = {"phase", "no_store"}
+    value = read_response_receipt(path, run_id, case, fields)
+    if (value is None or value["phase"] not in ("origin", "final")
+            or type(value["no_store"]) is not bool):
+        return None
+    return value
+
+
 def read_revoked_mfa_observation(path, run_id, case):
     """Project only bounded booleans, counters and the observed status."""
     fields = {"alert", "started", "failed", "single", "reason", "signed_out"}
@@ -669,6 +679,11 @@ class Campaign:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:
                         process["san_response"] = observed
+                if case == "auth-oauth-browser" and child.cleanup is True:
+                    observation = read_oauth_logout_observation(
+                        output / "private/summary.json.logout.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["logout_observation"] = observation
                 if case == evidence.LDAP_CASE and child.cleanup is True:
                     for hop in ("directory", "callback"):
                         receipt = read_response_receipt(output / f"private/summary.json.ldap-{hop}.json",

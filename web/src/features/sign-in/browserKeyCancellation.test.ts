@@ -218,4 +218,22 @@ describe("initial browser signer cancellation before any HTTP challenge", () => 
     const retained = await browserBinding(created.keyId);
     expect(retained.keyId).toBe(created.keyId);
   });
+
+  it("rejects with BindingUnavailable when transaction work throws synchronously", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        const request = new RequestFixture({
+          transaction: () => ({
+            abort: () => {},
+            objectStore: () => { throw new Error("boom"); },
+          }),
+          close: () => {},
+        });
+        queueMicrotask(() => { request.onsuccess?.(); });
+        return request;
+      },
+    });
+    await expect(browserBinding("A".repeat(43))).rejects.toThrow("browser_binding_unavailable");
+  });
 });

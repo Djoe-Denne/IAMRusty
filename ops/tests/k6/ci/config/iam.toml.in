@@ -1,5 +1,8 @@
 [security]
 mode = "local_insecure"
+[security.rate_limit]
+source_limit = 200
+browser_challenge_limit = 300
 [profile_email_verification]
 landing_url = "https://127.0.0.1:18443/account/settings"
 [server]
