@@ -1009,6 +1009,10 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("SONAR_TOKEN", str(job))
             setup = next(step for step in job["steps"] if "actions/setup-node@" in step.get("uses", ""))
             self.assertEqual(setup["with"]["node-version"], "26.13.1")
+        chromium = next(step for step in producer["steps"] if step.get("name") ==
+                        "Install Chromium for Playwright browser coverage")
+        self.assertEqual(chromium["working-directory"], "web")
+        self.assertIn("playwright install --with-deps chromium", chromium["run"])
         test = next(step for step in producer["steps"] if step.get("name") ==
                     "Test Web code and produce independent LCOV")
         self.assertEqual(test["env"]["AIFORALL_SONAR_PROJECT_ROOT"], "${{ github.workspace }}")
@@ -1023,6 +1027,10 @@ class ReportTests(unittest.TestCase):
                             "Download raw Web coverage from the same run")
         self.assertEqual(raw_download["with"]["artifact-ids"], "${{ needs.web-coverage.outputs.artifact_id }}")
         self.assertEqual(raw_download["with"]["digest-mismatch"], "error")
+        contract_proof_step = next(step for step in admission["steps"] if step.get("name") ==
+                                   "Verify formal Web-Backend contract proofs and mutations")
+        self.assertIn("ops/ci/contract_proof.py verify --contract contracts/web-backend-contract.json --verify-mutations",
+                      contract_proof_step["run"])
         validate = next(step for step in admission["steps"] if step.get("name") ==
                         "Validate and admit Web coverage evidence")
         self.assertIn("ops/ci/web_coverage.py admit", validate["run"])

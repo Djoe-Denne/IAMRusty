@@ -11,8 +11,8 @@ import subprocess
 from pipeline import ROOT, evidence_identity
 
 
-SCHEMA = "aiforall.ci-web-coverage/v1"
-ADMISSION_SCHEMA = "aiforall.ci-web-coverage-admission/v1"
+SCHEMA = "aiforall.ci-web-coverage/v2"
+ADMISSION_SCHEMA = "aiforall.ci-web-coverage-admission/v2"
 MAX_REPORT_BYTES = 64 * 1024 ** 2
 MAX_RECEIPT_BYTES = 1024 ** 2
 SUMMARY_FIELDS = ("FNF", "FNH", "LF", "LH", "BRF", "BRH")
@@ -235,13 +235,25 @@ def parse_report(root, raw):
 
 def tool_identity(root, node):
     package, _ = read_json(root, "web/package.json")
-    version = package.get("devDependencies", {}).get("vitest")
-    if not isinstance(version, str) or not version:
+    dev_deps = package.get("devDependencies", {})
+    if not isinstance(dev_deps, dict):
+        raise ValueError("Web package devDependencies must be an object")
+    vitest_version = dev_deps.get("vitest")
+    if not isinstance(vitest_version, str) or not vitest_version:
         raise ValueError("Web package has no explicit Vitest version")
+    playwright_version = dev_deps.get("@playwright/test")
+    if not isinstance(playwright_version, str) or not playwright_version:
+        raise ValueError("Web package has no explicit Playwright version")
     return {
-        "tool": {"node": node, "vitest": version},
+        "tool": {
+            "node": node,
+            "playwright": playwright_version,
+            "vitest": vitest_version,
+        },
+        "merge_script_sha256": file_sha256(root, "web/tooling/merge-coverage.mjs"),
         "package_json_sha256": file_sha256(root, "web/package.json"),
         "package_lock_sha256": file_sha256(root, "web/package-lock.json"),
+        "playwright_login_config_sha256": file_sha256(root, "web/playwright.login.config.ts"),
         "vitest_config_sha256": file_sha256(root, "web/vitest.config.ts"),
     }
 

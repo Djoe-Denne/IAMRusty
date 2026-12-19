@@ -1,4 +1,4 @@
-import { expect, test, type Request as BrowserRequest, type BrowserContext, type Page, type Route, type TestInfo } from "@playwright/test";
+import { expect, test, type Request as BrowserRequest, type BrowserContext, type Page, type Route, type TestInfo } from "./coverageFixture.ts";
 import { calculateThumbprint } from "dpop";
 import { profiles } from "./profiles";
 

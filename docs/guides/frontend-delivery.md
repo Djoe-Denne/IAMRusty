@@ -7,10 +7,14 @@ relevant sections. The shared MUI theme implements accepted tokens, and the
 React Router data boundary owns route requests and cancellation.
 
 1. For new UI behavior, use the test engineer to agree observable states and
-   an expected failing assertion. Test loaders and transformations with a
-   small unit test; use browser tests for keyboard, navigation, responsive
-   layout and meaningful user journeys. A browser fixture is not evidence
-   of real IAM authorization or HTTPS policy. Keep the existing Envoy smoke.
+   an expected failing assertion. Test pure transformations and abort edge
+   cases with a small unit test; use Playwright browser tests against the
+   Stateful Contract Twin ([ADR 0510](../adr/0510-web-e2e-coverage-and-contract-proof.md))
+   for keyboard, navigation, responsive layout and meaningful user journeys,
+   which contribute directly to the admitted Web LCOV report. When a route or
+   wire DTO changes, update `contracts/web-backend-contract.json` and verify
+   `ops/ci/contract_proof.py`. A browser fixture is not evidence of real IAM
+   authorization or HTTPS policy. Keep the existing Envoy smoke.
 2. The implementer uses [Web instructions](../../web/AGENTS.md). Prefer
    local/native/MUI components. For a new dependency, record necessity,
    license, maintenance, advisories, bundle impact and accessibility. Run

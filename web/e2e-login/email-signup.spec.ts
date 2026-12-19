@@ -1,5 +1,5 @@
 import { getContrastRatio } from "@mui/material/styles";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./coverageFixture.ts";
 import { calculateThumbprint } from "dpop";
 import { profiles } from "./profiles";
 

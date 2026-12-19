@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./coverageFixture.ts";
 import { calculateThumbprint } from "dpop";
 
 // STORY-001 v2 E3. Simulated responses prove Web handling, not IAM admission.

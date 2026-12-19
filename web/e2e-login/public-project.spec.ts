@@ -1,14 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./coverageFixture.ts";
+import { makeContractProjectResponse } from "../tooling/contract-twin/validator.ts";
 
 const projectId = "00fbda13-b49e-40f5-9447-db2fdff6517f";
 const projectPath = `/projects/${projectId}`;
 const apiPath = `/manifesto/api/projects/${projectId}`;
+const projectDescription = "A shared planting calendar and seed library.";
 const project = {
-  id: projectId,
-  name: "Community Garden",
-  description: "A shared planting calendar and seed library.",
-  visibility: "public",
-  status: "active",
+  ...makeContractProjectResponse({
+    id: projectId,
+    name: "Community Garden",
+    description: projectDescription,
+    visibility: "public",
+    status: "active",
+  }),
+  description: projectDescription,
 };
 
 test("a visitor can read the public project directly and after reload", async ({ context, page, baseURL }, testInfo) => {

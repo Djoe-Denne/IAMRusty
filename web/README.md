@@ -15,8 +15,16 @@ npm run dev
 ```
 
 Open `http://127.0.0.1:5173/status`. Start the existing host backend with
-`just up-infra` and `just monolith` when the status screen needs a live IAM API.
-Vite forwards service-relative paths to `http://127.0.0.1:8080`. Set
+`just up-infra` and `just monolith` when the status screen needs a live IAM API,
+or run the autonomous Stateful Contract Twin without Docker or Postgres:
+
+```powershell
+npm run dev:twin
+$env:AIFORALL_DEV_API = "http://127.0.0.1:15186"
+npm run dev
+```
+
+Vite forwards service-relative paths to `http://127.0.0.1:8080` by default. Set
 `AIFORALL_DEV_API` to select a different local backend; it is a dev-server
 setting, not a value embedded in the bundle.
 
@@ -101,11 +109,15 @@ and runs Playwright through an isolated Envoy listener using the checked-in
 route matches and a simulated IAM endpoint. An independent Chromium fixture
 checks the sign-in interface, including appearance selection. The smoke
 verifies delivery routing, not the real IAM service, HTTPS, mesh authorization
-or a Kind rollout. Every non-doc CI scope produces Vitest LCOV in an
-unprivileged `web-coverage` job. A separate no-token admission job validates
+or a Kind rollout. Every non-doc CI scope produces merged Vitest unit and Playwright Chromium V8
+LCOV (`npm --prefix web run test:coverage`) in an unprivileged `web-coverage`
+job. A separate no-token admission job runs the formal Web-backend contract
+prover and mutation suite (`ops/ci/contract_proof.py`) and validates
 source/run/attempt identity, report and tool hashes, canonical paths and the
 exact application-file inventory before the canonical `Djoe-Denne_IAMRusty`
-SonarCloud project imports the artifact alongside Rust. The Sonar job only
+SonarCloud project imports the artifact alongside Rust. See
+[ADR 0510](../docs/adr/0510-web-e2e-coverage-and-contract-proof.md) and its
+[contract](../docs/contracts/web-e2e-coverage-and-contract-proof.md). The Sonar job only
 downloads the admitted artifact. Reduced Rust-only PRs use the same producer
 and admission jobs without repeating the heavy Web build and browser smoke
 jobs. Receipts prove freshness and structural consistency, not honest test
