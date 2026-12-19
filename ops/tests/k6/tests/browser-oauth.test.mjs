@@ -12,6 +12,15 @@ const keyUrl = `data:text/javascript;base64,${Buffer.from(await load('browser-ke
 const source = (await load('browser-oauth.js')).replace("'./browser-key.js'", JSON.stringify(keyUrl));
 const { authorization, browserOAuth, safeBody } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const metricValues = new Map();
+class OfflineMetric {
+  constructor(name) { this.name = name; metricValues.set(name, this); }
+  add(value) { this.value = value; }
+}
+globalThis.__oauthMetrics = { Counter: OfflineMetric, Gauge: OfflineMetric };
+const summaryUrl = `data:text/javascript;base64,${Buffer.from((await load('summary.js'))
+  .replace("import { Counter, Gauge } from 'k6/metrics';",
+    'const { Counter, Gauge } = globalThis.__oauthMetrics;')).toString('base64')}`;
 const origin = 'https://127.0.0.1:18443';
 const provider = 'https://localhost:18445/oauth/authorize';
 const callback = origin + '/iam/api/auth/github/signup-callback';
@@ -189,7 +198,7 @@ test('linked sign-in checks both originating page and direct home through the sa
     }; },
   };
   globalThis.__oauthTarget = { origin, provider, run_id: 'a'.repeat(32) };
-  globalThis.__oauthContract = { thresholds: {}, start() {}, finish() {},
+  globalThis.__oauthContract = { thresholds: {}, start() {}, finish() {}, summary() { return {}; },
     check(value, predicates) {
       const name = Object.keys(predicates)[0];
       checks.push({ name, value });
@@ -206,11 +215,18 @@ test('linked sign-in checks both originating page and direct home through the sa
       'const scenarioContract = () => globalThis.__oauthContract;')
     .replace("import { campaignTarget } from '../../lib/campaign-target.js';",
       'const campaignTarget = () => globalThis.__oauthTarget;')
-    .replace("'../../lib/browser-oauth.js'", JSON.stringify(helperUrl));
+    .replace("'../../lib/browser-oauth.js'", JSON.stringify(helperUrl))
+    .replace("'../../lib/summary.js'", JSON.stringify(summaryUrl));
   const module = await import(`data:text/javascript;base64,${Buffer.from(scenario).toString('base64')}`);
   try { await module.default(); } catch { assert.fail(JSON.stringify(checks)); }
   assert.deepEqual(destinations, ['/status', '/']);
   assert.equal(checks.length, 37);
   assert.equal(new Set(checks.map(({ name }) => name)).size, checks.length);
   assert.equal(checks.every(({ value }) => value), true);
+  const metrics = Object.fromEntries([...metricValues].map(([name, metric]) =>
+    [name, { values: { value: metric.value } }]));
+  const summary = module.handleSummary({ metrics });
+  assert.deepEqual(JSON.parse(summary['offline-only.logout.json']), {
+    case: 'auth-oauth-browser', run_id: 'a'.repeat(32), phase: 'final', status: 204, no_store: true,
+  });
 });

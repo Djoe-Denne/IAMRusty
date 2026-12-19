@@ -111,6 +111,7 @@ impl AuthRateLimiter {
     pub fn new(config: AuthRateLimitConfig, mode: SecurityMode) -> Result<Self, &'static str> {
         if config.source_limit == 0
             || config.account_limit == 0
+            || config.browser_challenge_limit == 0
             || !(1..=3600).contains(&config.window_seconds)
             || !(2..=100_000).contains(&config.max_buckets)
             || !(1..=256).contains(&config.max_concurrent)
@@ -137,6 +138,14 @@ impl AuthRateLimiter {
     pub fn with_mesh_gateway_san(mut self, san: &str) -> Self {
         san.trim().clone_into(&mut self.mesh_gateway_san);
         self
+    }
+
+    pub(crate) const fn browser_challenge_limit(&self) -> u32 {
+        self.config.browser_challenge_limit
+    }
+
+    pub(crate) const fn window(&self) -> Duration {
+        Duration::from_secs(self.config.window_seconds)
     }
 
     fn take_slot(&self, key: BucketKey, limit: u32, now: Instant) -> bool {
@@ -729,6 +738,15 @@ mod tests {
         };
         assert!(AuthRateLimiter::new(config.clone(), SecurityMode::Verified).is_err());
         assert!(AuthRateLimiter::new(config, SecurityMode::IsolatedTest).is_ok());
+    }
+
+    #[test]
+    fn zero_browser_challenge_limit_is_rejected() {
+        let config = AuthRateLimitConfig {
+            browser_challenge_limit: 0,
+            ..AuthRateLimitConfig::default()
+        };
+        assert!(AuthRateLimiter::new(config, SecurityMode::Verified).is_err());
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 // No remote imports and no export of raw metrics, URLs, tags or exceptions.
-import { Counter } from 'k6/metrics';
+import { Counter, Gauge } from 'k6/metrics';
 
 export const started = new Counter('case_started');
 export const completed = new Counter('case_completed');
@@ -30,4 +30,49 @@ export function project(data, phase, caseId, expectedRequests) {
   if (__ENV.K6_INTERNAL_NEGATIVE === 'false-check') value.negative_baseline = count('selftest_baseline');
   if (__ENV.K6_INTERNAL_NEGATIVE === 'missing-summary') return {};
   return { [__ENV.K6_SUMMARY_PATH]: JSON.stringify(value) };
+}
+
+// VU globals are not shared with handleSummary. Gauges carry only bounded
+// numeric observations across that runtime boundary; the latest sample wins.
+const observationIdentifier = /^[a-z][a-z0-9_]*$/;
+
+export function observationGauges(prefix, fields) {
+  if (!observationIdentifier.test(prefix) || !Array.isArray(fields) || !fields.length) {
+    throw new Error('OBSERVATION_DEFINITION_INVALID');
+  }
+  const gauges = Object.create(null);
+  for (const field of fields) {
+    if (!observationIdentifier.test(field) || Object.prototype.hasOwnProperty.call(gauges, field)) {
+      throw new Error('OBSERVATION_DEFINITION_INVALID');
+    }
+    const name = `${prefix}_${field}`;
+    gauges[field] = { name, gauge: new Gauge(name) };
+  }
+  return gauges;
+}
+
+export function recordObservation(gauges, observation, encoders = {}) {
+  const samples = Object.entries(gauges).map(([field, target]) => {
+    const encode = Object.prototype.hasOwnProperty.call(encoders, field)
+      ? encoders[field] : (value) => value;
+    let value = encode(observation[field]);
+    if (typeof value === 'boolean') value = Number(value);
+    if (!Number.isInteger(value)) throw new Error('OBSERVATION_VALUE_INVALID');
+    return [target, value];
+  });
+  for (const [target, value] of samples) target.gauge.add(value);
+}
+
+export function observationSummary(data, gauges, decoders = {}, booleanFields = []) {
+  const booleans = new Set(booleanFields);
+  const observation = {};
+  for (const [field, target] of Object.entries(gauges)) {
+    const value = data.metrics[target.name]?.values?.value;
+    if (!Number.isInteger(value) || (booleans.has(field) && value !== 0 && value !== 1)) return null;
+    const decode = Object.prototype.hasOwnProperty.call(decoders, field) ? decoders[field] : null;
+    const projected = decode ? decode(value) : booleans.has(field) ? Boolean(value) : value;
+    if (projected === undefined) return null;
+    observation[field] = projected;
+  }
+  return observation;
 }

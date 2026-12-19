@@ -33,6 +33,26 @@ export function authorization(url, provider, callback) {
     && !Object.prototype.hasOwnProperty.call(params, 'fixture_account');
 }
 
+// Challenge issuance and protected requests can both share the reserved IAM
+// fallback lane (25 ms minimum). Match browser-session.js's 50 ms spacing on
+// established-session operations even on a fast runner.
+const CHECK_SPACING_MS = 50;
+let nextEstablishedAt = 0;
+
+function pause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function spacedEstablished(action) {
+  const remaining = nextEstablishedAt - Date.now();
+  if (remaining > 0) await pause(Math.min(remaining, CHECK_SPACING_MS));
+  try {
+    return await action();
+  } finally {
+    nextEstablishedAt = Date.now() + CHECK_SPACING_MS;
+  }
+}
+
 export async function browserOAuth(page, origin) {
   const keys = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
@@ -56,8 +76,9 @@ export async function browserOAuth(page, origin) {
   }
   async function signed(operation, route, body = {}, pending = true, method = 'POST') {
     const starts = ['github_start', 'github_signup_start'].includes(operation);
-    const challenge = await send(`/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
+    const issue = () => send(`/iam/api/browser/${pending ? 'challenge' : 'session-challenge'}`,
       { operation, ...(starts ? { public_jwk: jwk } : {}) });
+    const challenge = pending ? await issue() : await spacedEstablished(issue);
     const value = challenge.body;
     if (challenge.status !== 200 || !challenge.noStore || !safeBody(value)
         || typeof value?.nonce !== 'string' || !value.nonce.length
@@ -75,8 +96,9 @@ export async function browserOAuth(page, origin) {
     const signature = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes);
     if (signature.byteLength !== 64) throw new Error('BROWSER_OAUTH_SIGNATURE_FAILED');
-    return send(path, method === 'GET' ? undefined : body,
+    const submit = () => send(path, method === 'GET' ? undefined : body,
       `${unsigned}.${encoding.b64encode(signature, 'rawurl')}`, method);
+    return operation === 'account' ? spacedEstablished(submit) : submit();
   }
   return { signed, send };
 }

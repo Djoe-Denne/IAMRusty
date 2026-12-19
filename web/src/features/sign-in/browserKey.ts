@@ -141,7 +141,6 @@ async function transaction<T>(
     signal?.throwIfAborted();
     return await new Promise<Completion<T>>((resolve, reject) => {
       const tx = db.transaction(storeName, mode);
-      let result: () => Completion<T> = () => { throw new BindingUnavailable(); };
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", cancel);
@@ -154,18 +153,19 @@ async function transaction<T>(
       const cancel = () => { stop(abortError(signal)); };
       const timer = setTimeout(() => { stop(new BindingUnavailable()); }, 5_000);
       signal?.addEventListener("abort", cancel, { once: true });
-      tx.oncomplete = () => {
-        cleanup();
-        if (signal?.aborted) reject(abortError(signal));
-        else resolve(result());
-      };
       tx.onerror = tx.onabort = () => {
         cleanup();
         reject(signal?.aborted ? abortError(signal) : new BindingUnavailable());
       };
       if (signal?.aborted) { cancel(); return; }
-      try { result = work(tx.objectStore(storeName), tx); }
-      catch (error) { stop(error instanceof Error ? error : new BindingUnavailable()); }
+      let readResult: () => Completion<T>;
+      try { readResult = work(tx.objectStore(storeName), tx); }
+      catch (error) { stop(error instanceof Error ? error : new BindingUnavailable()); return; }
+      tx.oncomplete = () => {
+        cleanup();
+        if (signal?.aborted) reject(abortError(signal));
+        else resolve(readResult());
+      };
     });
   } finally {
     db.close();
