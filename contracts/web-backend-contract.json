@@ -1,0 +1,1673 @@
+{
+  "schema_version": "aiforall.web-backend-contract/v1",
+  "max_safe_js_integer": 9007199254740991,
+  "definitions": {
+    "Uuid": { "type": "string", "format": "uuid" },
+    "NonNilUuid": { "type": "string", "format": "non_nil_uuid" },
+    "DateTime": { "type": "string", "format": "date-time" },
+    "HttpsUrl": { "type": "string", "format": "https-url" },
+    "Base64Url43": { "type": "string", "format": "base64url-43" },
+    "SessionEnvelope98": { "type": "string", "format": "session-envelope-98" },
+    "OtpAuthTotpUri": { "type": "string", "format": "otpauth-totp" },
+    "ReturnRoute": { "type": "string", "format": "return-route" },
+    "TrimmedNonEmpty": { "type": "string", "format": "trimmed-noncontrol", "minLength": 1 },
+    "ConnectionLabel": {
+      "type": "string",
+      "format": "trimmed-noncontrol",
+      "minLength": 1,
+      "maxLength": 128,
+      "maxUtf8Bytes": 128
+    },
+    "SafePositiveInt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "SafeCasExpectedVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740990 },
+    "SafeNonNegativeInt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "PublicEcP256Jwk": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["kty", "crv", "x", "y"],
+      "properties": {
+        "kty": { "const": "EC" },
+        "crv": { "const": "P-256" },
+        "x": { "type": "string", "minLength": 1 },
+        "y": { "type": "string", "minLength": 1 }
+      }
+    },
+    "UserSummaryBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "username", "email", "avatar_url"],
+      "properties": {
+        "id": { "$ref": "#/definitions/NonNilUuid" },
+        "username": { "type": "string" },
+        "email": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "avatar_url": { "oneOf": [{ "type": "string" }, { "type": "null" }] }
+      }
+    },
+    "UserSummaryFrontend": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "username", "email", "avatar_url"],
+      "properties": {
+        "id": { "$ref": "#/definitions/Uuid" },
+        "username": { "type": "string" },
+        "email": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "avatar_url": { "oneOf": [{ "type": "string" }, { "type": "null" }] }
+      }
+    },
+    "HivePolicyEnabled": {
+      "state": { "const": "enabled" },
+      "version": { "$ref": "#/definitions/SafePositiveInt" },
+      "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+      "revision": { "$ref": "#/definitions/SafePositiveInt" },
+      "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+      "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+      "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] }
+    },
+    "HivePolicyDisabled": {
+      "state": { "enum": ["inactive", "suspended", "revoked"] },
+      "version": { "$ref": "#/definitions/SafePositiveInt" },
+      "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+      "revision": { "$ref": "#/definitions/SafePositiveInt" },
+      "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+      "active_revision": { "type": "null" },
+      "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] }
+    },
+    "HiveConnectionSummaryBackend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "connection_id", "registration_id", "label", "state", "version",
+            "generation", "revision", "configuration_version", "active_revision", "test_status"
+          ],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+            "label": { "$ref": "#/definitions/ConnectionLabel" },
+            "state": { "const": "enabled" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "connection_id", "registration_id", "label", "state", "version",
+            "generation", "revision", "configuration_version", "active_revision", "test_status"
+          ],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+            "label": { "$ref": "#/definitions/ConnectionLabel" },
+            "state": { "enum": ["inactive", "suspended", "revoked"] },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "type": "null" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] }
+          }
+        }
+      ]
+    },
+    "HiveConnectionSummaryFrontend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "connection_id", "registration_id", "label", "state", "version",
+            "generation", "revision", "configuration_version", "active_revision", "test_status"
+          ],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+            "label": { "$ref": "#/definitions/ConnectionLabel" },
+            "state": { "const": "enabled" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "connection_id", "registration_id", "label", "state", "version",
+            "generation", "revision", "configuration_version", "active_revision", "test_status"
+          ],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+            "label": { "$ref": "#/definitions/ConnectionLabel" },
+            "state": { "enum": ["inactive", "suspended", "revoked"] },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "type": "null" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] }
+          }
+        }
+      ]
+    },
+    "HiveHistoryEntryBackend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state", "version", "generation", "revision",
+            "configuration_version", "active_revision", "test_status", "at"
+          ],
+          "properties": {
+            "state": { "const": "enabled" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+            "at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state", "version", "generation", "revision",
+            "configuration_version", "active_revision", "test_status", "at"
+          ],
+          "properties": {
+            "state": { "enum": ["inactive", "suspended", "revoked"] },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "type": "null" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+            "at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      ]
+    },
+    "HiveHistoryEntryFrontend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "state", "version", "generation", "revision",
+            "configuration_version", "active_revision", "test_status", "at"
+          ],
+          "properties": {
+            "state": { "const": "enabled" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+            "at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "state", "version", "generation", "revision",
+            "configuration_version", "active_revision", "test_status", "at"
+          ],
+          "properties": {
+            "state": { "enum": ["inactive", "suspended", "revoked"] },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+            "active_revision": { "type": "null" },
+            "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+            "at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      ]
+    },
+    "HiveReceiptBackend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["connection_id", "operation_id", "version", "revision", "generation", "at", "fact"],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "operation_id": { "$ref": "#/definitions/NonNilUuid" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "at": { "$ref": "#/definitions/SafePositiveInt" },
+            "fact": { "enum": ["created", "drafted", "enabled", "suspended", "revoked", "rolled_back"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "connection_id", "operation_id", "version", "revision",
+            "generation", "at", "fact", "test_id", "expires_at"
+          ],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "operation_id": { "$ref": "#/definitions/NonNilUuid" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "at": { "$ref": "#/definitions/SafePositiveInt" },
+            "fact": { "const": "test_started" },
+            "test_id": { "$ref": "#/definitions/NonNilUuid" },
+            "expires_at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "connection_id", "operation_id", "version", "revision",
+            "generation", "at", "fact", "outcome"
+          ],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "operation_id": { "$ref": "#/definitions/NonNilUuid" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "revision": { "$ref": "#/definitions/SafePositiveInt" },
+            "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "at": { "$ref": "#/definitions/SafePositiveInt" },
+            "fact": { "const": "test_finished" },
+            "outcome": { "enum": ["Passed", "Failed"] }
+          }
+        }
+      ]
+    },
+    "HiveReceiptFrontend": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["connection_id", "operation_id", "version", "fact"],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "operation_id": { "$ref": "#/definitions/NonNilUuid" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "fact": { "enum": ["created", "drafted", "enabled", "suspended", "revoked", "rolled_back"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["connection_id", "operation_id", "version", "fact", "test_id", "expires_at"],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "operation_id": { "$ref": "#/definitions/NonNilUuid" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "fact": { "const": "test_started" },
+            "test_id": { "$ref": "#/definitions/NonNilUuid" },
+            "expires_at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["connection_id", "operation_id", "version", "fact", "outcome"],
+          "properties": {
+            "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+            "operation_id": { "$ref": "#/definitions/NonNilUuid" },
+            "version": { "$ref": "#/definitions/SafePositiveInt" },
+            "fact": { "const": "test_finished" },
+            "outcome": { "enum": ["Passed", "Failed"] }
+          }
+        }
+      ]
+    }
+  },
+  "operations": [
+    {
+      "id": "manifesto.public_project.get",
+      "service": "manifesto",
+      "method": "GET",
+      "path_template": "/manifesto/api/projects/{projectId}",
+      "auth": "anonymous",
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id", "name", "description", "status", "owner_type", "owner_id",
+            "created_by", "visibility", "created_at", "updated_at", "published_at"
+          ],
+          "properties": {
+            "id": { "$ref": "#/definitions/NonNilUuid" },
+            "name": { "$ref": "#/definitions/TrimmedNonEmpty" },
+            "description": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "status": { "const": "active" },
+            "owner_type": { "enum": ["personal", "organization"] },
+            "owner_id": { "$ref": "#/definitions/NonNilUuid" },
+            "created_by": { "$ref": "#/definitions/NonNilUuid" },
+            "visibility": { "const": "public" },
+            "created_at": { "$ref": "#/definitions/DateTime" },
+            "updated_at": { "$ref": "#/definitions/DateTime" },
+            "published_at": { "oneOf": [{ "$ref": "#/definitions/DateTime" }, { "type": "null" }] }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["id", "name", "description", "status", "visibility"],
+          "properties": {
+            "id": { "$ref": "#/definitions/Uuid" },
+            "name": { "$ref": "#/definitions/TrimmedNonEmpty" },
+            "description": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "status": { "const": "active" },
+            "visibility": { "const": "public" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.jwks.get",
+      "service": "iam",
+      "method": "GET",
+      "path_template": "/iam/.well-known/jwks.json",
+      "auth": "anonymous",
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["keys"],
+          "properties": {
+            "keys": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["keys"],
+          "properties": {
+            "keys": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.challenge",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/challenge",
+      "auth": "origin_checked",
+      "request": {
+        "frontend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation", "public_jwk"],
+              "properties": {
+                "operation": {
+                  "enum": [
+                    "password", "github_start", "enterprise_start",
+                    "signup", "github_signup_start", "enterprise_signup_start"
+                  ]
+                },
+                "public_jwk": { "$ref": "#/definitions/PublicEcP256Jwk" },
+                "guided_existing": { "type": "boolean" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation"],
+              "properties": {
+                "operation": {
+                  "enum": [
+                    "complete", "mfa", "signup_complete",
+                    "github_signup_complete", "github_signup_confirm",
+                    "enterprise_signup_complete", "enterprise_signup_confirm", "enterprise_signup_cancel"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation"],
+          "properties": {
+            "operation": { "type": "string", "minLength": 1 },
+            "public_jwk": { "$ref": "#/definitions/PublicEcP256Jwk" },
+            "guided_existing": { "type": "boolean" }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nonce", "key_id", "server_time", "expires_in"],
+          "properties": {
+            "nonce": { "$ref": "#/definitions/Base64Url43" },
+            "key_id": { "$ref": "#/definitions/Base64Url43" },
+            "server_time": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "expires_in": { "const": 60 }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["nonce", "key_id", "server_time", "expires_in"],
+          "properties": {
+            "nonce": { "$ref": "#/definitions/Base64Url43" },
+            "key_id": { "$ref": "#/definitions/Base64Url43" },
+            "server_time": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "expires_in": { "const": 60 }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.session_challenge",
+      "service": "iam-edge",
+      "method": "POST",
+      "path_template": "/iam/api/browser/session-challenge",
+      "auth": "session_cookie",
+      "request": {
+        "frontend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation"],
+              "properties": {
+                "operation": {
+                  "enum": [
+                    "account", "renew", "logout", "authenticator",
+                    "github_link_start", "github_link_complete", "github_link_confirm",
+                    "enterprise_link_start", "enterprise_link_complete",
+                    "enterprise_link_confirm", "enterprise_link_cancel",
+                    "enterprise_test_start"
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation", "method", "target"],
+              "properties": {
+                "operation": { "const": "request" },
+                "method": { "enum": ["GET", "POST", "PATCH", "DELETE"] },
+                "target": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operation"],
+          "properties": {
+            "operation": { "type": "string", "minLength": 1 },
+            "method": { "enum": ["GET", "POST", "PATCH", "DELETE"] },
+            "target": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nonce", "key_id", "server_time", "expires_in"],
+          "properties": {
+            "nonce": { "$ref": "#/definitions/SessionEnvelope98" },
+            "key_id": { "$ref": "#/definitions/Base64Url43" },
+            "server_time": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "expires_in": { "const": 60 }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["nonce", "key_id", "server_time", "expires_in"],
+          "properties": {
+            "nonce": { "$ref": "#/definitions/SessionEnvelope98" },
+            "key_id": { "$ref": "#/definitions/Base64Url43" },
+            "server_time": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "expires_in": { "const": 60 }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.password",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/password",
+      "auth": "dpop_pending",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "password"],
+          "properties": {
+            "email": { "type": "string", "minLength": 1 },
+            "password": { "type": "string", "minLength": 1 },
+            "return_to": { "type": "string" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "password"],
+          "properties": {
+            "email": { "type": "string", "minLength": 1 },
+            "password": { "type": "string", "minLength": 1 },
+            "return_to": { "type": "string" }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "user", "return_to"],
+          "properties": {
+            "state": { "const": "authenticated" },
+            "user": { "$ref": "#/definitions/UserSummaryBackend" },
+            "return_to": { "$ref": "#/definitions/ReturnRoute" },
+            "recommend_totp": { "type": "boolean" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["state", "user", "return_to"],
+          "properties": {
+            "state": { "const": "authenticated" },
+            "user": { "$ref": "#/definitions/UserSummaryFrontend" },
+            "return_to": { "$ref": "#/definitions/ReturnRoute" },
+            "recommend_totp": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.account",
+      "service": "iam",
+      "method": "GET",
+      "path_template": "/iam/api/browser/account",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "username", "email", "avatar_url", "github_linked"],
+          "properties": {
+            "id": { "$ref": "#/definitions/NonNilUuid" },
+            "username": { "type": "string" },
+            "email": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "avatar_url": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "github_linked": { "type": "boolean" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["id", "username", "email", "avatar_url", "github_linked"],
+          "properties": {
+            "id": { "$ref": "#/definitions/Uuid" },
+            "username": { "type": "string" },
+            "email": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "avatar_url": { "oneOf": [{ "type": "string" }, { "type": "null" }] },
+            "github_linked": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "id": "iam.browser.provider_signup_complete",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/browser/github/signup/complete",
+      "auth": "dpop_pending",
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "username_suggestion", "email", "email_required"],
+              "properties": {
+                "state": { "const": "signup_required" },
+                "username_suggestion": { "type": "string" },
+                "email": { "type": "string", "minLength": 1 },
+                "email_required": { "const": false }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "username_suggestion", "email", "email_required"],
+              "properties": {
+                "state": { "const": "signup_required" },
+                "username_suggestion": { "type": "string" },
+                "email": { "type": "null" },
+                "email_required": { "const": true }
+              }
+            }
+          ]
+        },
+        "frontend_consumer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["state", "username_suggestion", "email", "email_required"],
+              "properties": {
+                "state": { "const": "signup_required" },
+                "username_suggestion": { "type": "string" },
+                "email": { "type": "string" },
+                "email_required": { "const": false }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["state", "username_suggestion", "email", "email_required"],
+              "properties": {
+                "state": { "const": "signup_required" },
+                "username_suggestion": { "type": "string" },
+                "email": { "type": "null" },
+                "email_required": { "const": true }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iam.me.totp_status",
+      "service": "iam",
+      "method": "GET",
+      "path_template": "/iam/api/me/totp",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "backend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "enrollment_available"],
+              "properties": {
+                "enabled": { "const": true },
+                "enrollment_available": { "const": false }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "enrollment_available"],
+              "properties": {
+                "enabled": { "const": false },
+                "enrollment_available": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "frontend_consumer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["enabled", "enrollment_available"],
+              "properties": {
+                "enabled": { "const": true },
+                "enrollment_available": { "const": false }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["enabled", "enrollment_available"],
+              "properties": {
+                "enabled": { "const": false },
+                "enrollment_available": { "type": "boolean" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iam.me.totp_begin",
+      "service": "iam",
+      "method": "POST",
+      "path_template": "/iam/api/me/totp/enrollment",
+      "auth": "dpop_session",
+      "response": {
+        "status": 201,
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enrollment_id", "otpauth_uri"],
+          "properties": {
+            "enrollment_id": { "$ref": "#/definitions/NonNilUuid" },
+            "otpauth_uri": { "$ref": "#/definitions/OtpAuthTotpUri" }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["enrollment_id", "otpauth_uri"],
+          "properties": {
+            "enrollment_id": { "$ref": "#/definitions/Uuid" },
+            "otpauth_uri": { "$ref": "#/definitions/OtpAuthTotpUri" }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.work_connections.list",
+      "service": "hive",
+      "method": "GET",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["registrations", "connections"],
+          "properties": {
+            "registrations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["registration_id", "protocol", "default_version", "configuration_versions"],
+                "properties": {
+                  "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+                  "protocol": { "enum": ["ldap", "ad", "saml", "oidc"] },
+                  "default_version": { "$ref": "#/definitions/SafePositiveInt" },
+                  "configuration_versions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": { "$ref": "#/definitions/SafePositiveInt" }
+                  }
+                }
+              }
+            },
+            "connections": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/HiveConnectionSummaryBackend" }
+            }
+          }
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["registrations", "connections"],
+          "properties": {
+            "registrations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": ["registration_id", "protocol", "default_version", "configuration_versions"],
+                "properties": {
+                  "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+                  "protocol": { "enum": ["ldap", "ad", "saml", "oidc"] },
+                  "default_version": { "$ref": "#/definitions/SafePositiveInt" },
+                  "configuration_versions": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": { "$ref": "#/definitions/SafePositiveInt" }
+                  }
+                }
+              }
+            },
+            "connections": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/HiveConnectionSummaryFrontend" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.work_connections.detail",
+      "service": "hive",
+      "method": "GET",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/{connectionId}",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "connection_id", "registration_id", "label", "state", "version",
+                "generation", "revision", "configuration_version", "active_revision",
+                "test_status", "configuration_versions", "history"
+              ],
+              "properties": {
+                "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+                "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+                "label": { "$ref": "#/definitions/ConnectionLabel" },
+                "state": { "const": "enabled" },
+                "version": { "$ref": "#/definitions/SafePositiveInt" },
+                "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+                "revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+                "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+                "configuration_versions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "$ref": "#/definitions/SafePositiveInt" }
+                },
+                "history": { "type": "array", "items": { "$ref": "#/definitions/HiveHistoryEntryBackend" } }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "connection_id", "registration_id", "label", "state", "version",
+                "generation", "revision", "configuration_version", "active_revision",
+                "test_status", "configuration_versions", "history"
+              ],
+              "properties": {
+                "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+                "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+                "label": { "$ref": "#/definitions/ConnectionLabel" },
+                "state": { "enum": ["inactive", "suspended", "revoked"] },
+                "version": { "$ref": "#/definitions/SafePositiveInt" },
+                "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+                "revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+                "active_revision": { "type": "null" },
+                "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+                "configuration_versions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": { "$ref": "#/definitions/SafePositiveInt" }
+                },
+                "history": { "type": "array", "items": { "$ref": "#/definitions/HiveHistoryEntryBackend" } }
+              }
+            }
+          ]
+        },
+        "frontend_consumer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "connection_id", "registration_id", "label", "state", "version",
+                "generation", "revision", "configuration_version", "active_revision",
+                "test_status", "configuration_versions", "history"
+              ],
+              "properties": {
+                "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+                "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+                "label": { "$ref": "#/definitions/ConnectionLabel" },
+                "state": { "const": "enabled" },
+                "version": { "$ref": "#/definitions/SafePositiveInt" },
+                "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+                "revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+                "active_revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+                "configuration_versions": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": { "$ref": "#/definitions/SafePositiveInt" }
+                },
+                "history": { "type": "array", "items": { "$ref": "#/definitions/HiveHistoryEntryFrontend" } }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "connection_id", "registration_id", "label", "state", "version",
+                "generation", "revision", "configuration_version", "active_revision",
+                "test_status", "configuration_versions", "history"
+              ],
+              "properties": {
+                "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+                "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+                "label": { "$ref": "#/definitions/ConnectionLabel" },
+                "state": { "enum": ["inactive", "suspended", "revoked"] },
+                "version": { "$ref": "#/definitions/SafePositiveInt" },
+                "generation": { "$ref": "#/definitions/SafeNonNegativeInt" },
+                "revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "configuration_version": { "$ref": "#/definitions/SafePositiveInt" },
+                "active_revision": { "type": "null" },
+                "test_status": { "enum": ["untested", "pending", "verified", "failed", "expired"] },
+                "configuration_versions": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": { "$ref": "#/definitions/SafePositiveInt" }
+                },
+                "history": { "type": "array", "items": { "$ref": "#/definitions/HiveHistoryEntryFrontend" } }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hive.work_connections.create",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["registration_id", "label"],
+          "properties": {
+            "registration_id": { "$ref": "#/definitions/NonNilUuid" },
+            "label": { "$ref": "#/definitions/ConnectionLabel" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["registration_id", "label"],
+          "properties": {
+            "registration_id": { "$ref": "#/definitions/Uuid" },
+            "label": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": { "$ref": "#/definitions/HiveReceiptBackend" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/HiveReceiptFrontend" }
+      }
+    },
+    {
+      "id": "hive.work_connections.draft",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/{connectionId}/revisions",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["label", "configuration_version"],
+          "properties": {
+            "label": { "$ref": "#/definitions/ConnectionLabel" },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["label", "configuration_version"],
+          "properties": {
+            "label": { "type": "string", "minLength": 1 },
+            "configuration_version": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": { "$ref": "#/definitions/HiveReceiptBackend" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/HiveReceiptFrontend" }
+      }
+    },
+    {
+      "id": "hive.work_connections.test_start",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/{connectionId}/test",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision"],
+          "properties": {
+            "revision": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision"],
+          "properties": {
+            "revision": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      },
+      "response": {
+        "status": 202,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": { "$ref": "#/definitions/HiveReceiptBackend" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/HiveReceiptFrontend" }
+      }
+    },
+    {
+      "id": "hive.work_connections.enable",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/{connectionId}/enable",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision"],
+          "properties": {
+            "revision": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision"],
+          "properties": {
+            "revision": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": { "$ref": "#/definitions/HiveReceiptBackend" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/HiveReceiptFrontend" }
+      }
+    },
+    {
+      "id": "hive.work_connections.rollback",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/{connectionId}/rollback",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision"],
+          "properties": {
+            "revision": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision"],
+          "properties": {
+            "revision": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": { "$ref": "#/definitions/HiveReceiptBackend" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/HiveReceiptFrontend" }
+      }
+    },
+    {
+      "id": "hive.work_connections.test_finish",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/{connectionId}/tests/{testId}/finish",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store", "etag": "quoted-version" },
+        "backend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status"],
+              "properties": { "status": { "const": "verified" } }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "reason"],
+              "properties": {
+                "status": { "const": "failed" },
+                "reason": { "const": "verification_failed" }
+              }
+            }
+          ]
+        },
+        "frontend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["status"],
+          "properties": {
+            "status": { "enum": ["verified", "failed"] }
+          }
+        }
+      }
+    },
+    {
+      "id": "hive.work_connections.reference_issue",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/work-connections/references",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["expires_at"],
+          "properties": {
+            "expires_at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        },
+        "backend_consumer_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["expires_at"],
+          "properties": {
+            "expires_at": { "$ref": "#/definitions/SafePositiveInt" }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reference_id", "status", "entry"],
+              "properties": {
+                "reference_id": { "$ref": "#/definitions/NonNilUuid" },
+                "status": { "const": "issued" },
+                "entry": { "$ref": "#/definitions/Base64Url43" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reference_id", "status"],
+              "properties": {
+                "reference_id": { "$ref": "#/definitions/NonNilUuid" },
+                "status": { "const": "already_issued" }
+              }
+            }
+          ]
+        },
+        "frontend_consumer_schema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["reference_id", "status", "entry"],
+              "properties": {
+                "reference_id": { "$ref": "#/definitions/NonNilUuid" },
+                "status": { "const": "issued" },
+                "entry": { "$ref": "#/definitions/Base64Url43" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["reference_id", "status"],
+              "properties": {
+                "reference_id": { "$ref": "#/definitions/NonNilUuid" },
+                "status": { "const": "already_issued" }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "refinement_obligations": [
+    {
+      "id": "hive.policy.state_and_active_revision_invariants",
+      "description": "Enabled connections carry an active_revision in [1, revision]; disabled states carry null active_revision; all counters stay within IEEE-754 safe integers.",
+      "variables": {
+        "state": { "kind": "enum", "domain": ["inactive", "enabled", "suspended", "revoked"] },
+        "active_revision_present": { "kind": "bool" },
+        "active_revision": { "kind": "int" },
+        "revision": { "kind": "int" },
+        "version": { "kind": "int" },
+        "generation": { "kind": "int" },
+        "configuration_version": { "kind": "int" }
+      },
+      "backend_premise": {
+        "op": "and",
+        "args": [
+          { "op": "le", "lhs": 1, "rhs": "version" },
+          { "op": "le", "lhs": "version", "rhs": 9007199254740991 },
+          { "op": "le", "lhs": 1, "rhs": "revision" },
+          { "op": "le", "lhs": "revision", "rhs": 9007199254740991 },
+          { "op": "le", "lhs": 1, "rhs": "configuration_version" },
+          { "op": "le", "lhs": "configuration_version", "rhs": 9007199254740991 },
+          { "op": "le", "lhs": 0, "rhs": "generation" },
+          { "op": "le", "lhs": "generation", "rhs": 9007199254740991 },
+          {
+            "op": "or",
+            "args": [
+              {
+                "op": "and",
+                "args": [
+                  { "op": "eq", "var": "state", "value": "enabled" },
+                  { "op": "eq", "var": "active_revision_present", "value": true },
+                  { "op": "le", "lhs": 1, "rhs": "active_revision" },
+                  { "op": "le", "lhs": "active_revision", "rhs": "revision" }
+                ]
+              },
+              {
+                "op": "and",
+                "args": [
+                  { "op": "in", "var": "state", "values": ["inactive", "suspended", "revoked"] },
+                  { "op": "eq", "var": "active_revision_present", "value": false }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "and",
+        "args": [
+          { "op": "le", "lhs": 1, "rhs": "version" },
+          { "op": "le", "lhs": "version", "rhs": 9007199254740991 },
+          { "op": "le", "lhs": 1, "rhs": "revision" },
+          { "op": "le", "lhs": "revision", "rhs": 9007199254740991 },
+          { "op": "le", "lhs": 1, "rhs": "configuration_version" },
+          { "op": "le", "lhs": "configuration_version", "rhs": 9007199254740991 },
+          { "op": "le", "lhs": 0, "rhs": "generation" },
+          { "op": "le", "lhs": "generation", "rhs": 9007199254740991 },
+          {
+            "op": "iff",
+            "lhs": { "op": "eq", "var": "state", "value": "enabled" },
+            "rhs": { "op": "eq", "var": "active_revision_present", "value": true }
+          },
+          {
+            "op": "implies",
+            "lhs": { "op": "eq", "var": "active_revision_present", "value": true },
+            "rhs": {
+              "op": "and",
+              "args": [
+                { "op": "le", "lhs": 1, "rhs": "active_revision" },
+                { "op": "le", "lhs": "active_revision", "rhs": "revision" },
+                { "op": "le", "lhs": "active_revision", "rhs": 9007199254740991 }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "hive.cas_mutation.version_increment_and_etag",
+      "description": "Accepting If-Match expected_version <= 2^53 - 2 guarantees committed version = expected_version + 1 remains a JS safe integer and matches the quoted ETag header.",
+      "variables": {
+        "expected_version": { "kind": "int" },
+        "committed_version": { "kind": "int" },
+        "etag_version": { "kind": "int" },
+        "etag_quoted": { "kind": "bool" }
+      },
+      "backend_premise": {
+        "op": "and",
+        "args": [
+          { "op": "le", "lhs": 1, "rhs": "expected_version" },
+          { "op": "le", "lhs": "expected_version", "rhs": 9007199254740990 },
+          { "op": "diff_eq", "lhs": "committed_version", "rhs": "expected_version", "offset": 1 },
+          { "op": "diff_eq", "lhs": "etag_version", "rhs": "committed_version", "offset": 0 },
+          { "op": "eq", "var": "etag_quoted", "value": true }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "and",
+        "args": [
+          { "op": "le", "lhs": 1, "rhs": "committed_version" },
+          { "op": "le", "lhs": "committed_version", "rhs": 9007199254740991 },
+          { "op": "diff_eq", "lhs": "committed_version", "rhs": "expected_version", "offset": 1 },
+          { "op": "diff_eq", "lhs": "etag_version", "rhs": "committed_version", "offset": 0 },
+          { "op": "eq", "var": "etag_quoted", "value": true }
+        ]
+      }
+    },
+    {
+      "id": "iam.totp.enabled_excludes_enrollment_available",
+      "description": "browserTotpStatus rejects responses where enabled and enrollment_available are simultaneously true.",
+      "variables": {
+        "enabled": { "kind": "bool" },
+        "enrollment_available": { "kind": "bool" }
+      },
+      "backend_premise": {
+        "op": "or",
+        "args": [
+          {
+            "op": "and",
+            "args": [
+              { "op": "eq", "var": "enabled", "value": true },
+              { "op": "eq", "var": "enrollment_available", "value": false }
+            ]
+          },
+          { "op": "eq", "var": "enabled", "value": false }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "not",
+        "arg": {
+          "op": "and",
+          "args": [
+            { "op": "eq", "var": "enabled", "value": true },
+            { "op": "eq", "var": "enrollment_available", "value": true }
+          ]
+        }
+      }
+    },
+    {
+      "id": "iam.provider_signup.email_required_iff_email_null",
+      "description": "readProviderSignup accepts signup_required iff email_required === (email === null).",
+      "variables": {
+        "email_present": { "kind": "bool" },
+        "email_required": { "kind": "bool" }
+      },
+      "backend_premise": {
+        "op": "or",
+        "args": [
+          {
+            "op": "and",
+            "args": [
+              { "op": "eq", "var": "email_present", "value": true },
+              { "op": "eq", "var": "email_required", "value": false }
+            ]
+          },
+          {
+            "op": "and",
+            "args": [
+              { "op": "eq", "var": "email_present", "value": false },
+              { "op": "eq", "var": "email_required", "value": true }
+            ]
+          }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "iff",
+        "lhs": { "op": "eq", "var": "email_required", "value": true },
+        "rhs": { "op": "eq", "var": "email_present", "value": false }
+      }
+    },
+    {
+      "id": "iam.password_recovery.reported_status_matches_http_status",
+      "description": "passwordRecoveryClient accepts an ErrorDetails refusal code only when body.error.status equals the HTTP status code.",
+      "variables": {
+        "http_status": { "kind": "int" },
+        "reported_status": { "kind": "int" }
+      },
+      "backend_premise": {
+        "op": "and",
+        "args": [
+          {
+            "op": "or",
+            "args": [
+              { "op": "diff_eq_const", "var": "http_status", "value": 400 },
+              { "op": "diff_eq_const", "var": "http_status", "value": 422 }
+            ]
+          },
+          { "op": "diff_eq", "lhs": "reported_status", "rhs": "http_status", "offset": 0 }
+        ]
+      },
+      "frontend_conclusion": {
+        "op": "diff_eq",
+        "lhs": "reported_status",
+        "rhs": "http_status",
+        "offset": 0
+      }
+    }
+  ],
+  "canonical_transcripts": [
+    {
+      "id": "manifesto.public_project.active_read",
+      "operation_id": "manifesto.public_project.get",
+      "request": {
+        "method": "GET",
+        "path": "/manifesto/api/projects/00fbda13-b49e-40f5-9447-db2fdff6517f",
+        "headers": { "accept": "application/json" }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": {
+          "id": "00fbda13-b49e-40f5-9447-db2fdff6517f",
+          "name": "Community Garden",
+          "description": "A shared planting calendar and seed library.",
+          "status": "active",
+          "owner_type": "organization",
+          "owner_id": "7f078991-da14-4361-a6ee-aef89875b287",
+          "created_by": "61cf918a-419e-48dd-9b25-2c8321f06e90",
+          "visibility": "public",
+          "created_at": "2026-12-01T10:00:00Z",
+          "updated_at": "2026-12-15T12:30:00Z",
+          "published_at": "2026-12-02T09:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "iam.browser.account_authenticated_read",
+      "operation_id": "iam.browser.account",
+      "request": {
+        "method": "GET",
+        "path": "/iam/api/browser/account",
+        "headers": { "accept": "application/json" }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json", "cache-control": "no-store" },
+        "body": {
+          "id": "61cf918a-419e-48dd-9b25-2c8321f06e90",
+          "username": "Camille",
+          "email": "camille@example.invalid",
+          "avatar_url": null,
+          "github_linked": false
+        }
+      }
+    },
+    {
+      "id": "hive.work_connections.create_draft_test_enable_lifecycle",
+      "service": "hive",
+      "steps": [
+        {
+          "action": "create",
+          "operation_id": "hive.work_connections.create",
+          "request": {
+            "method": "POST",
+            "path": "/hive/api/organizations/7f078991-da14-4361-a6ee-aef89875b287/work-connections",
+            "headers": {
+              "content-type": "application/json",
+              "idempotency-key": "11111111-2222-4333-8444-555555555551"
+            },
+            "body": {
+              "registration_id": "ba6366fb-2cf1-4bfc-94e3-7ae5caf21e1e",
+              "label": "Annuaire Recherche"
+            }
+          },
+          "response": {
+            "status": 201,
+            "headers": { "content-type": "application/json", "cache-control": "no-store", "etag": "\"1\"" },
+            "body": {
+              "connection_id": "33e779e7-9fc6-4d02-84b5-ade278029d2f",
+              "operation_id": "11111111-2222-4333-8444-555555555551",
+              "version": 1,
+              "revision": 1,
+              "generation": 0,
+              "at": 1797225600,
+              "fact": "created"
+            }
+          }
+        },
+        {
+          "action": "test_start",
+          "operation_id": "hive.work_connections.test_start",
+          "request": {
+            "method": "POST",
+            "path": "/hive/api/organizations/7f078991-da14-4361-a6ee-aef89875b287/work-connections/33e779e7-9fc6-4d02-84b5-ade278029d2f/test",
+            "headers": {
+              "content-type": "application/json",
+              "idempotency-key": "11111111-2222-4333-8444-555555555552",
+              "if-match": "\"1\""
+            },
+            "body": { "revision": 1 }
+          },
+          "response": {
+            "status": 202,
+            "headers": { "content-type": "application/json", "cache-control": "no-store", "etag": "\"2\"" },
+            "body": {
+              "connection_id": "33e779e7-9fc6-4d02-84b5-ade278029d2f",
+              "operation_id": "11111111-2222-4333-8444-555555555552",
+              "version": 2,
+              "revision": 1,
+              "generation": 0,
+              "at": 1797225610,
+              "fact": "test_started",
+              "test_id": "d14acf14-637b-45ab-9328-1b9f1fb24236",
+              "expires_at": 1893456000
+            }
+          }
+        },
+        {
+          "action": "test_finish",
+          "operation_id": "hive.work_connections.test_finish",
+          "request": {
+            "method": "POST",
+            "path": "/hive/api/organizations/7f078991-da14-4361-a6ee-aef89875b287/work-connections/33e779e7-9fc6-4d02-84b5-ade278029d2f/tests/d14acf14-637b-45ab-9328-1b9f1fb24236/finish",
+            "headers": {
+              "content-type": "application/json",
+              "idempotency-key": "11111111-2222-4333-8444-555555555553",
+              "if-match": "\"2\""
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "headers": { "content-type": "application/json", "cache-control": "no-store", "etag": "\"3\"" },
+            "body": { "status": "verified" }
+          }
+        },
+        {
+          "action": "enable",
+          "operation_id": "hive.work_connections.enable",
+          "request": {
+            "method": "POST",
+            "path": "/hive/api/organizations/7f078991-da14-4361-a6ee-aef89875b287/work-connections/33e779e7-9fc6-4d02-84b5-ade278029d2f/enable",
+            "headers": {
+              "content-type": "application/json",
+              "idempotency-key": "11111111-2222-4333-8444-555555555554",
+              "if-match": "\"3\""
+            },
+            "body": { "revision": 1 }
+          },
+          "response": {
+            "status": 200,
+            "headers": { "content-type": "application/json", "cache-control": "no-store", "etag": "\"4\"" },
+            "body": {
+              "connection_id": "33e779e7-9fc6-4d02-84b5-ade278029d2f",
+              "operation_id": "11111111-2222-4333-8444-555555555554",
+              "version": 4,
+              "revision": 1,
+              "generation": 1,
+              "at": 1797225630,
+              "fact": "enabled"
+            }
+          }
+        },
+        {
+          "action": "detail",
+          "operation_id": "hive.work_connections.detail",
+          "request": {
+            "method": "GET",
+            "path": "/hive/api/organizations/7f078991-da14-4361-a6ee-aef89875b287/work-connections/33e779e7-9fc6-4d02-84b5-ade278029d2f",
+            "headers": { "accept": "application/json" }
+          },
+          "response": {
+            "status": 200,
+            "headers": { "content-type": "application/json", "cache-control": "no-store", "etag": "\"4\"" },
+            "body": {
+              "connection_id": "33e779e7-9fc6-4d02-84b5-ade278029d2f",
+              "registration_id": "ba6366fb-2cf1-4bfc-94e3-7ae5caf21e1e",
+              "label": "Annuaire Recherche",
+              "state": "enabled",
+              "version": 4,
+              "generation": 1,
+              "revision": 1,
+              "configuration_version": 1,
+              "active_revision": 1,
+              "test_status": "verified",
+              "configuration_versions": [1],
+              "history": [
+                {
+                  "state": "enabled",
+                  "version": 4,
+                  "generation": 1,
+                  "revision": 1,
+                  "configuration_version": 1,
+                  "active_revision": 1,
+                  "test_status": "verified",
+                  "at": 1797225630
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

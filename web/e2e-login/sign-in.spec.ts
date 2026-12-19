@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "./coverageFixture.ts";
 import { profiles } from "./profiles";
 
 // UI-only STORY-002 / STORY-007 surface proof. No IAM admission is asserted.

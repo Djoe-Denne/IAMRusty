@@ -1,6 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
 const baseURL = "http://127.0.0.1:15185";
+const twinURL = "http://127.0.0.1:15186";
+
 export default defineConfig({
   testDir: "./e2e-login",
   outputDir: "./test-results/login",
@@ -16,10 +18,22 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  webServer: {
-    command: `"${process.execPath}" ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 15185 --strictPort`,
-    url: baseURL,
-    reuseExistingServer: false,
-    timeout: 30_000,
-  },
+  webServer: [
+    {
+      command: `"${process.execPath}" ./tooling/contract-twin/cli.ts --port 15186`,
+      url: `${twinURL}/iam/.well-known/jwks.json`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+    {
+      command: `"${process.execPath}" ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 15185 --strictPort`,
+      url: baseURL,
+      env: {
+        ...process.env,
+        AIFORALL_DEV_API: twinURL,
+      },
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
+  ],
 });

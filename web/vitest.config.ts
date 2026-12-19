@@ -10,7 +10,7 @@ export default defineConfig({
     coverage: {
       include: ["src/**/*.{ts,tsx}"],
       exclude: ["**/*.test.{ts,tsx}"],
-      reporter: ["text", ["lcov", sonarProjectRoot ? { projectRoot: sonarProjectRoot } : {}]],
+      reporter: ["text", "json", ["lcov", sonarProjectRoot ? { projectRoot: sonarProjectRoot } : {}]],
     },
   },
 });

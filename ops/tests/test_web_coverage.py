@@ -40,11 +40,16 @@ class WebCoverageCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             (root / "web/src").mkdir(parents=True)
+            (root / "web/tooling").mkdir(parents=True)
             (root / "web/src/main.tsx").write_text("export const main = 1;\n", encoding="utf-8")
             (root / "web/package.json").write_text(
-                json.dumps({"devDependencies": {"vitest": "5.1.2"}}), encoding="utf-8")
+                json.dumps({"devDependencies": {"vitest": "5.1.2", "@playwright/test": "^1.65.2"}}),
+                encoding="utf-8",
+            )
             (root / "web/package-lock.json").write_text("{}\n", encoding="utf-8")
             (root / "web/vitest.config.ts").write_text("export default {};\n", encoding="utf-8")
+            (root / "web/playwright.login.config.ts").write_text("export default {};\n", encoding="utf-8")
+            (root / "web/tooling/merge-coverage.mjs").write_text("export {};\n", encoding="utf-8")
             (root / ".gitignore").write_text("target/\ncoverage/\n", encoding="utf-8")
             git(root, "init", "-q")
             git(root, "config", "user.email", "tests@example.invalid")
@@ -184,12 +189,27 @@ class WebCoverageCliTests(unittest.TestCase):
             result = self.create(root, environment)
             self.assertNotEqual(result.returncode, 0, result.stdout)
 
-    def test_tool_identity_tracks_lockfile_changes(self):
+    def test_tool_identity_tracks_lockfile_playwright_and_merge_script_changes(self):
         with self.repository() as (root, _):
             before = web_coverage.tool_identity(root, "v26.13.1")
+            self.assertEqual(before["tool"]["playwright"], "^1.65.2")
             (root / "web/package-lock.json").write_text('{"changed":true}\n', encoding="utf-8")
-            after = web_coverage.tool_identity(root, "v26.13.1")
-            self.assertNotEqual(before["package_lock_sha256"], after["package_lock_sha256"])
+            after_lock = web_coverage.tool_identity(root, "v26.13.1")
+            self.assertNotEqual(before["package_lock_sha256"], after_lock["package_lock_sha256"])
+
+            (root / "web/playwright.login.config.ts").write_text("export default { workers: 2 };\n", encoding="utf-8")
+            after_pw = web_coverage.tool_identity(root, "v26.13.1")
+            self.assertNotEqual(before["playwright_login_config_sha256"], after_pw["playwright_login_config_sha256"])
+
+            (root / "web/tooling/merge-coverage.mjs").write_text("export const v = 2;\n", encoding="utf-8")
+            after_merge = web_coverage.tool_identity(root, "v26.13.1")
+            self.assertNotEqual(before["merge_script_sha256"], after_merge["merge_script_sha256"])
+
+            (root / "web/package.json").write_text(
+                json.dumps({"devDependencies": {"vitest": "5.1.2"}}), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "Playwright version"):
+                web_coverage.tool_identity(root, "v26.13.1")
 
     def test_symlink_is_rejected_by_validator(self):
         with self.repository() as (root, _), patch.object(Path, "is_symlink", return_value=True):

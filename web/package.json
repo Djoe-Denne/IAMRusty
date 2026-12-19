@@ -7,10 +7,12 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:twin": "node ./tooling/contract-twin/cli.ts",
     "typecheck": "node ./node_modules/typescript-native/bin/tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
     "build": "vite build",
-    "test:coverage": "vitest run --coverage",
+    "test:unit:coverage": "vitest run --coverage",
+    "test:coverage": "node ./tooling/run-merged-coverage.mjs",
     "test:e2e": "playwright test",
     "test:ui-reference": "playwright test --config playwright.ui-reference.config.ts",
     "test:login": "playwright test --config playwright.login.config.ts"

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./coverageFixture.ts";
 
 // STORY-001 v2 E4/E5: fresh Playwright contexts represent independent browsers.
 // Simulated IAM responses only, not Telegraph delivery or real session proof.

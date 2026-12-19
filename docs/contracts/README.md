@@ -53,6 +53,9 @@ Contrats :
 - [`k6-scenario-registration.md`](k6-scenario-registration.md)
   — Proposed: shared scenario registration and run-bound evidence for STORY-020.
 
+- [`web-e2e-coverage-and-contract-proof.md`](web-e2e-coverage-and-contract-proof.md)
+  — Proposed / Implemented: unified Vitest + Playwright V8 LCOV admission, stateful DPoP Contract Twin, and four-layer formal/differential Web-backend compatibility proof; companion to ADR 0510.
+
 - [`apparatus-knative-runtime.md`](apparatus-knative-runtime.md)
   — cible **Acceptée le 2026-10-20** de l’ADR 0012 : Serving/KPA par binding, activation à zéro, identité et gates bloquantes ; Réalité Unimplemented, pas de GO implémentation tant que les preuves de campagne manquent (pins B5 via spike séparé).
 

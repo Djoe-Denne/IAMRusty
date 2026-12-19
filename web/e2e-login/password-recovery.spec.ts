@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./coverageFixture.ts";
 
 // STORY-003: public recovery UI contract, not real IAM/mail/session proof.
 // Synthetic recovery values must not enter screenshots or traces.

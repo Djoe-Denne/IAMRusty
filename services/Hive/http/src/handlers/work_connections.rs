@@ -16,11 +16,14 @@ use rustycog::{
     permission::Permission,
 };
 use serde::{de::DeserializeOwned, Deserialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 const BASE: &str = "/api/organizations/{organization_id}/work-connections";
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
+const MAX_SAFE_JS_INTEGER: u64 = (1_u64 << 53) - 1;
+const MAX_SAFE_JS_CAS_VERSION: u64 = MAX_SAFE_JS_INTEGER - 1;
+const MAX_SAFE_JS_SIGNED: i64 = (1_i64 << 53) - 1;
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -147,7 +150,7 @@ fn version(headers: &HeaderMap) -> Result<u64, StatusCode> {
         .and_then(|v| v.strip_suffix('"'))
         .ok_or(BAD)?;
     let value = raw.parse::<u64>().map_err(|_| BAD)?;
-    if value == 0 || value.to_string() != raw || i64::try_from(value).is_err() {
+    if value == 0 || value > MAX_SAFE_JS_CAS_VERSION || value.to_string() != raw {
         return Err(BAD);
     }
     Ok(value)
@@ -199,6 +202,9 @@ fn input(
         }
         Action::Issue => {
             let Issue { expires_at } = object(body)?;
+            if expires_at <= 0 || expires_at > MAX_SAFE_JS_SIGNED {
+                return Err(BAD);
+            }
             Ok(WorkRequest::IssueReference {
                 reference_id: operation_id,
                 expires_at,
@@ -226,7 +232,7 @@ fn mutation(
     let connection_id = scope.connection.ok_or(BAD)?;
     let revision = || -> Result<u64, StatusCode> {
         let Revision { revision } = object(body)?;
-        if revision == 0 || i64::try_from(revision).is_err() {
+        if revision == 0 || revision > MAX_SAFE_JS_INTEGER {
             return Err(BAD);
         }
         Ok(revision)
@@ -237,6 +243,9 @@ fn mutation(
                 label,
                 configuration_version,
             } = object(body)?;
+            if configuration_version == 0 || configuration_version > MAX_SAFE_JS_INTEGER {
+                return Err(BAD);
+            }
             WorkRequest::Draft {
                 operation_id,
                 connection_id,
@@ -321,10 +330,26 @@ async fn dispatch(
             }
             _ => StatusCode::SERVICE_UNAVAILABLE,
         })?;
-    reply(action, result)
+    reply(action, &result)
 }
 
-fn reply(action: Action, result: WorkReply) -> Result<Response, StatusCode> {
+fn json_numbers_are_js_safe(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.as_u64().map_or_else(
+            || {
+                number.as_i64().is_some_and(|signed| {
+                    (-MAX_SAFE_JS_SIGNED..=MAX_SAFE_JS_SIGNED).contains(&signed)
+                })
+            },
+            |unsigned| unsigned <= MAX_SAFE_JS_INTEGER,
+        ),
+        Value::Array(items) => items.iter().all(json_numbers_are_js_safe),
+        Value::Object(entries) => entries.values().all(json_numbers_are_js_safe),
+        Value::Null | Value::Bool(_) | Value::String(_) => true,
+    }
+}
+
+fn reply(action: Action, result: &WorkReply) -> Result<Response, StatusCode> {
     let status = match action {
         Action::Create | Action::Draft | Action::Rollback => StatusCode::CREATED,
         Action::Test => StatusCode::ACCEPTED,
@@ -333,24 +358,29 @@ fn reply(action: Action, result: WorkReply) -> Result<Response, StatusCode> {
         }
         _ => StatusCode::OK,
     };
-    let version = match &result {
+    let version = match result {
         WorkReply::Detail(detail) => Some(detail.version),
         WorkReply::Receipt(receipt) => Some(receipt.version),
         _ => None,
     };
-    let mut response = match (&action, &result) {
+    let payload = match (&action, result) {
         (Action::Finish, WorkReply::Receipt(receipt)) => {
             let Fact::TestFinished { outcome } = &receipt.fact else {
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             };
-            let value = match outcome {
+            match outcome {
                 TestOutcome::Passed => json!({"status":"verified"}),
                 TestOutcome::Failed => json!({"status":"failed","reason":"verification_failed"}),
-            };
-            Json(value).into_response()
+            }
         }
-        _ => (status, Json(result)).into_response(),
+        _ => serde_json::to_value(result).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
     };
+    if version.is_some_and(|v| v == 0 || v > MAX_SAFE_JS_INTEGER)
+        || !json_numbers_are_js_safe(&payload)
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut response = (status, Json(payload)).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -361,3 +391,6 @@ fn reply(action: Action, result: WorkReply) -> Result<Response, StatusCode> {
     }
     Ok(response)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./coverageFixture.ts";
 import { calculateThumbprint } from "dpop";
 
 test.use({ trace: "off", screenshot: "off" });

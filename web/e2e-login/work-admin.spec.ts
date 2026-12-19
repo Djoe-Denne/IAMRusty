@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./coverageFixture.ts";
 import { calculateThumbprint } from "dpop";
+import { makeContractWorkReceipt, verifyCompactDpopProof } from "../tooling/contract-twin/validator.ts";
 import { profiles } from "./profiles";
 
 // UI fixtures only. Hosted tests own IAM, gateway, directory and writer evidence.
@@ -39,6 +40,7 @@ async function review(page: Page, profile: string, screen: string) {
 
 async function fixture(page: Page, active = false) {
   let key = "";
+  let signerKey: CryptoKey | undefined;
   const targets = new Map<string, string>();
   const observed = {
     mutations: 0, finishes: 0, enabled: 0, denied: false, conflict: false, uncertain: false, removed: false, reads: 0,
@@ -55,6 +57,7 @@ async function fixture(page: Page, active = false) {
         if (!object(jwk) || typeof jwk.x !== "string" || typeof jwk.y !== "string") throw new Error("Missing signer");
         const publicKey = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
           { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+        signerKey = publicKey;
         key = await calculateThumbprint(publicKey);
       }
       const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(path.endsWith("session-challenge") ? 73 : 32))).toString("base64url");
@@ -67,30 +70,35 @@ async function fixture(page: Page, active = false) {
     if (path.endsWith("/renew")) return route.fulfill({ status: 204 });
     if (path.endsWith("/enterprise/test/start")) {
       expect(body).toEqual({ test_id: testId });
-      proof(request.headers().dpop, request.url(), request.method());
+      await proof(request.headers().dpop, request.url(), request.method());
       return route.fulfill({ json: { authorization_url: "https://directory.invalid/authorize" } });
     }
     return route.fulfill({ status: 403 });
   });
-  function proof(token: string | undefined, url: string, method: string) {
+  async function proof(token: string | undefined, url: string, method: string) {
     const part = token?.split(".")[1];
-    if (!part) throw new Error("Missing proof");
+    if (!part || !signerKey) throw new Error("Missing proof");
     const claims: unknown = JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
     if (!object(claims) || typeof claims.nonce !== "string") throw new Error("Missing nonce");
     expect(targets.get(claims.nonce)).toBe(`${method} ${new URL(url).pathname}`);
-    expect(claims.htm).toBe(method);
-    expect(claims.htu).toBe(url);
+    await verifyCompactDpopProof({
+      proofHeader: token,
+      expectedKey: signerKey,
+      expectedNonce: claims.nonce,
+      expectedMethod: method,
+      expectedUrl: url,
+    });
     targets.delete(claims.nonce);
   }
   let version = active ? 4 : 0;
   let status = "untested";
   let state = active ? "enabled" : "inactive";
-  let saved: { operation_id: string; fact: string; version: number; connection_id: string } | undefined;
+  let saved: ReturnType<typeof makeContractWorkReceipt> | undefined;
   let reference: string | undefined;
   await page.route("**/hive/api/**", async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    proof(request.headers().dpop, request.url(), request.method());
+    await proof(request.headers().dpop, request.url(), request.method());
     expect(path.startsWith(base)).toBe(true);
     expect(request.headers().authorization).toBeUndefined();
     if (observed.denied) return route.fulfill({ status: 403 });
@@ -134,15 +142,17 @@ async function fixture(page: Page, active = false) {
     expect(request.headers()["if-match"]).toBe(version ? `"${String(version)}"` : undefined);
     if (observed.conflict) return route.fulfill({ status: 409 });
     version += 1;
-    const receipt = { operation_id: operation, connection_id: connection, version };
+    const receipt = { operation_id: operation, connection_id: connection, version, generation: observed.enabled };
     if (path === base) {
       expect(body).toEqual({ registration_id: registration, label: "Annuaire" });
-      return reply({ ...receipt, fact: "created" }, 201);
+      return reply(makeContractWorkReceipt({ ...receipt, fact: "created" }), 201);
     }
     if (path === `${base}/${connection}/test`) {
       expect(body).toEqual({ revision: 1 });
       status = "pending";
-      return reply({ ...receipt, fact: "test_started", test_id: testId, expires_at: Math.floor(Date.now() / 1000) + 300 }, 202);
+      return reply(makeContractWorkReceipt({
+        ...receipt, fact: "test_started", test_id: testId, expires_at: Math.floor(Date.now() / 1000) + 300,
+      }), 202);
     }
     if (path === `${base}/${connection}/tests/${testId}/finish`) {
       observed.finishes += 1;
@@ -154,13 +164,13 @@ async function fixture(page: Page, active = false) {
       observed.enabled += 1;
       status = "untested";
       state = "enabled";
-      saved = { ...receipt, fact: "enabled" };
+      saved = makeContractWorkReceipt({ ...receipt, generation: observed.enabled, fact: "enabled" });
       return observed.uncertain ? route.fulfill({ status: 503 }) : reply(saved);
     }
     expect(path).toBe(`${base}/${connection}/suspend`);
     status = "untested";
     state = "suspended";
-    return reply({ ...receipt, fact: "suspended" });
+    return reply(makeContractWorkReceipt({ ...receipt, fact: "suspended" }));
   });
   await page.goto("/login");
   await page.locator('input[name="email"]').fill(user.email);

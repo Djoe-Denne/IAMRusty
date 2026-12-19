@@ -1,0 +1,1379 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  importPublicP256Jwk,
+  isRecord,
+  loadWebBackendContract,
+  makeContractProjectResponse,
+  makeContractWorkReceipt,
+  MAX_SAFE_JS_CAS_VERSION,
+  MAX_SAFE_JS_INTEGER,
+  NIL_UUID,
+  validateSchemaValue,
+  verifyCompactDpopProof,
+  type ContractProjectOverrides,
+} from "./validator.ts";
+
+export interface TwinAccount {
+  id: string;
+  username: string;
+  email: string;
+  password: string;
+  avatar_url: string | null;
+  github_linked: boolean;
+  mfaRequired: boolean;
+  totpCode: string;
+  recommendTotp: boolean;
+}
+
+export interface TwinWorkConnection {
+  connection_id: string;
+  registration_id: string;
+  organization_id: string;
+  label: string;
+  state: "inactive" | "enabled" | "suspended" | "revoked";
+  version: number;
+  generation: number;
+  revision: number;
+  configuration_version: number;
+  active_revision: number | null;
+  test_status: "untested" | "pending" | "verified" | "failed" | "expired";
+  configuration_versions: number[];
+  history: Array<{
+    state: "inactive" | "enabled" | "suspended" | "revoked";
+    version: number;
+    generation: number;
+    revision: number;
+    configuration_version: number;
+    active_revision: number | null;
+    test_status: "untested" | "pending" | "verified" | "failed" | "expired";
+    at: number;
+  }>;
+}
+
+export interface TwinTranscriptEntry {
+  operationId: string;
+  method: string;
+  path: string;
+  requestBody: unknown;
+  responseStatus: number;
+  responseHeaders: Record<string, string>;
+  responseBody: unknown;
+}
+
+interface IssuedChallenge {
+  keyId: string;
+  publicKey: CryptoKey;
+  established: boolean;
+  operation: string;
+  targetMethod?: string;
+  targetPath?: string;
+}
+
+interface ActiveSession {
+  sessionId: string;
+  accountId: string;
+  keyId: string;
+  publicKey: CryptoKey;
+}
+
+interface PendingFlow {
+  flowId: string;
+  keyId: string;
+  publicKey: CryptoKey;
+  accountId?: string;
+  returnTo?: string;
+}
+
+interface TwinState {
+  accounts: Map<string, TwinAccount>;
+  projects: Map<string, ReturnType<typeof makeContractProjectResponse>>;
+  registrationsByOrg: Map<
+    string,
+    Array<{
+      registration_id: string;
+      protocol: "ldap" | "ad" | "saml" | "oidc";
+      default_version: number;
+      configuration_versions: number[];
+    }>
+  >;
+  connectionsById: Map<string, TwinWorkConnection>;
+  receiptsByOpId: Map<string, ReturnType<typeof makeContractWorkReceipt>>;
+  referencesById: Map<string, { reference_id: string; revoked: boolean }>;
+  pendingTestsById: Map<string, { connection_id: string; outcome: "Passed" | "Failed" }>;
+  keysById: Map<string, CryptoKey>;
+  challenges: Map<string, IssuedChallenge>;
+  pendingFlows: Map<string, PendingFlow>;
+  sessions: Map<string, ActiveSession>;
+  transcripts: TwinTranscriptEntry[];
+  violations: string[];
+}
+
+const DEFAULT_ORG = "7f078991-da14-4361-a6ee-aef89875b287";
+const DEFAULT_REGISTRATION = "ba6366fb-2cf1-4bfc-94e3-7ae5caf21e1e";
+
+function createDefaultState(): TwinState {
+  const accounts = new Map<string, TwinAccount>();
+  const defaultAccount: TwinAccount = {
+    id: "61cf918a-419e-48dd-9b25-2c8321f06e90",
+    username: "Camille",
+    email: "camille@example.invalid",
+    password: "Synthetic-Twin-Password-42!",
+    avatar_url: null,
+    github_linked: false,
+    mfaRequired: false,
+    totpCode: "123456",
+    recommendTotp: false,
+  };
+  accounts.set(defaultAccount.id, defaultAccount);
+
+  const projects = new Map<string, ReturnType<typeof makeContractProjectResponse>>();
+  const defaultProject = makeContractProjectResponse();
+  projects.set(defaultProject.id, defaultProject);
+
+  const registrationsByOrg = new Map<
+    string,
+    Array<{
+      registration_id: string;
+      protocol: "ldap" | "ad" | "saml" | "oidc";
+      default_version: number;
+      configuration_versions: number[];
+    }>
+  >();
+  registrationsByOrg.set(DEFAULT_ORG, [
+    {
+      registration_id: DEFAULT_REGISTRATION,
+      protocol: "ldap",
+      default_version: 1,
+      configuration_versions: [1, 2],
+    },
+  ]);
+
+  return {
+    accounts,
+    projects,
+    registrationsByOrg,
+    connectionsById: new Map(),
+    receiptsByOpId: new Map(),
+    referencesById: new Map(),
+    pendingTestsById: new Map(),
+    keysById: new Map(),
+    challenges: new Map(),
+    pendingFlows: new Map(),
+    sessions: new Map(),
+    transcripts: [],
+    violations: [],
+  };
+}
+
+function parseCookies(header: string | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!header) return map;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) {
+      map.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+    }
+  }
+  return map;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<{ empty: boolean; value: unknown }> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    total += buf.byteLength;
+    if (total > 16_384) throw new Error("Request body too large");
+    chunks.push(buf);
+  }
+  if (total === 0) return { empty: true, value: {} };
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return { empty: false, value: JSON.parse(raw) as unknown };
+}
+
+function generateSessionEnvelopeNonce(): string {
+  for (;;) {
+    const candidate = randomBytes(73).toString("base64url");
+    if (/^[A-Za-z0-9_-]{97}[AQgw]$/.test(candidate)) return candidate;
+  }
+}
+
+function parseCasVersion(headerVal: string | undefined): number | null {
+  if (!headerVal || !headerVal.startsWith('"') || !headerVal.endsWith('"')) return null;
+  const inner = headerVal.slice(1, -1);
+  if (!/^[1-9][0-9]*$/.test(inner)) return null;
+  const parsed = Number(inner);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_SAFE_JS_CAS_VERSION) return null;
+  return parsed;
+}
+
+export interface ContractTwinHandle {
+  server: Server;
+  port: number;
+  baseUrl: string;
+  reset: () => void;
+  close: () => Promise<void>;
+}
+
+export async function startContractTwinServer(port = 0): Promise<ContractTwinHandle> {
+  const contract = loadWebBackendContract();
+  let state = createDefaultState();
+
+  function recordAndSend(
+    res: ServerResponse,
+    options: {
+      operationId?: string;
+      method: string;
+      path: string;
+      requestBody?: unknown;
+      status: number;
+      headers?: Record<string, string>;
+      setCookies?: string[];
+      body?: unknown;
+    },
+  ) {
+    const headers: Record<string, string> = {
+      "cache-control": "no-store",
+      ...(options.body !== undefined ? { "content-type": "application/json" } : {}),
+      ...options.headers,
+    };
+    if (options.operationId) {
+      const spec = contract.operations.get(options.operationId);
+      if (spec) {
+        if (options.requestBody !== undefined && spec.requestSchema) {
+          const reqErr = validateSchemaValue(
+            options.requestBody,
+            spec.requestSchema,
+            `${spec.id}.request.fe`,
+          );
+          if (reqErr) state.violations.push(reqErr);
+        }
+        if (options.requestBody !== undefined && spec.backendRequestSchema) {
+          const beReqErr = validateSchemaValue(
+            options.requestBody,
+            spec.backendRequestSchema,
+            `${spec.id}.request.be`,
+          );
+          if (beReqErr) state.violations.push(beReqErr);
+        }
+        if (options.status === spec.responseStatus && options.body !== undefined) {
+          if (spec.backendResponseSchema) {
+            const respErr = validateSchemaValue(
+              options.body,
+              spec.backendResponseSchema,
+              `${spec.id}.response.be`,
+            );
+            if (respErr) state.violations.push(respErr);
+          }
+          if (spec.frontendResponseSchema) {
+            const feRespErr = validateSchemaValue(
+              options.body,
+              spec.frontendResponseSchema,
+              `${spec.id}.response.fe`,
+            );
+            if (feRespErr) state.violations.push(feRespErr);
+          }
+        }
+      }
+      state.transcripts.push({
+        operationId: options.operationId,
+        method: options.method,
+        path: options.path,
+        requestBody: options.requestBody,
+        responseStatus: options.status,
+        responseHeaders: headers,
+        responseBody: options.body,
+      });
+    }
+    for (const [hk, hv] of Object.entries(headers)) {
+      res.setHeader(hk, hv);
+    }
+    if (options.setCookies && options.setCookies.length > 0) {
+      res.setHeader("set-cookie", options.setCookies);
+    }
+    res.statusCode = options.status;
+    res.end(options.body === undefined ? "" : JSON.stringify(options.body));
+  }
+
+  async function verifyOperationProof(
+    req: IncomingMessage,
+    pathname: string,
+    requireSession: boolean,
+  ): Promise<{ challenge: IssuedChallenge; session?: ActiveSession } | null> {
+    if ("authorization" in req.headers) {
+      state.violations.push(`Forbidden Authorization header on ${pathname}`);
+      return null;
+    }
+    const proof = typeof req.headers.dpop === "string" ? req.headers.dpop : undefined;
+    if (!proof) return null;
+    const parts = proof.split(".");
+    if (parts.length !== 3 || !parts[1]) return null;
+    let nonce: string | undefined;
+    try {
+      const claims: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+      if (isRecord(claims) && typeof claims.nonce === "string") nonce = claims.nonce;
+    } catch {
+      return null;
+    }
+    if (!nonce) return null;
+    const challenge = state.challenges.get(nonce);
+    if (!challenge) return null;
+    state.challenges.delete(nonce);
+    if (challenge.established !== requireSession) return null;
+    if (
+      challenge.targetMethod
+      && (challenge.targetMethod !== req.method || challenge.targetPath !== pathname)
+    ) {
+      return null;
+    }
+    let forwardedOrigin = `http://${req.headers.host ?? "127.0.0.1"}`;
+    if (typeof req.headers.origin === "string" && req.headers.origin.startsWith("http")) {
+      forwardedOrigin = req.headers.origin;
+    } else if (typeof req.headers.referer === "string" && req.headers.referer.startsWith("http")) {
+      forwardedOrigin = new URL(req.headers.referer).origin;
+    }
+    const expectedUrl = `${forwardedOrigin}${req.url ?? pathname}`;
+    try {
+      await verifyCompactDpopProof({
+        proofHeader: proof,
+        expectedKey: challenge.publicKey,
+        expectedNonce: nonce,
+        expectedMethod: req.method ?? "GET",
+        expectedUrl,
+      });
+    } catch {
+      return null;
+    }
+    if (!requireSession) return { challenge };
+    const cookies = parseCookies(req.headers.cookie);
+    const sid = cookies.get("oodhive_twin_session") ?? "";
+    const session = state.sessions.get(sid);
+    if (!session || session.keyId !== challenge.keyId) return null;
+    return { challenge, session };
+  }
+
+  async function handleControl(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<boolean> {
+    if (pathname === "/__twin/state" && req.method === "GET") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          transcriptCount: state.transcripts.length,
+          transcripts: state.transcripts,
+          violations: state.violations,
+        }),
+      );
+      return true;
+    }
+    if (pathname === "/__twin/reset" && req.method === "POST") {
+      state = createDefaultState();
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ reset: true }));
+      return true;
+    }
+    if (pathname === "/__twin/seed" && req.method === "POST") {
+      const { value } = await readJsonBody(req);
+      if (isRecord(value)) {
+        const acc = value.account;
+        if (isRecord(acc) && typeof acc.id === "string") {
+          const accId = acc.id;
+          state.accounts.set(accId, {
+            id: accId,
+            username: typeof acc.username === "string" ? acc.username : "FixtureUser",
+            email: typeof acc.email === "string" ? acc.email : "fixture@example.invalid",
+            password: typeof acc.password === "string" ? acc.password : "Synthetic-Twin-Password-42!",
+            avatar_url: typeof acc.avatar_url === "string" ? acc.avatar_url : null,
+            github_linked: acc.github_linked === true,
+            mfaRequired: acc.mfaRequired === true,
+            totpCode: typeof acc.totpCode === "string" ? acc.totpCode : "123456",
+            recommendTotp: acc.recommendTotp === true,
+          });
+        }
+        if (isRecord(value.project)) {
+          const overrides: ContractProjectOverrides = {};
+          if (typeof value.project.id === "string") overrides.id = value.project.id;
+          if (typeof value.project.name === "string") overrides.name = value.project.name;
+          if (value.project.description === null || typeof value.project.description === "string") {
+            overrides.description = value.project.description;
+          }
+          if (value.project.visibility === "public" || value.project.visibility === "private") {
+            overrides.visibility = value.project.visibility;
+          }
+          if (
+            value.project.status === "active"
+            || value.project.status === "draft"
+            || value.project.status === "archived"
+            || value.project.status === "suspended"
+          ) {
+            overrides.status = value.project.status;
+          }
+          const built = makeContractProjectResponse(overrides);
+          state.projects.set(built.id, built);
+        }
+        if (typeof value.testOutcome === "string" && typeof value.testId === "string") {
+          const existing = state.pendingTestsById.get(value.testId);
+          if (existing && (value.testOutcome === "Passed" || value.testOutcome === "Failed")) {
+            existing.outcome = value.testOutcome;
+          }
+        }
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ seeded: true }));
+      return true;
+    }
+    return false;
+  }
+
+  async function handleIamChallenge(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<void> {
+    const established = pathname === "/iam/api/browser/session-challenge";
+    const { value } = await readJsonBody(req);
+    if (!isRecord(value) || typeof value.operation !== "string") {
+      recordAndSend(res, {
+        method: "POST",
+        path: pathname,
+        status: 400,
+        body: { error: { code: "invalid_request", message: "Missing challenge operation" } },
+      });
+      return;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    if (established) {
+      const sid = cookies.get("oodhive_twin_session") ?? "";
+      const session = state.sessions.get(sid);
+      if (!session) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 403 });
+        return;
+      }
+      const nonce = generateSessionEnvelopeNonce();
+      const challengeEntry: IssuedChallenge = {
+        keyId: session.keyId,
+        publicKey: session.publicKey,
+        established: true,
+        operation: value.operation,
+      };
+      if (
+        value.operation === "request"
+        && typeof value.method === "string"
+        && typeof value.target === "string"
+      ) {
+        challengeEntry.targetMethod = value.method;
+        challengeEntry.targetPath = value.target;
+      } else if (value.operation === "enterprise_test_start") {
+        challengeEntry.targetMethod = "POST";
+        challengeEntry.targetPath = "/iam/api/browser/enterprise/test/start";
+      }
+      state.challenges.set(nonce, challengeEntry);
+      recordAndSend(res, {
+        operationId: "iam.browser.session_challenge",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 200,
+        body: {
+          nonce,
+          key_id: session.keyId,
+          server_time: Math.floor(Date.now() / 1000),
+          expires_in: 60,
+        },
+      });
+      return;
+    }
+
+    let keyId: string;
+    let publicKey: CryptoKey;
+    let setCookies: string[] | undefined;
+    if (value.public_jwk !== undefined) {
+      const imported = await importPublicP256Jwk(value.public_jwk);
+      keyId = imported.keyId;
+      publicKey = imported.publicKey;
+      state.keysById.set(keyId, publicKey);
+      const flowId = randomUUID();
+      state.pendingFlows.set(flowId, { flowId, keyId, publicKey });
+      setCookies = [`oodhive_twin_pending=${flowId}; Path=/; HttpOnly; SameSite=Lax`];
+    } else {
+      const flowId = cookies.get("oodhive_twin_pending") ?? "";
+      const flow = state.pendingFlows.get(flowId);
+      if (!flow) {
+        recordAndSend(res, {
+          method: "POST",
+          path: pathname,
+          status: 409,
+          body: { error: { code: "flow_unavailable", message: "Pending flow unavailable" } },
+        });
+        return;
+      }
+      keyId = flow.keyId;
+      publicKey = flow.publicKey;
+    }
+    const nonce = randomBytes(32).toString("base64url");
+    state.challenges.set(nonce, {
+      keyId,
+      publicKey,
+      established: false,
+      operation: value.operation,
+    });
+    recordAndSend(res, {
+      operationId: "iam.browser.challenge",
+      method: "POST",
+      path: pathname,
+      requestBody: value,
+      status: 200,
+      ...(setCookies ? { setCookies } : {}),
+      body: {
+        nonce,
+        key_id: keyId,
+        server_time: Math.floor(Date.now() / 1000),
+        expires_in: 60,
+      },
+    });
+  }
+
+  async function handleIamRoutes(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<boolean> {
+    if (pathname === "/iam/.well-known/jwks.json" && req.method === "GET") {
+      recordAndSend(res, {
+        operationId: "iam.jwks.get",
+        method: "GET",
+        path: pathname,
+        status: 200,
+        body: { keys: [] },
+      });
+      return true;
+    }
+    if (
+      (pathname === "/iam/api/browser/challenge" || pathname === "/iam/api/browser/session-challenge")
+      && req.method === "POST"
+    ) {
+      await handleIamChallenge(req, res, pathname);
+      return true;
+    }
+    if (pathname === "/iam/api/browser/password" && req.method === "POST") {
+      const verified = await verifyOperationProof(req, pathname, false);
+      const { value } = await readJsonBody(req);
+      if (!verified || !isRecord(value) || typeof value.email !== "string" || typeof value.password !== "string") {
+        recordAndSend(res, {
+          method: "POST",
+          path: pathname,
+          status: 401,
+          body: { error: { code: "invalid_credentials", message: "Invalid credentials" } },
+        });
+        return true;
+      }
+      const submittedEmail = value.email;
+      const submittedPassword = value.password;
+      const account = [...state.accounts.values()].find(
+        (acc) => acc.email.toLowerCase() === submittedEmail.toLowerCase() && acc.password === submittedPassword,
+      );
+      if (!account) {
+        recordAndSend(res, {
+          method: "POST",
+          path: pathname,
+          status: 401,
+          body: { error: { code: "invalid_credentials", message: "Invalid credentials" } },
+        });
+        return true;
+      }
+      const returnTo = typeof value.return_to === "string" && value.return_to.startsWith("/") ? value.return_to : "/";
+      const cookies = parseCookies(req.headers.cookie);
+      const pendingId = cookies.get("oodhive_twin_pending") ?? "";
+      const pending = state.pendingFlows.get(pendingId);
+      if (account.mfaRequired) {
+        if (pending) {
+          pending.accountId = account.id;
+          pending.returnTo = returnTo;
+        }
+        recordAndSend(res, {
+          method: "POST",
+          path: pathname,
+          status: 202,
+          body: { state: "mfa_required", method: "totp" },
+        });
+        return true;
+      }
+      const sessionId = randomUUID();
+      state.sessions.set(sessionId, {
+        sessionId,
+        accountId: account.id,
+        keyId: verified.challenge.keyId,
+        publicKey: verified.challenge.publicKey,
+      });
+      recordAndSend(res, {
+        operationId: "iam.browser.password",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 200,
+        setCookies: [`oodhive_twin_session=${sessionId}; Path=/; HttpOnly; SameSite=Lax`],
+        body: {
+          state: "authenticated",
+          user: {
+            id: account.id,
+            username: account.username,
+            email: account.email,
+            avatar_url: account.avatar_url,
+          },
+          return_to: returnTo,
+          ...(account.recommendTotp ? { recommend_totp: true } : {}),
+        },
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/browser/mfa" && req.method === "POST") {
+      const verified = await verifyOperationProof(req, pathname, false);
+      const { value } = await readJsonBody(req);
+      const cookies = parseCookies(req.headers.cookie);
+      const pending = state.pendingFlows.get(cookies.get("oodhive_twin_pending") ?? "");
+      const account = pending?.accountId ? state.accounts.get(pending.accountId) : undefined;
+      if (!verified || !account || !isRecord(value) || value.code !== account.totpCode) {
+        recordAndSend(res, {
+          method: "POST",
+          path: pathname,
+          status: 400,
+          body: { error: { code: "invalid_code", message: "Invalid code" } },
+        });
+        return true;
+      }
+      const sessionId = randomUUID();
+      state.sessions.set(sessionId, {
+        sessionId,
+        accountId: account.id,
+        keyId: verified.challenge.keyId,
+        publicKey: verified.challenge.publicKey,
+      });
+      recordAndSend(res, {
+        method: "POST",
+        path: pathname,
+        status: 200,
+        setCookies: [`oodhive_twin_session=${sessionId}; Path=/; HttpOnly; SameSite=Lax`],
+        body: {
+          state: "authenticated",
+          user: {
+            id: account.id,
+            username: account.username,
+            email: account.email,
+            avatar_url: account.avatar_url,
+          },
+          return_to: pending?.returnTo ?? "/",
+        },
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/browser/account" && req.method === "GET") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      const account = verified?.session ? state.accounts.get(verified.session.accountId) : undefined;
+      if (!account) {
+        recordAndSend(res, { method: "GET", path: pathname, status: 403 });
+        return true;
+      }
+      recordAndSend(res, {
+        operationId: "iam.browser.account",
+        method: "GET",
+        path: pathname,
+        status: 200,
+        body: {
+          id: account.id,
+          username: account.username,
+          email: account.email,
+          avatar_url: account.avatar_url,
+          github_linked: account.github_linked,
+        },
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/browser/renew" && req.method === "POST") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      recordAndSend(res, { method: "POST", path: pathname, status: verified ? 204 : 403 });
+      return true;
+    }
+    if (pathname === "/iam/api/browser/logout" && req.method === "POST") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      if (!verified?.session) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 403 });
+        return true;
+      }
+      state.sessions.delete(verified.session.sessionId);
+      recordAndSend(res, {
+        method: "POST",
+        path: pathname,
+        status: 204,
+        setCookies: ["oodhive_twin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"],
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/browser/enterprise/test/start" && req.method === "POST") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      const { value } = await readJsonBody(req);
+      if (!verified || !isRecord(value) || typeof value.test_id !== "string") {
+        recordAndSend(res, { method: "POST", path: pathname, status: 403 });
+        return true;
+      }
+      recordAndSend(res, {
+        method: "POST",
+        path: pathname,
+        status: 200,
+        body: { authorization_url: "https://directory.example.invalid/authorize" },
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/me" && req.method === "PATCH") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      const account = verified?.session ? state.accounts.get(verified.session.accountId) : undefined;
+      const { value } = await readJsonBody(req);
+      if (!account || !isRecord(value)) {
+        recordAndSend(res, { method: "PATCH", path: pathname, status: 403 });
+        return true;
+      }
+      if (typeof value.username === "string" && value.username.trim().length > 0) {
+        account.username = value.username.trim();
+      }
+      if (value.avatar_url === null || typeof value.avatar_url === "string") {
+        account.avatar_url = value.avatar_url;
+      }
+      recordAndSend(res, {
+        method: "PATCH",
+        path: pathname,
+        status: 200,
+        body: {
+          id: account.id,
+          username: account.username,
+          email: account.email,
+          avatar_url: account.avatar_url,
+        },
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/me/totp" && req.method === "GET") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      const account = verified?.session ? state.accounts.get(verified.session.accountId) : undefined;
+      if (!account) {
+        recordAndSend(res, { method: "GET", path: pathname, status: 403 });
+        return true;
+      }
+      recordAndSend(res, {
+        operationId: "iam.me.totp_status",
+        method: "GET",
+        path: pathname,
+        status: 200,
+        body: { enabled: account.mfaRequired, enrollment_available: !account.mfaRequired },
+      });
+      return true;
+    }
+    if (pathname === "/iam/api/me/email-addresses" && req.method === "GET") {
+      const verified = await verifyOperationProof(req, pathname, true);
+      const account = verified?.session ? state.accounts.get(verified.session.accountId) : undefined;
+      if (!account) {
+        recordAndSend(res, { method: "GET", path: pathname, status: 403 });
+        return true;
+      }
+      recordAndSend(res, {
+        method: "GET",
+        path: pathname,
+        status: 200,
+        body: [{ id: account.id, email: account.email, is_primary: true, is_verified: true }],
+      });
+      return true;
+    }
+    return false;
+  }
+
+  async function handleHiveRoutes(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+  ): Promise<boolean> {
+    const match = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/work-connections(\/.*)?$/i.exec(pathname);
+    if (!match) return false;
+    const orgId = match[1];
+    const suffix = match[2] ?? "";
+    if (!orgId || orgId.toLowerCase() === NIL_UUID) {
+      recordAndSend(res, { method: req.method ?? "GET", path: pathname, status: 400 });
+      return true;
+    }
+    const verified = await verifyOperationProof(req, pathname, true);
+    if (!verified?.session) {
+      recordAndSend(res, { method: req.method ?? "GET", path: pathname, status: 403 });
+      return true;
+    }
+
+    if (req.method === "GET" && suffix === "") {
+      const registrations = state.registrationsByOrg.get(orgId) ?? [];
+      const connections = [...state.connectionsById.values()]
+        .filter((conn) => conn.organization_id === orgId)
+        .map(({ connection_id, registration_id, label, state: st, version, generation, revision, configuration_version, active_revision, test_status }) => ({
+          connection_id,
+          registration_id,
+          label,
+          state: st,
+          version,
+          generation,
+          revision,
+          configuration_version,
+          active_revision,
+          test_status,
+        }));
+      recordAndSend(res, {
+        operationId: "hive.work_connections.list",
+        method: "GET",
+        path: pathname,
+        status: 200,
+        body: { registrations, connections },
+      });
+      return true;
+    }
+
+    const opMatch = /^\/operations\/([0-9a-f-]{36})$/i.exec(suffix);
+    if (req.method === "GET" && opMatch?.[1]) {
+      const receipt = state.receiptsByOpId.get(opMatch[1]);
+      if (!receipt) {
+        recordAndSend(res, { method: "GET", path: pathname, status: 404 });
+        return true;
+      }
+      recordAndSend(res, {
+        method: "GET",
+        path: pathname,
+        status: 200,
+        headers: { etag: `"${String(receipt.version)}"` },
+        body: receipt,
+      });
+      return true;
+    }
+
+    const detailMatch = /^\/([0-9a-f-]{36})$/i.exec(suffix);
+    if (req.method === "GET" && detailMatch?.[1]) {
+      const conn = state.connectionsById.get(detailMatch[1]);
+      if (!conn || conn.organization_id !== orgId) {
+        recordAndSend(res, { method: "GET", path: pathname, status: 404 });
+        return true;
+      }
+      const detailBody = {
+        connection_id: conn.connection_id,
+        registration_id: conn.registration_id,
+        label: conn.label,
+        state: conn.state,
+        version: conn.version,
+        generation: conn.generation,
+        revision: conn.revision,
+        configuration_version: conn.configuration_version,
+        active_revision: conn.active_revision,
+        test_status: conn.test_status,
+        configuration_versions: conn.configuration_versions,
+        history: conn.history,
+      };
+      recordAndSend(res, {
+        operationId: "hive.work_connections.detail",
+        method: "GET",
+        path: pathname,
+        status: 200,
+        headers: { etag: `"${String(conn.version)}"` },
+        body: detailBody,
+      });
+      return true;
+    }
+
+    if (req.method !== "POST") {
+      recordAndSend(res, { method: req.method ?? "GET", path: pathname, status: 400 });
+      return true;
+    }
+
+    const opId = typeof req.headers["idempotency-key"] === "string" ? req.headers["idempotency-key"] : "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(opId) || opId === NIL_UUID) {
+      recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+      return true;
+    }
+    const { value } = await readJsonBody(req);
+    return handleHivePostMutation(req, res, pathname, orgId, suffix, opId, value);
+  }
+
+  function handleHivePostMutation(
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+    orgId: string,
+    suffix: string,
+    opId: string,
+    value: unknown,
+  ): boolean {
+    const timestamp = Math.floor(Date.now() / 1000);
+    if (suffix === "") {
+      if (!isRecord(value) || typeof value.registration_id !== "string" || typeof value.label !== "string") {
+        recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+        return true;
+      }
+      const regs = state.registrationsByOrg.get(orgId) ?? [];
+      const reg = regs.find((r) => r.registration_id === value.registration_id);
+      if (!reg) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 404 });
+        return true;
+      }
+      const connId = randomUUID();
+      const entry = {
+        state: "inactive" as const,
+        version: 1,
+        generation: 0,
+        revision: 1,
+        configuration_version: reg.default_version,
+        active_revision: null,
+        test_status: "untested" as const,
+        at: timestamp,
+      };
+      state.connectionsById.set(connId, {
+        connection_id: connId,
+        registration_id: reg.registration_id,
+        organization_id: orgId,
+        label: value.label,
+        ...entry,
+        configuration_versions: [...reg.configuration_versions],
+        history: [entry],
+      });
+      const receipt = makeContractWorkReceipt({
+        connection_id: connId,
+        operation_id: opId,
+        version: 1,
+        revision: 1,
+        generation: 0,
+        at: timestamp,
+        fact: "created",
+      });
+      state.receiptsByOpId.set(opId, receipt);
+      recordAndSend(res, {
+        operationId: "hive.work_connections.create",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 201,
+        headers: { etag: '"1"' },
+        body: receipt,
+      });
+      return true;
+    }
+
+    if (suffix === "/references") {
+      if (
+        !isRecord(value)
+        || typeof value.expires_at !== "number"
+        || !Number.isSafeInteger(value.expires_at)
+        || value.expires_at <= 0
+        || value.expires_at > MAX_SAFE_JS_INTEGER
+      ) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+        return true;
+      }
+      const existing = state.referencesById.get(opId);
+      if (existing && !existing.revoked) {
+        recordAndSend(res, {
+          operationId: "hive.work_connections.reference_issue",
+          method: "POST",
+          path: pathname,
+          requestBody: value,
+          status: 200,
+          body: { reference_id: opId, status: "already_issued" },
+        });
+        return true;
+      }
+      state.referencesById.set(opId, { reference_id: opId, revoked: false });
+      recordAndSend(res, {
+        operationId: "hive.work_connections.reference_issue",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 201,
+        body: { reference_id: opId, status: "issued", entry: randomBytes(32).toString("base64url") },
+      });
+      return true;
+    }
+
+    const withdrawMatch = /^\/references\/([0-9a-f-]{36})\/revoke$/i.exec(suffix);
+    if (withdrawMatch?.[1]) {
+      if (withdrawMatch[1] !== opId) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+        return true;
+      }
+      state.referencesById.set(opId, { reference_id: opId, revoked: true });
+      recordAndSend(res, {
+        method: "POST",
+        path: pathname,
+        status: 200,
+        body: { reference_id: opId, status: "revoked" },
+      });
+      return true;
+    }
+
+    const expectedVersion = parseCasVersion(
+      typeof req.headers["if-match"] === "string" ? req.headers["if-match"] : undefined,
+    );
+    if (expectedVersion === null) {
+      recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+      return true;
+    }
+
+    const finishMatch = /^\/([0-9a-f-]{36})\/tests\/([0-9a-f-]{36})\/finish$/i.exec(suffix);
+    if (finishMatch?.[1] && finishMatch[2]) {
+      const conn = state.connectionsById.get(finishMatch[1]);
+      const pending = state.pendingTestsById.get(finishMatch[2]);
+      if (!conn || conn.organization_id !== orgId || !pending || pending.connection_id !== conn.connection_id) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 404 });
+        return true;
+      }
+      if (conn.version !== expectedVersion) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 409 });
+        return true;
+      }
+      conn.version += 1;
+      conn.test_status = pending.outcome === "Passed" ? "verified" : "failed";
+      conn.history.push({
+        state: conn.state,
+        version: conn.version,
+        generation: conn.generation,
+        revision: conn.revision,
+        configuration_version: conn.configuration_version,
+        active_revision: conn.active_revision,
+        test_status: conn.test_status,
+        at: timestamp,
+      });
+      state.pendingTestsById.delete(finishMatch[2]);
+      const receipt = makeContractWorkReceipt({
+        connection_id: conn.connection_id,
+        operation_id: opId,
+        version: conn.version,
+        revision: conn.revision,
+        generation: conn.generation,
+        at: timestamp,
+        fact: "test_finished",
+        outcome: pending.outcome,
+      });
+      state.receiptsByOpId.set(opId, receipt);
+      recordAndSend(res, {
+        operationId: "hive.work_connections.test_finish",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 200,
+        headers: { etag: `"${String(conn.version)}"` },
+        body:
+          pending.outcome === "Passed"
+            ? { status: "verified" }
+            : { status: "failed", reason: "verification_failed" },
+      });
+      return true;
+    }
+
+    const actionMatch = /^\/([0-9a-f-]{36})\/(revisions|test|enable|suspend|revoke|rollback)$/i.exec(suffix);
+    if (!actionMatch?.[1] || !actionMatch[2]) {
+      recordAndSend(res, { method: "POST", path: pathname, status: 404 });
+      return true;
+    }
+    const conn = state.connectionsById.get(actionMatch[1]);
+    if (!conn || conn.organization_id !== orgId) {
+      recordAndSend(res, { method: "POST", path: pathname, status: 404 });
+      return true;
+    }
+    if (conn.version !== expectedVersion || conn.state === "revoked") {
+      recordAndSend(res, { method: "POST", path: pathname, status: 409 });
+      return true;
+    }
+    return applyConnectionAction(res, pathname, conn, actionMatch[2], opId, value, timestamp);
+  }
+
+  function applyConnectionAction(
+    res: ServerResponse,
+    pathname: string,
+    conn: TwinWorkConnection,
+    action: string,
+    opId: string,
+    value: unknown,
+    timestamp: number,
+  ): boolean {
+    if (action === "revisions") {
+      if (
+        !isRecord(value)
+        || typeof value.label !== "string"
+        || typeof value.configuration_version !== "number"
+        || !Number.isSafeInteger(value.configuration_version)
+        || value.configuration_version < 1
+      ) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+        return true;
+      }
+      conn.version += 1;
+      conn.revision += 1;
+      conn.label = value.label;
+      conn.configuration_version = value.configuration_version;
+      conn.test_status = "untested";
+      conn.history.push({
+        state: conn.state,
+        version: conn.version,
+        generation: conn.generation,
+        revision: conn.revision,
+        configuration_version: conn.configuration_version,
+        active_revision: conn.active_revision,
+        test_status: conn.test_status,
+        at: timestamp,
+      });
+      const receipt = makeContractWorkReceipt({
+        connection_id: conn.connection_id,
+        operation_id: opId,
+        version: conn.version,
+        revision: conn.revision,
+        generation: conn.generation,
+        at: timestamp,
+        fact: "drafted",
+      });
+      state.receiptsByOpId.set(opId, receipt);
+      recordAndSend(res, {
+        operationId: "hive.work_connections.draft",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 201,
+        headers: { etag: `"${String(conn.version)}"` },
+        body: receipt,
+      });
+      return true;
+    }
+
+    if (action === "test") {
+      if (!isRecord(value) || value.revision !== conn.revision) {
+        recordAndSend(res, { method: "POST", path: pathname, status: 409 });
+        return true;
+      }
+      conn.version += 1;
+      conn.test_status = "pending";
+      const testId = randomUUID();
+      const expiresAt = timestamp + 900;
+      state.pendingTestsById.set(testId, { connection_id: conn.connection_id, outcome: "Passed" });
+      conn.history.push({
+        state: conn.state,
+        version: conn.version,
+        generation: conn.generation,
+        revision: conn.revision,
+        configuration_version: conn.configuration_version,
+        active_revision: conn.active_revision,
+        test_status: conn.test_status,
+        at: timestamp,
+      });
+      const receipt = makeContractWorkReceipt({
+        connection_id: conn.connection_id,
+        operation_id: opId,
+        version: conn.version,
+        revision: conn.revision,
+        generation: conn.generation,
+        at: timestamp,
+        fact: "test_started",
+        test_id: testId,
+        expires_at: expiresAt,
+      });
+      state.receiptsByOpId.set(opId, receipt);
+      recordAndSend(res, {
+        operationId: "hive.work_connections.test_start",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 202,
+        headers: { etag: `"${String(conn.version)}"` },
+        body: receipt,
+      });
+      return true;
+    }
+
+    if (action === "enable") {
+      if (!isRecord(value) || value.revision !== conn.revision || conn.test_status !== "verified") {
+        recordAndSend(res, { method: "POST", path: pathname, status: 409 });
+        return true;
+      }
+      conn.version += 1;
+      conn.generation += 1;
+      conn.state = "enabled";
+      conn.active_revision = conn.revision;
+      conn.history.push({
+        state: conn.state,
+        version: conn.version,
+        generation: conn.generation,
+        revision: conn.revision,
+        configuration_version: conn.configuration_version,
+        active_revision: conn.active_revision,
+        test_status: conn.test_status,
+        at: timestamp,
+      });
+      const receipt = makeContractWorkReceipt({
+        connection_id: conn.connection_id,
+        operation_id: opId,
+        version: conn.version,
+        revision: conn.revision,
+        generation: conn.generation,
+        at: timestamp,
+        fact: "enabled",
+      });
+      state.receiptsByOpId.set(opId, receipt);
+      recordAndSend(res, {
+        operationId: "hive.work_connections.enable",
+        method: "POST",
+        path: pathname,
+        requestBody: value,
+        status: 200,
+        headers: { etag: `"${String(conn.version)}"` },
+        body: receipt,
+      });
+      return true;
+    }
+
+    if (action === "suspend" || action === "revoke") {
+      conn.version += 1;
+      conn.state = action === "suspend" ? "suspended" : "revoked";
+      conn.active_revision = null;
+      conn.history.push({
+        state: conn.state,
+        version: conn.version,
+        generation: conn.generation,
+        revision: conn.revision,
+        configuration_version: conn.configuration_version,
+        active_revision: null,
+        test_status: conn.test_status,
+        at: timestamp,
+      });
+      const receipt = makeContractWorkReceipt({
+        connection_id: conn.connection_id,
+        operation_id: opId,
+        version: conn.version,
+        revision: conn.revision,
+        generation: conn.generation,
+        at: timestamp,
+        fact: action === "suspend" ? "suspended" : "revoked",
+      });
+      state.receiptsByOpId.set(opId, receipt);
+      recordAndSend(res, {
+        method: "POST",
+        path: pathname,
+        status: 200,
+        headers: { etag: `"${String(conn.version)}"` },
+        body: receipt,
+      });
+      return true;
+    }
+
+    // rollback
+    if (!isRecord(value) || typeof value.revision !== "number") {
+      recordAndSend(res, { method: "POST", path: pathname, status: 400 });
+      return true;
+    }
+    conn.version += 1;
+    conn.revision += 1;
+    conn.test_status = "untested";
+    conn.history.push({
+      state: conn.state,
+      version: conn.version,
+      generation: conn.generation,
+      revision: conn.revision,
+      configuration_version: conn.configuration_version,
+      active_revision: conn.active_revision,
+      test_status: conn.test_status,
+      at: timestamp,
+    });
+    const receipt = makeContractWorkReceipt({
+      connection_id: conn.connection_id,
+      operation_id: opId,
+      version: conn.version,
+      revision: conn.revision,
+      generation: conn.generation,
+      at: timestamp,
+      fact: "rolled_back",
+    });
+    state.receiptsByOpId.set(opId, receipt);
+    recordAndSend(res, {
+      operationId: "hive.work_connections.rollback",
+      method: "POST",
+      path: pathname,
+      requestBody: value,
+      status: 201,
+      headers: { etag: `"${String(conn.version)}"` },
+      body: receipt,
+    });
+    return true;
+  }
+
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const pathname = url.pathname;
+        if (await handleControl(req, res, pathname)) return;
+
+        const projectMatch = /^\/manifesto\/api\/projects\/([0-9a-f-]{36})$/i.exec(pathname);
+        if (projectMatch?.[1] && req.method === "GET") {
+          const project = state.projects.get(projectMatch[1]);
+          if (!project || project.visibility !== "public" || project.status !== "active") {
+            recordAndSend(res, {
+              method: "GET",
+              path: pathname,
+              status: 404,
+              body: { error: { error_code: "project_not_found", message: "Not found", status: 404 } },
+            });
+            return;
+          }
+          recordAndSend(res, {
+            operationId: "manifesto.public_project.get",
+            method: "GET",
+            path: pathname,
+            status: 200,
+            body: project,
+          });
+          return;
+        }
+
+        if (await handleIamRoutes(req, res, pathname)) return;
+        if (await handleHiveRoutes(req, res, pathname)) return;
+
+        recordAndSend(res, {
+          method: req.method ?? "GET",
+          path: pathname,
+          status: 404,
+          body: { error: "twin_route_not_found" },
+        });
+      } catch (error) {
+        state.violations.push(error instanceof Error ? error.message : String(error));
+        res.statusCode = 500;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ error: "twin_internal_error" }));
+      }
+    })();
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(port, "127.0.0.1", () => {
+      resolveListen();
+    });
+  });
+
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Contract twin failed to bind a TCP port");
+  }
+
+  return {
+    server,
+    port: address.port,
+    baseUrl: `http://127.0.0.1:${String(address.port)}`,
+    reset() {
+      state = createDefaultState();
+    },
+    async close() {
+      await new Promise<void>((resolveClose, rejectClose) => {
+        server.close((err) => {
+          if (err) rejectClose(err);
+          else resolveClose();
+        });
+      });
+    },
+  };
+}
