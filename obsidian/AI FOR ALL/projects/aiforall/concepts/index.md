@@ -4,20 +4,23 @@ title: >-
 category: navigation
 tags: [index, concepts, platform]
 summary: >-
-  Concepts plateforme : QA proportionnée, Ops déclaratives, JWT/mesh et trois scénarios k6 Windows qualifiés ; Linux/CI et preuves globales distincts.
+  Platform concepts: proportionate QA, declarative runtime, JWT/mesh, enterprise LDAP authority, and separate interactive versus provisioning evidence.
 provenance:
   extracted: 0.95
   inferred: 0.05
   ambiguous: 0.00
 created: 2026-08-31T13:30:00Z
-updated: 2026-11-12
+updated: 2026-12-19
 sources:
+  - projects/aiforall/concepts/enterprise-ldap-sign-in.md
+  - projects/aiforall/references/session-workconnect-provisioning-20261219.md
   - docs/history/iac-k6-qa-20261112/README.md
   - .opencode/missions/team_mvtz6p47_000q_4wmht0/reports/99-cas-minimal-windows-verifie.md
 ---
 
 # oodhive Concepts
 
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in]] — Directory authentication, explicit account linking, sessions, organization authority, and the separate dormant provisioning boundary.
 - [[projects/aiforall/concepts/k6-functional-linux]] — santé HTTPS, OAuth navigateur et SAN qualifiés sur slice native54a19ba ; Linux/CI différés.
 - [[projects/aiforall/concepts/qa-proportionate-proof]] — méthode de tests bornée au lot, coût des fixtures/outils challengé sans abaisser les garanties requises.
 - [[projects/aiforall/concepts/runtime-validation-separation]] — Ops déclaratives, cycle opérateur Kind et preuve k6 distincts, pas de qualification globale présumée.

@@ -11,6 +11,23 @@ connection. The [example](config/example.toml) uses reserved domains and file
 references, not usable credentials. It illustrates the callback the browser
 integration will need; deploying the bridge does not add that callback to IAM.
 
+## Current qualification and provisioning status
+
+Interactive OpenLDAP sign-in has hosted qualification. Microsoft AD DS has no
+real Microsoft environment qualification, and the complete oodhive-initiated
+SAML 2.0 journey remains open under STORY-026/STORY-026.01. Existing protocol
+code is not evidence that those journeys are closed.
+
+PR #144 also merged a **dormant** STORY-029.02 provisioning core: sealed bounded
+OpenLDAP reads, ordered reconciliation, transactional publication/outbox intent,
+IAM/Hive enrollment fences, a default-disabled private close bridge, and an
+internal run processor. No public provisioning route, scheduler, administration
+UI, production manifest channel, or real broker worker is enabled. Native
+OpenLDAP evidence and interactive sign-in k6 do not establish deployed
+provisioning or effective access withdrawal. Read the
+[controlled provisioning contract](../../docs/contracts/controlled-directory-provisioning.md#merged-evidence-boundary)
+before any activation work.
+
 For enterprise LDAP, register the exact Login/Link `redirect_uri` at
 `/iam/api/auth/{slug}/callback` and a separate `test_redirect_uri` at
 `/iam/api/auth/{slug}/test-callback`. To enable Signup, also set
@@ -91,9 +108,11 @@ the generic OpenLDAP fixture is not AD DS evidence.
   Neither retry configuration nor a timeout authorizes a second use of a
   browser transaction, assertion or code. A timeout does not roll back a
   transaction the handler already committed.
-  The service has no platform bearer routes, queue, outbox, projection or
-  cross-service domain commands. The browser and OIDC client use different
-  proofs. No private signing key is shared with IAM.
+  The interactive service has no platform bearer routes or authorization
+  projection. The separate dormant provisioning core records transactional
+  outbox intent and exposes no public provisioning route or broker worker; its
+  private enrollment close capability is disabled by default. The browser and
+  OIDC client use different proofs. No private signing key is shared with IAM.
 
 ## Local verification
 
@@ -113,5 +132,7 @@ The protocol suite uses the real RustyCog TLS listener and OAuthConnect
 client, signed provider responses and the same writer for both instances.
 Dex is the direct discovery and authorization control. See the [isolated
 Chromium pilot](../../ops/tests/k6/scenarios/README.md#workconnect-protocol-pilot)
-for the separate browser boundary. A run does not qualify Microsoft AD DS,
-Windows SSO, group synchronization, browser session issuance or access.
+for the separate browser boundary. These local checks do not qualify Microsoft
+AD DS, Windows SSO, deployed group synchronization, effective access withdrawal,
+or organization access. Interactive browser session evidence has its own
+exact-head qualification envelope.

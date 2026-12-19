@@ -4,6 +4,9 @@ category: journal
 tags: [wiki, index]
 sources:
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md
+  - _sources/opencode-workconnect-provisioning-20261219/inventory.json
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/references/session-story-closeout-handoff-20261210.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
@@ -19,6 +22,14 @@ updated: 2026-12-19
 ---
 
 # Wiki Log
+
+- [2026-12-19] SCOPED_INGEST source="projects/aiforall/references/session-workconnect-provisioning-20261219.md" inventory="_sources/opencode-workconnect-provisioning-20261219/inventory.json" source_commit=e0f92b26 root_sessions=1 direct_children=9 further_descendants=0 native_messages=2450 visible_records=299 pages_created=2 pages_updated=16 scope="STORY-029.02 dormant provisioning core, nine subagent handoffs, native OpenLDAP evidence, interactive k6 and admin-merge boundaries, user/developer documentation, and remaining LDAP/AD/SAML work" taxonomy="no local taxonomy; reused existing tags" private_projections_published=false hidden_reasoning_published=false raw_tool_logs_published=false full_project_sync=false
+
+- [2026-12-19] LINT scope="STORY-029.02 targeted new pages, wikilinks, frontmatter, summaries, inventory paths and navigation" issues_found=0 orphans=0 broken_links=0 stale=0 contradictions=0 prov_issues=0 missing_summary=0 fragmented_clusters=0 tracked_pages=357 new_page_links=10 incoming_links=8_each notes="one stale contract-index status corrected before the final pass"
+
+- [2026-12-19] QMD_INCIDENT command="qmd update" contract_deviation=true built_in_clear_cache=true llm_cache="DELETE FROM llm_cache executed; prior count not captured; current 0; no restorable backup" out_of_scope_deactivations="artist-wiki=73 palais-mental-wiki=6" user_approved_restoration=true restored_active_and_fts="artist-wiki=73 palais-mental-wiki=6" other_refresh="devoir-civil-wiki one document updated; left as current-index refresh" initial_aiforall="39 new, 35 updated, 316 unchanged, 8 removed" evidence=".tmp/qmd-restore-outofscope-20261219.log"
+
+- [2026-12-19] QMD_REFRESH collection=aiforall-wiki method="direct reindexCollection; clearCacheCalled=false; other collections unchanged" initial_targeted_result="0 new, 2 updated, 388 unchanged, 0 removed" embedding="198 chunks from 73 documents; existing embeddinggemma-300M Q8_0; no model/configuration change" retrieval="lexical CLI+MCP and vector MCP verified #fa9454 (6 chunks) and #2a3dc2 (5 chunks); qmd get line ranges verified" global_pending_outside_target=50 evidence=".tmp/qmd-reindex-aiforall-only-20261219.log and .tmp/qmd-embed-aiforall-workconnect-20261219.log"
 
 - [2026-12-19] SCOPED_INGEST source="projects/aiforall/references/session-workconnect-ldap-20261219.md" source_commit=00beac70 root_sessions=1 direct_children=19 further_descendants=0 native_messages=2026 visible_records=161 pages_created=1 pages_updated=5 scope="PR #142 OpenLDAP delivery, AD DS limits, review findings, k6 provenance and STORY-029.02 handoff" taxonomy="no local taxonomy; reused existing tags"
 

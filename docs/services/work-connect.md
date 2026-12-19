@@ -78,6 +78,26 @@ local MFA and browser sessions. Hive and OpenFGA determine effective access.
 OpenLDAP was qualified through the public gateway. Microsoft AD DS is
 implemented but has **not** been qualified against a Microsoft environment.
 Neither interactive profile imports groups or provisions accounts on login.
+The SAML configuration above does not close STORY-026/STORY-026.01; the complete
+oodhive-initiated SAML 2.0 journey and its independent qualification remain open.
+
+### Provisioning status
+
+PR #144 merged a **dormant** provisioning core: a sealed bounded OpenLDAP reader,
+ordered reducer/writer, transactional outbox intent, IAM/Hive enrollment fences,
+a default-disabled private close bridge, and an internal run processor. It did
+not enable a public provisioning route, scheduler, administration UI, production
+manifest channel, or real broker worker. Do not treat the merged code as deployed
+synchronization or effective access withdrawal.
+
+Native OpenLDAP/PostgreSQL evidence includes a two-generation identity witness,
+incomplete-read preservation, exact empty-cut review, stale-attempt refusal, and
+atomic publication/outbox effects. Hosted campaign `50476954224` qualified
+interactive OpenLDAP sign-in on head `ef1aa49e` and test merge `63045f1c`; it did
+not qualify provisioning, Microsoft AD DS, the backlog-only commit `bc18c9dc`, or
+final merge `e0f92b26`. See the
+[controlled provisioning contract](../contracts/controlled-directory-provisioning.md#merged-evidence-boundary)
+for evidence and activation gates.
 
 For AD DS use IAM `protocol = "ad"` and WorkConnect `type = "ad_ds"`.
 Follow the [reader configuration](../../services/WorkConnect/README.md#microsoft-ad-ds-not-qualified).

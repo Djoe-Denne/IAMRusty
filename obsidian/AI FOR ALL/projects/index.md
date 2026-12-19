@@ -8,9 +8,10 @@ provenance:
   extracted: 0.9
   inferred: 0.08
   ambiguous: 0.02
-updated: 2026-11-08
+updated: 2026-12-19
 sources:
   - docs/adr/0413-oauthconnect-multi-instances-profils.md
+  - _sources/opencode-workconnect-provisioning-20261219/inventory.json
 ---
 
 # Projects Index
@@ -34,6 +35,7 @@ Use this page to navigate service hubs. Each project page links to its local con
 ## Project Knowledge Areas
 
 - oodhive: [[projects/aiforall/roadmap]] / [[projects/aiforall/concepts/index]] / [[projects/aiforall/decisions/index]] / [[projects/aiforall/skills/index]] / [[projects/aiforall/references/modular-monolith-runtime]] / [[projects/aiforall/references/cursor-history-2026-04-to-08]]
+- oodhive delivery: [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 session]] / [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine agent contributions]]
 - [[projects/iamrusty/concepts/index]] / [[projects/iamrusty/skills/index]] / [[projects/iamrusty/references/index]]
 - [[projects/hive/concepts/index]] / [[projects/hive/skills/index]] / [[projects/hive/references/index]]
 - [[projects/telegraph/concepts/index]] / [[projects/telegraph/skills/index]] / [[projects/telegraph/references/index]]

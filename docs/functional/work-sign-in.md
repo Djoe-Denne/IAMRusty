@@ -60,6 +60,19 @@ Do not send passwords, authenticator codes or private entry links to support.
    Neither action is a substitute for removing someone's organization
    access across existing sessions and other sign-in methods.
 
+## Synchronization and provider limits
+
+This page does not provide self-service directory synchronization or effective
+access withdrawal. Directory sign-in does not import users, groups or
+memberships, and it does not remove existing organization access. An
+administrator must complete any separate enrollment, synchronization and access
+review through the organization's authorized process.
+
+OpenLDAP qualification does not qualify Microsoft AD DS or SAML. Provider
+availability and behavior can differ; follow the current instructions for the
+organization's offered connection rather than assuming another provider has the
+same proof or behavior.
+
 The deployed journey was verified with OpenLDAP. For directory setup,
 AD DS limitations and credential rotation, see the
 [operator guide](../services/work-connect.md#directory-profiles-and-recovery).

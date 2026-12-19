@@ -1,7 +1,7 @@
 # ADR-0420 — Give each enterprise population one provisioning authority
 
 - Status: **Accepted** by the product owner on 2026-12-12.
-- Implementation: **Unimplemented**.
+- Implementation: **Partial** — a dormant provisioning core merged in PR #144; production activation, deployed qualification, effective enforcement, and story acceptance remain open.
 - Date: 2026-12-12. Supersedes: none.
 - Scope: STORY-029.01 E1/E2. [Provisioning contract](../contracts/enterprise-provisioning.md).
 

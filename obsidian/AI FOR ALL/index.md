@@ -4,7 +4,7 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Find oodhive architecture, runtime and testing notes, including enterprise LDAP sign-in, IAM recovery, Web signup and account settings.
+  Find oodhive architecture, runtime and testing notes, including enterprise LDAP sign-in, dormant directory provisioning, IAM recovery, Web signup and account settings.
 provenance:
   extracted: 0.92
   inferred: 0.07
@@ -13,6 +13,9 @@ updated: 2026-12-19
 sources:
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md
+  - _sources/opencode-workconnect-provisioning-20261219/inventory.json
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-story-closeout-handoff-20261210.md
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
@@ -45,6 +48,8 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] — Who owns Test, Link, MFA, revocation and access decisions.
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01 and PR #132]] — Hosted evidence, ten subagent contributions and diagnosis of the LDAP 503.
 - [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142: OpenLDAP, AD DS and STORY-029.02]] — Signup, administrator recovery, concurrent MFA, Argon2id, k6 evidence and directory synchronization handoff.
+- [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 and PR #144]] — Dormant provisioning core, two-generation OpenLDAP proof, interactive k6 boundary, admin merge, and open LDAP/SAML closure work.
+- [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|STORY-029.02 agent contributions]] — Nine final handoffs, static review verdicts, and reconciliation with later primary-session evidence.
 - [[projects/aiforall/references/session-story-closeout-handoff-20261210]] — Five-story delivery handoff, published backlog reconciliation, and three independent IAM reviews.
 - [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] — PR #97 delivery, qualified journeys, and the two open criteria. ( #iam #testing #ci)
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery, password-recovery evidence, hosted CI recovery and rollout limits.

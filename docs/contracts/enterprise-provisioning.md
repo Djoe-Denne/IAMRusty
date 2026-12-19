@@ -1,10 +1,14 @@
 # Enterprise provisioning — authority and reconciliation
 
-**Accepted, unimplemented.** [ADR-0420](../adr/0420-enterprise-provisioning-authority.md)
+**Accepted, partially implemented.** [ADR-0420](../adr/0420-enterprise-provisioning-authority.md)
 defines this boundary for [STORY-029.01](<../../obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-029.01 - Define-the-source-of-truth-for-enterprise-identities-and-memberships.md>)
 E1/E2, covering [STORY-029](<../../obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-029 - Synchronize-users-groups-and-memberships-from-my-enterprise.md>)
-E1–E4. The examples describe expected outcomes, not execution evidence. Names
-below describe facts and outcomes, not endpoints or event schemas.
+E1–E4. PR #144 merged a dormant provisioning core, but production activation,
+deployed qualification, effective enforcement, and story acceptance remain open.
+The examples describe expected outcomes, not execution evidence. Names below
+describe facts and outcomes, not endpoints or event schemas. See the
+[controlled integration contract](controlled-directory-provisioning.md#merged-evidence-boundary)
+for the exact native, hosted-k6, and merge evidence boundary.
 
 ## E1 — Who owns each fact?
 

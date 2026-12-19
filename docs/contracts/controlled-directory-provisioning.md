@@ -1,13 +1,62 @@
 # Controlled directory snapshot provisioning
 
-**Status: proposed integration contract.** [ADR 0420](../adr/0420-enterprise-provisioning-authority.md)
-and the [enterprise provisioning contract](enterprise-provisioning.md) govern
-authority, identity and publication. The product owner approved a dedicated
-provisioning administration path for organizations that Hive knows are local,
-with sign-in administration fenced at enrollment. The initial directory profile
-requires an immutable or verifiably quiesced read view and established full
-visibility. This document proposes how to meet those constraints and does not
-attest deployed support.
+**Status: dormant implementation merged; production activation and acceptance remain open.**
+[ADR 0420](../adr/0420-enterprise-provisioning-authority.md) and the
+[enterprise provisioning contract](enterprise-provisioning.md) govern authority,
+identity and publication. The product owner approved a dedicated provisioning
+administration path for organizations that Hive knows are local, with sign-in
+administration fenced at enrollment. The initial directory profile requires an
+immutable or verifiably quiesced read view and established full visibility.
+PR #144 merged dormant implementation slices; this document records both those
+slices and the activation contract still to satisfy. It does not attest deployed
+support or story closure.
+
+## Merged evidence boundary
+
+PR #144 merged the dormant core at `e0f92b26dfe2c601475074cc25c633baa5d708e9`.
+Acceptance criteria remain unchanged and unchecked. The implementation and proof
+envelopes are deliberately separate:
+
+- Native reader/processor evidence comprises 73 unit cases, six initial protocol
+  cases, an eight-case processor run, a nine-case review-hardening run, and a
+  final ten-case protocol run. The two-generation witness `b56b434c` carries real
+  server-assigned `entryUUID` values across offline OpenLDAP generations and
+  proves rename/membership continuity, explicit deactivation, genuine absence,
+  stable registry IDs, and restricted-read `Incomplete`. The nine-case run proves
+  real complete-empty review with exact confirmation/supersession, stale-attempt
+  refusal, durable withdrawal, expiry during finalization, and atomic report and
+  outbox effects. These are writer/protocol proofs, not deployed enrollment.
+- IAM passed 20 PostgreSQL writer cases and 197 application/infra unit cases at
+  its recorded checkpoint; the corrected timeout/retry oracle later passed in CI.
+  Hive passed 25 native cases. The private bridge passed four IAM boundary cases
+  and four Hive loopback TLS cases, with standalone and monolith compilation.
+  PostgreSQL outbox checks do not prove broker delivery.
+- Independent static reviews passed the dormant reader and processor security and
+  correctness boundaries. Later primary evidence addressed test findings T-1–T-4
+  and performance findings RP-1/RP-2. RP-3 remains partial pending global runtime
+  admission, retry pacing and retention; RP-4 finalization-cost measurement is open.
+- Hosted campaign `50476954224`/1 and independent revision verification passed on
+  test merge `63045f1c39c06fa1c50645a98c134a6fa21fcc81`, using producer
+  `50476495341`/1 on head `ef1aa49e04353bc11f12a9848b84a1e165fe466e`. All 16 cases
+  completed; `auth-work-ldap` passed 108/108 checks in one iteration and 21
+  requests. SAN restoration, sandbox/renderer observation and cleanup passed.
+  This qualifies interactive OpenLDAP sign-in only.
+- Backlog commit `bc18c9dc5375799783505bc122d396ad4b4ecce2` contains only the
+  Backlog note. After normal merge refusal, the user explicitly authorized an
+  admin merge without waiting for the new head's checks. Neither that commit nor
+  final merge `e0f92b26` inherits the hosted qualification envelope.
+
+Before production activation, prove durable Hive-to-IAM enrollment and lost-reply
+recovery, every serving IAM writer's latch, trusted operator manifest provenance,
+bounded global admission and approved endpoint/egress policy, scheduler/worker and
+durable reports, real broker delivery, and independent source no-write operations.
+Add the administration screens and show real desktop/mobile renders in Carnet
+commun, Forge ouverte and Agora for owner feedback or explicit waiver. Measure
+finalization cost, add a lost-COMMIT-reply witness, and run exact-head deployed
+provisioning k6. Representative AD decoding still needs implementation and a real
+isolated Microsoft AD DS qualification. Recorded withdrawal is not effective
+enforcement; STORY-031.01 owns that proof. SAML STORY-026/STORY-026.01 is a separate
+open journey, not closed by any LDAP result.
 
 ## Enrollment and administration
 

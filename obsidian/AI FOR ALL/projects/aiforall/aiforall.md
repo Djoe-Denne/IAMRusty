@@ -7,6 +7,9 @@ sources:
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md
+  - _sources/opencode-workconnect-provisioning-20261219/inventory.json
   - projects/aiforall/product-evidence/web-signup-account-delivery.md
   - projects/aiforall/references/session-iam-recovery-delivery-20261129.md
   - docs/history/iac-k6-qa-20261112/README.md
@@ -32,7 +35,7 @@ sources:
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
   - docs/adr/0007-closeout.md
 summary: >-
-  RustyCog services, runtime modes and delivery evidence for enterprise LDAP sign-in, IAM recovery, Web signup and account settings.
+  RustyCog services, runtime modes and delivery evidence for enterprise LDAP sign-in, dormant directory provisioning, IAM recovery, Web signup and account settings.
 provenance:
   extracted: 0.91
   inferred: 0.07
@@ -101,6 +104,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01]] — PR #132 delivered the first LDAP journey through the compiled Web application. The same session passed MFA and demonstrated both an allowed and a denied organization read.
 - [[projects/aiforall/references/session-workconnect-ldap-20261219|OpenLDAP delivery and provisioning handoff]] — PR #142 verified signup, administration and competing logins. Directory import, effective withdrawal and Microsoft qualification remain separate work.
+- [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 provisioning core]] — PR #144 merged dormant reader/writer/enrollment slices and a two-generation OpenLDAP witness. Interactive k6 does not qualify deployed provisioning, Microsoft AD DS, broker delivery, or effective withdrawal. See the [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine agent contributions]].
 
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery from provider linking to password recovery, with 37 child agent contributions and separate runtime and CI evidence.
 

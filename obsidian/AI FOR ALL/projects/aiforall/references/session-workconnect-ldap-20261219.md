@@ -10,6 +10,7 @@ sources:
   - docs/contracts/work-connect.md
   - docs/adr/0420-enterprise-provisioning-authority.md
   - docs/contracts/enterprise-provisioning.md
+  - projects/aiforall/references/session-workconnect-provisioning-20261219.md
 summary: >-
   What 19 subagents and the lead delivered, how 108 LDAP checks passed, why seven of eleven criteria are checked and where to resume directory synchronization.
 provenance:
@@ -60,6 +61,8 @@ SHA-256 compared the technical AD reader password in memory for rotation and dup
 ## Acceptance and next work
 
 Seven checks across four open items: STORY-024 E2/E3, STORY-024.02 E1/E2, STORY-025 E1/E2 and STORY-025.01 E2. Preserve the OpenLDAP scope of these observations. Missing: broader provider qualification, Microsoft AD DS and effective withdrawal of previously held rights despite alternate login and delayed projections. ADRs 0419 and 0421 remain Proposed.
+
+Follow-up [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 and PR #144]] merged the dormant provisioning core on 2026-12-19. Its native OpenLDAP and interactive k6 evidence does not close the criteria above; see that record and its [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine agent contributions]] for the exact boundary.
 
 **Suggested sequence, not implementation authorization.** ^[inferred] Start STORY-029.02 from [accepted ADR 0420](https://github.com/Djoe-Denne/IAMRusty/blob/00beac70/docs/adr/0420-enterprise-provisioning-authority.md) and its [provisioning contract](https://github.com/Djoe-Denne/IAMRusty/blob/00beac70/docs/contracts/enterprise-provisioning.md). STORY-029.01 is specification only and Done. Inspect the local `feat/story-029-02-provisioning-reducer` history from the primary checkout: `4447ff4e`, `78c601be`, `93a6e916`, `428442d1` (25 files, +5,637/−15 at inspection). These are reuse candidates, not merged evidence.
 

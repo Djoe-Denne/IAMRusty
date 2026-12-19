@@ -1,13 +1,63 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1396,
-                  "total_pages":  355,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-19 including the PR 142 record.",
-                  "last_commit_synced":  "2473baa7a54595931a4eff76a33431f56776db20"
+                  "total_sources_ingested":  1399,
+                  "total_pages":  357,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-19 including the PR 144 provisioning record.",
+                  "last_commit_synced":  "e0f92b26dfe2c601475074cc25c633baa5d708e9"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261219_workconnect_provisioning": {
+                                          "at": "2026-12-19T11:12:58.577Z",
+                                          "source_commit": "e0f92b26dfe2c601475074cc25c633baa5d708e9",
+                                          "root_session": "ses_d748391b7ffetFXnsypRfN2Qwz",
+                                          "boundary_message": "msg_28e0148b9001DrGmg6Q7pdMoFu",
+                                          "sessions_captured": 10,
+                                          "direct_children": 9,
+                                          "further_descendants": 0,
+                                          "native_messages": 2450,
+                                          "visible_records": 299,
+                                          "excluded_messages": 308,
+                                          "excluded_tool_parts": 3241,
+                                          "excluded_reasoning_parts": 2477,
+                                          "coverage": "_sources/opencode-workconnect-provisioning-20261219/inventory.json",
+                                          "distillation": "projects/aiforall/references/session-workconnect-provisioning-20261219.md",
+                                          "agent_contributions": "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md",
+                                          "sources_new": 3,
+                                          "pages_created": 2,
+                                          "pages_updated": 16,
+                                          "private_projections_published": false,
+                                          "hidden_reasoning_published": false,
+                                          "raw_tool_logs_published": false,
+                                          "raw_exports_published": false,
+                                          "taxonomy": "absent; existing related tags reused",
+                                          "obsidian_cli": "targeted file tools; no application startup required",
+                                          "qmd_refresh": "verified: guarded reindexCollection targeted only aiforall-wiki (clearCacheCalled=false; other collections unchanged) and qmd embed -c aiforall-wiki with existing embeddinggemma-300M Q8_0; lexical and vector retrieval verified #fa9454 (6 chunks) and #2a3dc2 (5 chunks); no model/configuration change; 50 global pending outside the target remain",
+                                          "qmd_incident": {
+                                              "initial_command": "qmd update",
+                                              "contract_deviation": true,
+                                              "built_in_clear_cache_executed": true,
+                                              "llm_cache": "DELETE FROM llm_cache executed; prior count not captured; current count 0; no available backup for restored responses",
+                                              "out_of_scope_deactivations": {
+                                                  "artist-wiki": 73,
+                                                  "palais-mental-wiki": 6
+                                              },
+                                              "user_approved_restoration": true,
+                                              "restored_active_and_fts": {
+                                                  "artist-wiki": 73,
+                                                  "palais-mental-wiki": 6
+                                              },
+                                              "other_collection_refresh": "devoir-civil-wiki had one document updated by the initial broad command; left as a current-index refresh",
+                                              "initial_aiforall_result": "39 new, 35 updated, 316 unchanged, 8 removed",
+                                              "corrective_log": ".tmp/qmd-restore-outofscope-20261219.log",
+                                              "targeted_log": ".tmp/qmd-reindex-aiforall-only-20261219.log"
+                                          },
+                                          "runtime_started": false,
+                                          "worktree_created_or_used": false,
+                                          "full_project_sync": false,
+                                          "limits": "Official accessible exports through the exact user request; static reviews, native evidence, hosted k6 and merge evidence remain distinct; no Microsoft AD DS, deployed provisioning, broker, effective withdrawal or SAML closure."
+                                      },
                                       "scoped_ingest_20261219_workconnect_ldap": {
                                           "at": "2026-12-19",
                                           "source_commit": "00beac70912c9ac949ab85b5b592c1f0ded74133",
@@ -286,6 +336,62 @@
                                   }
                  },
     "sources":  {
+                    "projects/aiforall/references/session-workconnect-provisioning-20261219.md": {
+                        "ingested_at": "2026-12-19",
+                        "source_type": "opencode-session-distillation",
+                        "project": "aiforall",
+                        "sessions_captured": 10,
+                        "boundary_message": "msg_28e0148b9001DrGmg6Q7pdMoFu",
+                        "size_bytes": 11830,
+                        "modified_at": "2026-12-19T11:36:35.2634809Z",
+                        "content_hash": "sha256:fa94546b037902964ea0be408790951f353636f1b66a01ef52cd79386d95aa94",
+                        "pages_created": [
+                            "projects/aiforall/references/session-workconnect-provisioning-20261219.md",
+                            "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md"
+                        ],
+                        "pages_updated": [
+                            "index.md",
+                            "log.md",
+                            "references/index.md",
+                            "projects/index.md",
+                            "projects/aiforall/aiforall.md",
+                            "projects/aiforall/product-stories.md",
+                            "projects/aiforall/concepts/index.md",
+                            "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
+                            "projects/aiforall/references/session-workconnect-ldap-20261219.md",
+                            "docs/functional/work-sign-in.md",
+                            "docs/services/work-connect.md",
+                            "services/WorkConnect/README.md",
+                            "docs/contracts/controlled-directory-provisioning.md",
+                            "docs/contracts/enterprise-provisioning.md",
+                            "docs/contracts/README.md",
+                            "docs/adr/0420-enterprise-provisioning-authority.md"
+                        ]
+                    },
+                    "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md": {
+                        "ingested_at": "2026-12-19",
+                        "source_type": "opencode-subagents-distillation",
+                        "project": "aiforall",
+                        "sessions_captured": 9,
+                        "size_bytes": 9860,
+                        "modified_at": "2026-12-19T11:32:43.8215324Z",
+                        "content_hash": "sha256:2a3dc2f7dd56350777938255864eb92e4c75433cb178cdcf2c92abe3eb7c4098",
+                        "pages_created": [
+                            "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md"
+                        ],
+                        "pages_updated": []
+                    },
+                    "_sources/opencode-workconnect-provisioning-20261219/inventory.json": {
+                        "ingested_at": "2026-12-19",
+                        "source_type": "session-coverage-and-source-hashes",
+                        "project": "aiforall",
+                        "size_bytes": 14648,
+                        "modified_at": "2026-12-19T11:36:35.2634809Z",
+                        "content_hash": "sha256:84b7099f7a7f7e68a2b10d8ad015c1732b1aaf2210beeb95dc4be1949cea2ed7",
+                        "hash_scope": "Official OpenCode API response bytes and UTF-8 visible projection; raw exports and private projections are not published",
+                        "pages_created": [],
+                        "pages_updated": []
+                    },
                     "projects/aiforall/references/session-workconnect-ldap-20261219.md": {
                         "ingested_at": "2026-12-19",
                         "source_type": "opencode-session-distillation",

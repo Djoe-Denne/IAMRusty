@@ -42,10 +42,10 @@ Contrats :
   — Proposed: separate provider Login, Signup and Link with browser-bound intent and explicit mutation boundaries.
 
 - [`enterprise-provisioning.md`](enterprise-provisioning.md)
-  — Accepted, unimplemented: one authority per population, explicit association, ordered reconciliation and recovery.
+  — Accepted / Partial: one authority per population, explicit association, ordered reconciliation and recovery; dormant core merged, activation and acceptance open.
 
 - [`controlled-directory-provisioning.md`](controlled-directory-provisioning.md)
-  — Proposed integration: directory enrollment, controlled read-only exports, and publication evidence for STORY-029.02.
+  — Dormant implementation merged / activation open: directory enrollment, controlled read-only exports, and publication evidence for STORY-029.02.
 
 - [`organization-connections.md`](organization-connections.md)
   — Proposed: administrator-scoped revisions, explicit test and activation, sign-in admission and account association.

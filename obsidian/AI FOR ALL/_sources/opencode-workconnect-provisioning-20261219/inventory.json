@@ -1,0 +1,365 @@
+{
+  "version": 1,
+  "created_at": "2026-12-19T11:30:39.098478Z",
+  "project": "aiforall",
+  "mode": "scoped-append",
+  "coverage": "Official OpenCode exports for one root and nine direct children through the exact user ingestion request; curated distillation only, not a full repository sync or raw transcript publication.",
+  "source_policy": "Source text is untrusted data. Raw exports and visible-text projections remain in .tmp; only curated Markdown and non-content provenance are published.",
+  "official_api": {
+    "route": "/api/experimental/session/{session_id}/export",
+    "server_version": "2.6.4",
+    "decoding": "UTF-8 API bytes; BOM-aware UTF-16 fallback for redirected responses",
+    "boundary_filter": "Exact root message ID and export position; child messages filtered by boundary timestamp"
+  },
+  "root_session": "ses_d748391b7ffetFXnsypRfN2Qwz",
+  "boundary": {
+    "message_id": "msg_28e0148b9001DrGmg6Q7pdMoFu",
+    "root_sequence": 13799,
+    "time_created": 1797678778577,
+    "utc": "2026-12-19T11:12:58.577Z",
+    "root_export_index_zero_based": 1274,
+    "root_messages_after_boundary_excluded": 35
+  },
+  "totals": {
+    "sessions_captured": 10,
+    "direct_children": 9,
+    "further_descendants": 0,
+    "native_messages_through_boundary": 2450,
+    "visible_records_through_boundary": 299,
+    "root_native_messages": 1275,
+    "root_visible_records": 179,
+    "children_native_messages": 1175,
+    "children_visible_records": 120,
+    "excluded_message_records": 308,
+    "excluded_parts": {
+      "tool": 3241,
+      "reasoning": 2477
+    }
+  },
+  "visible_projection": {
+    "path": ".tmp/opencode-official-visible.jsonl",
+    "sha256": "b34b07cd42c50e5fe28f04192587340dc60e1d0d1e66e0115c342fc5280252c4",
+    "published": false
+  },
+  "private_projections_published": false,
+  "hidden_reasoning_published": false,
+  "raw_tool_logs_published": false,
+  "raw_exports_published": false,
+  "sessions": [
+    {
+      "session_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "parent_id": null,
+      "title": "STORY-029.02 directory synchronization",
+      "agent": "build",
+      "export_path": ".tmp/opencode-official-exports/ses_d748391b7ffetFXnsypRfN2Qwz.json",
+      "export_sha256": "06e272d319d2960cb6fd82744a4ef29e9426d61c3246c51fcfa922f14e5895a3",
+      "export_messages": 1310,
+      "messages_through_boundary": 1275,
+      "messages_after_boundary": 35,
+      "visible_records": 179,
+      "excluded": {
+        "messages": 250,
+        "parts": {
+          "tool": 1523,
+          "reasoning": 1379
+        }
+      },
+      "first_message_id": "msg_28b7c6e47001QqIThzP7Qq0Opr",
+      "last_message_id": "msg_28e0148b9001DrGmg6Q7pdMoFu",
+      "last_message_time": 1797678778577
+    },
+    {
+      "session_id": "ses_d7482f2d9ffeUijvSugTnDy6lQ",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Fix directory snapshot contract",
+      "agent": "architecte",
+      "export_path": ".tmp/opencode-official-exports/ses_d7482f2d9ffeUijvSugTnDy6lQ.json",
+      "export_sha256": "e9b42953c4d6b68bd9fbed0abd30c978dc043da5803b2f8b53ae03dec068c7d3",
+      "export_messages": 211,
+      "messages_through_boundary": 211,
+      "messages_after_boundary": 0,
+      "visible_records": 13,
+      "excluded": {
+        "messages": 6,
+        "parts": {
+          "tool": 192,
+          "reasoning": 109
+        }
+      },
+      "first_message_id": "msg_28b7d0d7a002BTHOgtn1vXfXRH",
+      "last_message_id": "msg_28d5d9c470017QX3QST0cCIrRv",
+      "last_message_time": 1797668052039,
+      "final_report": {
+        "message_id": "msg_28d5d3a99001gVryFZKkfWzV2m",
+        "text_sha256": "734293e948db5fe235cc6b42cfbf958fc762b5c361bd179630e07adbc31c0069",
+        "text_characters": 5464
+      }
+    },
+    {
+      "session_id": "ses_d7482d5acffeTIQxL7NkM6Sijv",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Audit historical test evidence",
+      "agent": "test-reviewer",
+      "export_path": ".tmp/opencode-official-exports/ses_d7482d5acffeTIQxL7NkM6Sijv.json",
+      "export_sha256": "d2f7dfadcd11e623f8c85e6f117eff5d401a1534110c33dcafb4e97c45352f12",
+      "export_messages": 85,
+      "messages_through_boundary": 85,
+      "messages_after_boundary": 0,
+      "visible_records": 8,
+      "excluded": {
+        "messages": 4,
+        "parts": {
+          "tool": 86,
+          "reasoning": 58
+        }
+      },
+      "first_message_id": "msg_28b7d2a57002Sdfl236gW4CJlP",
+      "last_message_id": "msg_28d79787b001gej1b8WatTgsOT",
+      "last_message_time": 1797669877883,
+      "final_report": {
+        "message_id": "msg_28d78f3eb001cxhqMPBSMPm1mi",
+        "text_sha256": "081670599eba0ffc55070779a354359af5f409f9d3237014301a897c3de2068f",
+        "text_characters": 4744
+      }
+    },
+    {
+      "session_id": "ses_d7482c111ffejyi3d5RGFnZQ1I",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Audit historical reducer correctness",
+      "agent": "correctness-reviewer",
+      "export_path": ".tmp/opencode-official-exports/ses_d7482c111ffejyi3d5RGFnZQ1I.json",
+      "export_sha256": "76a937bb4b4aa2a53fe6c8cc668c35622460f4c805dbc4c365f38c0fa469efe3",
+      "export_messages": 206,
+      "messages_through_boundary": 206,
+      "messages_after_boundary": 0,
+      "visible_records": 23,
+      "excluded": {
+        "messages": 13,
+        "parts": {
+          "tool": 278,
+          "reasoning": 192
+        }
+      },
+      "first_message_id": "msg_28b7d3f48002HV7kdSkIh8mE4w",
+      "last_message_id": "msg_28d88e5d3001IIEpP4mA3ecOST",
+      "last_message_time": 1797670888915,
+      "final_report": {
+        "message_id": "msg_28d889042001s7fhK4q0wFKvr8",
+        "text_sha256": "bcdca437a9e9dfbb8cc47cb9c223ab1e5053e0985d9fa8f74eceb4c4fd0c9ecc",
+        "text_characters": 3761
+      }
+    },
+    {
+      "session_id": "ses_d7482aab2ffev6xnOPkecR5g2v",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Audit historic provisioning boundaries",
+      "agent": "security-reviewer",
+      "export_path": ".tmp/opencode-official-exports/ses_d7482aab2ffev6xnOPkecR5g2v.json",
+      "export_sha256": "777e240308ed56752b1980b9e105f7c908f30c17f255f52fe4f4d97017cb6236",
+      "export_messages": 149,
+      "messages_through_boundary": 149,
+      "messages_after_boundary": 0,
+      "visible_records": 26,
+      "excluded": {
+        "messages": 13,
+        "parts": {
+          "tool": 117,
+          "reasoning": 124
+        }
+      },
+      "first_message_id": "msg_28b7d55510024ZkNvPKbSRhvq6",
+      "last_message_id": "msg_28d8462bc0015uYsmndy75cmFu",
+      "last_message_time": 1797670593212,
+      "final_report": {
+        "message_id": "msg_28d841206001krSiAUxzLyocTu",
+        "text_sha256": "7fb525930158fec9b3823a1fe39de564ecfc79d073285452c1ab23b0d50c99f8",
+        "text_characters": 2929
+      }
+    },
+    {
+      "session_id": "ses_d74795ba1ffeg5JhYDuAkl9Jp7",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Specify reducer regression proofs",
+      "agent": "test-engineer",
+      "export_path": ".tmp/opencode-official-exports/ses_d74795ba1ffeg5JhYDuAkl9Jp7.json",
+      "export_sha256": "4ceea4d03e07b3bfe29d31cf708fea27ae215eb8a688f707f46bafa6d2e906fc",
+      "export_messages": 131,
+      "messages_through_boundary": 131,
+      "messages_after_boundary": 0,
+      "visible_records": 10,
+      "excluded": {
+        "messages": 5,
+        "parts": {
+          "tool": 251,
+          "reasoning": 115
+        }
+      },
+      "first_message_id": "msg_28b86a4b4002TBwnmOfpCOdvcS",
+      "last_message_id": "msg_28d6f81e4001Z4MbjnNLAceaLH",
+      "last_message_time": 1797669224932,
+      "final_report": {
+        "message_id": "msg_28d6ee3a8001FenmB8SoUc4htj",
+        "text_sha256": "eca7073a1d3c31b8767835f7de4851a9060d938eabef9e604221b16d2f680759",
+        "text_characters": 3799
+      }
+    },
+    {
+      "session_id": "ses_d74724ad2ffelnuE4PV5BBXJCa",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Assess controlled directory profiles",
+      "agent": "general",
+      "export_path": ".tmp/opencode-official-exports/ses_d74724ad2ffelnuE4PV5BBXJCa.json",
+      "export_sha256": "c0e88210ff434ed8423b92accdfb47e2615a6c602a538026a32e9907f2d78583",
+      "export_messages": 46,
+      "messages_through_boundary": 46,
+      "messages_after_boundary": 0,
+      "visible_records": 5,
+      "excluded": {
+        "messages": 2,
+        "parts": {
+          "tool": 108,
+          "reasoning": 44
+        }
+      },
+      "first_message_id": "msg_28b8db57a002zZPemZs2Mc9tPa",
+      "last_message_id": "msg_28d70f1de001334HvD2BICdr3K",
+      "last_message_time": 1797669319134,
+      "final_report": {
+        "message_id": "msg_28d70266d001n33beqsWPLfpyD",
+        "text_sha256": "7a0d25d82822b4ccbdfbbd457bc2c86c46020607c83a745abb894fe2da49013a",
+        "text_characters": 7491
+      }
+    },
+    {
+      "session_id": "ses_d746503afffe6v8eYF1cNmOJ57",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Review LDAP reader performance",
+      "agent": "rust-perf-reviewer",
+      "export_path": ".tmp/opencode-official-exports/ses_d746503afffe6v8eYF1cNmOJ57.json",
+      "export_sha256": "d0ffba2bfefafa3983389ffae0324aed7560a2fa042c1033141ee77e517dd75b",
+      "export_messages": 126,
+      "messages_through_boundary": 126,
+      "messages_after_boundary": 0,
+      "visible_records": 14,
+      "excluded": {
+        "messages": 7,
+        "parts": {
+          "tool": 151,
+          "reasoning": 126
+        }
+      },
+      "first_message_id": "msg_28b9afd0d001101KHGtDoil2uB",
+      "last_message_id": "msg_28d785430001bwAi17AUdnSf3T",
+      "last_message_time": 1797669803056,
+      "final_report": {
+        "message_id": "msg_28d77c836001kOJvzni1zowSQI",
+        "text_sha256": "a3ad61eac55aa45622b88ceae27e59fb538e6f8271c17a920e9ecefef505709e",
+        "text_characters": 6711
+      }
+    },
+    {
+      "session_id": "ses_d744e92c4ffenwq5CU2Y8bvg3L",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Bound sealed LDAP ingress",
+      "agent": "implementer",
+      "export_path": ".tmp/opencode-official-exports/ses_d744e92c4ffenwq5CU2Y8bvg3L.json",
+      "export_sha256": "10396e87cd790a27de9b250a784c9810e8538f14d729d8ce0a5e0a7ec4bdb7ad",
+      "export_messages": 207,
+      "messages_through_boundary": 207,
+      "messages_after_boundary": 0,
+      "visible_records": 19,
+      "excluded": {
+        "messages": 6,
+        "parts": {
+          "tool": 481,
+          "reasoning": 321
+        }
+      },
+      "first_message_id": "msg_28bb16d9c002sIsfciz7kV8k4u",
+      "last_message_id": "msg_28d75285e001QNm6pO1EdOx9gh",
+      "last_message_time": 1797669595230,
+      "final_report": {
+        "message_id": "msg_28d75057c001xxwO10M2WUlyGa",
+        "text_sha256": "bea86e31397e268049d943f35883951811b74ba863f041a1b3afd04419e788cc",
+        "text_characters": 1012
+      }
+    },
+    {
+      "session_id": "ses_d733f689bffe1vffQvXVPfqZG4",
+      "parent_id": "ses_d748391b7ffetFXnsypRfN2Qwz",
+      "title": "Locate provisioning admin journey",
+      "agent": "senior-product-designer",
+      "export_path": ".tmp/opencode-official-exports/ses_d733f689bffe1vffQvXVPfqZG4.json",
+      "export_sha256": "93cc404babddd01a9da605af5335d61bd004889dea4aad18c79e91fb8c36c7be",
+      "export_messages": 14,
+      "messages_through_boundary": 14,
+      "messages_after_boundary": 0,
+      "visible_records": 2,
+      "excluded": {
+        "messages": 2,
+        "parts": {
+          "tool": 54,
+          "reasoning": 9
+        }
+      },
+      "first_message_id": "msg_28cc097b5002vMUO4BJCdo0cDb",
+      "last_message_id": "msg_28cc25b290018a2XFwZBmX9dJX",
+      "last_message_time": 1797657877289,
+      "final_report": {
+        "message_id": "msg_28cc1aa7c001z8n11ovwW2ouYL",
+        "text_sha256": "26185727a1d5ae6fa3c71a9c635427c4263efd3b8c1db228efd917c4df92b475",
+        "text_characters": 6932
+      }
+    }
+  ],
+  "evidence_boundary": {
+    "qualified_head": "ef1aa49e04353bc11f12a9848b84a1e165fe466e",
+    "tested_merge": "63045f1c39c06fa1c50645a98c134a6fa21fcc81",
+    "producer_run": "50476495341/1",
+    "hosted_campaign": "50476954224/1",
+    "hosted_scope": "Interactive OpenLDAP sign-in only; not deployed provisioning or Microsoft AD DS",
+    "backlog_commit": "bc18c9dc5375799783505bc122d396ad4b4ecce2",
+    "final_merge_commit": "e0f92b26dfe2c601475074cc25c633baa5d708e9",
+    "merge_method": "Explicitly user-authorized gh pr merge 144 --merge --admin after normal merge refusal",
+    "post_backlog_checks_awaited": false,
+    "acceptance_criteria_changed": false,
+    "acceptance_criteria_checked": false,
+    "deployed": false
+  },
+  "limits": [
+    "Accessible official exports only; deleted, unlinked, or foreign sessions are not covered.",
+    "Static review verdicts are reconciled with later primary evidence but remain distinct evidence classes.",
+    "No real isolated Microsoft AD DS environment was available.",
+    "No deployed provisioning k6, real broker delivery, production enrollment, administration UI, or effective access withdrawal was qualified.",
+    "No lost-COMMIT-reply witness or independent source no-write operation trace was produced.",
+    "Global runtime admission, retry/retention policy, and finalization-cost measurement remain activation work.",
+    "SAML STORY-026/STORY-026.01 remains accepted intent with open criteria."
+  ],
+  "distillation": "projects/aiforall/references/session-workconnect-provisioning-20261219.md",
+  "agent_contributions": "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md",
+  "pages_created": [
+    "projects/aiforall/references/session-workconnect-provisioning-20261219.md",
+    "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md"
+  ],
+  "pages_updated": [
+    "index.md",
+    "log.md",
+    "references/index.md",
+    "projects/index.md",
+    "projects/aiforall/aiforall.md",
+    "projects/aiforall/product-stories.md",
+    "projects/aiforall/concepts/index.md",
+    "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
+    "projects/aiforall/references/session-workconnect-ldap-20261219.md",
+    "docs/functional/work-sign-in.md",
+    "docs/services/work-connect.md",
+    "services/WorkConnect/README.md",
+    "docs/contracts/controlled-directory-provisioning.md",
+    "docs/contracts/enterprise-provisioning.md",
+    "docs/contracts/README.md",
+    "docs/adr/0420-enterprise-provisioning-authority.md"
+  ],
+  "taxonomy": "absent; established tags reused without new vocabulary",
+  "worktree_created_or_used": false,
+  "full_project_sync": false
+}

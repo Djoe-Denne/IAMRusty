@@ -17,6 +17,7 @@ Top-level references are cross-project/platform pages. Service-specific referenc
 
 ## Project References
 
+- oodhive: [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 delivery]] and [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine agent contributions]] — dormant provisioning core, evidence boundaries, and open LDAP/SAML work.
 - IAMRusty: <!-- [[projects/iamrusty/references/index]] -->
 - Hive: <!-- [[projects/hive/references/index]] -->
 - Telegraph: <!-- [[projects/telegraph/references/index]] -->

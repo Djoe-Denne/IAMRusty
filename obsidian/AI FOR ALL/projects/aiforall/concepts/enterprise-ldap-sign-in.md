@@ -5,13 +5,16 @@ category: concepts
 tags: [iam, architecture, security]
 sources:
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-20261219.md
+  - projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
+  - docs/contracts/controlled-directory-provisioning.md
   - docs/contracts/organization-connections.md
   - docs/contracts/work-connect.md
   - docs/adr/0417-browser-only-platform-user-access.md
   - https://github.com/Djoe-Denne/IAMRusty/pull/132
 summary: >-
-  Distinguish Test, Signup, Link and Login. Learn why a second MFA completion cannot replace a session and why connection revocation differs from organization withdrawal.
+  Distinguish Test, Signup, Link, Login, and dormant provisioning. Learn why MFA completion, connection revocation, directory withdrawal, and effective organization withdrawal are different guarantees.
 provenance:
   extracted: 1.0
   inferred: 0.0
@@ -44,6 +47,12 @@ An LDAP bind proves control of a directory identity. **It does not select an IAM
 Each LDAP form has a separate cookie. Web Locks protect cold browser initialization, not the entire sign-in. The IAM writer arbitrates one Login generation across password, GitHub and enterprise attempts. The first valid completion wins; a late completion must leave the winning session usable. A retained cookie after logout is not itself proof of a live session.
 
 OpenLDAP uses `entryUUID`. The separate AD DS profile authenticates by GUID and requires the authenticated SID and repeated lookup to agree. Do not infer Microsoft compatibility from the [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142 OpenLDAP qualification]].
+
+## Provisioning is a separate authority
+
+[[projects/aiforall/references/session-workconnect-provisioning-20261219|PR #144]] merged a **dormant** STORY-029.02 core: scoped directory identities, sealed OpenLDAP reads, ordered reconciliation, withdrawal facts, transactional outbox intent, enrollment writer fences, and an internal run processor. WorkConnect owns those directory observations; IAM still owns accounts, links, and sessions; Hive still owns organizations and rights. Import creates no implicit association, session, role, or OpenFGA tuple and never writes back to LDAP/AD.
+
+Only a complete, authoritative cut can prove absence. Incomplete reads preserve the prior publication and cursor. A complete nonempty-to-empty cut requires exact `PendingReview` confirmation, while explicit deactivation takes priority. Recorded withdrawal and outbox delivery do not prove effective access removal. The hosted green campaign qualifies interactive OpenLDAP sign-in on `ef1aa49e`/`63045f1c`, not deployed provisioning or Microsoft AD DS. See the [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine contribution records]] for review and implementation limits.
 
 ## What immediate revocation means
 
