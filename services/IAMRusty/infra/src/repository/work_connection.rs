@@ -3,6 +3,7 @@
 
 mod admission;
 mod browser_test;
+mod enrollment;
 mod entry_reference;
 mod history;
 mod reads;
@@ -57,23 +58,49 @@ async fn lock_scope(
     Ok(())
 }
 
+pub(super) async fn bounded_work_transaction(
+    writer: &DatabaseConnection,
+) -> Result<DatabaseTransaction, DbErr> {
+    let tx = writer.begin().await?;
+    tx.execute_unprepared(
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+         SET LOCAL lock_timeout = '2000ms'; SET LOCAL statement_timeout = '2500ms'",
+    )
+    .await?;
+    Ok(tx)
+}
+
 impl SeaOrmWorkConnectionRepository {
     #[must_use]
     pub const fn new(writer: Arc<DatabaseConnection>) -> Self {
         Self { writer }
     }
 
-    // Lock order: operation, registration (including absent rows), then
-    // connection. Separate statements give waiters fresh READ COMMITTED reads.
+    async fn writer_transaction(&self) -> Result<DatabaseTransaction, WriteError> {
+        bounded_work_transaction(&self.writer)
+            .await
+            .map_err(storage)
+    }
+
+    async fn administration_transaction(
+        &self,
+        organization: Uuid,
+    ) -> Result<DatabaseTransaction, WriteError> {
+        let tx = self.writer_transaction().await?;
+        enrollment::require_open(&tx, organization).await?;
+        Ok(tx)
+    }
+
+    // Lock order: organization enrollment, operation, registration (including
+    // absent rows), then connection. Separate statements give fresh reads.
     async fn lock(
         &self,
         registration: Registration,
         operation: Uuid,
     ) -> Result<(DatabaseTransaction, bool), WriteError> {
-        let tx = self.writer.begin().await.map_err(storage)?;
-        tx.execute_unprepared("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .await
-            .map_err(storage)?;
+        let tx = self
+            .administration_transaction(registration.organization_id)
+            .await?;
         for (namespace, id) in [
             ("iam.work.operation", operation),
             ("iam.work.registration", registration.registration_id),
@@ -284,7 +311,11 @@ impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
         authorization: Administration<'_>,
         approved: &BTreeMap<Uuid, Registration>,
     ) -> Result<Vec<ConnectionSummary>, WriteError> {
-        reads::list(&self.writer, authorization, approved).await
+        let organization = authorization.organization_id()?;
+        let tx = self.administration_transaction(organization).await?;
+        let result = reads::list(&tx, organization, authorization, approved).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
     }
 
     async fn get(
@@ -292,7 +323,13 @@ impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
         authorization: Administration<'_>,
         registration: Registration,
     ) -> Result<Option<ConnectionDetail>, WriteError> {
-        reads::get(&self.writer, authorization, registration).await
+        authorization.actor(registration)?;
+        let tx = self
+            .administration_transaction(registration.organization_id)
+            .await?;
+        let result = reads::get(&tx, registration).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
     }
 
     async fn connection_for_operation(
@@ -301,8 +338,8 @@ impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
         operation_id: Uuid,
     ) -> Result<Option<Uuid>, WriteError> {
         let organization_id = authorization.organization_id()?;
-        let row = self
-            .writer
+        let tx = self.administration_transaction(organization_id).await?;
+        let row = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
                 "SELECT c.connection_id FROM iam_work_connection_history h
@@ -312,8 +349,11 @@ impl WorkConnectionRepository for SeaOrmWorkConnectionRepository {
             ))
             .await
             .map_err(storage)?;
-        row.map(|r| r.try_get("", "connection_id").map_err(storage))
-            .transpose()
+        let result = row
+            .map(|r| r.try_get("", "connection_id").map_err(storage))
+            .transpose()?;
+        tx.commit().await.map_err(storage)?;
+        Ok(result)
     }
 
     async fn apply(

@@ -1,5 +1,7 @@
 //! Real IAM PostgreSQL writer, without a listener or a provider.
 mod common;
+#[path = "work_connection_writer/enrollment.rs"]
+mod enrollment;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
 #[path = "support/totp_app_oracle.rs"]

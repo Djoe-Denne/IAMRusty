@@ -4,7 +4,10 @@
 mod catalogue;
 mod views;
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -264,9 +267,8 @@ impl WorkConnectionUseCase for WorkConnectionUseCaseImpl {
         authorization: Administration<'_>,
     ) -> Result<WorkConnectionList, WriteError> {
         let organization = authorization.organization_id()?;
-        let Some(approved) = self.catalogue.approved(organization) else {
-            return Ok(WorkConnectionList::default());
-        };
+        let empty = BTreeMap::new();
+        let approved = self.catalogue.approved(organization).unwrap_or(&empty);
         let mut connections = self.writer.list(authorization, approved).await?;
         let mut claimed = HashSet::new();
         for connection in &connections {

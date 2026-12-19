@@ -2,11 +2,15 @@
 
 use async_trait::async_trait;
 use iam_domain::{
-    entity::oauth_transaction::{ConsumeOAuthTransaction, OAuthTransaction, OAuthTransactionError},
-    port::repository::OAuthTransactionWriteRepository,
+    entity::oauth_transaction::{
+        ConsumeOAuthTransaction, OAuthOperation, OAuthTransaction, OAuthTransactionError,
+    },
+    port::repository::{work_connection::WriteError, OAuthTransactionWriteRepository},
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use std::sync::Arc;
+
+use super::{work_connection::bounded_work_transaction, SeaOrmWorkConnectionRepository};
 
 pub(crate) mod provider_signup;
 
@@ -18,6 +22,27 @@ impl SeaOrmOAuthTransactionWriteRepository {
     #[must_use]
     pub const fn new(writer: Arc<DatabaseConnection>) -> Self {
         Self { writer }
+    }
+
+    async fn reserve_work_test(
+        &self,
+        test_id: uuid::Uuid,
+        statement: Statement,
+    ) -> Result<(), OAuthTransactionError> {
+        let transaction = bounded_work_transaction(&self.writer)
+            .await
+            .map_err(storage_error)?;
+        SeaOrmWorkConnectionRepository::lock_browser_admin_test(&transaction, test_id)
+            .await
+            .map_err(|error| match error {
+                WriteError::Unavailable => OAuthTransactionError::Storage,
+                WriteError::Refused(_) => OAuthTransactionError::InvalidTransaction,
+            })?;
+        transaction
+            .execute_raw(statement)
+            .await
+            .map_err(storage_error)?;
+        transaction.commit().await.map_err(storage_error)
     }
 }
 
@@ -78,14 +103,20 @@ impl OAuthTransactionWriteRepository for SeaOrmOAuthTransactionWriteRepository {
         if tx.consumed_at.is_some() || tx.expires_at <= chrono::Utc::now().timestamp() {
             return Err(OAuthTransactionError::InvalidTransaction);
         }
-        self.writer.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres,
+        let statement = Statement::from_sql_and_values(DbBackend::Postgres,
             "INSERT INTO oauth_transactions (id,nonce_hash,state_hash,browser_nonce_hash,provider,operation,target_user_id,redirect_uri,pkce_verifier,authentication_nonce,expires_at,browser_flow_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
             vec![tx.id.into(), tx.nonce_hash.to_vec().into(), tx.state_hash.to_vec().into(),
                 tx.browser_nonce_hash.to_vec().into(), tx.provider.as_str().into(),
                 tx.operation.as_str().into(), tx.operation.target_user_id().into(),
                 tx.redirect_uri.clone().into(), tx.pkce_verifier.clone().into(), tx.authentication_nonce.clone().into(), unix_seconds_timestamptz(tx.expires_at)?.into(),
-                tx.browser_flow_hash.map(|hash| hash.to_vec()).into()]))
-            .await.map_err(storage_error)?;
+                tx.browser_flow_hash.map(|hash| hash.to_vec()).into()]);
+        if let OAuthOperation::Test { test_id } = tx.operation {
+            return self.reserve_work_test(test_id, statement).await;
+        }
+        self.writer
+            .execute_raw(statement)
+            .await
+            .map_err(storage_error)?;
         Ok(())
     }
 

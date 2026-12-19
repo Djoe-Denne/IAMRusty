@@ -7,13 +7,13 @@ use iam_domain::entity::work_connection::{
     view::{ConnectionDetail, ConnectionSummary, HISTORY_LIMIT},
     Administration, Registration,
 };
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, Statement};
 use uuid::Uuid;
 
 use super::{history, storage, WriteError};
 
 async fn rows(
-    writer: &DatabaseConnection,
+    writer: &DatabaseTransaction,
     organization: Uuid,
     approved: &[&Registration],
     limit: usize,
@@ -96,11 +96,14 @@ fn checked(row: &QueryResult, registration: Registration) -> Result<history::Ent
 }
 
 pub(super) async fn list(
-    writer: &DatabaseConnection,
+    writer: &DatabaseTransaction,
+    organization: Uuid,
     authorization: Administration<'_>,
     approved: &BTreeMap<Uuid, Registration>,
 ) -> Result<Vec<ConnectionSummary>, WriteError> {
-    let organization = authorization.organization_id()?;
+    if approved.is_empty() {
+        return Ok(Vec::new());
+    }
     let slots: Vec<_> = approved.values().collect();
     rows(writer, organization, &slots, 1)
         .await?
@@ -118,11 +121,9 @@ pub(super) async fn list(
 }
 
 pub(super) async fn get(
-    writer: &DatabaseConnection,
-    authorization: Administration<'_>,
+    writer: &DatabaseTransaction,
     registration: Registration,
 ) -> Result<Option<ConnectionDetail>, WriteError> {
-    authorization.actor(registration)?;
     let records = rows(
         writer,
         registration.organization_id,

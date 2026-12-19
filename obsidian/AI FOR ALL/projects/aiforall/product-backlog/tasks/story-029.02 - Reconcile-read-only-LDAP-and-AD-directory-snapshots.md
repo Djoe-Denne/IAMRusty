@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-19T00:17:57Z'
+updated_date: '2026-12-19T01:04:00Z'
 labels:
   - enterprise
   - technical
@@ -44,4 +44,6 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 Backend k6 E2E: required for E1/E2. The deployed WorkConnect path must prove authoritative, read-only directory snapshots and distinguish incomplete results from published changes. PR #142 is interactive OpenLDAP evidence only; Microsoft AD DS qualification remains unavailable. No acceptance criterion is claimed by this preflight.
 
 Draft validation: Windows-native unit and PostgreSQL tests exercise the recovered reducer and writer. A real, isolated OpenLDAP test verifies a paginated sealed export against an independent manifest and rejects a successful ACL-filtered view. The LDAP transport requires bounds before decoding, and production enrollment, reporting, outbox delivery, deployed k6, and Microsoft AD DS qualification are outstanding. E1 and E2 remain unchecked.
+
+The sealed OpenLDAP reader now has bounded predecode framing and a passing native protocol run. The dormant IAM S01 gate passed 20 native writer tests, including the close-versus-draft race and denial of Test OAuth state creation after closure. There is still no production enrollment handshake, deployed run reporting, outbox delivery, provisioning k6 result, or Microsoft AD DS snapshot qualification.
 <!-- SECTION:NOTES:END -->

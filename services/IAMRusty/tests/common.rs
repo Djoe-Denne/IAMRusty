@@ -733,6 +733,12 @@ async fn roll_back_fixture_migrations(
             IF current_schema() IS DISTINCT FROM 'public' THEN
                 RAISE EXCEPTION 'expected the IAM fixture public schema';
             END IF;
+             IF to_regclass('public.iam_work_administration_closures') IS NOT NULL THEN
+                 TRUNCATE public.iam_work_administration_closures;
+             END IF;
+             IF to_regclass('public.oauth_transactions') IS NOT NULL THEN
+                 DELETE FROM public.oauth_transactions WHERE operation = 'test';
+             END IF;
              IF to_regclass('public.iam_work_connections') IS NOT NULL THEN
                  IF EXISTS (SELECT 1 FROM information_schema.columns
                      WHERE table_schema='public' AND table_name='provider_tokens'
