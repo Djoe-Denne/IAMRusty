@@ -182,6 +182,9 @@ pub fn claim(selection: &Selection, request: Claim) -> Result<Head, Reason> {
         || request.reviewed != selection.current.map(|head| head.binding)
         || selection.overlap == Overlap::Unproven
         || selection.pending_gap
+        || request.scope.organization.is_nil()
+        || request.scope.population.is_nil()
+        || request.scope.source.is_nil()
     {
         return Err(Reason::Conflict);
     }

@@ -181,3 +181,33 @@ CREATE TABLE IF NOT EXISTS work_connect_publication_intents (
     PRIMARY KEY (organization_id, population_id, revision),
     FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
 );
+
+-- Match the pinned RustyCog outbox migration; the WorkConnect lease protocol
+-- owns its rows and must not run alongside the SDK outbox dispatcher.
+CREATE TABLE IF NOT EXISTS rustycog_outbox_events (
+    id uuid PRIMARY KEY,
+    event_id uuid NOT NULL UNIQUE,
+    event_type text NOT NULL,
+    aggregate_id uuid NOT NULL,
+    version integer NOT NULL,
+    occurred_at timestamptz NOT NULL,
+    payload_json jsonb NOT NULL,
+    metadata_json jsonb NOT NULL,
+    status text NOT NULL,
+    attempts integer NOT NULL DEFAULT 0,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    locked_by text,
+    locked_until timestamptz,
+    last_error text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (event_type <> 'work_connect.directory_revision_published' OR version <> 1
+           OR octet_length(payload_json::text) <= 1024)
+);
+CREATE INDEX IF NOT EXISTS idx_rustycog_outbox_events_claim
+    ON rustycog_outbox_events (status, next_attempt_at, created_at);
+CREATE INDEX IF NOT EXISTS idx_rustycog_outbox_events_aggregate
+    ON rustycog_outbox_events (aggregate_id);
+CREATE INDEX IF NOT EXISTS idx_work_connect_outbox_due
+    ON rustycog_outbox_events (event_type, version, next_attempt_at, created_at, id)
+    WHERE status IN ('pending', 'failed', 'publishing');

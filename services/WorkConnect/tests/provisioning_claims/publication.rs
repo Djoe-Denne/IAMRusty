@@ -1,13 +1,15 @@
+mod notifications;
+
 use anyhow::{anyhow, ensure, Result};
 use sqlx::PgPool;
 use uuid::Uuid;
 use work_connect_domain::{
     port::repository::{Committed, ProvisioningRepository},
     provisioning::{
-        Admin, AdminPrincipal, Attributes, Authority, Binding, Cause, Control, Counts, Coverage,
-        Cut, Delta, DirectoryRevision, Edge, Entry, Envelope, GroupKey, Input, Issue, Key,
-        Mutation, Observation, Outcome, PersonKey, Position, Reason, Receipt, Recovery, Report,
-        Review, ScimId, Snapshot, SourceKind, TargetEvidence, Withdrawal,
+        Admin, AdminPrincipal, Attributes, Authority, Binding, Cause, Claim, Control, Counts,
+        Coverage, Cut, Delta, DirectoryRevision, Edge, Entry, Envelope, GroupKey, Input, Issue,
+        Key, Mutation, Observation, Outcome, PersonKey, Position, Reason, Receipt, Recovery,
+        Report, Review, ScimId, Scope, Snapshot, SourceKind, TargetEvidence, Withdrawal,
     },
 };
 use work_connect_infra::repository::Store;
@@ -51,6 +53,7 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
         .ok_or_else(|| anyhow!("invalid fixture identity"))?;
     let request = initial(principal);
     seed_fence(&pool, request.admin).await?;
+    reject_nil_population(&store, &pool, request).await?;
     let head = store
         .claim(Authority::Administrator(request.admin), &request)
         .await
@@ -58,6 +61,7 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     let binding = head.binding;
     let workload = Authority::Workload(binding);
     initial_cut(&store, binding).await?;
+    notifications::check_first_event(&pool, binding).await?;
     let staged = interrupted_cut(&store, binding).await?;
     let later = change(binding, 3, true);
     let pending = store.apply(workload, &Input::Delta(later.clone())).await;
@@ -108,7 +112,8 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     .bind(binding.scope.organization)
     .execute(&pool)
     .await?;
-    empty_review(&restarted, &pool, request.admin, binding).await?;
+    let peer = Store::connect(&url).await?;
+    empty_review(&restarted, &peer, &pool, request.admin, binding).await?;
     pool.close().await;
     let pool = PgPool::connect(&url).await?;
     persisted_intents(&pool, binding, prior).await?;
@@ -116,6 +121,32 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     reserved_ids(&restarted, &pool, principal).await?;
     review_does_not_reserve_position(&restarted, &pool, principal).await?;
     pool.close().await;
+    Ok(())
+}
+
+async fn reject_nil_population(store: &Store, pool: &PgPool, request: Claim) -> Result<()> {
+    let invalid = Claim {
+        scope: Scope {
+            population: Uuid::nil(),
+            ..request.scope
+        },
+        ..request
+    };
+    ensure!(
+        store
+            .claim(Authority::Administrator(request.admin), &invalid)
+            .await
+            == Err(Reason::Conflict)
+    );
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT
+             (SELECT count(*) FROM work_connect_provisioning_bindings WHERE organization_id=$1),
+             (SELECT count(*) FROM work_connect_provisioning_heads WHERE organization_id=$1)",
+    )
+    .bind(request.scope.organization)
+    .fetch_one(pool)
+    .await?;
+    ensure!(counts == (0, 0));
     Ok(())
 }
 
@@ -560,7 +591,13 @@ async fn recovery(store: &Store, pool: &PgPool, admin: Admin, binding: Binding) 
     check_state(pool, 3, 4, false).await
 }
 
-async fn empty_review(store: &Store, pool: &PgPool, admin: Admin, binding: Binding) -> Result<()> {
+async fn empty_review(
+    store: &Store,
+    peer: &Store,
+    pool: &PgPool,
+    admin: Admin,
+    binding: Binding,
+) -> Result<()> {
     let authority = Authority::Workload(binding);
     let cut = Cut {
         envelope: envelope(binding, 4),
@@ -598,8 +635,13 @@ async fn empty_review(store: &Store, pool: &PgPool, admin: Admin, binding: Bindi
     sqlx::query("ALTER TABLE work_connect_publication_intents DROP CONSTRAINT fixture_reject")
         .execute(pool)
         .await?;
+    notifications::check_insert_rollback(store, pool, actor, &input, control.id).await?;
     let result = store.apply(actor, &input).await;
-    ensure!(matches!(result, Ok(Committed::Control(report)) if report.counts.withdrawals == 1));
+    let Ok(Committed::Control(report)) = result else {
+        return Err(anyhow!("expected the exact confirmed publication"));
+    };
+    ensure!(report.counts.withdrawals == 1);
+    let event_id = notifications::pending_revision(pool, binding, report).await?;
     ensure!(store.apply(actor, &input).await == result);
     let mut alias = cut;
     alias.envelope.operation = Uuid::new_v4();
@@ -609,6 +651,9 @@ async fn empty_review(store: &Store, pool: &PgPool, admin: Admin, binding: Bindi
             if r.envelope == receipt.envelope
                 && matches!(r.outcome, Outcome::Published(report) if result == Ok(Committed::Control(report)))
     ));
+    notifications::check_revoked_confirmation(store, pool, admin, &input).await?;
+    ensure!(notifications::pending_revision(pool, binding, report).await? == event_id);
+    notifications::check_dispatch(store, peer, pool, event_id).await?;
     check_state(pool, 4, 5, true).await
 }
 

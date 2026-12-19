@@ -20,8 +20,10 @@ ldap-client-ber = "=0.8.0"
 ldap-client-proto = "=0.8.0"
 openidconnect.workspace = true
 rsa.workspace = true
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["outbox"] }
 saml-rs = "0.8.0"
 rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 sea-orm.workspace = true

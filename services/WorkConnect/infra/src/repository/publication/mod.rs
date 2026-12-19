@@ -16,7 +16,7 @@ use work_connect_domain::{
 
 use super::{
     claims::{counter, lock_head, read_counter, unavailable},
-    Store,
+    outbox, Store,
 };
 
 type Action = (Control, &'static str);
@@ -244,6 +244,6 @@ async fn publish(db: &mut PgConnection, plan: &Publication) -> Result<(), Reason
     .bind(serde_json::to_string(&plan.report).map_err(unavailable)?)
     .bind(serde_json::to_string(&withdrawals).map_err(unavailable)?)
     .bind(plan.lift.as_ref().map(serde_json::to_string).transpose().map_err(unavailable)?)
-    .execute(db).await.map_err(unavailable)?;
-    Ok(())
+    .execute(&mut *db).await.map_err(unavailable)?;
+    outbox::record(db, plan).await
 }
