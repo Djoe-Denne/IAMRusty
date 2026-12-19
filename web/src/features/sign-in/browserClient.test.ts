@@ -215,6 +215,16 @@ describe("browser proof operation wiring (synthetic binding)", () => {
     expect(mocks.proof).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves provider cancellation as the exact completion error without retry", async () => {
+    const fetch = setup()
+      .mockResolvedValueOnce(Response.json(challenge))
+      .mockResolvedValueOnce(Response.json({ error: { code: "provider_cancelled", message: "Cancelled" } }, { status: 400 }));
+    await expect(browserSignIn("complete", {}, new AbortController().signal))
+      .rejects.toMatchObject({ code: "provider_cancelled" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.proof).toHaveBeenCalledTimes(1);
+  });
+
   it("uses a fresh account challenge and an exact proof-bound GET with no body or bearer", async () => {
     const fetch = setup()
       .mockResolvedValueOnce(Response.json(sessionChallenge))
