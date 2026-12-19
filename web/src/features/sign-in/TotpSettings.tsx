@@ -18,7 +18,7 @@ function errorCode(error: unknown) {
 
 type TotpAction = "begin" | "confirm" | "cancel";
 
-function failureMessage(reason: string | undefined, action: TotpAction): string {
+export function failureMessage(reason: string | undefined, action: TotpAction): string {
   if (reason === "enrollment_not_found") return "Cette configuration n’est plus disponible.";
   if (action === "cancel") return "Annulation non confirmée.";
   if (action === "confirm") return "Activation non confirmée.";
