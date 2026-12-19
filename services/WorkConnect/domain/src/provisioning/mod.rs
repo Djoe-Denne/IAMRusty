@@ -23,6 +23,7 @@ pub use authority::{
     claim, Admin, AdminPrincipal, Authority, Binding, Claim, ConfigRevision, DirectoryRevision,
     Epoch, Head, Overlap, Scope, Selection, SourceKind,
 };
+pub use digest::export_fingerprint;
 pub use directory::{
     Activity, Attributes, Cause, Directory, Edge, Entry, GroupKey, Key, Mutation, Observation,
     Person, PersonKey, ResourceOwner, ScimId, Snapshot, TargetEvidence, Withdrawal,

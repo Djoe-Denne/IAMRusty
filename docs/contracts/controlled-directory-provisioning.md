@@ -1,0 +1,121 @@
+# Controlled directory snapshot provisioning
+
+**Status: proposed integration contract.** [ADR 0420](../adr/0420-enterprise-provisioning-authority.md)
+and the [enterprise provisioning contract](enterprise-provisioning.md) govern
+authority, identity and publication. The product owner approved a dedicated
+provisioning administration path for organizations that Hive knows are local,
+with sign-in administration fenced at enrollment. The initial directory profile
+requires an immutable or verifiably quiesced read view and established full
+visibility. This document proposes how to meet those constraints and does not
+attest deployed support.
+
+## Enrollment and administration
+
+Hive accepts a bound browser operation on the exact organization, checks a
+fresh OpenFGA decision and verifies the issuer-qualified grant on its writer.
+Only organizations explicitly recorded as local are eligible. Hive reserves a
+durable enrollment operation and closes further S01 administration admission.
+IAM closes the corresponding writer gate before WorkConnect accepts ownership,
+including operations already admitted by Hive. Interactive sign-in, signup and
+link are separate operations. WorkConnect records the exact ownership receipt
+atomically. Hive reports `Managed` only after observing that receipt. An
+unconfirmed step is retried by operation ID; timeout never reopens S01.
+
+Provisioning administration remains a separate capability on the organization
+settings surface. It requires fresh Hive authority, issuer-qualified IAM
+association evidence when applicable and authoritative WorkConnect block
+evaluation. One durable, request-bound permit at a time serializes consumption
+and invalidation. An authority writer must retire an outstanding permit at
+WorkConnect before making the relevant revocation effective; its non-admitting
+state survives uncertain outcomes. WorkConnect commits permit consumption with
+the operation, with no network calls inside that transaction.
+
+The proposed browser API is scoped to
+`/hive/api/organizations/{organization_id}/directory-provisioning`. An
+administrator can request enrollment or a pull, inspect a bounded report, and
+explicitly confirm a reviewed empty cut or eligible recovery by opaque
+reference. No browser payload supplies directory records, source positions or
+coverage. A separately authenticated workload resolves the approved binding and
+performs the pull. Standalone uses private peer-authenticated transport;
+monolith uses the equivalent in-process capability.
+
+## Sealed OpenLDAP export profile
+
+One approved suffix is served over LDAPS with a dedicated read-only bind and a
+dedicated trust store. The independent export producer must stop relevant
+writers and replication before sealing the view. A changing live OpenLDAP
+backend, or `olcReadonly` alone on a replication consumer, does not establish
+this. A trusted operator channel supplies the manifest; the read credential and
+browser cannot produce or approve it.
+
+- The suffix base entry has one `description` value containing the immutable
+  export UUID. The reader checks it before and after the searches, on the same
+  TLS connection. The producer pins the endpoint, source lineage, approved
+  binding and scope, and assigns a strictly ordered position to the sealed
+  export. A restored or replaced producer may not relabel old data as newer.
+- `inetOrgPerson`: one `entryUUID`, one `cn` and one `employeeType`. This
+  restricted profile uses the literal `active` or `inactive` status. Lockout
+  and bind errors are not deactivation. `groupOfNames`: one `entryUUID`, one
+  `cn` and one or more `member` values. Place the bind identity outside the
+  imported classes.
+- The reader exhausts critical paged searches, checks each response and final
+  control, and refuses referrals. A member is resolved by `entryDN` matching
+  inside the approved suffix on the same connection, and must resolve to one
+  imported person. A member-supplied DN is never used as a search base.
+  Empty `groupOfNames` entries, nested groups, duplicate or
+  unresolved endpoints and unsupported membership schemes are outside the
+  profile. A failing reference makes the cut incomplete; no inferred edges.
+- The manifest contains the versioned projection fingerprint for the exact
+  binding and position. The trusted producer derives it from the frozen
+  backend or another independently proven full export. People, group and edge
+  sets are ordered by scoped immutable keys; labels are the exact UTF-8 bytes
+  of `cn`; the explicit activity value and each direct edge are included. An
+  omitted row, omitted member value or different value cannot match the
+  expected complete projection. A digest derived from the reader's own
+  visibility would not provide this evidence.
+- The reader uses a bounded session, requests and record count. Completing an
+  LDAP page is only transport evidence. A failed search, changed marker, or
+  projection mismatch produces an incomplete read, without publication. A lost
+  connection discards its page cookie. Restart from the first page under the
+  same immutable manifest and binding; a changed manifest or base is a new
+  run. Publication retries use the original operation and exact receipt.
+
+The current candidate uses the pinned interactive LDAP client's transport.
+Its decoded row and paging limits are not limits on wire framing, BER decode
+or queueing. Before any production caller is wired, the worker requires a
+bounded transport and redacted incomplete outcomes for response failures.
+
+## Microsoft AD DS qualification
+
+The candidate profile needs an independently sealed naming context, an
+authenticated dedicated reader, verified visibility and export identity,
+binary `objectGUID`, explicit `userAccountControl` and all `member` ranges
+on the same DC connection. It also needs a defined and verified primary-group
+rule: resolve `primaryGroupID` against a group SID in the approved scope or
+reject an unsupported scope. A USN, a paging cookie or AD-shaped test data
+does not substitute for this evidence. Microsoft AD DS qualification requires
+a real isolated Microsoft environment. Existing AD DS sign-in code is
+independent of this profile.
+
+## Publication and reporting
+
+Show incomplete progress separately from the last published revision and
+cursor. A complete replacement to zero people requires exact administrator
+confirmation. A confirmed explicit deactivation is a separate withdrawal
+cause. A snapshot cannot bridge a known ordered gap without replay or proof
+that accounts for every missing withdrawal. A changed scope cannot prove that
+an entry in the prior scope disappeared. Recovery needs strictly newer
+authority evidence for the same person and explicit approval.
+
+Retain receipts and a stable event intent with every publication in the same
+writer transaction. Delivery retries use the same event identity. Reports
+distinguish an observed directory fact, a registered withdrawal, and pending
+enforcement; enforcement itself belongs to STORY-031.01. No provisioning
+observation confers an IAM link, session, organizational role or OpenFGA tuple.
+
+Protocol references: [RFC 4511](https://www.rfc-editor.org/rfc/rfc4511.html),
+[RFC 2696](https://www.rfc-editor.org/rfc/rfc2696.html),
+[RFC 5020 `entryDN`](https://www.rfc-editor.org/rfc/rfc5020.html),
+[OpenLDAP maintenance](https://www.openldap.org/doc/admin26/maintenance.html),
+[AD member range retrieval](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/e27b48db-6f82-44cd-9038-2e54f790cc1f),
+[AD primary group](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/e12954a4-6865-4432-94e6-00c310ca87c0).

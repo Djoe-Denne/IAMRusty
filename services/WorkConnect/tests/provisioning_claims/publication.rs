@@ -6,8 +6,8 @@ use work_connect_domain::{
     provisioning::{
         Admin, AdminPrincipal, Attributes, Authority, Binding, Cause, Control, Counts, Coverage,
         Cut, Delta, DirectoryRevision, Edge, Entry, Envelope, GroupKey, Input, Issue, Key,
-        Mutation, Observation, Outcome, PersonKey, Position, Reason, Recovery, Report, Review,
-        ScimId, Snapshot, SourceKind, TargetEvidence, Withdrawal,
+        Mutation, Observation, Outcome, PersonKey, Position, Reason, Receipt, Recovery, Report,
+        Review, ScimId, Snapshot, SourceKind, TargetEvidence, Withdrawal,
     },
 };
 use work_connect_infra::repository::Store;
@@ -114,8 +114,104 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     persisted_intents(&pool, binding, prior).await?;
     scim_retries(&restarted, &pool, principal).await?;
     reserved_ids(&restarted, &pool, principal).await?;
+    review_does_not_reserve_position(&restarted, &pool, principal).await?;
     pool.close().await;
     Ok(())
+}
+
+async fn review_does_not_reserve_position(
+    store: &Store,
+    pool: &PgPool,
+    principal: AdminPrincipal,
+) -> Result<()> {
+    let request = initial(principal);
+    let admin = Authority::Administrator(request.admin);
+    seed_fence(pool, request.admin).await?;
+    seed_control_fences(pool, request.admin).await?;
+    let head = store
+        .claim(admin, &request)
+        .await
+        .map_err(|why| anyhow!("second test population claim failed: {why:?}"))?;
+    let binding = head.binding;
+    let workload = Authority::Workload(binding);
+    initial_cut(store, binding).await?;
+
+    let (superseded, old) = review_candidate(store, binding, 3, 1).await?;
+    let (cut, candidate) = review_candidate(store, binding, 2, 1).await?;
+    let finish = Input::FinishCut(cut.clone());
+    let Outcome::PendingReview(revision) = candidate.outcome else {
+        return Err(anyhow!("complete empty cut did not require a review"));
+    };
+    let mut off = change(binding, 2, false);
+    off.envelope.operation = cut.envelope.operation;
+    ensure!(store.apply(workload, &Input::Delta(off)).await == Err(Reason::Conflict));
+
+    let deactivate = Input::Delta(change(binding, 2, false));
+    let published = store.apply(workload, &deactivate).await;
+    ensure!(
+        matches!(published, Ok(Committed::Source(r)) if matches!(r.outcome, Outcome::Published(_)))
+    );
+    ensure!(store.apply(workload, &deactivate).await == published);
+    ensure!(matches!(
+        store.apply(workload, &finish).await,
+        Ok(Committed::Source(r)) if r.outcome == Outcome::Superseded && r.envelope == candidate.envelope
+    ));
+    let control = Control {
+        id: Uuid::new_v4(),
+        admin: request.admin,
+    };
+    let review = Review {
+        digest: candidate.digest,
+        revision,
+    };
+    ensure!(
+        store
+            .apply(admin, &Input::ConfirmCut(control, review, cut))
+            .await
+            == Err(Reason::Stale)
+    );
+    let intents: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM work_connect_publication_intents WHERE organization_id = $1 AND revision = 2",
+    )
+    .bind(binding.scope.organization)
+    .fetch_one(pool)
+    .await?;
+    ensure!(intents == 1);
+
+    let (_fresh, new) = review_candidate(store, binding, 3, 2).await?;
+    ensure!(new.outcome == Outcome::PendingReview(DirectoryRevision(2)));
+    ensure!(matches!(
+        store.apply(workload, &Input::FinishCut(superseded)).await,
+        Ok(Committed::Source(r)) if r.outcome == Outcome::Superseded && r.envelope == old.envelope
+    ));
+    Ok(())
+}
+
+async fn review_candidate(
+    store: &Store,
+    binding: Binding,
+    position: u64,
+    base: u64,
+) -> Result<(Cut, Receipt)> {
+    let mut envelope = envelope(binding, position);
+    envelope.operation = Uuid::new_v4();
+    let cut = Cut {
+        envelope,
+        run: Uuid::new_v4(),
+        base: Position(base),
+        snapshot: Snapshot::default(),
+    };
+    let workload = Authority::Workload(binding);
+    ensure!(store.stage(workload, &cut, Coverage::Complete).await == Ok(()));
+    let Ok(Committed::Source(candidate)) =
+        store.apply(workload, &Input::FinishCut(cut.clone())).await
+    else {
+        return Err(anyhow!(
+            "complete empty cut did not receive a review receipt"
+        ));
+    };
+    ensure!(matches!(candidate.outcome, Outcome::PendingReview(_)));
+    Ok((cut, candidate))
 }
 
 async fn interrupted_cut(store: &Store, binding: Binding) -> Result<Cut> {
@@ -440,15 +536,7 @@ async fn recovery(store: &Store, pool: &PgPool, admin: Admin, binding: Binding) 
     };
     let input = Input::ApproveRecovery(control, proof.clone());
     ensure!(store.apply(authority, &input).await == Err(Reason::Denied));
-    sqlx::query(
-        "INSERT INTO work_connect_control_authority (organization_id, principal, fence, action)
-                 VALUES ($1, $2, $3, 'recover'), ($1, $2, $3, 'confirm')",
-    )
-    .bind(admin.organization)
-    .bind(admin.principal.as_bytes())
-    .bind(i64::try_from(admin.fence)?)
-    .execute(pool)
-    .await?;
+    seed_control_fences(pool, admin).await?;
     proof.active.position = Position(2);
     ensure!(
         store
@@ -496,7 +584,7 @@ async fn empty_review(store: &Store, pool: &PgPool, admin: Admin, binding: Bindi
         digest: receipt.digest,
         revision: DirectoryRevision(4),
     };
-    let input = Input::ConfirmCut(control, review, cut);
+    let input = Input::ConfirmCut(control, review, cut.clone());
     ensure!(store.apply(authority, &input).await == Err(Reason::Denied));
     let actor = Authority::Administrator(admin);
     sqlx::query(
@@ -513,7 +601,28 @@ async fn empty_review(store: &Store, pool: &PgPool, admin: Admin, binding: Bindi
     let result = store.apply(actor, &input).await;
     ensure!(matches!(result, Ok(Committed::Control(report)) if report.counts.withdrawals == 1));
     ensure!(store.apply(actor, &input).await == result);
+    let mut alias = cut;
+    alias.envelope.operation = Uuid::new_v4();
+    ensure!(matches!(
+        store.apply(authority, &Input::FinishCut(alias)).await,
+        Ok(Committed::Source(r))
+            if r.envelope == receipt.envelope
+                && matches!(r.outcome, Outcome::Published(report) if result == Ok(Committed::Control(report)))
+    ));
     check_state(pool, 4, 5, true).await
+}
+
+async fn seed_control_fences(pool: &PgPool, admin: Admin) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO work_connect_control_authority (organization_id, principal, fence, action)
+                 VALUES ($1, $2, $3, 'recover'), ($1, $2, $3, 'confirm')",
+    )
+    .bind(admin.organization)
+    .bind(admin.principal.as_bytes())
+    .bind(i64::try_from(admin.fence)?)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn check_state(pool: &PgPool, cursor: i64, revision: i64, blocked: bool) -> Result<()> {

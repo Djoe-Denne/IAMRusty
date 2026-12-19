@@ -1,8 +1,10 @@
 //! LDAPS authentication with a connection-local trust store.
 
 mod ad_ds;
+mod openldap_export;
 
 pub use ad_ds::ActiveDirectory;
+pub use openldap_export::{OpenLdapExport, SealedExport};
 
 use async_trait::async_trait;
 use ldap3::{dn_escape, LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
@@ -28,28 +30,35 @@ impl Directory {
     /// # Errors
     /// Refuses plaintext LDAP and invalid or empty CA material.
     pub fn new(endpoint: String, people_dn: String, ca: &[u8]) -> Result<Self, Failure> {
-        let mut roots = RootCertStore::empty();
-        for cert in CertificateDer::pem_slice_iter(ca) {
-            roots
-                .add(cert.map_err(|_| Failure::Denied)?)
-                .map_err(|_| Failure::Denied)?;
-        }
-        if roots.is_empty() || !endpoint.starts_with("ldaps://") {
+        if !endpoint.starts_with("ldaps://") {
             return Err(Failure::Denied);
         }
-        let tls = ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| Failure::Unavailable)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
         Ok(Self {
             endpoint,
             people_dn,
-            tls: Arc::new(tls),
+            tls: ldap_tls(ca)?,
         })
     }
+}
+
+fn ldap_tls(ca: &[u8]) -> Result<Arc<ClientConfig>, Failure> {
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(ca) {
+        roots
+            .add(cert.map_err(|_| Failure::Denied)?)
+            .map_err(|_| Failure::Denied)?;
+    }
+    if roots.is_empty() {
+        return Err(Failure::Denied);
+    }
+    let tls = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| Failure::Unavailable)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Arc::new(tls))
 }
 
 #[async_trait]

@@ -97,13 +97,7 @@ pub(super) async fn retain(
     if cut.envelope.position <= cut.base {
         return Err(Reason::Incomplete(Issue::Proof));
     }
-    let proof = Stage {
-        binding: facts.head.binding,
-        run: cut.run,
-        base: cut.base,
-        position: cut.envelope.position,
-        coverage,
-    };
+    let proof = Stage::from_cut(cut, coverage);
     sqlx::query(
         "INSERT INTO work_connect_stages
          (organization_id, population_id, epoch, run, complete, proof, snapshot)

@@ -5,9 +5,10 @@ use uuid::Uuid;
 use super::{
     claim, decide, Activity, Admin, Attributes, Authority, Binding, Cause, Claim, ConfigRevision,
     Control, Coverage, Cut, Decision, Delta, DirectoryRevision, Edge, Entry, Envelope, Epoch,
-    Facts, GroupKey, Head, Input, Issue, Key, Lookup, Mutation, Observation, Outcome, Overlap,
-    PersonKey, Position, Publication, Reason, Receipt, Recovery, ResourceOwner, Review, ScimId,
-    Scope, Selection, Snapshot, SourceKind, Stage, TargetEvidence, MAX_CHANGES, MAX_PENDING,
+    Facts, GroupKey, Head, Input, Issue, Key, Lookup, Mutation, Observation, Order, Outcome,
+    Overlap, PersonKey, Position, Publication, Reason, Receipt, Recovery, ResourceOwner, Review,
+    ScimId, Scope, Selection, Snapshot, SourceKind, Stage, TargetEvidence, MAX_CHANGES,
+    MAX_PENDING,
 };
 
 const fn id(n: u128) -> Uuid {
@@ -211,6 +212,13 @@ fn claims_compare_the_winner_and_require_disjointness_and_reviewed_cutover() {
     assert_eq!(winner.cursor, Position(0));
     selection.current = Some(winner);
     selection.config = winner.binding.config;
+    let narrowed = Claim {
+        reviewed: Some(winner.binding),
+        expected: winner.binding.config,
+        fingerprint: [9; 32],
+        ..change
+    };
+    assert_eq!(claim(&selection, narrowed), Err(Reason::Conflict));
     change.kind = SourceKind::Scim;
     assert_eq!(claim(&selection, change), Err(Reason::Conflict));
     let f = Facts::new(winner, Authority::Workload(current.binding));
@@ -495,13 +503,6 @@ fn scan(f: &mut Facts, position: u64, count: u128) -> Cut {
         position: Position(position),
     };
     let run = id(1000 + u128::from(position));
-    f.stage = Some(Stage {
-        binding: envelope.binding,
-        run,
-        base: f.head.cursor,
-        position: envelope.position,
-        coverage: Coverage::Complete,
-    });
     let people = (1..=count).map(|n| {
         let key = match envelope.binding.kind {
             SourceKind::Ldap => Key::Ldap(id(n)),
@@ -510,7 +511,7 @@ fn scan(f: &mut Facts, position: u64, count: u128) -> Cut {
         };
         (PersonKey(envelope.binding.scope, key), entry(Some(true)))
     });
-    Cut {
+    let cut = Cut {
         envelope,
         run,
         base: f.head.cursor,
@@ -519,7 +520,9 @@ fn scan(f: &mut Facts, position: u64, count: u128) -> Cut {
             groups: BTreeMap::new(),
             edges: BTreeSet::new(),
         },
-    }
+    };
+    f.stage = Some(Stage::from_cut(&cut, Coverage::Complete));
+    cut
 }
 
 #[test]
@@ -541,6 +544,16 @@ fn interrupted_scan_retains_twenty_then_verified_resume_proves_exactly_one_absen
         assert_eq!(f.directory.people.len(), 20);
         assert_eq!(f.head.cursor, Position(41));
         let resumed = scan(&mut f, 42, 19);
+        let mut substituted = resumed.clone();
+        substituted.snapshot.people.pop_last();
+        refuses(
+            &f,
+            &Input::FinishCut(substituted),
+            Reason::Incomplete(Issue::Proof),
+        );
+        assert_eq!(f.head.cursor, Position(41));
+        assert_eq!(f.directory.people.len(), 20);
+        assert!(f.blocks.is_empty());
         let plan = publish(&mut f, &Input::FinishCut(resumed));
         assert_eq!(f.directory.people.len(), 19);
         assert_eq!(plan.withdrawals.len(), 1);
@@ -580,12 +593,14 @@ fn no_partial_empty_mismatched_run_invalid_edge_or_positive_cut_over_a_gap() {
     refuses(&f, &Input::FinishCut(cut), Reason::Incomplete(Issue::Proof));
     let mut cut = scan(&mut f, 45, 1);
     cut.snapshot.edges.insert(edge());
+    f.stage = Some(Stage::from_cut(&cut, Coverage::Complete));
     refuses(
         &f,
         &Input::FinishCut(cut.clone()),
         Reason::Incomplete(Issue::Missing),
     );
     cut.snapshot.edges.clear();
+    f.stage = Some(Stage::from_cut(&cut, Coverage::Complete));
     f.pending.insert(Position(43), Position(44));
     refuses(&f, &Input::FinishCut(cut), Reason::Conflict);
 }
@@ -594,7 +609,7 @@ fn review(f: &mut Facts) -> (Cut, Review) {
     let cut = scan(f, 50, 0);
     let receipt = held(f, &Input::FinishCut(cut.clone()));
     assert_eq!(receipt.outcome, Outcome::PendingReview(f.head.revision));
-    f.lookup.position = Some(receipt);
+    f.lookup.review_position = Some(receipt);
     f.authority = Authority::Administrator(admin());
     let review = Review {
         digest: receipt.digest,
@@ -626,35 +641,72 @@ fn complete_cut_publishes_the_group_and_its_direct_edge_together() {
     let mut cut = scan(&mut f, 41, 1);
     cut.snapshot.groups.insert(group(), attrs("G"));
     cut.snapshot.edges.insert(edge());
+    f.stage = Some(Stage::from_cut(&cut, Coverage::Complete));
     publish(&mut f, &Input::FinishCut(cut));
     assert_eq!(f.directory.groups, BTreeMap::from([(group(), attrs("G"))]));
     assert_eq!(f.directory.edges, BTreeSet::from([edge()]));
 }
 
 #[test]
-fn reviewed_cut_can_unlock_its_held_successor_without_crossing_it() {
+fn approval_cannot_bridge_an_ordered_gap() {
     let mut f = facts();
     apply(&mut f, 41, vec![upsert(1, Some(true))]);
     let (cut, review) = review(&mut f);
-    let approval = f.lookup.position;
+    let approval = f.lookup.review_position;
     f.authority = Authority::Workload(binding());
     f.lookup = Lookup::default();
     let next = delta(51, vec![upsert(1, Some(true))]);
-    let receipt = held(&f, &Input::Delta(next.clone()));
+    assert_eq!(held(&f, &Input::Delta(next)).outcome, Outcome::PendingGap);
     f.authority = Authority::Administrator(admin());
-    f.lookup.position = approval;
+    f.lookup.review_position = approval;
     let confirm = Input::ConfirmCut(control(800), review, cut);
     f.pending.insert(Position(49), Position(51));
     refuses(&f, &confirm, Reason::Conflict);
-    f.pending.clear();
+    f.pending.remove(&Position(49));
     f.pending.insert(Position(50), Position(51));
-    publish(&mut f, &confirm);
-    assert_eq!(f.head.cursor, Position(50));
-    f.authority = Authority::Workload(binding());
-    f.lookup.position = Some(receipt);
-    publish(&mut f, &Input::Drain(next));
-    assert_eq!(f.head.cursor, Position(51));
-    assert_eq!(f.blocks[&person(1)].cause, Cause::Absent);
+    refuses(&f, &confirm, Reason::Conflict);
+    assert_eq!(f.head.cursor, Position(41));
+    assert!(f.blocks.is_empty());
+}
+
+#[test]
+fn active_only_cut_cannot_hide_a_withdrawal_in_a_gap() {
+    let mut f = facts();
+    apply(&mut f, 41, vec![upsert(1, Some(true))]);
+    let next = delta(44, vec![upsert(2, Some(true))]);
+    let waiting = held(&f, &Input::Delta(next.clone()));
+    f.pending.insert(Position(43), Position(44));
+    let cut = scan(&mut f, 43, 1);
+    refuses(&f, &Input::FinishCut(cut), Reason::Conflict);
+
+    let deactivation = apply(&mut f, 42, vec![Mutation::Status(person(1), false)]);
+    let block = f.blocks[&person(1)];
+    assert_eq!(deactivation.withdrawals.len(), 1);
+    assert_eq!(block.cause, Cause::Deactivated);
+    assert_eq!(block.observed.position, Position(42));
+
+    let active = apply(&mut f, 43, vec![Mutation::Status(person(1), true)]);
+    assert!(active.withdrawals.is_empty());
+    assert!(active.lift.is_none());
+    assert_eq!(
+        f.directory.people[&person(1)].activity,
+        Activity::Active(Observation {
+            binding: f.head.binding,
+            position: Position(43),
+        })
+    );
+    assert_eq!(f.blocks[&person(1)], block);
+    f.lookup.position = Some(waiting);
+    let drained = publish(&mut f, &Input::Drain(next));
+    assert_eq!(
+        drained.source,
+        Some(Receipt {
+            outcome: Outcome::Published(drained.report),
+            ..waiting
+        })
+    );
+    assert_eq!(f.head.cursor, Position(44));
+    assert_eq!(f.blocks[&person(1)], block);
 }
 
 #[test]
@@ -701,6 +753,22 @@ fn reviewed_empty_cut_requires_exact_content_and_current_permission_and_commits_
     f.lookup.control = plan.control;
     f.stage = None;
     assert_eq!(decide(&f, &confirm), Decision::ControlReplay(plan.report));
+    let Input::ConfirmCut(action, review, mut cut) = confirm else {
+        unreachable!();
+    };
+    let different = delta(51, vec![upsert(2, Some(true))]);
+    cut.envelope.operation = different.envelope.operation;
+    f.lookup.operation = Some(Receipt {
+        envelope: different.envelope,
+        order: Order::After(Position(50)),
+        digest: [0; 32],
+        outcome: Outcome::Published(plan.report),
+    });
+    refuses(
+        &f,
+        &Input::ConfirmCut(action, review, cut),
+        Reason::Conflict,
+    );
 }
 
 #[test]
@@ -708,11 +776,11 @@ fn pending_review_does_not_delay_last_deactivation_and_cannot_override_it() {
     let mut f = facts();
     apply(&mut f, 41, vec![upsert(1, Some(true))]);
     let (cut, review) = review(&mut f);
-    let receipt = f.lookup.position.take();
+    let receipt = f.lookup.review_position.take();
     f.authority = Authority::Workload(binding());
     apply(&mut f, 42, vec![Mutation::Status(person(1), false)]);
     refuses(&f, &Input::FinishCut(cut.clone()), Reason::Stale);
-    f.lookup.position = receipt;
+    f.lookup.review_position = receipt;
     f.authority = Authority::Administrator(admin());
     refuses(
         &f,
@@ -721,6 +789,59 @@ fn pending_review_does_not_delay_last_deactivation_and_cannot_override_it() {
     );
     assert_eq!(f.head.cursor, Position(42));
     assert_eq!(f.blocks[&person(1)].cause, Cause::Deactivated);
+}
+
+#[test]
+fn empty_review_cannot_reserve_the_position_of_an_explicit_deactivation() {
+    let mut f = facts();
+    apply(&mut f, 41, vec![upsert(1, Some(true))]);
+    let (cut, review) = review(&mut f);
+    let prior_review = f.lookup.review_position;
+    f.authority = Authority::Workload(binding());
+    let mut deactivation = delta(50, vec![Mutation::Status(person(1), false)]);
+    deactivation.predecessor = Some(Position(41));
+    deactivation.envelope.operation = id(502);
+    let plan = publish(&mut f, &Input::Delta(deactivation));
+    assert_eq!(plan.withdrawals.len(), 1);
+    assert_eq!(f.head.cursor, Position(50));
+    assert_eq!(f.blocks[&person(1)].cause, Cause::Deactivated);
+    f.lookup.review_position = prior_review;
+    f.authority = Authority::Administrator(admin());
+    refuses(
+        &f,
+        &Input::ConfirmCut(control(10), review, cut),
+        Reason::Stale,
+    );
+}
+
+#[test]
+fn early_explicit_deactivation_preserves_the_cutover_fence() {
+    let mut f = facts();
+    apply(&mut f, 41, vec![upsert(1, Some(true))]);
+    f.head.binding.epoch = Epoch(6);
+    f.head.needs_cut = true;
+    f.head.cursor = Position(0);
+    f.authority = Authority::Workload(f.head.binding);
+    let (cut, review) = review(&mut f);
+    let prior_review = f.lookup.review_position;
+
+    f.authority = Authority::Workload(binding());
+    let mut deactivation = delta(50, vec![Mutation::Status(person(1), false)]);
+    deactivation.predecessor = Some(Position(0));
+    refuses(&f, &Input::Delta(deactivation.clone()), Reason::Stale);
+    deactivation.envelope.binding = f.head.binding;
+    f.authority = Authority::Workload(f.head.binding);
+    let plan = publish(&mut f, &Input::Delta(deactivation));
+    assert_eq!(plan.withdrawals.len(), 1);
+    assert_eq!(f.blocks[&person(1)].cause, Cause::Deactivated);
+    assert!(f.head.needs_cut);
+    f.lookup.review_position = prior_review;
+    f.authority = Authority::Administrator(admin());
+    refuses(
+        &f,
+        &Input::ConfirmCut(control(10), review, cut),
+        Reason::Stale,
+    );
 }
 
 fn approval(f: &Facts, position: u64) -> Recovery {

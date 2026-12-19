@@ -280,9 +280,9 @@ async fn shared_registry_routes_each_operation_with_the_independent_actor(
         .await?;
     assert!(matches!(result, Committed::Source(r) if r.outcome == Outcome::PendingGap));
     let finish = ApplyProvisioningCommand::new(source, Input::FinishCut(cut()));
-    let held = registry.execute_once(finish, CommandContext::new()).await?;
+    let candidate = registry.execute_once(finish, CommandContext::new()).await?;
     assert!(
-        matches!(held, Committed::Source(r) if r.order == Order::Snapshot(cut().run, cut().base))
+        matches!(candidate, Committed::Source(r) if r.order == Order::Snapshot(cut().run, cut().base))
     );
     let control = Control {
         id: Uuid::from_u128(10),

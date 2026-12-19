@@ -192,7 +192,8 @@ async fn record_binding(
         SourceKind::Ad => "ad",
         SourceKind::Scim => "scim",
     };
-    // An intervening cutover must not let a retired source ID change key schemes.
+    // An intervening cutover must not let a retired source ID change key schemes
+    // or treat a different scope as authoritative for its earlier population.
     let result = sqlx::query(
         "INSERT INTO work_connect_provisioning_bindings
             (organization_id, population_id, epoch, config_revision, source_id,
@@ -201,7 +202,7 @@ async fn record_binding(
          WHERE NOT EXISTS (
              SELECT 1 FROM work_connect_provisioning_bindings
              WHERE organization_id = $1 AND population_id = $2
-               AND source_id = $5 AND source_kind <> $6
+                AND source_id = $5 AND (source_kind <> $6 OR scope_fingerprint <> $7)
          )",
     )
     .bind(binding.scope.organization)

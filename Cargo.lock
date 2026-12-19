@@ -11282,12 +11282,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "idp-connect-contract",
+ "ldap3",
  "oauth-connect-configuration",
  "oauth-connect-infra",
  "rand 0.10.4",
  "rcgen",
  "reqwest 0.12.28",
  "rsa",
+ "rustls",
  "rustycog-framework",
  "serde_json",
  "serial_test",
@@ -11301,6 +11303,7 @@ dependencies = [
  "work-connect-domain",
  "work-connect-infra",
  "work-connect-setup",
+ "zeroize",
 ]
 
 [[package]]

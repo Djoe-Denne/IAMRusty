@@ -9,6 +9,6 @@ mod saml;
 
 pub use blocking::CpuBudget;
 pub use credentials::RegistrationSecrets;
-pub use directory::{ActiveDirectory, Directory};
+pub use directory::{ActiveDirectory, Directory, OpenLdapExport, SealedExport};
 pub use issuer::Issuer;
 pub use saml::ServiceProvider;

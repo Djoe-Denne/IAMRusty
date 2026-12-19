@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Binding, Cut, Delta, Edge, Entry, Envelope, Key, Mutation, Position, Recovery, Review, Scope,
-    SourceKind,
+    Snapshot, SourceKind,
 };
 
 struct Canonical(Sha256);
@@ -127,7 +127,23 @@ pub(super) fn cut(cut: &Cut) -> [u8; 32] {
     let mut hash = Canonical::new(2, cut.envelope.binding, cut.envelope.position);
     hash.0.update(cut.run.as_bytes());
     hash.0.update(cut.base.0.to_be_bytes());
-    let data = &cut.snapshot;
+    snapshot(&mut hash, &cut.snapshot);
+    hash.0.finalize().into()
+}
+
+/// Fingerprint of the normalized export at the position sealed by its producer.
+///
+/// The verifier must obtain the expected value independently of the directory
+/// bind used to read the snapshot. This does not establish source completeness
+/// or authority by itself.
+#[must_use]
+pub fn export_fingerprint(binding: Binding, position: Position, data: &Snapshot) -> [u8; 32] {
+    let mut hash = Canonical::new(5, binding, position);
+    snapshot(&mut hash, data);
+    hash.0.finalize().into()
+}
+
+fn snapshot(hash: &mut Canonical, data: &Snapshot) {
     hash.length(data.people.len());
     for (key, entry) in &data.people {
         hash.key(key.0, &key.1);
@@ -142,7 +158,6 @@ pub(super) fn cut(cut: &Cut) -> [u8; 32] {
     for edge in &data.edges {
         hash.edge(edge);
     }
-    hash.0.finalize().into()
 }
 
 pub(super) fn confirmation(envelope: Envelope, review: Review) -> [u8; 32] {

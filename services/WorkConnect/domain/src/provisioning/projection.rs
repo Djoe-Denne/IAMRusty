@@ -118,6 +118,7 @@ pub(super) struct Projection {
     pub withdrawals: BTreeMap<PersonKey, Withdrawal>,
     pub observed: Observation,
     pub revision: DirectoryRevision,
+    pub replaces_directory: bool,
 }
 
 impl Projection {

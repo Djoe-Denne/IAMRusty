@@ -190,7 +190,8 @@ pub fn claim(selection: &Selection, request: Claim) -> Result<Head, Reason> {
         if prior.scope.organization != selection.organization
             || prior.scope.population != request.scope.population
             || prior.config != selection.config
-            || (prior.scope.source == request.scope.source && prior.kind != request.kind)
+            || (prior.scope.source == request.scope.source
+                && (prior.kind != request.kind || prior.fingerprint != request.fingerprint))
         {
             return Err(Reason::Conflict);
         }

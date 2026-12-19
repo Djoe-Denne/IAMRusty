@@ -1,9 +1,10 @@
 ---
 id: STORY-029.02
 title: Reconcile read-only LDAP and AD directory snapshots
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
+updated_date: '2026-12-19T00:17:57Z'
 labels:
   - enterprise
   - technical
@@ -12,6 +13,7 @@ dependencies:
 documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
+  - docs/contracts/controlled-directory-provisioning.md
 parent_task_id: STORY-029
 type: task
 ordinal: 64000
@@ -35,3 +37,11 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 - [ ] #1 E1 - Verify initial and subsequent imports, renames, membership changes and explicit deactivation with representative LDAP and AD fixtures. Confirm no writes to the source directory.
 - [ ] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required for E1/E2. The deployed WorkConnect path must prove authoritative, read-only directory snapshots and distinguish incomplete results from published changes. PR #142 is interactive OpenLDAP evidence only; Microsoft AD DS qualification remains unavailable. No acceptance criterion is claimed by this preflight.
+
+Draft validation: Windows-native unit and PostgreSQL tests exercise the recovered reducer and writer. A real, isolated OpenLDAP test verifies a paginated sealed export against an independent manifest and rejects a successful ACL-filtered view. The LDAP transport requires bounds before decoding, and production enrollment, reporting, outbox delivery, deployed k6, and Microsoft AD DS qualification are outstanding. E1 and E2 remain unchecked.
+<!-- SECTION:NOTES:END -->

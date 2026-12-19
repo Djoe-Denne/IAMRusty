@@ -92,6 +92,30 @@ CREATE TABLE IF NOT EXISTS work_connect_operations (
     FOREIGN KEY (organization_id, population_id, epoch, source_position) REFERENCES work_connect_receipts
 );
 
+-- An administrator review is a candidate, not an authoritative source position.
+CREATE TABLE IF NOT EXISTS work_connect_snapshot_reviews (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    candidate uuid NOT NULL,
+    reviewed_revision bigint NOT NULL CHECK (reviewed_revision >= 0),
+    source_position bigint NOT NULL CHECK (source_position > 0),
+    receipt text NOT NULL,
+    PRIMARY KEY (organization_id, population_id, epoch, candidate),
+    UNIQUE (organization_id, population_id, epoch, source_position, reviewed_revision),
+    FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
+);
+CREATE TABLE IF NOT EXISTS work_connect_snapshot_review_operations (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    operation uuid NOT NULL,
+    candidate uuid NOT NULL,
+    PRIMARY KEY (organization_id, population_id, epoch, operation),
+    FOREIGN KEY (organization_id, population_id, epoch, candidate)
+        REFERENCES work_connect_snapshot_reviews
+);
+
 CREATE TABLE IF NOT EXISTS work_connect_controls (
     organization_id uuid NOT NULL,
     population_id uuid NOT NULL,

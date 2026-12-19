@@ -1,6 +1,7 @@
 //! Native `RustyCog` HTTP, shared PostgreSQL, `OpenLDAP` and `SimpleSAMLphp`.
 
 mod fixtures;
+mod sealed_directory;
 
 mod provisioning_claims {
     mod publication;
@@ -289,6 +290,12 @@ mod provisioning_claims {
             ..replacement
         };
         ensure!(store.claim(admin, &relabeled).await == Err(Reason::Conflict));
+        let narrowed_prior_source = Claim {
+            kind: winner.binding.kind,
+            fingerprint: [99; 32],
+            ..relabeled
+        };
+        ensure!(store.claim(admin, &narrowed_prior_source).await == Err(Reason::Conflict));
         persisted_cutover(pool, original, replacement).await
     }
 

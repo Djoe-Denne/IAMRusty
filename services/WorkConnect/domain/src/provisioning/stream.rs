@@ -70,6 +70,25 @@ pub struct Stage {
     pub position: Position,
     /// Result of validating the entire staged generation.
     pub coverage: Coverage,
+    /// Canonical contents of the cut that this evidence covers.
+    pub(super) cut_digest: [u8; 32],
+}
+
+impl Stage {
+    /// Bind the reader's coverage result to the exact staged cut.
+    ///
+    /// The caller must establish the coverage result independently of this digest.
+    #[must_use]
+    pub fn from_cut(cut: &Cut, coverage: Coverage) -> Self {
+        Self {
+            binding: cut.envelope.binding,
+            run: cut.run,
+            base: cut.base,
+            position: cut.envelope.position,
+            coverage,
+            cut_digest: super::digest::cut(cut),
+        }
+    }
 }
 
 /// Finalization of one staged generation. Pages are not deltas.
@@ -192,6 +211,7 @@ pub enum Order {
 }
 
 /// One logical source receipt per binding and position, including all aliases.
+/// An unconfirmed snapshot candidate does not reserve the source position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
     /// First accepted operation identity.
@@ -222,6 +242,10 @@ pub struct Lookup {
     pub operation: Option<Receipt>,
     /// Receipt found by final position, independent of the operation ID.
     pub position: Option<Receipt>,
+    /// Snapshot candidate found by operation ID, including an alias.
+    pub review_operation: Option<Receipt>,
+    /// Snapshot candidate found by position. Only used for snapshot operations.
+    pub review_position: Option<Receipt>,
     /// Independent control lookup by action and control ID.
     pub control: Option<ControlReceipt>,
 }

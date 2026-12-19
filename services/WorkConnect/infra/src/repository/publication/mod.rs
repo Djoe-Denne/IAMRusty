@@ -2,13 +2,14 @@
 
 mod receipts;
 mod resources;
+mod reviews;
 mod staging;
 
 use sqlx::PgConnection;
 use work_connect_domain::{
     port::repository::Committed,
     provisioning::{
-        admit, decide, Authority, Binding, Control, Coverage, Cut, Decision, Facts, Input,
+        admit, decide, Authority, Binding, Control, Coverage, Cut, Decision, Facts, Input, Outcome,
         Publication, Reason, Receipt, MAX_CHANGES,
     },
 };
@@ -135,9 +136,11 @@ async fn step(
                 return Err(Reason::Unavailable);
             }
             receipts::lookup(db, &mut facts, delta.envelope).await?;
+            reviews::lookup(db, &mut facts, delta.envelope, false).await?;
         }
         Input::FinishCut(cut) | Input::ConfirmCut(_, _, cut) => {
             receipts::lookup(db, &mut facts, cut.envelope).await?;
+            reviews::lookup(db, &mut facts, cut.envelope, true).await?;
             facts.stage = staging::verified(db, cut).await?;
         }
         Input::ApproveRecovery(_, proof) => {
@@ -154,11 +157,22 @@ async fn step(
         Decision::Rejected(reason) => Err(reason),
         Decision::ControlReplay(report) => Ok(Committed::Control(report)),
         Decision::Replay { receipt, alias } => {
-            receipts::alias(db, &receipt, alias).await?;
+            if matches!(
+                receipt.outcome,
+                Outcome::PendingReview(_) | Outcome::Superseded
+            ) {
+                reviews::alias(db, &receipt, alias).await?;
+            } else {
+                receipts::alias(db, &receipt, alias).await?;
+            }
             Ok(Committed::Source(receipt))
         }
         Decision::Hold(receipt) => {
             keys.reserve(db, facts.head.binding.scope).await?;
+            if matches!(receipt.outcome, Outcome::PendingReview(_)) {
+                reviews::hold(db, &receipt).await?;
+                return Ok(Committed::Source(receipt));
+            }
             receipts::store(db, &receipt, Some(input)).await?;
             if matches!(input, Input::Delta(_)) {
                 sqlx::query(
@@ -178,6 +192,9 @@ async fn step(
             resources::persist(db, &plan, keys).await?;
             if let Some(receipt) = &plan.source {
                 receipts::store(db, receipt, None).await?;
+                if matches!(input, Input::ConfirmCut(..)) {
+                    reviews::publish(db, receipt).await?;
+                }
             }
             let result = if let Some(control) = &plan.control {
                 receipts::save_control(db, &plan.next.binding, control, input).await?;

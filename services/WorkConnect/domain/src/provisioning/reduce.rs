@@ -1,7 +1,7 @@
 use super::projection::{bounded, validate_keys, Projection};
 use super::{
     digest, Activity, Authority, Binding, Control, ControlReceipt, Coverage, Cut, Decision, Delta,
-    Directory, DirectoryRevision, Facts, Head, Input, Issue, Observation, Order, Outcome,
+    Directory, DirectoryRevision, Facts, Head, Input, Issue, Mutation, Observation, Order, Outcome,
     PersonKey, Position, Publication, Reason, Receipt, Recovery, Report, Review, MAX_CHANGES,
     MAX_PENDING, MAX_RECORDS,
 };
@@ -45,13 +45,20 @@ pub fn admit(facts: &Facts, requested: Binding, control: Option<Control>) -> Res
 }
 
 fn existing(facts: &Facts, request: &Receipt) -> Result<Option<Receipt>, Reason> {
-    let lookup = facts.lookup;
-    if let (Some(operation), Some(position)) = (lookup.operation, lookup.position) {
+    existing_receipt(facts.lookup.operation, facts.lookup.position, request)
+}
+
+fn existing_receipt(
+    by_operation: Option<Receipt>,
+    by_position: Option<Receipt>,
+    request: &Receipt,
+) -> Result<Option<Receipt>, Reason> {
+    if let (Some(operation), Some(position)) = (by_operation, by_position) {
         if operation != position {
             return Err(Reason::Conflict);
         }
     }
-    let Some(mut found) = lookup.operation.or(lookup.position) else {
+    let Some(found) = by_operation.or(by_position) else {
         return Ok(None);
     };
     if found.envelope.binding != request.envelope.binding
@@ -61,10 +68,26 @@ fn existing(facts: &Facts, request: &Receipt) -> Result<Option<Receipt>, Reason>
     {
         return Err(Reason::Conflict);
     }
-    if matches!(found.outcome, Outcome::PendingReview(rev) if rev != facts.head.revision) {
-        found.outcome = Outcome::Superseded;
-    }
     Ok(Some(found))
+}
+
+fn existing_review(facts: &Facts, request: &Receipt) -> Result<Option<Receipt>, Reason> {
+    // An operation alias cannot change namespaces to refer to unrelated content.
+    existing_receipt(facts.lookup.operation, None, request)?;
+    let mut review = existing_receipt(
+        facts
+            .lookup
+            .review_operation
+            .or(facts.lookup.review_position),
+        None,
+        request,
+    )?;
+    if let Some(review) = &mut review {
+        if matches!(review.outcome, Outcome::PendingReview(rev) if rev != facts.head.revision) {
+            review.outcome = Outcome::Superseded;
+        }
+    }
+    Ok(review)
 }
 
 fn previous_control(
@@ -84,6 +107,9 @@ fn previous_control(
 fn delta(facts: &Facts, change: &Delta, drain: bool) -> Result<Decision, Reason> {
     let envelope = change.envelope;
     admit(facts, envelope.binding, None)?;
+    if facts.lookup.review_operation.is_some() {
+        return Err(Reason::Conflict);
+    }
     if change.changes.len() > MAX_CHANGES {
         return Err(Reason::Unavailable);
     }
@@ -111,7 +137,9 @@ fn delta(facts: &Facts, change: &Delta, drain: bool) -> Result<Decision, Reason>
     if envelope.position <= facts.head.cursor {
         return Err(Reason::Stale);
     }
-    if change.changes.is_empty() || facts.head.needs_cut {
+    if change.changes.is_empty()
+        || (facts.head.needs_cut && !deactivation_before_first_cut(facts, change, predecessor))
+    {
         return Err(Reason::Conflict);
     }
     check_order(facts, predecessor, envelope.position, drain)?;
@@ -126,6 +154,14 @@ fn delta(facts: &Facts, change: &Delta, drain: bool) -> Result<Decision, Reason>
     let mut plan = project(facts, envelope.position, false)?;
     plan.delta(facts, change)?;
     Ok(publish(facts, plan, Some(receipt), None, None))
+}
+
+fn deactivation_before_first_cut(facts: &Facts, delta: &Delta, predecessor: Position) -> bool {
+    predecessor == facts.head.cursor
+        && delta.changes.iter().all(|change| {
+            matches!(change, Mutation::Status(key, false)
+                if key.0 == facts.head.binding.scope && facts.directory.people.contains_key(key))
+        })
 }
 
 fn check_order(facts: &Facts, start: Position, end: Position, drain: bool) -> Result<(), Reason> {
@@ -172,18 +208,24 @@ fn finish(
         if review.digest != candidate.digest {
             return Err(Reason::Conflict);
         }
+        let found = existing_review(facts, &candidate)?;
         let fingerprint = digest::confirmation(envelope, review);
         if let Some(replay) = previous_control(facts, action, fingerprint)? {
             return Ok(replay);
         }
-        let found = existing(facts, &candidate)?.ok_or(Reason::Stale)?;
+        let found = found.ok_or(Reason::Stale)?;
         if found.outcome != candidate.outcome || review.revision != facts.head.revision {
             return Err(Reason::Stale);
         }
         candidate = found;
         Some((action, fingerprint))
     } else {
-        if let Some(receipt) = existing(facts, &candidate)? {
+        let review = existing_review(facts, &candidate)?;
+        let existing = match review {
+            Some(receipt) => Some(receipt),
+            None => existing(facts, &candidate)?,
+        };
+        if let Some(receipt) = existing {
             return Ok(Decision::Replay {
                 receipt,
                 alias: envelope.operation,
@@ -191,7 +233,7 @@ fn finish(
         }
         None
     };
-    verify_cut(facts, cut)?;
+    verify_cut(facts, cut, candidate.digest)?;
     let mut plan = project(facts, envelope.position, true)?;
     plan.replace(facts, data)?;
     let empties = !facts.directory.people.is_empty() && data.people.is_empty();
@@ -204,13 +246,14 @@ fn finish(
     Ok(publish(facts, plan, Some(candidate), control, None))
 }
 
-fn verify_cut(facts: &Facts, cut: &Cut) -> Result<(), Reason> {
+fn verify_cut(facts: &Facts, cut: &Cut, digest: [u8; 32]) -> Result<(), Reason> {
     let stage = facts.stage.ok_or(Reason::Incomplete(Issue::Proof))?;
     if stage.run != cut.run
         || stage.binding != cut.envelope.binding
         || stage.base != cut.base
         || stage.position != cut.envelope.position
         || stage.position <= stage.base
+        || stage.cut_digest != digest
     {
         return Err(Reason::Incomplete(Issue::Proof));
     }
@@ -220,8 +263,12 @@ fn verify_cut(facts: &Facts, cut: &Cut) -> Result<(), Reason> {
     if cut.base != facts.head.cursor {
         return Err(Reason::Stale);
     }
-    // A cut may supply a held delta's predecessor, but must never jump over it.
-    check_order(facts, cut.base, stage.position, false)
+    // Final directory state alone cannot establish that the gap contained no
+    // withdrawals. An outstanding ordered gap requires replay before a snapshot.
+    if !facts.pending.is_empty() {
+        return Err(Reason::Conflict);
+    }
+    Ok(())
 }
 
 fn recover(facts: &Facts, control: Control, proof: &Recovery) -> Result<Decision, Reason> {
@@ -279,6 +326,7 @@ fn project(facts: &Facts, position: Position, replace: bool) -> Result<Projectio
             position,
         },
         revision: DirectoryRevision(revision),
+        replaces_directory: replace,
     })
 }
 
@@ -303,7 +351,7 @@ fn publish(
         binding: facts.head.binding,
         cursor: plan.observed.position,
         revision: plan.revision,
-        needs_cut: false,
+        needs_cut: facts.head.needs_cut && !plan.replaces_directory,
     };
     Decision::Publish(Box::new(Publication {
         expected: facts.head,
