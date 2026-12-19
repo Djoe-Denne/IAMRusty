@@ -1,3 +1,5 @@
+mod enrollment;
+
 use super::organization_repository::{OrganizationMapper, OrganizationWriteRepositoryImpl};
 use async_trait::async_trait;
 use hive_domain::{port::repository::WorkAdministrationRepository, Organization};

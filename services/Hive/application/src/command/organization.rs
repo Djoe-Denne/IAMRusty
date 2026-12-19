@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use rustycog::command::{Command, CommandError, CommandErrorMapper, CommandHandler};
+use rustycog::{
+    command::{Command, CommandError, CommandErrorMapper, CommandHandler},
+    core::error::DomainError,
+};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -320,7 +323,20 @@ impl CommandHandler<DeleteOrganizationCommand> for DeleteOrganizationCommandHand
         self.organization_usecase
             .delete_organization(command.organization_id, command.user_id, issuer)
             .await
-            .map_err(|e| CommandError::business("delete_failed", e.to_string()))
+            .map_err(|error| {
+                use hive_domain::port::repository::directory_enrollment::PENDING_DELETION_RULE;
+                match error {
+                    ApplicationError::Domain(DomainError::BusinessRuleViolation { rule })
+                        if rule == PENDING_DELETION_RULE =>
+                    {
+                        CommandError::business(
+                            PENDING_DELETION_RULE,
+                            "Organization cannot be deleted while directory enrollment is pending.",
+                        )
+                    }
+                    other => CommandError::business("delete_failed", other.to_string()),
+                }
+            })
     }
 }
 

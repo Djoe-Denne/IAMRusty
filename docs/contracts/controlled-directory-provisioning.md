@@ -20,6 +20,13 @@ including operations already admitted by Hive. Interactive sign-in, signup and
 link are separate operations. WorkConnect records the exact ownership receipt
 atomically. Hive reports `Managed` only after observing that receipt. An
 unconfirmed step is retried by operation ID; timeout never reopens S01.
+The first reservation expects WorkConnect authority revision zero. An
+internal reconciliation capability can recover the same close intent after
+the initiating administrator loses access; it does not grant authorization
+to claim the source. While either enrollment phase is pending, an authorized
+organization deletion returns a redacted `409 Conflict` and preserves the
+organization, enrollment evidence, and related records. A managed-organization
+decommissioning lifecycle is a separate decision.
 
 Provisioning administration remains a separate capability on the organization
 settings surface. It requires fresh Hive authority, issuer-qualified IAM

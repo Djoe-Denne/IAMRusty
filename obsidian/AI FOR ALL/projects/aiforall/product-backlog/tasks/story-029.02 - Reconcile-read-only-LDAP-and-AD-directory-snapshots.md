@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-19T01:04:00Z'
+updated_date: '2026-12-19T07:52:13Z'
 labels:
   - enterprise
   - technical
@@ -46,4 +46,6 @@ Backend k6 E2E: required for E1/E2. The deployed WorkConnect path must prove aut
 Draft validation: Windows-native unit and PostgreSQL tests exercise the recovered reducer and writer. A real, isolated OpenLDAP test verifies a paginated sealed export against an independent manifest and rejects a successful ACL-filtered view. The LDAP transport requires bounds before decoding, and production enrollment, reporting, outbox delivery, deployed k6, and Microsoft AD DS qualification are outstanding. E1 and E2 remain unchecked.
 
 The sealed OpenLDAP reader now has bounded predecode framing and a passing native protocol run. The dormant IAM S01 gate passed 20 native writer tests, including the close-versus-draft race and denial of Test OAuth state creation after closure. There is still no production enrollment handshake, deployed run reporting, outbox delivery, provisioning k6 result, or Microsoft AD DS snapshot qualification.
+
+Hive writer checkpoint: all 25 native organization API cases passed. The reservation, exact acknowledgement and internal recovery preserve Pending, and deletion of a pending organization has a redacted 409 with unchanged writer state. The preceding dd3451c3 draft passed required CI and CodeQL with 95.6% Sonar new-code coverage on changed Rust. Private Hive-to-IAM transport, active WorkConnect enrollment and reporting, broker delivery, deployed k6, and the Microsoft qualification remain outstanding.
 <!-- SECTION:NOTES:END -->

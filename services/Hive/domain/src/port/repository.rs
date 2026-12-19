@@ -8,6 +8,8 @@ use crate::entity::{
 };
 use rustycog::core::error::DomainError;
 
+pub mod directory_enrollment;
+
 /// One current, issuer-qualified decision on the authoritative writer.
 #[async_trait]
 pub trait WorkAdministrationRepository: Send + Sync {

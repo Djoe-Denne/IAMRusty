@@ -25,6 +25,14 @@ fn error_mapper(error: &CommandError) -> HttpError {
         CommandError::Validation { .. } => HttpError::Validation {
             message: error.to_string(),
         },
+        CommandError::Business { code, message }
+            if code
+                == hive_domain::port::repository::directory_enrollment::PENDING_DELETION_RULE =>
+        {
+            HttpError::Conflict {
+                message: message.clone(),
+            }
+        }
         CommandError::Business { .. } => {
             if error.message().contains("not found") {
                 HttpError::NotFound

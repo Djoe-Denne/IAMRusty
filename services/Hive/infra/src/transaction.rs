@@ -2,14 +2,17 @@ use async_trait::async_trait;
 use chrono::Utc;
 use hive_application::{ApplicationError, HiveOutboxUnitOfWork};
 use hive_domain::{
-    Organization, OrganizationInvitation, OrganizationMember, OrganizationMemberRolePermission,
-    RolePermission,
+    port::repository::directory_enrollment::PENDING_DELETION_RULE, Organization,
+    OrganizationInvitation, OrganizationMember, OrganizationMemberRolePermission, RolePermission,
 };
 use rustycog::core::error::DomainError;
 use rustycog::db::DbConnectionPool;
 use rustycog::events::DomainEvent;
 use rustycog::outbox::OutboxRecorder;
-use sea_orm::{ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait, QueryFilter,
+    QuerySelect, Statement,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -395,6 +398,23 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
                         &organization_id.to_string(),
                     ))
                 })?;
+            if txn
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    "SELECT 1 FROM hive_directory_enrollments
+                 WHERE organization_id=$1 AND phase IN ('reserved','iam_fenced')",
+                    [organization_id.into()],
+                ))
+                .await
+                .map_err(|_| {
+                    ApplicationError::internal_error("failed to read directory enrollment")
+                })?
+                .is_some()
+            {
+                return Err(ApplicationError::Domain(
+                    DomainError::business_rule_violation(PENDING_DELETION_RULE),
+                ));
+            }
             let owner_issuer = organization.owner_issuer.ok_or_else(|| {
                 ApplicationError::Domain(DomainError::invalid_input("EVENT_PRINCIPAL_UNRESOLVED"))
             })?;
