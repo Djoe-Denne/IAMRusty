@@ -5,6 +5,13 @@ Use the independent project and gate defined in
 rule decisions; it does not provision SonarCloud resources or change the
 Rust profile.
 
+Current delivery uses the canonical `Djoe-Denne_IAMRusty` monorepo project
+under ADR 0501 for Web TypeScript analysis and LCOV. Separate no-token producer
+and admission jobs create and validate the evidence before the Sonar job
+downloads it. ADR 0509 remains a proposed independent-project alternative; the
+promotion procedure below does not describe that current canonical-project
+wiring.
+
 ## Qualification inventory
 
 Start from the full SonarCloud TypeScript rule catalog for the target
@@ -110,15 +117,17 @@ and tested runtime assertions when they cover risk better than exclusions.
 Review the rule register and parameter diff with the existing security and
 quality reviewers before binding a custom profile.
 
-For hosted acceptance, create a Web-only baseline and use Web LCOV from
-successful tests of the exact source. Use `web/` as the scanner project
-base for its `sonar-project.properties`, and bind the proposed
-`Djoe-Denne_IAMRusty_Web` key to the same repository without modifying
-the existing Rust project's scope. The current CI publishes a separate
-attempt-specific LCOV artifact; it does not yet admit it to a Sonar gate.
-Prove a missing, mismatched or empty
-artifact is rejected. Prove a failing Web gate, unchecked security hotspot,
-and insufficient coverage or duplication regression cannot pass even with
-green Rust. Verify same-repo, fork, Dependabot and unrelated PR behavior
-before turning on required enforcement. Repeat the catalog reconciliation
-when the analyzer or inherited profile changes.
+For hosted acceptance of this proposed independent project, create a Web-only
+baseline and use Web LCOV from successful tests of the exact source. Use
+`web/` as the scanner project base for its `sonar-project.properties`, and
+bind the proposed `Djoe-Denne_IAMRusty_Web` key to the same repository. The
+current CI instead admits its attempt-specific LCOV artifact to the canonical
+monorepo gate after separate no-token production and admission jobs; it does
+not admit that artifact to this proposed independent gate. Receipts establish
+freshness and structural consistency, not honest execution by a malicious
+producer. Prove a missing, mismatched or empty artifact is rejected. Prove a
+failing Web gate, unchecked security hotspot, and insufficient coverage or
+duplication regression cannot pass even with green Rust. Verify same-repo,
+fork, Dependabot and unrelated PR behavior before turning on required
+enforcement. Repeat the catalog reconciliation when the analyzer or inherited
+profile changes.

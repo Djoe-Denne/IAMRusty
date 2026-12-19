@@ -101,4 +101,12 @@ and runs Playwright through an isolated Envoy listener using the checked-in
 route matches and a simulated IAM endpoint. An independent Chromium fixture
 checks the sign-in interface, including appearance selection. The smoke
 verifies delivery routing, not the real IAM service, HTTPS, mesh authorization
-or a Kind rollout.
+or a Kind rollout. Every non-doc CI scope produces Vitest LCOV in an
+unprivileged `web-coverage` job. A separate no-token admission job validates
+source/run/attempt identity, report and tool hashes, canonical paths and the
+exact application-file inventory before the canonical `Djoe-Denne_IAMRusty`
+SonarCloud project imports the artifact alongside Rust. The Sonar job only
+downloads the admitted artifact. Reduced Rust-only PRs use the same producer
+and admission jobs without repeating the heavy Web build and browser smoke
+jobs. Receipts prove freshness and structural consistency, not honest test
+execution by a malicious producer.

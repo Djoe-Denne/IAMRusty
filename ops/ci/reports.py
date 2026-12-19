@@ -62,7 +62,7 @@ def status(needs, *, event, ref):
     selection = parse_execution_scope(needs["plan"]["outputs"]["selection"])
     if event != "pull_request" and not selection["full"]:
         raise ValueError("Only PRs may use a reduced CI scope")
-    expected = {"fmt", "plan", "clippy"}
+    expected = {"fmt", "plan", "clippy", "web-coverage", "web-coverage-admission"}
     job_groups = {"build": BUILD_JOBS, "integration": INTEGRATION_JOBS}
     full_only = {"infra-static", "apparatus-p0", "web"}
     all_lanes = set(BUILD_JOBS.values()) | set(INTEGRATION_JOBS.values()) | full_only
@@ -134,7 +134,8 @@ def status(needs, *, event, ref):
         if needs.get("sonar", {}).get("outputs", {}).get("scan_outcome") != "success":
             raise ValueError("Sonar PR quality gate was not evaluated successfully; see the SonarCloud job.")
         prefix = ("Complete declared CI checks passed." if selection["full"] else
-                  "Selected service checks passed. Full monorepo coverage was NOT evaluated.")
+                  "Selected service checks passed. Full Rust monorepo coverage was NOT evaluated; "
+                  "Web coverage was admitted.")
         return f"{prefix} Sonar PR quality gate passed."
     return "Complete declared CI checks passed. Full coverage was submitted to Sonar."
 
