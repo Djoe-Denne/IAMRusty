@@ -1,20 +1,37 @@
 use anyhow::{anyhow, ensure, Result};
 use sqlx::PgPool;
-use std::{io::ErrorKind, net::TcpListener, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
+    net::TcpListener,
+    time::Duration,
+};
 use uuid::Uuid;
 use work_connect_domain::{
     port::repository::{Committed, ProvisioningRepository},
     provisioning::{
         export_fingerprint, Activity, Admin, AdminPrincipal, Authority, Binding, Cause, Control,
-        Coverage, Cut, Directory, DirectoryRevision, Envelope, Head, Input, Issue, Observation,
-        Order, Outcome, PersonKey, Position, Reason, Receipt, Report, Review, Snapshot, Withdrawal,
+        Counts, Coverage, Cut, Directory, DirectoryRevision, Envelope, Head, Input, Issue, Key,
+        Observation, Order, Outcome, PersonKey, Position, Reason, Receipt, Report, Review,
+        Snapshot, Withdrawal,
     },
 };
 use work_connect_infra::{
-    repository::{OpenLdapAttempt, OpenLdapWork, RunOutcome, Store},
+    repository::{OpenLdapAttempt, OpenLdapWork, RunOutcome, RunReport, Store},
     OpenLdapExport, SealedExport,
 };
 use zeroize::Zeroizing;
+
+const REMOVED: usize = 33;
+const DEACTIVATED: usize = 3;
+const HIDDEN: usize = 32;
+
+/// One processed generation, with the independent projection it was built from.
+struct Generation {
+    manifest: SealedExport,
+    expected: Snapshot,
+    report: RunReport,
+}
 
 use super::{
     fixtures::{certificates, openldap::sealed, Lab},
@@ -48,10 +65,24 @@ async fn sealed_empty_openldap_review_reports_confirmation_and_supersession() ->
     result
 }
 
+#[tokio::test]
+#[serial_test::serial]
+async fn two_sealed_openldap_cuts_keep_identity_and_record_withdrawals() -> Result<()> {
+    let mut lab = Lab::new();
+    let result = Box::pin(verify_two_cuts(&mut lab)).await;
+    lab.close().await?;
+    result
+}
+
 async fn writer(lab: &mut Lab) -> Result<(Store, PgPool, Head, Admin)> {
     let url = lab.writer().await?;
-    let store = Store::connect(&url).await?;
-    let pool = PgPool::connect(&url).await?;
+    claim_writer(&url).await
+}
+
+/// One independent organization and binding on an existing writer database.
+async fn claim_writer(url: &str) -> Result<(Store, PgPool, Head, Admin)> {
+    let store = Store::connect(url).await?;
+    let pool = PgPool::connect(url).await?;
     let principal = AdminPrincipal::from_verified("https://claims.example", Uuid::new_v4())
         .ok_or_else(|| anyhow!("invalid fixture identity"))?;
     let request = initial(principal);
@@ -563,4 +594,409 @@ async fn check_initial_withdrawal(
     let entries: Vec<(PersonKey, Withdrawal)> = serde_json::from_str(&journal)?;
     ensure!(entries.as_slice() == &[((*person).clone(), withdrawal)]);
     Ok(())
+}
+
+async fn verify_two_cuts(lab: &mut Lab) -> Result<()> {
+    let url = lab.writer().await?;
+    let (store, pool, head, _) = claim_writer(&url).await?;
+    let (peer_a, spec_a, ids_a) = Box::pin(start_first_generation(lab)).await?;
+    let (peer_b, spec_b) = Box::pin(start_second_generation(lab, &ids_a)).await?;
+
+    let first = run_generation(&store, head.binding, &peer_a, &spec_a, Position(1)).await?;
+    let registry_a = registry(&pool, head.binding).await?;
+    check_first_generation(&pool, head.binding, &first, &registry_a).await?;
+    let second = run_generation(&store, head.binding, &peer_b, &spec_b, Position(2)).await?;
+    let registry_b = registry(&pool, head.binding).await?;
+    check_second_generation(
+        &pool,
+        head.binding,
+        &first,
+        &second,
+        &registry_a,
+        &registry_b,
+        &ids_a,
+    )
+    .await?;
+
+    // Independent writer baseline: a restricted reader cannot complete B.
+    let (other, _, baseline, _) = claim_writer(&url).await?;
+    let published = run_generation(&other, baseline.binding, &peer_a, &spec_a, Position(1)).await?;
+    let before = registry(&pool, baseline.binding).await?;
+    let blocked =
+        run_restricted_generation(&other, baseline.binding, &peer_b, &spec_b, Position(2)).await?;
+    check_blocked_generation(&pool, baseline.binding, &published, &before, &blocked).await?;
+    ensure!(
+        other
+            .read_openldap_report(Authority::Workload(baseline.binding), &blocked.manifest)
+            .await
+            == Ok(Some(blocked.report))
+    );
+    pool.close().await;
+    Ok(())
+}
+
+fn first_spec() -> sealed::Spec {
+    sealed::Spec {
+        people: (0..sealed::PEOPLE)
+            .map(|index| sealed::Person {
+                dn: sealed::person_dn(index),
+                uid: format!("p-{index}"),
+                cn: format!("Person {index}"),
+                active: true,
+                uuid: None,
+            })
+            .collect(),
+        group: Some(sealed::Group {
+            dn: format!("cn=Build Team,{}", sealed::SUFFIX),
+            cn: "Build Team".into(),
+            members: vec![sealed::person_dn(0), sealed::person_dn(1)],
+            uuid: None,
+        }),
+        hidden: None,
+    }
+}
+
+/// Second generation: carried UUIDs, renamed person and group, replaced member,
+/// one explicit deactivation, one omitted person and one hidden person.
+fn second_spec(ids: &BTreeMap<String, Uuid>) -> sealed::Spec {
+    let carried = |dn: String| ids.get(&dn).copied();
+    sealed::Spec {
+        people: (0..sealed::PEOPLE)
+            .filter(|index| *index != REMOVED)
+            .map(|index| sealed::Person {
+                dn: sealed::person_dn(index),
+                uid: format!("p-{index}"),
+                cn: if index == 0 {
+                    "Alex Martin".to_owned()
+                } else {
+                    format!("Person {index}")
+                },
+                active: index != DEACTIVATED,
+                uuid: carried(sealed::person_dn(index)),
+            })
+            .collect(),
+        group: Some(sealed::Group {
+            dn: format!("cn=Platform Team,{}", sealed::SUFFIX),
+            cn: "Platform Team".into(),
+            members: vec![sealed::person_dn(0), sealed::person_dn(2)],
+            uuid: carried(format!("cn=Build Team,{}", sealed::SUFFIX)),
+        }),
+        hidden: Some(sealed::person_dn(HIDDEN)),
+    }
+}
+
+async fn start_first_generation(
+    lab: &mut Lab,
+) -> Result<(sealed::Peer, sealed::Spec, BTreeMap<String, Uuid>)> {
+    let spec = first_spec();
+    let peer = sealed::start_spec(lab, &spec).await?;
+    let ids = peer.ids(&spec).await?;
+    ensure!(ids.len() == sealed::PEOPLE + 1);
+    Ok((peer, spec, ids))
+}
+
+async fn start_second_generation(
+    lab: &mut Lab,
+    ids: &BTreeMap<String, Uuid>,
+) -> Result<(sealed::Peer, sealed::Spec)> {
+    let spec = second_spec(ids);
+    let peer = sealed::start_spec(lab, &spec).await?;
+    // The restricted search still succeeds, with one person less.
+    peer.verify_restricted_count(sealed::PEOPLE - 2).await?;
+    peer.verify_absent(&sealed::person_dn(REMOVED)).await?;
+    let actual = peer.ids(&spec).await?;
+    for person in &spec.people {
+        ensure!(actual.get(&person.dn) == person.uuid.as_ref());
+    }
+    let group = spec
+        .group
+        .as_ref()
+        .ok_or_else(|| anyhow!("second generation has no group"))?;
+    ensure!(actual.get(&group.dn) == group.uuid.as_ref());
+    Ok((peer, spec))
+}
+
+async fn run_generation(
+    store: &Store,
+    binding: Binding,
+    peer: &sealed::Peer,
+    spec: &sealed::Spec,
+    position: Position,
+) -> Result<Generation> {
+    let expected = peer.expected_for(binding, spec).await?;
+    let manifest = sealed_manifest(binding, peer.export_id, position, &expected);
+    let reader = peer.reader(binding, false)?;
+    let report = store
+        .process_openldap_run(Authority::Workload(binding), &manifest, &reader)
+        .await
+        .map_err(|why| anyhow!("complete generation did not process: {why:?}"))?;
+    Ok(Generation {
+        manifest,
+        expected,
+        report,
+    })
+}
+
+/// Same approved manifest, deliberately narrower directory credential.
+async fn run_restricted_generation(
+    store: &Store,
+    binding: Binding,
+    peer: &sealed::Peer,
+    spec: &sealed::Spec,
+    position: Position,
+) -> Result<Generation> {
+    let expected = peer.expected_for(binding, spec).await?;
+    let manifest = sealed_manifest(binding, peer.export_id, position, &expected);
+    let reader = peer.reader(binding, true)?;
+    let report = store
+        .process_openldap_run(Authority::Workload(binding), &manifest, &reader)
+        .await
+        .map_err(|why| anyhow!("restricted generation did not record a report: {why:?}"))?;
+    Ok(Generation {
+        manifest,
+        expected,
+        report,
+    })
+}
+
+async fn check_first_generation(
+    pool: &PgPool,
+    binding: Binding,
+    generation: &Generation,
+    registry: &BTreeMap<String, (Uuid, Option<String>)>,
+) -> Result<()> {
+    let RunOutcome::Published(report) = generation.report.outcome else {
+        return Err(anyhow!("the first complete cut must publish"));
+    };
+    ensure!(report.revision == DirectoryRevision(1));
+    ensure!(
+        report.counts
+            == Counts {
+                people: sealed::PEOPLE,
+                groups: 1,
+                edges: 2,
+                withdrawals: 0
+            }
+    );
+    ensure!(
+        generation.report.published_cursor == Position(1)
+            && generation.report.published_revision == DirectoryRevision(1)
+    );
+    let view = directory_view(pool, binding).await?;
+    ensure!(view.people.len() == sealed::PEOPLE);
+    ensure!(view.groups == generation.expected.groups && view.edges == generation.expected.edges);
+    ensure!(registry.len() == sealed::PEOPLE + 1);
+    ensure!(registry.values().all(|(_, block)| block.is_none()));
+    ensure!(evidence(pool, binding).await? == (1, 1, 1, 1, 1));
+    Ok(())
+}
+
+async fn check_second_generation(
+    pool: &PgPool,
+    binding: Binding,
+    first: &Generation,
+    second: &Generation,
+    before: &BTreeMap<String, (Uuid, Option<String>)>,
+    after: &BTreeMap<String, (Uuid, Option<String>)>,
+    ids: &BTreeMap<String, Uuid>,
+) -> Result<()> {
+    let RunOutcome::Published(report) = second.report.outcome else {
+        return Err(anyhow!("the second complete cut must publish"));
+    };
+    ensure!(report.revision == DirectoryRevision(2));
+    ensure!(
+        report.counts
+            == Counts {
+                people: sealed::PEOPLE,
+                groups: 1,
+                edges: 2,
+                withdrawals: 2
+            }
+    );
+    ensure!(
+        second.report.published_cursor == Position(2)
+            && second.report.published_revision == DirectoryRevision(2)
+    );
+    let removed = PersonKey(binding.scope, Key::Ldap(ids[&sealed::person_dn(REMOVED)]));
+    let before_keys: BTreeSet<_> = first.expected.people.keys().cloned().collect();
+    let after_keys: BTreeSet<_> = second.expected.people.keys().cloned().collect();
+    ensure!(before_keys.len() == sealed::PEOPLE && after_keys.len() == sealed::PEOPLE - 1);
+    ensure!(
+        after_keys
+            == before_keys
+                .iter()
+                .filter(|key| **key != removed)
+                .cloned()
+                .collect()
+    );
+    let view = directory_view(pool, binding).await?;
+    ensure!(view.people.len() == sealed::PEOPLE - 1 && !view.people.contains_key(&removed));
+    ensure!(view.groups == second.expected.groups && view.edges == second.expected.edges);
+    ensure!(evidence(pool, binding).await? == (2, 2, 2, 2, 2));
+    check_second_receipt(pool, binding, second, report).await?;
+    check_second_registry(pool, binding, second, before, after, ids, report).await?;
+    Ok(())
+}
+
+async fn check_second_receipt(
+    pool: &PgPool,
+    binding: Binding,
+    generation: &Generation,
+    report: Report,
+) -> Result<()> {
+    let recorded: String = sqlx::query_scalar(
+        "SELECT receipt FROM work_connect_receipts
+         WHERE organization_id=$1 AND population_id=$2 AND source_position=2",
+    )
+    .bind(binding.scope.organization)
+    .bind(binding.scope.population)
+    .fetch_one(pool)
+    .await?;
+    let receipt: Receipt = serde_json::from_str(&recorded)?;
+    ensure!(receipt.envelope.operation == generation.manifest.export_id);
+    ensure!(
+        receipt.order == Order::Snapshot(generation.manifest.export_id, Position(1))
+            && receipt.outcome == Outcome::Published(report)
+    );
+    let event: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM rustycog_outbox_events
+         WHERE aggregate_id=$1 AND payload_json->>'directory_revision'='2')",
+    )
+    .bind(binding.scope.population)
+    .fetch_one(pool)
+    .await?;
+    ensure!(event);
+    Ok(())
+}
+
+async fn check_second_registry(
+    pool: &PgPool,
+    binding: Binding,
+    second: &Generation,
+    before: &BTreeMap<String, (Uuid, Option<String>)>,
+    after: &BTreeMap<String, (Uuid, Option<String>)>,
+    ids: &BTreeMap<String, Uuid>,
+    report: Report,
+) -> Result<()> {
+    ensure!(before.len() == sealed::PEOPLE + 1 && after.len() == sealed::PEOPLE + 1);
+    for (key, (id, _)) in before {
+        ensure!(after.get(key).map(|(current, _)| current) == Some(id));
+    }
+    let observed = Observation {
+        binding,
+        position: second.manifest.position,
+    };
+    let removed = block_of(after, &Key::Ldap(ids[&sealed::person_dn(REMOVED)]))?
+        .ok_or_else(|| anyhow!("the omitted person kept no block"))?;
+    ensure!(removed.cause == Cause::Absent && removed.observed == observed);
+    let deactivated = block_of(after, &Key::Ldap(ids[&sealed::person_dn(DEACTIVATED)]))?
+        .ok_or_else(|| anyhow!("the deactivated person kept no block"))?;
+    ensure!(deactivated.cause == Cause::Deactivated && deactivated.revision == report.revision);
+    // Losing an edge is not a person withdrawal.
+    ensure!(block_of(after, &Key::Ldap(ids[&sealed::person_dn(1)]))?.is_none());
+    let journal = withdrawals(pool, binding, 2).await?;
+    let scope = binding.scope;
+    ensure!(journal.len() == 2);
+    ensure!(
+        journal[&PersonKey(scope, Key::Ldap(ids[&sealed::person_dn(DEACTIVATED)]))].cause
+            == Cause::Deactivated
+    );
+    ensure!(
+        journal[&PersonKey(scope, Key::Ldap(ids[&sealed::person_dn(REMOVED)]))].cause
+            == Cause::Absent
+    );
+    Ok(())
+}
+
+async fn check_blocked_generation(
+    pool: &PgPool,
+    binding: Binding,
+    published: &Generation,
+    before: &BTreeMap<String, (Uuid, Option<String>)>,
+    blocked: &Generation,
+) -> Result<()> {
+    ensure!(blocked.report.outcome == RunOutcome::Incomplete(Issue::Visibility));
+    ensure!(
+        blocked.report.published_cursor == Position(1)
+            && blocked.report.published_revision == DirectoryRevision(1)
+    );
+    let view = directory_view(pool, binding).await?;
+    ensure!(view.people.len() == sealed::PEOPLE);
+    ensure!(view.groups == published.expected.groups && view.edges == published.expected.edges);
+    // No new stage, receipt, operation, journal entry or event, and no new ID.
+    ensure!(registry(pool, binding).await? == *before);
+    ensure!(evidence(pool, binding).await? == (1, 1, 1, 1, 1));
+    Ok(())
+}
+
+fn block_of(
+    registry: &BTreeMap<String, (Uuid, Option<String>)>,
+    key: &Key,
+) -> Result<Option<Withdrawal>> {
+    let name = serde_json::to_string(key)?;
+    let Some((_, Some(block))) = registry.get(&name) else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_str(block)?))
+}
+
+async fn registry(
+    pool: &PgPool,
+    binding: Binding,
+) -> Result<BTreeMap<String, (Uuid, Option<String>)>> {
+    let rows: Vec<(String, Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT stable_key, resource_id, block FROM work_connect_resources
+         WHERE organization_id=$1 AND population_id=$2 AND source_id=$3",
+    )
+    .bind(binding.scope.organization)
+    .bind(binding.scope.population)
+    .bind(binding.scope.source)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(key, id, block)| (key, (id, block)))
+        .collect())
+}
+
+async fn directory_view(pool: &PgPool, binding: Binding) -> Result<Directory> {
+    let recorded: String =
+        sqlx::query_scalar("SELECT directory FROM work_connect_directory WHERE organization_id=$1")
+            .bind(binding.scope.organization)
+            .fetch_one(pool)
+            .await?;
+    Ok(serde_json::from_str(&recorded)?)
+}
+
+/// Stages, receipts, operations, journal entries and outbox events.
+async fn evidence(pool: &PgPool, binding: Binding) -> Result<(i64, i64, i64, i64, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT (SELECT count(*) FROM work_connect_stages WHERE organization_id=$1 AND population_id=$2),
+                (SELECT count(*) FROM work_connect_receipts WHERE organization_id=$1 AND population_id=$2),
+                (SELECT count(*) FROM work_connect_operations WHERE organization_id=$1 AND population_id=$2),
+                (SELECT count(*) FROM work_connect_publication_intents WHERE organization_id=$1 AND population_id=$2),
+                (SELECT count(*) FROM rustycog_outbox_events WHERE aggregate_id=$2)",
+    )
+    .bind(binding.scope.organization)
+    .bind(binding.scope.population)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn withdrawals(
+    pool: &PgPool,
+    binding: Binding,
+    revision: u64,
+) -> Result<BTreeMap<PersonKey, Withdrawal>> {
+    let recorded: String = sqlx::query_scalar(
+        "SELECT withdrawals FROM work_connect_publication_intents
+         WHERE organization_id=$1 AND population_id=$2 AND revision=$3",
+    )
+    .bind(binding.scope.organization)
+    .bind(binding.scope.population)
+    .bind(i64::try_from(revision)?)
+    .fetch_one(pool)
+    .await?;
+    let entries: Vec<(PersonKey, Withdrawal)> = serde_json::from_str(&recorded)?;
+    Ok(entries.into_iter().collect())
 }
