@@ -2,6 +2,7 @@
 
 pub mod browser_link;
 pub mod browser_session;
+pub mod directory_enrollment;
 pub mod repository;
 pub mod reset_delivery;
 pub mod service;

@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use rustycog::permission::PrincipalRef;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Stable business rule for attempts to delete a pending organization.
@@ -20,7 +21,8 @@ pub struct EnrollmentRequest {
 }
 
 /// Echo received from the trusted IAM peer after its writer commits the fence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct IamFenceAcknowledgement {
     pub organization_id: Uuid,
     pub enrollment_id: Uuid,
@@ -63,6 +65,12 @@ pub trait DirectoryEnrollmentRepository: Send + Sync {
         &self,
         actor: &PrincipalRef,
         request: EnrollmentRequest,
+    ) -> Result<EnrollmentReceipt, EnrollmentError>;
+
+    /// Internal exact lookup of an already committed Pending reservation.
+    async fn pending_enrollment(
+        &self,
+        expected: IamFenceAcknowledgement,
     ) -> Result<EnrollmentReceipt, EnrollmentError>;
 
     /// Internal reconciliation only. Recover the exact close request without

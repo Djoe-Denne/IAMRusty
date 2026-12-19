@@ -46,6 +46,14 @@ coverage. A separately authenticated workload resolves the approved binding and
 performs the pull. Standalone uses private peer-authenticated transport;
 monolith uses the equivalent in-process capability.
 
+The standalone close RPC uses a separate action credential and pins the
+verified Hive client leaf by its DER SHA-256 fingerprint, supplied as
+unpadded base64url. Its certificate has exactly one SAN: the configured
+dedicated DNS name. The public edge rejects the private route namespace.
+Before enabling the first close, verify that every serving IAM writer honors
+the latch, drain older writers, and prevent them from reconnecting or
+returning during rollback.
+
 ## Sealed OpenLDAP export profile
 
 One approved suffix is served over LDAPS with a dedicated read-only bind and a

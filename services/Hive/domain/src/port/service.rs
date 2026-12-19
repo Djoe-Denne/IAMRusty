@@ -5,6 +5,8 @@ use crate::RolePermission;
 use rustycog::core::error::DomainError;
 use uuid::Uuid;
 
+pub mod directory_enrollment;
+
 /// Synchronous Hive → IAM organization-signer configuration (ADR-0306).
 ///
 /// Distinct from [`ExternalProviderClient`] (GitHub/GitLab). Secrets never

@@ -19,6 +19,7 @@ use crate::handlers::totp;
 use crate::rate_limit::rate_limit_auth;
 
 pub mod browser_session;
+mod directory_enrollment;
 pub mod error;
 pub mod handlers;
 pub mod idp_registry;
@@ -243,10 +244,13 @@ pub fn create_prefixed_router(
     signer: Option<Arc<SignerRouteContext>>,
     security: &IamHttpSecurityContext,
 ) -> Router {
-    Router::new().nest(
-        SERVICE_PREFIX,
-        attach_ready(create_router(state, idp, signer, security), probe),
-    )
+    let router = create_router(state, idp, signer, security);
+    let router = if let Some(enrollment) = &security.directory_enrollment {
+        router.merge(enrollment.standalone_router())
+    } else {
+        router
+    };
+    Router::new().nest(SERVICE_PREFIX, attach_ready(router, probe))
 }
 
 /// Create and start the application routes using the fluent builder API.

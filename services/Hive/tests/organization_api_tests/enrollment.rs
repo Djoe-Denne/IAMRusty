@@ -1,3 +1,4 @@
+use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
 use hive_domain::port::repository::{
     directory_enrollment::{
         DirectoryEnrollmentRepository, EnrollmentError, EnrollmentPhase, EnrollmentRequest,
@@ -5,10 +6,12 @@ use hive_domain::port::repository::{
     },
     WorkAdministrationRepository,
 };
+use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use hive_infra::repository::work_administration::WriterAdministration;
 use rustycog::permission::PrincipalRef;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serial_test::serial;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use super::{
@@ -90,7 +93,7 @@ async fn enrollment_reserves_known_local_and_records_only_exact_iam_ack() {
             writer_state(db.as_ref(), local.id).await,
             (Some(false), None)
         );
-        let peer = WriterAdministration(db.clone());
+        let peer = Arc::new(WriterAdministration(db.clone()));
         assert_eq!(peer.reserve_enrollment(&actor, request).await, Ok(reserved));
         grant_owner_role(db.as_ref(), tested.id, foreign_member.id).await;
         assert_eq!(
@@ -208,7 +211,7 @@ async fn assert_nonlocal_refusals(
 
 async fn assert_ack_survives_revocation(
     db: &impl ConnectionTrait,
-    writer: &WriterAdministration,
+    writer: &Arc<WriterAdministration>,
     actor: &PrincipalRef,
     request: EnrollmentRequest,
     ack: IamFenceAcknowledgement,
@@ -236,10 +239,7 @@ async fn assert_ack_survives_revocation(
         .await
         .unwrap();
     assert_eq!(recovered, Some(ack));
-    let receipt = writer
-        .acknowledge_iam_fence(recovered.unwrap())
-        .await
-        .unwrap();
+    let receipt = resume_exact_after_uncertain_reply(db, writer.clone(), recovered.unwrap()).await;
     assert_eq!(receipt.phase, EnrollmentPhase::IamFenced);
     assert_eq!(receipt.fence, ack);
     assert_eq!(writer.acknowledge_iam_fence(ack).await, Ok(receipt));
@@ -251,6 +251,59 @@ async fn assert_ack_survives_revocation(
         writer_state(db, request.organization_id).await,
         (None, Some("iam_fenced".into()))
     );
+}
+
+struct CloseScript {
+    expected: IamFenceAcknowledgement,
+    replies: Mutex<std::vec::IntoIter<Result<IamFenceAcknowledgement, EnrollmentError>>>,
+}
+
+#[async_trait::async_trait]
+impl IamEnrollmentFence for CloseScript {
+    async fn close_s01(
+        &self,
+        intent: IamFenceAcknowledgement,
+    ) -> Result<IamFenceAcknowledgement, EnrollmentError> {
+        assert_eq!(intent, self.expected);
+        self.replies
+            .lock()
+            .unwrap()
+            .next()
+            .expect("only Reserved sends")
+    }
+}
+
+async fn resume_exact_after_uncertain_reply(
+    db: &impl ConnectionTrait,
+    writer: Arc<WriterAdministration>,
+    expected: IamFenceAcknowledgement,
+) -> hive_domain::port::repository::directory_enrollment::EnrollmentReceipt {
+    let wrong = IamFenceAcknowledgement {
+        enrollment_id: Uuid::new_v4(),
+        ..expected
+    };
+    let replies = vec![Err(EnrollmentError::Unavailable), Ok(wrong), Ok(expected)];
+    let coordinator = DirectoryEnrollmentCoordinator::new(
+        writer,
+        Arc::new(CloseScript {
+            expected,
+            replies: Mutex::new(replies.into_iter()),
+        }),
+    );
+    assert_eq!(
+        coordinator.resume(wrong).await,
+        Err(EnrollmentError::Conflict)
+    );
+    for reason in [EnrollmentError::Unavailable, EnrollmentError::Conflict] {
+        assert_eq!(coordinator.resume(expected).await, Err(reason));
+        assert_eq!(
+            writer_state(db, expected.organization_id).await,
+            (None, Some("reserved".into()))
+        );
+    }
+    let receipt = coordinator.resume(expected).await.unwrap();
+    assert_eq!(coordinator.resume(expected).await, Ok(receipt));
+    receipt
 }
 
 async fn writer_state(db: &impl ConnectionTrait, org: Uuid) -> (Option<bool>, Option<String>) {

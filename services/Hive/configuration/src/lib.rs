@@ -11,6 +11,8 @@ pub use rustycog::config::{
 
 pub use rustycog::logger::setup_logging;
 
+pub mod directory_enrollment;
+
 /// IAM service configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IamServiceConfig {
@@ -88,6 +90,9 @@ pub struct AppConfig {
     /// Opt in only with the IAM work administration capability available.
     #[serde(default)]
     pub work_administration_enabled: bool,
+    /// Internal close coordinator. No browser routes are registered.
+    #[serde(default)]
+    pub directory_enrollment: directory_enrollment::DirectoryEnrollmentConfig,
     /// External Provider service configuration
     pub external_provider_service: ExternalProviderServiceConfig,
     /// Logging configuration

@@ -1,3 +1,4 @@
+pub mod directory_enrollment;
 pub mod external_link;
 pub mod invitation;
 pub mod member;

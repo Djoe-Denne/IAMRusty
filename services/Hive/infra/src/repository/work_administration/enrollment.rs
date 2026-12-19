@@ -46,6 +46,35 @@ impl WriterAdministration {
         .map_err(unavailable)?;
         Ok(tx)
     }
+
+    async fn read_pending_receipt(
+        &self,
+        organization: Uuid,
+    ) -> Result<Option<EnrollmentReceipt>, EnrollmentError> {
+        let tx = self.enrollment_transaction().await?;
+        // One writer snapshot is enough for a read. A concurrent exact close
+        // is safe to replay; acknowledgement still takes the organization lock.
+        let row = tx
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT o.directory_managed,e.enrollment_id,e.intent_fingerprint,e.phase
+                 FROM organizations o LEFT JOIN hive_directory_enrollments e
+                   ON e.organization_id=o.id WHERE o.id=$1",
+                [organization.into()],
+            ))
+            .await
+            .map_err(unavailable)?
+            .ok_or(EnrollmentError::Denied)?;
+        let managed: Option<bool> = row.try_get("", "directory_managed").map_err(unavailable)?;
+        let enrollment: Option<Uuid> = row.try_get("", "enrollment_id").map_err(unavailable)?;
+        let receipt = if managed.is_none() && enrollment.is_some() {
+            Some(decode_receipt(&row, organization)?)
+        } else {
+            None
+        };
+        tx.commit().await.map_err(unavailable)?;
+        Ok(receipt)
+    }
 }
 
 #[async_trait]
@@ -83,20 +112,25 @@ impl DirectoryEnrollmentRepository for WriterAdministration {
         &self,
         organization: Uuid,
     ) -> Result<Option<IamFenceAcknowledgement>, EnrollmentError> {
-        let tx = self.enrollment_transaction().await?;
-        let pending = if lock_organization(&tx, organization).await?.is_none() {
-            read_reservation(&tx, organization)
-                .await?
-                .as_ref()
-                .map(|row| decode_receipt(row, organization))
-                .transpose()?
-                .filter(|receipt| receipt.phase == EnrollmentPhase::Reserved)
-                .map(|receipt| receipt.fence)
-        } else {
-            None
-        };
-        tx.commit().await.map_err(unavailable)?;
-        Ok(pending)
+        Ok(self
+            .read_pending_receipt(organization)
+            .await?
+            .filter(|receipt| receipt.phase == EnrollmentPhase::Reserved)
+            .map(|receipt| receipt.fence))
+    }
+
+    async fn pending_enrollment(
+        &self,
+        expected: IamFenceAcknowledgement,
+    ) -> Result<EnrollmentReceipt, EnrollmentError> {
+        let receipt = self
+            .read_pending_receipt(expected.organization_id)
+            .await?
+            .ok_or(EnrollmentError::Denied)?;
+        if receipt.fence != expected {
+            return Err(EnrollmentError::Conflict);
+        }
+        Ok(receipt)
     }
 
     async fn acknowledge_iam_fence(
@@ -104,16 +138,7 @@ impl DirectoryEnrollmentRepository for WriterAdministration {
         ack: IamFenceAcknowledgement,
     ) -> Result<EnrollmentReceipt, EnrollmentError> {
         let tx = self.enrollment_transaction().await?;
-        if lock_organization(&tx, ack.organization_id).await?.is_some() {
-            return Err(EnrollmentError::Denied);
-        }
-        let original = read_reservation(&tx, ack.organization_id)
-            .await?
-            .ok_or(EnrollmentError::Denied)?;
-        let receipt = decode_receipt(&original, ack.organization_id)?;
-        if receipt.fence != ack {
-            return Err(EnrollmentError::Conflict);
-        }
+        let receipt = exact_pending(&tx, ack).await?;
         if receipt.phase == EnrollmentPhase::Reserved {
             persist_iam_ack(&tx, ack).await?;
         }
@@ -123,6 +148,26 @@ impl DirectoryEnrollmentRepository for WriterAdministration {
             ..receipt
         })
     }
+}
+
+async fn exact_pending(
+    tx: &DatabaseTransaction,
+    expected: IamFenceAcknowledgement,
+) -> Result<EnrollmentReceipt, EnrollmentError> {
+    if lock_organization(tx, expected.organization_id)
+        .await?
+        .is_some()
+    {
+        return Err(EnrollmentError::Denied);
+    }
+    let original = read_reservation(tx, expected.organization_id)
+        .await?
+        .ok_or(EnrollmentError::Denied)?;
+    let receipt = decode_receipt(&original, expected.organization_id)?;
+    if receipt.fence != expected {
+        return Err(EnrollmentError::Conflict);
+    }
+    Ok(receipt)
 }
 
 async fn lock_organization(

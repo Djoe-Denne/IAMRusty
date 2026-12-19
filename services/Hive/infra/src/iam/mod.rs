@@ -1,5 +1,6 @@
 //! IAM s2s adapters for Hive.
 
+pub mod directory_enrollment;
 pub mod organization_signer_client;
 pub mod static_credential;
 pub mod wif;

@@ -16,8 +16,9 @@ hive-events = { path = "../../../crates/hive-events" }
 # Command pattern support
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
-# Async traits
+# Async traits and bounded operation deadlines
 async-trait = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 
 # Serialization
 serde = { workspace = true }
@@ -34,6 +35,3 @@ thiserror = { workspace = true }
 
 # Validation
 validator = { workspace = true }
-
-[dev-dependencies]
-tokio = { workspace = true } 

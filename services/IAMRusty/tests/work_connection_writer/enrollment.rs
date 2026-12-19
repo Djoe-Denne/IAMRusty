@@ -10,6 +10,7 @@ use iam_domain::entity::{
     },
     provider::Provider,
 };
+use iam_domain::port::directory_enrollment::{CloseS01, DirectoryEnrollmentFence};
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use serial_test::serial;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -86,12 +87,13 @@ async fn enrollment_close_wins_against_admitted_draft_without_fencing_another_or
         .expect("an unrelated organization can still create a draft");
         barrier.commit().await.unwrap();
     };
-    let (closed, proposed, ()) = tokio::join!(
-        closer.close_administration_for_enrollment(org, enrollment, intent),
-        write,
-        release
-    );
-    closed.unwrap();
+    let close = CloseS01 {
+        organization_id: org,
+        enrollment_id: enrollment,
+        intent_fingerprint: intent,
+    };
+    let (closed, proposed, ()) = tokio::join!(closer.close_s01(close), write, release);
+    assert_eq!(closed, Ok(close));
     refused(&proposed, Refusal::Unauthorized);
     assert_eq!(
         history(&db, affected.registration.connection_id).await,

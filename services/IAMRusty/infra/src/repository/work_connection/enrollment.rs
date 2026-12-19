@@ -1,7 +1,29 @@
+use async_trait::async_trait;
+use iam_domain::port::directory_enrollment::{CloseS01, CloseS01Error, DirectoryEnrollmentFence};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
 use uuid::Uuid;
 
 use super::{storage, Refusal, SeaOrmWorkConnectionRepository, WriteError};
+
+#[async_trait]
+impl DirectoryEnrollmentFence for SeaOrmWorkConnectionRepository {
+    async fn close_s01(&self, intent: CloseS01) -> Result<CloseS01, CloseS01Error> {
+        if intent.organization_id.is_nil() || intent.enrollment_id.is_nil() {
+            return Err(CloseS01Error::Invalid);
+        }
+        self.close_administration_for_enrollment(
+            intent.organization_id,
+            intent.enrollment_id,
+            intent.intent_fingerprint,
+        )
+        .await
+        .map_err(|error| match error {
+            WriteError::Refused(Refusal::OperationConflict) => CloseS01Error::Conflict,
+            _ => CloseS01Error::Unavailable,
+        })?;
+        Ok(intent)
+    }
+}
 
 async fn fence(
     tx: &DatabaseTransaction,

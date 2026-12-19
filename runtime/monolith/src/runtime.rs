@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use telegraph_setup::runtime::{
     combine_results, shutdown_owned_runtime, shutdown_owned_tasks, start_owned_http,
     wait_for_background_failure, OwnedTaskAbortGuard,
@@ -9,6 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::{load_monolith_config, MonolithConfig};
 use crate::in_process_binding_grant::InProcessBindingGrantClient;
+use crate::in_process_directory_enrollment::InProcessEnrollmentFence;
 use crate::in_process_iam_signer::InProcessIamOrganizationSignerClient;
 use crate::in_process_reset_delivery::InProcessResetDeliveryGate;
 use crate::in_process_work_administration::InProcessWorkAdministration;
@@ -35,17 +37,12 @@ pub async fn run() -> anyhow::Result<()> {
 
     // IAM first — InProcess signer requires the application façade (ADR-0306).
     let iam_app = Box::pin(iam_setup::app::build_app_state(iam, None)).await?;
-    let in_process_signer = in_process_iam_signer(&iam_app)?;
+    let hive_outbound = hive_outbound(&iam_app, hive.directory_enrollment.enabled)?;
 
     let telegraph_app = setup_telegraph(telegraph, &iam_app).await?;
     let hive_app = Box::pin(
         hive_setup::AppBuilder::new(hive)
-            .with_outbound(hive_setup::HiveOutboundOverrides {
-                iam_organization_signer: Some(in_process_signer),
-                iam_work_connections: Some(Arc::new(InProcessWorkAdministration(
-                    iam_app.work_administration(),
-                ))),
-            })
+            .with_outbound(hive_outbound)
             .build(),
     )
     .await?;
@@ -123,6 +120,27 @@ pub async fn run() -> anyhow::Result<()> {
         shutdown_owned_tasks(&mut background_tasks, stop).await
     };
     combine_results(result, cleanup)
+}
+
+fn hive_outbound(
+    iam: &iam_setup::app::IAMRustyApp,
+    enrollment_enabled: bool,
+) -> anyhow::Result<hive_setup::HiveOutboundOverrides> {
+    let iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>> = if enrollment_enabled {
+        let fence = iam.directory_enrollment_fence().ok_or_else(|| {
+            anyhow::anyhow!("Enabled Hive enrollment requires the in-process IAM fence")
+        })?;
+        Some(Arc::new(InProcessEnrollmentFence(fence)))
+    } else {
+        None
+    };
+    Ok(hive_setup::HiveOutboundOverrides {
+        iam_organization_signer: Some(in_process_iam_signer(iam)?),
+        iam_work_connections: Some(Arc::new(InProcessWorkAdministration(
+            iam.work_administration(),
+        ))),
+        iam_enrollment_fence,
+    })
 }
 
 fn grant_overrides(
