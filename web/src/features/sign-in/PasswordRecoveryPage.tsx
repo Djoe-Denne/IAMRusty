@@ -46,11 +46,12 @@ function RecoveryForm({ entry, onRetry }: Readonly<{ entry: RecoveryEntry; onRet
     setResult(undefined);
     setPending(true);
     try {
-      const next = entry.kind === "request"
-        ? await recoverPassword("request", { email: formValue(data, "email") }, controller.signal)
-        : await recoverPassword("confirm", {
+      const request = entry.kind === "request"
+        ? recoverPassword("request", { email: formValue(data, "email") }, controller.signal)
+        : recoverPassword("confirm", {
             token: entry.token, new_password: formValue(data, "new-password"),
           }, controller.signal);
+      const next = await request;
       if (!controller.signal.aborted) {
         if (entry.kind === "confirm") form.reset();
         setResult(next);
