@@ -31,10 +31,10 @@ function LoginRouteFallback() {
   );
 }
 
-function Layout({ signInPath = "/login?return_to=%2Fstatus", children }: {
+function Layout({ signInPath = "/login?return_to=%2Fstatus", children }: Readonly<{
   signInPath?: string;
   children?: ReactNode;
-}) {
+}>) {
   return (
     <Container component="main" maxWidth="sm" sx={{ py: 4 }}>
       <Stack spacing={2}>
@@ -51,9 +51,11 @@ function Layout({ signInPath = "/login?return_to=%2Fstatus", children }: {
 
 function PublicProjectRoute() {
   const project = useLoaderData<typeof publicProjectLoader>();
-  const signInPath = project
-    ? `/login?return_to=${encodeURIComponent(`/projects/${project.id}`)}`
-    : "/login";
+  let signInPath = "/login";
+  if (project) {
+    const projectPath = `/projects/${project.id}`;
+    signInPath = `/login?return_to=${encodeURIComponent(projectPath)}`;
+  }
   return (
     <Layout signInPath={signInPath}>
       <PublicProjectPage project={project} />
@@ -73,7 +75,7 @@ function AccountSettingsRoute() {
   const { appearance } = useUiAppearance();
   const navigate = useNavigate();
   const { link, dismiss } = useAddressLink();
-  const [revision, refreshAddresses] = useState(0);
+  const [revision, setRevision] = useState(0);
   const { state, retry, saveState, saveProfile, resetSave, logoutState, signOut } = useBrowserAccount();
 
   async function endSession() {
@@ -96,7 +98,7 @@ function AccountSettingsRoute() {
           {state.account && <ProtectionNotice bindingKeyId={state.account.bindingKeyId} />}
           {(state.kind === "signed-out" || state.kind === "verified") && (
             <AddressConfirmation key={link.revision} token={link.token} account={state.account}
-              onVerified={() => { refreshAddresses(previous => previous + 1); }}
+              onVerified={() => { setRevision(previous => previous + 1); }}
               onDismiss={dismiss} />
           )}
         </>}
@@ -104,7 +106,7 @@ function AccountSettingsRoute() {
           <ProfileAddresses key={revision} bindingKeyId={state.account.bindingKeyId} />
           <GithubLinkSettings bindingKeyId={state.account.bindingKeyId} githubLinked={state.account.github_linked} />
           <WorkLinkSettings bindingKeyId={state.account.bindingKeyId}
-            onLinked={() => { refreshAddresses(previous => previous + 1); }} />
+            onLinked={() => { setRevision(previous => previous + 1); }} />
           <Button component={Link} to="/work-connections">Administrer les connexions professionnelles</Button>
           <PasswordChangeSettings showError={passwordChangeError}
             onChangePassword={(current, next, signal) =>

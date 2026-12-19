@@ -14,17 +14,25 @@ type SignupProblem = { message: string; signInPath: string; terminal?: boolean; 
 type InitialSignup = { enterprise: boolean; work: WorkContext | undefined } &
   ({ preparation: Preparation } | { problem: SignupProblem });
 
+const enterpriseSignupProblems: Readonly<Record<string, string>> = {
+  provider_sign_in_required: "Ce compte professionnel est déjà lié. Connectez-vous avec celui-ci.",
+  provider_cancelled: "L’inscription avec votre compte professionnel a été annulée.",
+  username_taken: "Ce nom d’utilisateur est déjà pris. Choisissez-en un autre.",
+};
+
+const commonSignupProblems: Readonly<Record<string, string>> = {
+  existing_account: "Un compte utilise déjà cette adresse. Connectez-vous à ce compte.",
+  provider_sign_in_required: "Ce compte GitHub est déjà lié. Connectez-vous avec GitHub.",
+  flow_unavailable: "Cette tentative n’est plus valide. Recommencez l’inscription.",
+  invalid_request: "Vérifiez les informations saisies avant de réessayer.",
+};
+
 function signupProblem(error: unknown, enterprise: boolean): string {
   if (error instanceof BrowserSignInError) {
-    if (enterprise) {
-      if (error.code === "provider_sign_in_required") return "Ce compte professionnel est déjà lié. Connectez-vous avec celui-ci.";
-      if (error.code === "provider_cancelled") return "L’inscription avec votre compte professionnel a été annulée.";
-      if (error.code === "username_taken") return "Ce nom d’utilisateur est déjà pris. Choisissez-en un autre.";
-    }
-    if (error.code === "existing_account") return "Un compte utilise déjà cette adresse. Connectez-vous à ce compte.";
-    if (error.code === "provider_sign_in_required") return "Ce compte GitHub est déjà lié. Connectez-vous avec GitHub.";
-    if (error.code === "flow_unavailable") return "Cette tentative n’est plus valide. Recommencez l’inscription.";
-    if (error.code === "invalid_request") return "Vérifiez les informations saisies avant de réessayer.";
+    const enterpriseMessage = enterprise ? enterpriseSignupProblems[error.code] : undefined;
+    if (enterpriseMessage) return enterpriseMessage;
+    const commonMessage = commonSignupProblems[error.code];
+    if (commonMessage) return commonMessage;
   }
   return enterprise ? "L’inscription avec votre compte professionnel n’a pas pu être confirmée."
     : "L’inscription GitHub n’a pas pu être confirmée.";
@@ -58,18 +66,23 @@ export async function githubSignupLoader({ request }: LoaderFunctionArgs): Promi
   }
 }
 
-function Guidance({ problem, work }: { problem: SignupProblem; work: WorkContext | undefined }) {
+function guidanceLabel(problem: SignupProblem, work: WorkContext | undefined): string {
+  if (problem.linked) return "Se connecter avec mon compte professionnel";
+  if (work && problem.signInPath === guidedExistingSignInPath) return "Se connecter à un compte existant";
+  return "Se connecter";
+}
+
+function Guidance({ problem, work }: Readonly<{ problem: SignupProblem; work: WorkContext | undefined }>) {
   return <>
     <Alert severity="warning">{problem.message}</Alert>
     <Button component={Link} to={problem.signInPath} state={work} replace>
-      {problem.linked ? "Se connecter avec mon compte professionnel"
-        : work && problem.signInPath === guidedExistingSignInPath ? "Se connecter à un compte existant" : "Se connecter"}
+      {guidanceLabel(problem, work)}
     </Button>
     <Button component={Link} to="/signup" state={work} replace>Recommencer l’inscription</Button>
   </>;
 }
 
-function ProviderSignupForm({ preparation, work }: { preparation: Preparation; work: WorkContext | undefined }) {
+function ProviderSignupForm({ preparation, work }: Readonly<{ preparation: Preparation; work: WorkContext | undefined }>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<SignupProblem>();
   const [finalized, setFinalized] = useState<FinalizedSignup>();
@@ -81,6 +94,36 @@ function ProviderSignupForm({ preparation, work }: { preparation: Preparation; w
     active.current = null;
   }, []);
 
+  async function confirmSignup(
+    body: Record<string, string> | undefined,
+    completed: FinalizedSignup | undefined,
+    request: AbortController,
+  ): Promise<FinalizedSignup | undefined> {
+    if (completed || !body) return completed;
+    if (work && readWork("signup")?.keyId !== preparation.bindingKeyId) throw new BrowserSignInError("flow_unavailable");
+    const result = await confirmProviderSignup(body, request.signal, preparation.bindingKeyId, Boolean(work));
+    if (active.current !== request || request.signal.aborted) return undefined;
+    if (work) forgetWork("signup", preparation.bindingKeyId);
+    setFinalized(result);
+    return result;
+  }
+
+  async function verifySession(completed: FinalizedSignup, request: AbortController) {
+    const verified = await browserAccount(request.signal);
+    if (verified.id !== completed.userId || verified.bindingKeyId !== preparation.bindingKeyId) {
+      throw new BrowserSignInError("session_unavailable");
+    }
+    if (active.current === request && !request.signal.aborted) await navigate(completed.returnTo, { replace: true });
+  }
+
+  function finishFailure(error: unknown, completed: FinalizedSignup | undefined): SignupProblem {
+    if (completed) return {
+      message: "La vérification de la session est momentanément indisponible. Réessayez sans recommencer l’inscription.",
+      signInPath: "/login",
+    };
+    return failureDetails(error, Boolean(work));
+  }
+
   async function finish(body?: Record<string, string>) {
     if (active.current || (!body && !finalized)) return;
     const request = new AbortController();
@@ -89,25 +132,12 @@ function ProviderSignupForm({ preparation, work }: { preparation: Preparation; w
     setError(undefined);
     let completed = finalized;
     try {
-      if (!completed && body) {
-        if (work && readWork("signup")?.keyId !== preparation.bindingKeyId) throw new BrowserSignInError("flow_unavailable");
-        completed = await confirmProviderSignup(body, request.signal, preparation.bindingKeyId, Boolean(work));
-        if (active.current !== request || request.signal.aborted) return;
-        if (work) forgetWork("signup", preparation.bindingKeyId);
-        setFinalized(completed);
-      }
+      completed = await confirmSignup(body, completed, request);
       if (!completed) return;
-      const verified = await browserAccount(request.signal);
-      if (verified.id !== completed.userId || verified.bindingKeyId !== preparation.bindingKeyId) {
-        throw new BrowserSignInError("session_unavailable");
-      }
-      if (active.current === request && !request.signal.aborted) await navigate(completed.returnTo, { replace: true });
-    } catch (failure) {
+      await verifySession(completed, request);
+    } catch (error_) {
       if (active.current === request && !request.signal.aborted) {
-        const problem: SignupProblem = completed ? {
-          message: "La vérification de la session est momentanément indisponible. Réessayez sans recommencer l’inscription.",
-          signInPath: "/login",
-        } : failureDetails(failure, Boolean(work));
+        const problem = finishFailure(error_, completed);
         if (problem.terminal) forgetWork("signup", preparation.bindingKeyId);
         setError(problem);
       }

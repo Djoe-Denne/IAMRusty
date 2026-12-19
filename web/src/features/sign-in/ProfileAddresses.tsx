@@ -53,10 +53,10 @@ export function useAddressLink() {
   return { link, dismiss: () => { setLink(previous => ({ ...previous, token: null })); } };
 }
 
-export function AddressConfirmation({ token, account, onVerified, onDismiss }: {
+export function AddressConfirmation({ token, account, onVerified, onDismiss }: Readonly<{
   token: string | null; account?: VerifiedBrowserAccount | undefined;
   onVerified: () => void; onDismiss: () => void;
-}) {
+}>) {
   const [state, setState] = useState<"ready" | "saving" | "invalid" | "unavailable" | "verified">("ready");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -101,7 +101,7 @@ export function AddressConfirmation({ token, account, onVerified, onDismiss }: {
   </Paper>;
 }
 
-export function ProfileAddresses({ bindingKeyId }: { bindingKeyId: string }) {
+export function ProfileAddresses({ bindingKeyId }: Readonly<{ bindingKeyId: string }>) {
   const [rows, setRows] = useState<SavedAddress[]>();
   const [sent, setSent] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
@@ -126,8 +126,8 @@ export function ProfileAddresses({ bindingKeyId }: { bindingKeyId: string }) {
           setSent(previous => new Set(addresses.filter(row => !row.verified && previous.has(row.id)).map(row => row.id)));
         }
       }
-    } catch (failure) {
-      if (!request.signal.aborted) setError(failure instanceof BrowserSignInError && failure.code === "too_many_attempts"
+    } catch (error_) {
+      if (!request.signal.aborted) setError(error_ instanceof BrowserSignInError && error_.code === "too_many_attempts"
         ? "Un lien a déjà été demandé. Patiente une minute avant de réessayer."
         : "Impossible de terminer cette action. Actualise tes adresses et réessaie.");
     } finally {

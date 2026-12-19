@@ -27,7 +27,7 @@ function errorMessage(error: string): string {
 }
 
 /** Draft-only state: never load an unsaved avatar, and never mutate the email. */
-export function ProfileEditor({ saved, saving, error, onSave, onCancel, onSaved }: ProfileEditorProps) {
+export function ProfileEditor({ saved, saving, error, onSave, onCancel, onSaved }: Readonly<ProfileEditorProps>) {
   const [username, setUsername] = useState(saved.username);
   const [avatar, setAvatar] = useState(saved.avatar_url ?? "");
   const id = useId();

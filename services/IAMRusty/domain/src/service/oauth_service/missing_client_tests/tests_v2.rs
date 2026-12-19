@@ -64,9 +64,9 @@ mock! {
     #[async_trait]
     impl TokenReadRepository for Tokens {
         type Error = std::io::Error;
-        async fn get_provider_tokens(&self, id: Uuid, provider: &Provider) -> Result<Option<ProviderTokens>, std::io::Error>;
-        async fn get_provider_link(&self, id: Uuid, provider: &Provider) -> Result<Option<ProviderLink>, std::io::Error>;
-        async fn get_user_provider_links(&self, id: Uuid) -> Result<Vec<ProviderLink>, std::io::Error>;
+        async fn provider_tokens(&self, id: Uuid, provider: &Provider) -> Result<Option<ProviderTokens>, std::io::Error>;
+        async fn provider_link(&self, id: Uuid, provider: &Provider) -> Result<Option<ProviderLink>, std::io::Error>;
+        async fn user_provider_links(&self, id: Uuid) -> Result<Vec<ProviderLink>, std::io::Error>;
     }
     #[async_trait]
     impl TokenWriteRepository for Tokens {
@@ -81,10 +81,10 @@ mock! {
     #[async_trait]
     impl UserEmailReadRepository for Emails {
         type Error = std::io::Error;
-        async fn find_by_user_id(&self, id: Uuid) -> Result<Vec<UserEmail>, std::io::Error>;
-        async fn find_by_id(&self, id: Uuid) -> Result<Option<UserEmail>, std::io::Error>;
-        async fn find_by_email(&self, email: &str) -> Result<Option<UserEmail>, std::io::Error>;
-        async fn find_primary_by_user_id(&self, id: Uuid) -> Result<Option<UserEmail>, std::io::Error>;
+        async fn emails_for_user(&self, id: Uuid) -> Result<Vec<UserEmail>, std::io::Error>;
+        async fn email_by_id(&self, id: Uuid) -> Result<Option<UserEmail>, std::io::Error>;
+        async fn email_by_address(&self, email: &str) -> Result<Option<UserEmail>, std::io::Error>;
+        async fn primary_email_for_user(&self, id: Uuid) -> Result<Option<UserEmail>, std::io::Error>;
     }
     #[async_trait]
     impl UserEmailWriteRepository for Emails {
@@ -356,7 +356,7 @@ async fn login_completion_refusal_or_absent_link_has_no_business_writes(
             .once()
             .returning(|provider, subject| {
                 assert_eq!(provider.as_str(), "github");
-                assert!(!subject.is_empty());
+                assert_ne!(subject, "");
                 Ok(None)
             });
     }

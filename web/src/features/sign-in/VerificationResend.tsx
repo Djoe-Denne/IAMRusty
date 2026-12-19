@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { ActionButton } from "../../shared/ui/ActionButton";
 import { resendVerification } from "./browserClient";
 
-export function VerificationResend({ email, disabled = false, primary = false }: {
+export function VerificationResend({ email, disabled = false, primary = false }: Readonly<{
   email: string;
   disabled?: boolean;
   primary?: boolean;
-}) {
+}>) {
   const [state, setState] = useState<"idle" | "sending" | "sent" | "unavailable">("idle");
   const active = useRef<AbortController | null>(null);
 

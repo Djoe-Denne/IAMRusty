@@ -1560,7 +1560,7 @@ async fn work_identity_is_readable_as_a_link_but_never_as_a_credential() {
     let read = TokenReadRepositoryImpl::new(db.clone());
     let write = TokenWriteRepositoryImpl::new(db.clone());
     assert!(read
-        .get_provider_tokens(user.id(), &provider)
+        .provider_tokens(user.id(), &provider)
         .await
         .unwrap()
         .is_none());
@@ -1582,13 +1582,13 @@ async fn work_identity_is_readable_as_a_link_but_never_as_a_credential() {
         .await
         .unwrap();
     let link = read
-        .get_provider_link(user.id(), &provider)
+        .provider_link(user.id(), &provider)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(link.provider_user_id, WORK_SUBJECT);
     assert!(read
-        .get_provider_tokens(user.id(), &provider)
+        .provider_tokens(user.id(), &provider)
         .await
         .unwrap()
         .is_none());

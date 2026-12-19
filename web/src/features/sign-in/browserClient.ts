@@ -205,6 +205,79 @@ const totpErrorCodes = new Map<number, ReadonlySet<string>>([
   [503, new Set(["totp_unavailable"])],
 ]);
 
+type EmptyResponse = { status: number; value: undefined };
+
+function isTotpResource(path: string): boolean {
+  return path === totpPath || path === totpEnrollmentPath || path.startsWith(`${totpEnrollmentPath}/`);
+}
+
+function throwForStatus(response: Response, ...errors: Array<readonly [number, string]>): void {
+  for (const [status, code] of errors) {
+    if (response.status === status) throw new BrowserSignInError(code);
+  }
+}
+
+function addressResponse(path: string, response: Response): EmptyResponse | undefined {
+  if (path !== requestAddressPath && path !== confirmAddressPath && path !== addressesPath) return undefined;
+  throwForStatus(response,
+    [401, "session_unavailable"], [403, "session_unavailable"], [404, "address_unavailable"],
+    [429, "too_many_attempts"], [503, "authentication_unavailable"]);
+  if ((path === requestAddressPath && response.status === 202)
+    || (path === confirmAddressPath && response.status === 204)) {
+    return { status: response.status, value: undefined };
+  }
+  return undefined;
+}
+
+function noContentResponse(
+  path: string, method: RequestMethod, totpResource: boolean, response: Response,
+): EmptyResponse | undefined {
+  const noContentPath = path === paths.renew || path === paths.logout || path === paths.enterprise_link_cancel
+    || path === paths.enterprise_signup_cancel || (totpResource && method === "DELETE");
+  if (noContentPath && response.status === 204) return { status: 204, value: undefined };
+  return undefined;
+}
+
+function validateSessionResourceResponse(path: string, response: Response, totpResource: boolean): void {
+  if (path === paths.account || path === sessionChallengePath) {
+    // Envoy can refuse admission before reaching the IAM JSON handler.
+    throwForStatus(response, [503, "authentication_unavailable"], [403, "session_unavailable"]);
+  }
+  if (path === profilePath) {
+    throwForStatus(response,
+      [401, "session_unavailable"], [403, "profile_forbidden"], [503, "authentication_unavailable"]);
+  }
+  if (path === passwordChangePath) {
+    throwForStatus(response,
+      [401, "session_unavailable"], [403, "session_unavailable"],
+      [429, "too_many_attempts"], [503, "authentication_unavailable"]);
+  }
+  if (totpResource) throwForStatus(response, [403, "session_unavailable"]);
+}
+
+function errorCodesForResource(path: string, totpResource: boolean) {
+  if (path === profilePath) return profileErrorCodes;
+  if (path === passwordChangePath) return passwordChangeErrorCodes;
+  if (totpResource) return totpErrorCodes;
+  return undefined;
+}
+
+function throwResponseError(path: string, response: Response, totpResource: boolean, value: unknown): never {
+  const error = object(object(value).error);
+  const resourceErrors = errorCodesForResource(path, totpResource);
+  const code = resourceErrors ? error.error_code : error.code;
+  const allowed = resourceErrors ?? errorCodes;
+  const pendingRegistration = path === paths.password && response.status === 409
+    && (code === "registration_incomplete" || code === "email_not_verified");
+  const signupUsernameTaken = (path === paths.signup_complete || path === paths.enterprise_signup_confirm)
+    && response.status === 409 && code === "username_taken";
+  if (typeof code === "string" && (pendingRegistration || signupUsernameTaken || allowed.get(response.status)?.has(code))
+    && typeof error.message === "string") {
+    throw new BrowserSignInError(code);
+  }
+  return invalidResponse();
+}
+
 async function requestJson(
   path: string, method: RequestMethod, body: unknown, signal: AbortSignal, proof?: string, loginKey?: string,
 ): Promise<{ status: number; value: unknown }> {
@@ -226,59 +299,17 @@ async function requestJson(
     ...(method !== "GET" ? { body: JSON.stringify(body) } : {}),
     signal,
   });
-  const totpResource = path === totpPath || path === totpEnrollmentPath || path.startsWith(`${totpEnrollmentPath}/`);
-  if (path === requestAddressPath || path === confirmAddressPath || path === addressesPath) {
-    if (response.status === 401 || response.status === 403) throw new BrowserSignInError("session_unavailable");
-    if (response.status === 404) throw new BrowserSignInError("address_unavailable");
-    if (response.status === 429) throw new BrowserSignInError("too_many_attempts");
-    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
-    if ((path === requestAddressPath && response.status === 202)
-      || (path === confirmAddressPath && response.status === 204)) {
-      return { status: response.status, value: undefined };
-    }
-  }
-  if ((path === paths.renew || path === paths.logout || path === paths.enterprise_link_cancel || path === paths.enterprise_signup_cancel
-    || (totpResource && method === "DELETE"))
-    && response.status === 204) {
-    return { status: 204, value: undefined };
-  }
-  if (path === paths.account || path === sessionChallengePath) {
-    // Envoy can refuse admission before reaching the IAM JSON handler.
-    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
-    if (response.status === 403) throw new BrowserSignInError("session_unavailable");
-  }
-  if (path === profilePath) {
-    if (response.status === 401) throw new BrowserSignInError("session_unavailable");
-    if (response.status === 403) throw new BrowserSignInError("profile_forbidden");
-    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
-  }
-  if (path === passwordChangePath) {
-    if (response.status === 401 || response.status === 403) throw new BrowserSignInError("session_unavailable");
-    if (response.status === 429) throw new BrowserSignInError("too_many_attempts");
-    if (response.status === 503) throw new BrowserSignInError("authentication_unavailable");
-  }
-  if (totpResource && response.status === 403) throw new BrowserSignInError("session_unavailable");
+  const totpResource = isTotpResource(path);
+  const address = addressResponse(path, response);
+  if (address) return address;
+  const noContent = noContentResponse(path, method, totpResource, response);
+  if (noContent) return noContent;
+  validateSessionResourceResponse(path, response, totpResource);
   if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return invalidResponse();
   const text = await boundedResponseText(response);
   let value: unknown;
   try { value = JSON.parse(text) as unknown; } catch { return invalidResponse(); }
-  if (!response.ok) {
-    const error = object(object(value).error);
-    const resourceErrors = path === profilePath ? profileErrorCodes
-      : path === passwordChangePath ? passwordChangeErrorCodes
-      : totpResource ? totpErrorCodes : undefined;
-    const code = resourceErrors ? error.error_code : error.code;
-    const allowed = resourceErrors ?? errorCodes;
-    const pendingRegistration = path === paths.password && response.status === 409
-      && (code === "registration_incomplete" || code === "email_not_verified");
-    const signupUsernameTaken = (path === paths.signup_complete || path === paths.enterprise_signup_confirm)
-      && response.status === 409 && code === "username_taken";
-    if (typeof code === "string" && (pendingRegistration || signupUsernameTaken || allowed.get(response.status)?.has(code))
-      && typeof error.message === "string") {
-      throw new BrowserSignInError(code);
-    }
-    return invalidResponse();
-  }
+  if (!response.ok) return throwResponseError(path, response, totpResource, value);
   return { status: response.status, value };
 }
 
@@ -308,27 +339,37 @@ async function boundedResponseText(response: Response): Promise<string> {
  * One fresh challenge/proof per user operation, with no mutation retry and no
  * bearer or unbound-cookie fallback. No returned identity is persisted here.
  */
+type BoundOperationResult = { status: number; value: unknown; keyId: string };
+
+function operationFlags(operation: Operation, body: Record<string, string>) {
+  const established = operation === "account" || operation === "renew" || operation === "logout" || operation === "authenticator"
+    || operation.startsWith("github_link_") || operation.startsWith("enterprise_link_");
+  const waitsForRevocation = operation === "logout" || ((operation === "mfa" || operation === "authenticator")
+    && body.action === "confirm");
+  const starting = operation === "password" || operation === "github_start" || operation === "enterprise_start" || operation === "signup"
+    || operation === "github_signup_start" || operation === "enterprise_signup_start";
+  return { established, waitsForRevocation, starting };
+}
+
+async function bootstrapBoundOperation<T>(operation: Operation, deadline: AbortSignal, bootstrap: () => Promise<T>): Promise<T> {
+  if (operation === "password") return await loginBootstrap(deadline, bootstrap);
+  return bootstrap();
+}
+
 async function boundOperation(
   operation: Operation,
   body: Record<string, string>,
   signal: AbortSignal,
   expectedKeyId?: string,
   guidedExisting = false,
-): Promise<{ status: number; value: unknown; keyId: string }> {
-  const established = operation === "account" || operation === "renew" || operation === "logout" || operation === "authenticator"
-    || operation.startsWith("github_link_") || operation.startsWith("enterprise_link_");
-  const waitsForRevocation = operation === "logout" || ((operation === "mfa" || operation === "authenticator")
-    && body.action === "confirm");
+): Promise<BoundOperationResult> {
+  const { established, waitsForRevocation, starting } = operationFlags(operation, body);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitsForRevocation ? 10_000 : 5_000)]);
-  const starting = operation === "password" || operation === "github_start" || operation === "enterprise_start" || operation === "signup"
-    || operation === "github_signup_start" || operation === "enterprise_signup_start";
   const challengePath = established ? sessionChallengePath : "/iam/api/browser/challenge";
   const loginKey = operation === "complete" || operation === "mfa" ? expectedKeyId : undefined;
   const bootstrap = () => requestChallenge(operation, challengePath, starting, guidedExisting, deadline, loginKey);
   // Release the bootstrap lock before transmitting the password.
-  const { created, challengeResponse } = operation === "password"
-    ? await loginBootstrap(deadline, bootstrap)
-    : await bootstrap();
+  const { created, challengeResponse } = await bootstrapBoundOperation(operation, deadline, bootstrap);
   if (challengeResponse.status !== 200) return invalidResponse();
   const challenge = parseChallenge(challengeResponse.value, established);
   if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
@@ -416,6 +457,23 @@ async function continueWorkLogin(
   }
 }
 
+async function beginSignInRequest(
+  operation: SignInOperation,
+  body: Record<string, string>,
+  signal: AbortSignal,
+  source: SignInSource | undefined,
+  pinnedWorkKey: string | undefined,
+  request: () => Promise<BoundOperationResult>,
+): Promise<BoundOperationResult> {
+  if (operation === "enterprise_start" || operation === "github_start") {
+    return loginBootstrap(AbortSignal.any([signal, AbortSignal.timeout(10_000)]), request);
+  }
+  if (source === "enterprise" && (operation === "complete" || operation === "mfa")) {
+    return continueWorkLogin(operation, body, signal, pinnedWorkKey);
+  }
+  return request();
+}
+
 export async function browserSignIn(
   operation: SignInOperation,
   body: Record<string, string>,
@@ -425,11 +483,7 @@ export async function browserSignIn(
   pinnedWorkKey?: string,
 ): Promise<SignInResult> {
   const request = () => boundOperation(operation, body, signal, undefined, guidedExisting);
-  const result = operation === "enterprise_start" || operation === "github_start"
-    ? await loginBootstrap(AbortSignal.any([signal, AbortSignal.timeout(10_000)]), request)
-    : source === "enterprise" && (operation === "complete" || operation === "mfa")
-      ? await continueWorkLogin(operation, body, signal, pinnedWorkKey)
-      : await request();
+  const result = await beginSignInRequest(operation, body, signal, source, pinnedWorkKey, request);
   signal.throwIfAborted();
   if (operation === "github_start" || operation === "enterprise_start") {
     if (result.status !== 200) return invalidResponse();

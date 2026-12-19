@@ -37,23 +37,23 @@ where
 {
     type Error = DbErr;
 
-    async fn find_by_user_id(&self, user_id: Uuid) -> Result<Vec<UserEmail>, Self::Error> {
-        self.read_repo.find_by_user_id(user_id).await
+    async fn emails_for_user(&self, user_id: Uuid) -> Result<Vec<UserEmail>, Self::Error> {
+        self.read_repo.emails_for_user(user_id).await
     }
 
-    async fn find_by_id(&self, id: Uuid) -> Result<Option<UserEmail>, Self::Error> {
-        self.read_repo.find_by_id(id).await
+    async fn email_by_id(&self, id: Uuid) -> Result<Option<UserEmail>, Self::Error> {
+        self.read_repo.email_by_id(id).await
     }
 
-    async fn find_by_email(&self, email: &str) -> Result<Option<UserEmail>, Self::Error> {
-        self.read_repo.find_by_email(email).await
+    async fn email_by_address(&self, email: &str) -> Result<Option<UserEmail>, Self::Error> {
+        self.read_repo.email_by_address(email).await
     }
 
-    async fn find_primary_by_user_id(
+    async fn primary_email_for_user(
         &self,
         user_id: Uuid,
     ) -> Result<Option<UserEmail>, Self::Error> {
-        self.read_repo.find_primary_by_user_id(user_id).await
+        self.read_repo.primary_email_for_user(user_id).await
     }
 }
 

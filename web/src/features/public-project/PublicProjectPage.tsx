@@ -50,7 +50,7 @@ export async function publicProjectLoader({ request, params }: LoaderFunctionArg
   }
 }
 
-export function PublicProjectPage({ project }: { project: PublicProject | null }) {
+export function PublicProjectPage({ project }: Readonly<{ project: PublicProject | null }>) {
   const heading = project?.name ?? "Project unavailable";
   useEffect(() => {
     const previousTitle = document.title;

@@ -127,7 +127,7 @@ describe("initial browser signer cancellation before any HTTP challenge", () => 
     const storage = setup();
     const created = await newBrowserBinding(new AbortController().signal);
     const restored = await browserBinding(created.keyId, new AbortController().signal);
-    expect(restored.keyId === created.keyId).toBe(true);
+    expect(restored.keyId).toBe(created.keyId);
     expect(storage.records.size).toBe(1);
   });
 
@@ -216,6 +216,6 @@ describe("initial browser signer cancellation before any HTTP challenge", () => 
     await expect(newBrowserBinding()).rejects.toThrow("browser_binding_unavailable");
     expect(storage.records.size).toBe(1);
     const retained = await browserBinding(created.keyId);
-    expect(retained.keyId === created.keyId).toBe(true);
+    expect(retained.keyId).toBe(created.keyId);
   });
 });

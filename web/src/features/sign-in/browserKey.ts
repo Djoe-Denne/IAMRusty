@@ -47,7 +47,7 @@ export function selectedWorkLogin(): string | undefined {
   if (!pending) return;
   if (pending.expires > Date.now()) return pending.keyId;
   clearWorkLogin(pending.keyId);
-  return;
+  return undefined;
 }
 
 export function clearWorkLogin(keyId: string): void {
@@ -129,17 +129,19 @@ function openDatabase(signal?: AbortSignal): Promise<IDBDatabase> {
   });
 }
 
+type Completion<T> = { value: T };
+
 async function transaction<T>(
   mode: "readonly" | "readwrite",
   signal: AbortSignal | undefined,
-  work: (store: IDBObjectStore, tx: IDBTransaction) => () => T,
+  work: (store: IDBObjectStore, tx: IDBTransaction) => () => Completion<T>,
 ): Promise<T> {
   const db = await openDatabase(signal);
   try {
     signal?.throwIfAborted();
     return await new Promise<T>((resolve, reject) => {
       const tx = db.transaction(storeName, mode);
-      let result: () => T = () => { throw new BindingUnavailable(); };
+      let result: () => Completion<T> = () => { throw new BindingUnavailable(); };
       const cleanup = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", cancel);
@@ -155,7 +157,7 @@ async function transaction<T>(
       tx.oncomplete = () => {
         cleanup();
         if (signal?.aborted) reject(abortError(signal));
-        else resolve(result());
+        else resolve(result().value);
       };
       tx.onerror = tx.onabort = () => {
         cleanup();
@@ -175,7 +177,7 @@ async function readBinding(keyId: string, signal?: AbortSignal): Promise<unknown
     const request = store.get(keyId);
     let value: unknown;
     request.onsuccess = () => { value = request.result as unknown; };
-    return () => value;
+    return () => ({ value });
   });
 }
 
@@ -204,7 +206,7 @@ async function insertBinding(candidate: StoredBinding, signal: AbortSignal | und
         request.onsuccess = onAdded;
       }
     };
-    return () => undefined;
+    return () => ({ value: undefined });
   });
 }
 
@@ -213,7 +215,7 @@ export async function forgetBrowserBinding(keyId: string): Promise<void> {
   if (!publicIdentifier.test(keyId)) throw new BindingUnavailable();
   await transaction("readwrite", AbortSignal.timeout(1_000), (store) => {
     store.delete(keyId);
-    return () => undefined;
+    return () => ({ value: undefined });
   });
 }
 

@@ -34,6 +34,9 @@ implicitement au nom de ce nouveau registre.
 - [CLIPPY-20261121-runtime-control-reply-layout](CLIPPY-20261121-runtime-control-reply-layout.md)
   — Proposed — `clippy::large_enum_variant` — box the Manifesto snapshot
   reply while preserving its JSON shape.
+- [CLIPPY-20261219-mockall-generated-field-prefixes](CLIPPY-20261219-mockall-generated-field-prefixes.md)
+  — Proposed — `clippy::struct_field_names` — rename two IAM read-port
+  method families and all consumers behind mockall-generated findings.
 
 Ajouter une puce par entrée, triée par ID, contenant :
 `[ID](ID.md) — statut — règle(s) — contexte court`.

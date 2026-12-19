@@ -63,27 +63,26 @@ impl OrganizationInvitationMapper {
 
     /// Builds a `SeaORM` active model from a domain invitation.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if `invitation.role_permissions` cannot be serialized to JSON.
-    #[must_use]
+    /// Returns [`DomainError`] if `invitation.role_permissions` cannot be serialized to JSON.
     pub fn to_active_model(
         invitation: &OrganizationInvitation,
-    ) -> organization_invitations::ActiveModel {
+    ) -> Result<organization_invitations::ActiveModel, DomainError> {
         let status_str = match invitation.status {
             InvitationStatus::Pending => "Pending",
             InvitationStatus::Accepted => "Accepted",
             InvitationStatus::Expired => "Expired",
             InvitationStatus::Cancelled => "Cancelled",
         };
+        let role_permissions = serde_json::to_value(&invitation.role_permissions)
+            .map_err(|error| DomainError::internal_error(&error.to_string()))?;
 
-        organization_invitations::ActiveModel {
+        Ok(organization_invitations::ActiveModel {
             id: ActiveValue::Set(invitation.id),
             organization_id: ActiveValue::Set(invitation.organization_id),
             aggregate_id: ActiveValue::Set(invitation.aggregate_id.clone()),
-            role_permissions: ActiveValue::Set(
-                serde_json::to_value(&invitation.role_permissions).expect("Serialize"),
-            ),
+            role_permissions: ActiveValue::Set(role_permissions),
             invited_by_user_id: ActiveValue::Set(invitation.invited_by_user_id),
             token: ActiveValue::Set(invitation.token.clone()),
             status: ActiveValue::Set(status_str.to_string()),
@@ -91,7 +90,7 @@ impl OrganizationInvitationMapper {
             accepted_at: ActiveValue::Set(invitation.accepted_at),
             message: ActiveValue::Set(invitation.message.clone()),
             created_at: ActiveValue::Set(invitation.created_at),
-        }
+        })
     }
 }
 
@@ -321,7 +320,7 @@ impl OrganizationInvitationWriteRepositoryImpl {
             .map_err(|e| DomainError::internal_error(&e.to_string()))?
             .is_some();
 
-        let active_model = OrganizationInvitationMapper::to_active_model(invitation);
+        let active_model = OrganizationInvitationMapper::to_active_model(invitation)?;
         if exists {
             let result = active_model
                 .save(db)
