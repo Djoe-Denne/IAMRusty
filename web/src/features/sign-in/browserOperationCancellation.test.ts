@@ -178,28 +178,43 @@ describe("operation/key cancellation boundary", () => {
     expect(mocks.discard).toHaveBeenCalledExactlyOnceWith(keyId);
   });
 
-  it("passes the composed operation deadline into initial key creation", async () => {
+  it("passes the composed operation deadline into initial key creation and clears it on settlement", async () => {
     setup();
-    const deadline = new AbortController();
-    vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
-    let markEntered = () => {};
-    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
-    mocks.create.mockImplementation((signal?: AbortSignal) => {
-      markEntered();
-      return new Promise((resolve, reject) => {
-        if (!signal) { resolve(binding); return; }
-        signal.addEventListener("abort", () => {
-          const reason: unknown = signal.reason;
-          reject(reason instanceof Error ? reason : new DOMException("Synthetic deadline", "AbortError"));
-        }, { once: true });
+    vi.useFakeTimers();
+    try {
+      let markEntered = () => {};
+      const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+      mocks.create.mockImplementation((signal?: AbortSignal) => {
+        markEntered();
+        return new Promise((resolve, reject) => {
+          if (!signal) { resolve(binding); return; }
+          signal.addEventListener("abort", () => {
+            const reason: unknown = signal.reason;
+            reject(reason instanceof Error ? reason : new DOMException("Synthetic deadline", "AbortError"));
+          }, { once: true });
+        });
       });
-    });
-    const result = browserSignIn("password", {}, new AbortController().signal);
-    const caught = result.then(() => false, (error: unknown) => error === deadline.signal.reason);
-    await entered;
-    deadline.abort();
-    expect(await caught).toBe(true);
-    expect(mocks.discard).not.toHaveBeenCalled();
+      const result = browserSignIn("password", {}, new AbortController().signal);
+      const caught = result.then(
+        () => "",
+        (error: unknown) => (error instanceof DOMException ? error.name : ""),
+      );
+      await entered;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await caught).toBe("TimeoutError");
+      expect(mocks.discard).not.toHaveBeenCalled();
+
+      let observedSignal: AbortSignal | undefined;
+      mocks.create.mockImplementationOnce((signal?: AbortSignal) => {
+        observedSignal = signal;
+        return Promise.reject(new DOMException("Synthetic failure", "AbortError"));
+      });
+      await expect(browserSignIn("password", {}, new AbortController().signal)).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(observedSignal?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not reclaim when challenge dispatch has an uncertain transport outcome", async () => {

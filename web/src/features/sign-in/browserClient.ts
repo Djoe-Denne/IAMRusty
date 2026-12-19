@@ -356,6 +356,31 @@ async function bootstrapBoundOperation<T>(operation: Operation, deadline: AbortS
   return bootstrap();
 }
 
+async function withDeadline<T>(
+  signal: AbortSignal,
+  timeoutMs: number,
+  action: (deadline: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const forwardAbort = () => {
+    controller.abort(signal.reason);
+  };
+  if (signal.aborted) {
+    controller.abort(signal.reason);
+    return action(controller.signal);
+  }
+  signal.addEventListener("abort", forwardAbort, { once: true });
+  const timer = globalThis.setTimeout(() => {
+    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  }, timeoutMs);
+  try {
+    return await action(controller.signal);
+  } finally {
+    globalThis.clearTimeout(timer);
+    signal.removeEventListener("abort", forwardAbort);
+  }
+}
+
 async function boundOperation(
   operation: Operation,
   body: Record<string, string>,
@@ -364,35 +389,36 @@ async function boundOperation(
   guidedExisting = false,
 ): Promise<BoundOperationResult> {
   const { established, waitsForRevocation, starting } = operationFlags(operation, body);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitsForRevocation ? 10_000 : 5_000)]);
-  const challengePath = established ? sessionChallengePath : "/iam/api/browser/challenge";
-  const loginKey = operation === "complete" || operation === "mfa" ? expectedKeyId : undefined;
-  const bootstrap = () => requestChallenge(operation, challengePath, starting, guidedExisting, deadline, loginKey);
-  // Release the bootstrap lock before transmitting the password.
-  const { created, challengeResponse } = await bootstrapBoundOperation(operation, deadline, bootstrap);
-  if (challengeResponse.status !== 200) return invalidResponse();
-  const challenge = parseChallenge(challengeResponse.value, established);
-  if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
-  if (expectedKeyId !== undefined && expectedKeyId !== challenge.keyId) {
-    throw new BrowserSignInError("session_changed");
-  }
-  // Select the retained signer for the immutable key chosen by IAM or Check.
-  // Never substitute a "latest" key.
-  const binding = created ?? await browserBinding(challenge.keyId, deadline);
-  if (challenge.keyId !== binding.keyId) throw new BindingUnavailable();
-  deadline.throwIfAborted();
-  const method = operation === "account" ? "GET" : "POST";
-  let proof: string;
-  try {
-    proof = await generateProof(binding.pair, new URL(paths[operation], window.location.origin).href, method, challenge.nonce);
-  } catch {
-    throw new BindingUnavailable();
-  }
-  if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
-  const result = await requestJson(paths[operation], method, body, deadline, proof,
-    operation === "enterprise_start" ? challenge.keyId : loginKey);
-  deadline.throwIfAborted();
-  return { ...result, keyId: binding.keyId };
+  return withDeadline(signal, waitsForRevocation ? 10_000 : 5_000, async (deadline) => {
+    const challengePath = established ? sessionChallengePath : "/iam/api/browser/challenge";
+    const loginKey = operation === "complete" || operation === "mfa" ? expectedKeyId : undefined;
+    const bootstrap = () => requestChallenge(operation, challengePath, starting, guidedExisting, deadline, loginKey);
+    // Release the bootstrap lock before transmitting the password.
+    const { created, challengeResponse } = await bootstrapBoundOperation(operation, deadline, bootstrap);
+    if (challengeResponse.status !== 200) return invalidResponse();
+    const challenge = parseChallenge(challengeResponse.value, established);
+    if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
+    if (expectedKeyId !== undefined && expectedKeyId !== challenge.keyId) {
+      throw new BrowserSignInError("session_changed");
+    }
+    // Select the retained signer for the immutable key chosen by IAM or Check.
+    // Never substitute a "latest" key.
+    const binding = created ?? await browserBinding(challenge.keyId, deadline);
+    if (challenge.keyId !== binding.keyId) throw new BindingUnavailable();
+    deadline.throwIfAborted();
+    const method = operation === "account" ? "GET" : "POST";
+    let proof: string;
+    try {
+      proof = await generateProof(binding.pair, new URL(paths[operation], window.location.origin).href, method, challenge.nonce);
+    } catch {
+      throw new BindingUnavailable();
+    }
+    if (loginKey && selectedWorkLogin() !== loginKey) throw new BrowserSignInError("flow_unavailable");
+    const result = await requestJson(paths[operation], method, body, deadline, proof,
+      operation === "enterprise_start" ? challenge.keyId : loginKey);
+    deadline.throwIfAborted();
+    return { ...result, keyId: binding.keyId };
+  });
 }
 
 async function requestChallenge(
@@ -466,7 +492,7 @@ async function beginSignInRequest(
   request: () => Promise<BoundOperationResult>,
 ): Promise<BoundOperationResult> {
   if (operation === "enterprise_start" || operation === "github_start") {
-    return loginBootstrap(AbortSignal.any([signal, AbortSignal.timeout(10_000)]), request);
+    return withDeadline(signal, 10_000, (deadline) => loginBootstrap(deadline, request));
   }
   if (source === "enterprise" && (operation === "complete" || operation === "mfa")) {
     return continueWorkLogin(operation, body, signal, pinnedWorkKey);
@@ -502,9 +528,11 @@ export async function browserSignIn(
 
 export async function browserWorkConnections(entry: string, signal: AbortSignal): Promise<WorkConnectionChoice[]> {
   if (!publicIdentifier.test(entry)) return [];
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-  const result = await requestJson("/iam/api/browser/enterprise/connections", "POST", { entry }, deadline);
-  deadline.throwIfAborted();
+  const result = await withDeadline(signal, 5_000, async (deadline) => {
+    const response = await requestJson("/iam/api/browser/enterprise/connections", "POST", { entry }, deadline);
+    deadline.throwIfAborted();
+    return response;
+  });
   if (result.status !== 200) return invalidResponse();
   const { connections } = object(result.value);
   if (!Array.isArray(connections)) return invalidResponse();
@@ -626,9 +654,11 @@ export async function confirmWorkLink(
 
 /** Anonymous, generic feedback only; no account lookup or authentication. */
 export async function resendVerification(email: string, signal: AbortSignal): Promise<void> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-  const result = await requestJson("/iam/api/auth/resend-verification", "POST", { email }, deadline);
-  deadline.throwIfAborted();
+  const result = await withDeadline(signal, 5_000, async (deadline) => {
+    const response = await requestJson("/iam/api/auth/resend-verification", "POST", { email }, deadline);
+    deadline.throwIfAborted();
+    return response;
+  });
   if (result.status !== 200 || typeof object(result.value).message !== "string") return invalidResponse();
 }
 
@@ -671,11 +701,12 @@ async function boundResourceRequest(
   body: unknown,
   signal: AbortSignal,
 ) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-  const proof = await resourceProof(keyId, path, method, deadline);
-  const result = await requestJson(path, method, body, deadline, proof);
-  deadline.throwIfAborted();
-  return result;
+  return withDeadline(signal, 5_000, async (deadline) => {
+    const proof = await resourceProof(keyId, path, method, deadline);
+    const result = await requestJson(path, method, body, deadline, proof);
+    deadline.throwIfAborted();
+    return result;
+  });
 }
 
 export async function browserWorkTest(keyId: string, testId: string, signal: AbortSignal) {
@@ -690,27 +721,28 @@ export async function browserWorkRequest(keyId: string, path: string, signal: Ab
   if (!/^\/hive\/api\/organizations\/[a-f0-9-]{36}\/work-connections(?:\/[a-z0-9-]+)*$/.test(path)) {
     return invalidResponse();
   }
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-  const method = change ? "POST" : "GET";
-  const proof = await resourceProof(keyId, path, method, deadline);
-  const response = await fetch(path, {
-    method, signal: deadline, mode: "same-origin", credentials: "same-origin",
-    referrerPolicy: "strict-origin", cache: "no-store", redirect: "error",
-    headers: {
-      Accept: "application/json", DPoP: proof,
-      ...(change ? { "Idempotency-Key": change.id, "Content-Type": "application/json" } : {}),
-      ...(change?.version ? { "If-Match": `"${String(change.version)}"` } : {}),
-    },
-    ...(change ? { body: JSON.stringify(change.body) } : {}),
+  return withDeadline(signal, 10_000, async (deadline) => {
+    const method = change ? "POST" : "GET";
+    const proof = await resourceProof(keyId, path, method, deadline);
+    const response = await fetch(path, {
+      method, signal: deadline, mode: "same-origin", credentials: "same-origin",
+      referrerPolicy: "strict-origin", cache: "no-store", redirect: "error",
+      headers: {
+        Accept: "application/json", DPoP: proof,
+        ...(change ? { "Idempotency-Key": change.id, "Content-Type": "application/json" } : {}),
+        ...(change?.version ? { "If-Match": `"${String(change.version)}"` } : {}),
+      },
+      ...(change ? { body: JSON.stringify(change.body) } : {}),
+    });
+    let value: unknown;
+    if (response.ok) {
+      if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")
+        || !/\bno-store\b/i.test(response.headers.get("cache-control") ?? "")) return invalidResponse();
+      value = JSON.parse(await boundedResponseText(response)) as unknown;
+    }
+    deadline.throwIfAborted();
+    return { status: response.status, etag: response.headers.get("etag"), value };
   });
-  let value: unknown;
-  if (response.ok) {
-    if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")
-      || !/\bno-store\b/i.test(response.headers.get("cache-control") ?? "")) return invalidResponse();
-    value = JSON.parse(await boundedResponseText(response)) as unknown;
-  }
-  deadline.throwIfAborted();
-  return { status: response.status, etag: response.headers.get("etag"), value };
 }
 
 /** Fresh exact resource admission, pinned to the displayed account's proof key. */

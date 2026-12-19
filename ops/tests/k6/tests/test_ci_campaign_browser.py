@@ -356,7 +356,7 @@ class LaunchTests(unittest.TestCase):
             (output / "private").mkdir(parents=True)
             receipt = output / "private/summary.json.revoked-mfa.json"
             observation = dict(case=c.LDAP, run_id=RUN, status=409, alert=True, started=1, failed=0,
-                               single=True, reason=False, signed_out=True)
+                               error="none", single=True, reason=False, signed_out=True)
             receipt.write_text(json.dumps(observation), encoding="utf-8")
             r = runtime(root)
             r.cli = Mock()
@@ -379,8 +379,8 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(observed["revoked_mfa_observation"],
                              {key: value for key, value in observation.items() if key not in ("case", "run_id")})
             for invalid in ({**observation, "run_id": "stale"}, {**observation, "started": True},
-                            {**observation, "alert": 1}, {**observation, "extra": "SENTINEL"},
-                            {**observation, "status": 42}):
+                            {**observation, "alert": 1}, {**observation, "error": "net::ERR_RAW"},
+                            {**observation, "extra": "SENTINEL"}, {**observation, "status": 42}):
                 with self.subTest(invalid=invalid):
                     receipt.write_text(json.dumps(invalid), encoding="utf-8")
                     self.assertIsNone(campaign.read_revoked_mfa_observation(receipt, RUN, c.LDAP))
@@ -394,7 +394,8 @@ class LaunchTests(unittest.TestCase):
             observation = dict(
                 case=c.LDAP, run_id=RUN, status=0, attempt="cancel", key=False,
                 ch_started=1, ch_failed=0, ch_finished=1, ch_status=409,
-                co_started=0, co_failed=0, co_finished=0, oracle_status=0,
+                co_started=0, co_failed=0, co_finished=0, co_error="none",
+                co_alert="work_rejected", early_fail=False, oracle_status=0,
                 returned=True, signed_out=True, single=False, envelope=False, reason=False,
             )
             receipt.write_text(json.dumps(observation, separators=(",", ":")), encoding="utf-8")
@@ -421,7 +422,9 @@ class LaunchTests(unittest.TestCase):
                              {key: value for key, value in observation.items() if key not in ("case", "run_id")})
             for invalid in (
                 {**observation, "run_id": "stale"}, {**observation, "attempt": "unknown"},
-                {**observation, "key": 1}, {**observation, "ch_started": True},
+                {**observation, "key": 1}, {**observation, "early_fail": 1},
+                {**observation, "co_error": "net::ERR_RAW"}, {**observation, "co_alert": "raw alert text"},
+                {**observation, "ch_started": True},
                 {**observation, "ch_started": 11}, {**observation, "status": 42},
                 {**observation, "oracle_status": 42}, {**observation, "ch_status": 42},
                 {**observation, "extra": "SENTINEL"},
