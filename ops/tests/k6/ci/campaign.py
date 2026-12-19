@@ -167,6 +167,44 @@ def read_factor_logout_response(path, run_id, case):
     return value
 
 
+def read_revoked_mfa_observation(path, run_id, case):
+    """Project only bounded booleans, counters and the observed status."""
+    fields = {"alert", "started", "failed", "single", "reason", "signed_out"}
+    value = read_response_receipt(path, run_id, case, fields)
+    if value is None:
+        return None
+    if (type(value["alert"]) is not bool or type(value["single"]) is not bool
+            or type(value["reason"]) is not bool or type(value["signed_out"]) is not bool
+            or type(value["started"]) is not int or not 0 <= value["started"] <= 10
+            or type(value["failed"]) is not int or not 0 <= value["failed"] <= 10):
+        return None
+    return value
+
+
+def read_refusal_observation(path, run_id, case):
+    """Project the bounded challenge/complete diagnostic, never request data."""
+    fields = {
+        "attempt", "key", "ch_started", "ch_failed", "ch_finished", "ch_status",
+        "co_started", "co_failed", "co_finished", "oracle_status", "returned",
+        "signed_out", "single", "envelope", "reason",
+    }
+    value = read_response_receipt(path, run_id, case, fields)
+    if (value is None or type(value["attempt"]) is not str
+            or value["attempt"] not in ("cancel", "unlinked", "same-name", "wrong-password", "disabled")):
+        return None
+    for name in ("key", "returned", "signed_out", "single", "envelope", "reason"):
+        if type(value[name]) is not bool:
+            return None
+    for name in ("ch_started", "ch_failed", "ch_finished",
+                 "co_started", "co_failed", "co_finished"):
+        if type(value[name]) is not int or not 0 <= value[name] <= 10:
+            return None
+    for name in ("status", "oracle_status", "ch_status"):
+        if type(value[name]) is not int or (value[name] != 0 and not 100 <= value[name] <= 599):
+            return None
+    return value
+
+
 class Campaign:
     def __init__(self, runtime):
         self.r = runtime
@@ -637,6 +675,14 @@ class Campaign:
                                                         self.state["run_id"], case, set())
                         if receipt is not None:
                             process[f"test_{hop}_status"] = receipt["status"]
+                    observation = read_revoked_mfa_observation(
+                        output / "private/summary.json.revoked-mfa.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["revoked_mfa_observation"] = observation
+                    observation = read_refusal_observation(
+                        output / "private/summary.json.refusal.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["refusal_observation"] = observation
                     # Correlate a lost browser response with the actual bridge
                     # transition. Neither the proof nor its identifier leaves SQL.
                     try:

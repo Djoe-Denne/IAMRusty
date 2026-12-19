@@ -1,8 +1,12 @@
-//! One-shot commands for browser correlation, upstream proof and code redemption.
+//! One-shot commands for the sign-in bridge and independent provisioning writer.
 
 mod factory;
+mod provisioning;
 
 pub use factory::{CommandRegistryFactory, WorkConnectMetrics};
+pub use provisioning::{
+    ApplyProvisioningCommand, ClaimSourceCommand, DrainNextCommand, StageSnapshotCommand,
+};
 
 use crate::{BeginFailure, BeginOutcome, Bridge, Tokens};
 use async_trait::async_trait;

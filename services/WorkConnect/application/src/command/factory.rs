@@ -1,9 +1,10 @@
-//! Assemble one registry for the immutable connection catalogue.
+//! Assemble one registry for the connection catalogue and provisioning writer.
 
 use super::{
-    BeginAuthorizationCommand, BeginAuthorizationCommandHandler, BridgeErrorMapper,
-    CompleteAuthenticationCommand, CompleteAuthenticationCommandHandler,
-    RedeemAuthorizationCodeCommand, RedeemAuthorizationCodeCommandHandler,
+    provisioning::ProvisioningHandler, ApplyProvisioningCommand, BeginAuthorizationCommand,
+    BeginAuthorizationCommandHandler, BridgeErrorMapper, ClaimSourceCommand,
+    CompleteAuthenticationCommand, CompleteAuthenticationCommandHandler, DrainNextCommand,
+    RedeemAuthorizationCodeCommand, RedeemAuthorizationCodeCommandHandler, StageSnapshotCommand,
 };
 use crate::Bridge;
 use async_trait::async_trait;
@@ -19,10 +20,11 @@ use std::{
     fmt::Write as _,
     sync::{Arc, Mutex, MutexGuard},
 };
+use work_connect_domain::port::repository::ProvisioningRepository;
 
 /// Bounded in-process aggregates over the framework command-metrics stream.
 ///
-/// Only the three registered `WorkConnect` command types are aggregated, keyed
+/// Only the three sign-in command types are aggregated, keyed
 /// solely by command type and success, so the series count stays at six
 /// counters plus three duration aggregates. Error detail, connection
 /// identity and all request data are deliberately excluded: the framework
@@ -115,16 +117,18 @@ impl MetricsCollector for WorkConnectMetrics {
     }
 }
 
-/// Factory for the three state-changing operations.
+/// Factory for the service's one-shot command handlers.
 pub struct CommandRegistryFactory;
 
 impl CommandRegistryFactory {
-    /// Each handler resolves its own connection from the same boot-time catalogue.
+    /// The sign-in handlers resolve connections from the boot-time catalogue.
+    /// Provisioning uses the writer independently when supplied.
     ///
     /// Returns the registry together with its metrics aggregates handle.
     #[must_use]
     pub fn create_work_connect_registry(
         connections: BTreeMap<String, Bridge>,
+        writer: Option<Arc<dyn ProvisioningRepository>>,
         config: &CommandConfig,
     ) -> (CommandRegistry, Arc<WorkConnectMetrics>) {
         let connections = Arc::new(connections);
@@ -147,10 +151,36 @@ impl CommandRegistryFactory {
         .register::<RedeemAuthorizationCodeCommand, _>(
             RedeemAuthorizationCodeCommand::KEY.into(),
             Arc::new(RedeemAuthorizationCodeCommandHandler(connections)),
-            mapper,
-        )
-        .build();
-        (registry, metrics)
+            mapper.clone(),
+        );
+        let registry = match writer {
+            Some(writer) => {
+                let provisioning = Arc::new(ProvisioningHandler(writer));
+                registry
+                    .register::<ClaimSourceCommand, _>(
+                        ClaimSourceCommand::KEY.into(),
+                        provisioning.clone(),
+                        mapper.clone(),
+                    )
+                    .register::<StageSnapshotCommand, _>(
+                        StageSnapshotCommand::KEY.into(),
+                        provisioning.clone(),
+                        mapper.clone(),
+                    )
+                    .register::<ApplyProvisioningCommand, _>(
+                        ApplyProvisioningCommand::KEY.into(),
+                        provisioning.clone(),
+                        mapper.clone(),
+                    )
+                    .register::<DrainNextCommand, _>(
+                        DrainNextCommand::KEY.into(),
+                        provisioning,
+                        mapper,
+                    )
+            }
+            None => registry,
+        };
+        (registry.build(), metrics)
     }
 }
 

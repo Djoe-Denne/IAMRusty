@@ -205,6 +205,14 @@ impl IAMRustyApp {
         )
     }
 
+    /// Trusted Hive host capability, enabled independently of standalone HTTP.
+    #[must_use]
+    pub fn directory_enrollment_fence(
+        &self,
+    ) -> Option<Arc<dyn iam_domain::port::directory_enrollment::DirectoryEnrollmentFence>> {
+        self.http_security.directory_enrollment_fence()
+    }
+
     /// Organization-signer application façade (ADR-0306 `InProcess` injection).
     ///
     /// Present when JWT/signing registry was wired at build time. Callers in the
@@ -304,6 +312,10 @@ pub async fn build_and_run(
     server_config: ServerConfig,
     maybe_event_publisher: Option<Arc<MultiQueueEventPublisher<DomainError>>>,
 ) -> Result<()> {
+    config
+        .directory_enrollment
+        .validate_standalone()
+        .map_err(anyhow::Error::msg)?;
     let app_state = Box::pin(build_app_state(config.clone(), maybe_event_publisher)).await?;
     run_server(app_state, server_config).await
 }
@@ -818,6 +830,15 @@ fn setup_browser_http_security(
     IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
         .with_browser_sessions(browser)
         .with_work_administration(config)
+        .and_then(|security| {
+            security.with_directory_enrollment(config, || {
+                Arc::new(
+                    iam_infra::repository::work_connection::SeaOrmWorkConnectionRepository::new(
+                        writer.clone(),
+                    ),
+                )
+            })
+        })
         .map_err(anyhow::Error::msg)
 }
 

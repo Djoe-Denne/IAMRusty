@@ -16,10 +16,7 @@ impl SeaOrmWorkConnectionRepository {
         if reference.is_nil() {
             return Err(Refusal::OperationConflict.into());
         }
-        let tx = self.writer.begin().await.map_err(storage)?;
-        tx.execute_unprepared("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .await
-            .map_err(storage)?;
+        let tx = self.administration_transaction(organization).await?;
         let inserted = tx
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
@@ -76,7 +73,7 @@ impl SeaOrmWorkConnectionRepository {
         if reference.is_nil() {
             return Err(Refusal::OperationConflict.into());
         }
-        let tx = self.writer.begin().await.map_err(storage)?;
+        let tx = self.administration_transaction(organization).await?;
         let row = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,

@@ -618,14 +618,16 @@ async fn selector_kind_and_organization_are_bound_before_dispatch_to_storage() {
             .unwrap_err();
         assert_class(&error, "work_connection_invalid");
     }
+    assert_eq!(writer.reads.load(Ordering::SeqCst), 0);
     let disabled = service(&AppConfig::default(), writer.clone());
     let empty = list_work_connections(&disabled, auth, org).await.unwrap();
     assert!(empty.connections.is_empty() && empty.registrations.is_empty());
+    assert_eq!(writer.reads.load(Ordering::SeqCst), 1);
     let missing = work_connection_receipt(&disabled, auth, org, Uuid::new_v4())
         .await
         .unwrap_err();
     assert_class(&missing, "work_connection_not_found");
-    assert_eq!(writer.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(writer.reads.load(Ordering::SeqCst), 1);
     assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
 }
 

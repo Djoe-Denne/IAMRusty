@@ -3,6 +3,8 @@
 //! This crate provides IAM-specific configuration structures including federated `IdP`
 //! connectors and JWT configuration, while re-exporting core configuration utilities from rustycog-config.
 
+pub mod directory_enrollment;
+
 // Re-export core configuration from rustycog-config
 pub use rustycog::config::{
     clear_all_caches, generate_default_config_toml, load_config_fresh, load_config_part,
@@ -978,6 +980,9 @@ pub struct AppConfig {
     /// Exact authenticated Hive client certificate DNS SAN for the private RPC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_administration_hive_san: Option<String>,
+    /// Disabled until every serving S01 writer supports the enrollment fence.
+    #[serde(default)]
+    pub directory_enrollment: directory_enrollment::DirectoryEnrollmentConfig,
     /// JWT configuration
     pub jwt: JwtConfig,
     /// Logging configuration
@@ -1129,6 +1134,7 @@ impl ConfigLoader<Self> for AppConfig {
             idp: IdpConfig::default(),
             work_connections: Vec::new(),
             work_administration_hive_san: None,
+            directory_enrollment: directory_enrollment::DirectoryEnrollmentConfig::default(),
             jwt: JwtConfig {
                 secret: SecretStorage::PlainText {
                     value: "your-256-bit-secret-key-change-this-in-production".to_string(),

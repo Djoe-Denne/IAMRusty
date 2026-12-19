@@ -183,6 +183,10 @@ data:
                               match: {path: /iam/internal/auth/browser-session/fallback}
                               direct_response: {status: 404}
                               typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_directory_enrollment
+                              match: {prefix: /iam/internal/directory-enrollment/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
                             - match:
                                 prefix: "/iam/"
                               route:

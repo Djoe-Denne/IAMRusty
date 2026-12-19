@@ -16,14 +16,19 @@ argon2.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
+ldap-client-ber = "=0.8.0"
+ldap-client-proto = "=0.8.0"
 openidconnect.workspace = true
 rsa.workspace = true
+rustycog = { package = "rustycog-framework", version = "0.1.1", default-features = false, features = ["outbox"] }
 saml-rs = "0.8.0"
 rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 sea-orm.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["tls12"] }
 url.workspace = true
 uuid.workspace = true
 zeroize = "=1.8.2"

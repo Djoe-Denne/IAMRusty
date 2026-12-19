@@ -1,4 +1,6 @@
 use hive_application::command::work_connection::WorkAdministrationHandler;
+use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
+use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use hive_domain::port::work_connection::IamWorkConnectionClient;
 use hive_infra::{
     iam::work_connection::HttpWorkConnectionClient,
@@ -103,6 +105,8 @@ pub type IamSignerClient = Arc<dyn hive_domain::port::service::IamOrganizationSi
 #[derive(Clone, Default)]
 pub struct HiveOutboundOverrides {
     pub iam_work_connections: Option<Arc<dyn IamWorkConnectionClient>>,
+    /// Dedicated close capability; not an organization-signer or S01 credential.
+    pub iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>>,
     /// IAM organization-signer client. `None` → HTTP (ADR-0306).
     pub iam_organization_signer: Option<IamSignerClient>,
 }
@@ -113,6 +117,7 @@ pub struct Application {
     pub state: AppState,
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
+    directory_enrollment: Option<DirectoryEnrollmentCoordinator>,
 }
 
 impl Application {
@@ -143,9 +148,12 @@ impl Application {
             OpenFgaPermissionChecker::new(config.openfga.clone())
                 .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration: {e}"))?,
         );
+        let writer = Arc::new(WriterAdministration(db_write.clone()));
+        let directory_enrollment =
+            enrollment_coordinator(&config, writer.clone(), overrides.iam_enrollment_fence).await?;
         let work_administration = WorkAdministrationHandler {
             iam: work_client(&config, overrides.iam_work_connections)?,
-            writer: Arc::new(WriterAdministration(db_write.clone())),
+            writer,
             uncached: raw_checker.clone(),
             policy: principal_policy.clone(),
         };
@@ -205,7 +213,14 @@ impl Application {
             state,
             outbox_dispatcher,
             readiness,
+            directory_enrollment,
         })
+    }
+
+    /// Internal resume capability. No routes or scheduled work use it.
+    #[must_use]
+    pub const fn directory_enrollment(&self) -> Option<&DirectoryEnrollmentCoordinator> {
+        self.directory_enrollment.as_ref()
     }
 
     /// Start the HTTP server.
@@ -526,6 +541,29 @@ fn work_client(
     )))
 }
 
+async fn enrollment_coordinator(
+    config: &AppConfig,
+    writer: Arc<WriterAdministration>,
+    injected: Option<Arc<dyn IamEnrollmentFence>>,
+) -> Result<Option<DirectoryEnrollmentCoordinator>, Error> {
+    if !config.directory_enrollment.enabled {
+        return Ok(None);
+    }
+    let adapter = if let Some(adapter) = injected {
+        adapter
+    } else {
+        let config = config.clone();
+        let adapter = tokio::task::spawn_blocking(move || {
+            hive_infra::iam::directory_enrollment::HttpIamEnrollmentFence::from_config(&config)
+        })
+        .await
+        .map_err(|_| Error::msg("Directory enrollment transport setup failed"))?
+        .map_err(Error::msg)?;
+        Arc::new(adapter)
+    };
+    Ok(Some(DirectoryEnrollmentCoordinator::new(writer, adapter)))
+}
+
 /// Resolve IAM organization-signer client (ADR-0306).
 ///
 /// Without injection → HTTP adapter. With setter → injected capability (`InProcess`).
@@ -668,6 +706,7 @@ impl AppBuilder {
             overrides: HiveOutboundOverrides {
                 iam_organization_signer: None,
                 iam_work_connections: None,
+                iam_enrollment_fence: None,
             },
         }
     }

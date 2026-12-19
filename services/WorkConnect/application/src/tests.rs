@@ -1,3 +1,5 @@
+mod provisioning;
+
 use super::{
     digest, Arc, Authenticator, Authorization, BeginFailure, BeginOutcome, Bridge, Connection,
     Evidence, Failure, Signer, Transaction, TransactionRepository,
@@ -179,10 +181,17 @@ async fn login_test_and_signup_codes_are_bound_to_the_selected_callback() {
 fn service(
     connections: BTreeMap<String, Bridge>,
 ) -> (GenericCommandService, Arc<WorkConnectMetrics>) {
+    registry(connections, Arc::new(provisioning::Writer::default()))
+}
+
+fn registry(
+    connections: BTreeMap<String, Bridge>,
+    writer: Arc<dyn work_connect_domain::port::repository::ProvisioningRepository>,
+) -> (GenericCommandService, Arc<WorkConnectMetrics>) {
     let mut config = CommandConfig::default();
     config.retry.max_attempts = 3;
     let (registry, metrics) =
-        CommandRegistryFactory::create_work_connect_registry(connections, &config);
+        CommandRegistryFactory::create_work_connect_registry(connections, Some(writer), &config);
     (GenericCommandService::new(Arc::new(registry)), metrics)
 }
 

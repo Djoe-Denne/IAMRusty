@@ -4,7 +4,7 @@ title: Synchronize users, groups and memberships from my enterprise
 status: Accepted intent
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-12T16:00:14Z'
+updated_date: '2026-12-19T00:18:03Z'
 labels:
   - enterprise
   - business
@@ -38,3 +38,9 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [SCIM schema](ht
 - [ ] #3 E3 - I can distinguish a successful synchronization from an incomplete one and see changes and unresolved entries. Missing data in a partial read is not a confirmed removal.
 - [ ] #4 E4 - A synchronized identity can receive its intended access only after a trusted association with the correct person. Ambiguous matches remain unresolved, including identical email addresses.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+STORY-029.02 draft evidence: E1 has writer-level source conflict tests and a read-only OpenLDAP candidate; public authority selection remains unverified. E2 has reducer, PostgreSQL, and sealed OpenLDAP reader evidence; no deployed synchronization journey is qualified. E3 has reader-level incomplete detection; administrative visibility is pending. E4 still depends on trusted IAM association and explicit Hive access attribution. No parent acceptance criterion was changed or checked.
+<!-- SECTION:NOTES:END -->

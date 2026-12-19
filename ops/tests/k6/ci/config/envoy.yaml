@@ -170,6 +170,9 @@ static_resources:
                         - match: {prefix: /iam/internal/organizations/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/internal/directory-enrollment/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
                         - match: {prefix: /iam/}
                           route: {cluster: iam}
                 http_filters:

@@ -7,6 +7,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub mod port;
+pub mod provisioning;
 
 /// Closed failure categories, with no protocol payload or credential details.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

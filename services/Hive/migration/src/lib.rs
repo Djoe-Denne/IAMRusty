@@ -3,6 +3,7 @@ pub use sea_orm_migration::prelude::*;
 mod m20240101_000001_initial_schema;
 mod m20261028_000002_owner_issuer;
 mod m20261218_000001_directory_authority;
+mod m20261219_000001_directory_enrollments;
 
 pub struct Migrator;
 
@@ -13,6 +14,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20240101_000001_initial_schema::Migration),
             Box::new(m20261028_000002_owner_issuer::Migration),
             Box::new(m20261218_000001_directory_authority::Migration),
+            Box::new(m20261219_000001_directory_enrollments::Migration),
         ]
     }
 }

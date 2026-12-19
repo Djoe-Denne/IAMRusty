@@ -16,6 +16,7 @@ use crate::{
 /// Validated dependencies shared by every router of one IAM application.
 pub struct IamHttpSecurityContext {
     hive_peer: Option<Arc<crate::handlers::work_administration::HivePeer>>,
+    pub(crate) directory_enrollment: Option<crate::directory_enrollment::DirectoryEnrollment>,
     platform_issuer: PlatformIssuer,
     rate_limiter: Arc<AuthRateLimiter>,
     oauth: Arc<OAuthRouteContext>,
@@ -38,6 +39,7 @@ impl IamHttpSecurityContext {
     ) -> Self {
         Self {
             hive_peer: None,
+            directory_enrollment: None,
             platform_issuer,
             rate_limiter,
             oauth,
@@ -84,6 +86,32 @@ impl IamHttpSecurityContext {
 
     pub(crate) fn hive_peer(&self) -> Option<Arc<crate::handlers::work_administration::HivePeer>> {
         self.hive_peer.clone()
+    }
+
+    /// # Errors
+    /// Rejects invalid private transport settings for an enabled capability.
+    pub fn with_directory_enrollment(
+        mut self,
+        config: &iam_configuration::AppConfig,
+        fence: impl FnOnce()
+            -> Arc<dyn iam_domain::port::directory_enrollment::DirectoryEnrollmentFence>,
+    ) -> Result<Self, &'static str> {
+        if config.directory_enrollment.enabled {
+            self.directory_enrollment = Some(
+                crate::directory_enrollment::DirectoryEnrollment::new(config, fence())?,
+            );
+        }
+        Ok(self)
+    }
+
+    /// Trusted in-process capability, independent of HTTP credentials.
+    #[must_use]
+    pub fn directory_enrollment_fence(
+        &self,
+    ) -> Option<Arc<dyn iam_domain::port::directory_enrollment::DirectoryEnrollmentFence>> {
+        self.directory_enrollment
+            .as_ref()
+            .map(|ctx| ctx.fence.clone())
     }
 
     #[must_use]

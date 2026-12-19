@@ -18,6 +18,10 @@ const secondIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:1
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
+// Bounded diagnostics for refused browser operations. Only booleans, counters
+// and observed statuses leave the browser; keys and response bodies stay private.
+let revokedMfaObservation = null;
+let refusalObservation = null;
 
 function inputs() {
   try {
@@ -347,13 +351,51 @@ function observeFailure(page, operation) {
     const envelope = typeof result.body?.error?.code === 'string'
       && !Object.prototype.hasOwnProperty.call(result.body, 'registration_token');
     return { single: result.single, status: result.status === status, envelope,
-      reason: envelope && result.body.error.code === code };
+      reason: envelope && result.body.error.code === code,
+      observed: Number.isInteger(result.status) ? result.status : 0 };
   };
+}
+
+// Keep the oracle above unchanged. These independent listeners only explain
+// whether the browser started, failed or finished each request.
+function observeRefusalRequests(page) {
+  const observed = {
+    challenge: { started: 0, failed: 0, finished: 0, status: 0 },
+    complete: { started: 0, failed: 0, finished: 0, status: 0 },
+  };
+  for (const operation of ['challenge', 'complete']) {
+    const url = `${origin}/iam/api/browser/${operation}`;
+    const state = observed[operation];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url() === url) state.started += 1;
+    });
+    page.on('requestfailed', (request) => {
+      if (request.method() === 'POST' && request.url() === url) state.failed += 1;
+    });
+    page.on('requestfinished', (request) => {
+      if (request.method() === 'POST' && request.url() === url) state.finished += 1;
+    });
+    page.on('response', (response) => {
+      if (response.request().method() === 'POST' && response.url() === url) {
+        state.status = response.status();
+      }
+    });
+  }
+  return observed;
 }
 
 async function refusal(entry, attempt, user = 'alex') {
   const context = await browser.newContext();
+  // Read only a boolean before application scripts run on the return document.
+  // The key itself never leaves the browser.
+  await context.addInitScript(`
+    window.__ldapKeyAtDocumentStart = (() => {
+      try { return Boolean(window.sessionStorage.getItem('oodhive-enterprise-login-key')); }
+      catch { return false; }
+    })();
+  `);
   const page = await context.newPage();
+  const requests = observeRefusalRequests(page);
   try {
     const failure = observeFailure(page, 'complete');
     const other = attempt === 'same-name';
@@ -362,8 +404,27 @@ async function refusal(entry, attempt, user = 'alex') {
     await press(page, other ? 'Annuaire Nova' : 'Annuaire Orion');
     await directory(page, attempt, user, other ? fixture.second : fixture);
     const returned = await ready(page, `${origin}/login/complete?method=work`, 'main [role="alert"]');
+    const key = await page.evaluate(() => window.__ldapKeyAtDocumentStart === true).catch(() => false);
     const result = await failure(400, expected);
     const anonymous = await signedOut(context);
+    refusalObservation = {
+      attempt,
+      key,
+      ch_started: requests.challenge.started,
+      ch_failed: requests.challenge.failed,
+      ch_finished: requests.challenge.finished,
+      ch_status: requests.challenge.status,
+      co_started: requests.complete.started,
+      co_failed: requests.complete.failed,
+      co_finished: requests.complete.finished,
+      status: requests.complete.status,
+      oracle_status: result.observed,
+      returned: Boolean(returned),
+      signed_out: anonymous,
+      single: Boolean(result.single),
+      envelope: Boolean(result.envelope),
+      reason: Boolean(result.reason),
+    };
     if (!contract.check(result, {
       [`${attempt}-browser-return`]: () => returned,
       [`${attempt}-one-completion`]: (r) => r.single,
@@ -557,6 +618,13 @@ async function revokeDuringMfa(operator, factor) {
     && attempt?.reference_id === key && /^[\w-]{43}$/.test(attempt?.entry));
   const context = await browser.newContext();
   const page = await context.newPage();
+  const started = [], failed = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) started.push(req.url());
+  });
+  page.on('requestfailed', (req) => {
+    if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) failed.push(req.url());
+  });
   try {
     const failure = observeFailure(page, 'mfa');
     await page.goto(`${origin}/login?entry=${attempt.entry}`);
@@ -571,7 +639,17 @@ async function revokeDuringMfa(operator, factor) {
     await submitFactor(page, factor);
     const refused = await until(page, (selector) => Boolean(document.querySelector(selector)), 'main [role=alert]');
     const result = await failure(409, 'flow_unavailable');
-    expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && await signedOut(context));
+    const anonymous = await signedOut(context);
+    revokedMfaObservation = {
+      status: result.observed,
+      alert: Boolean(refused),
+      started: started.length,
+      failed: failed.length,
+      single: Boolean(result.single),
+      reason: Boolean(result.reason),
+      signed_out: anonymous,
+    };
+    expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && anonymous);
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -659,6 +737,12 @@ export function handleSummary(data) {
     if (Number.isInteger(status)) {
       summary[`${__ENV.K6_SUMMARY_PATH}.ldap-${hop}.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
     }
+  }
+  if (revokedMfaObservation) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.revoked-mfa.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...revokedMfaObservation });
+  }
+  if (refusalObservation) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.refusal.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...refusalObservation });
   }
   return summary;
 }

@@ -1,9 +1,10 @@
 ---
 id: STORY-029.02
 title: Reconcile read-only LDAP and AD directory snapshots
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
+updated_date: '2026-12-19T11:04:58Z'
 labels:
   - enterprise
   - technical
@@ -12,6 +13,7 @@ dependencies:
 documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
+  - docs/contracts/controlled-directory-provisioning.md
 parent_task_id: STORY-029
 type: task
 ordinal: 64000
@@ -35,3 +37,21 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 - [ ] #1 E1 - Verify initial and subsequent imports, renames, membership changes and explicit deactivation with representative LDAP and AD fixtures. Confirm no writes to the source directory.
 - [ ] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required for E1/E2. The deployed WorkConnect path must prove authoritative, read-only directory snapshots and distinguish incomplete results from published changes. PR #142 is interactive OpenLDAP evidence only; Microsoft AD DS qualification remains unavailable. No acceptance criterion is claimed by this preflight.
+
+Draft validation: Windows-native unit and PostgreSQL tests exercise the recovered reducer and writer. A real, isolated OpenLDAP test verifies a paginated sealed export against an independent manifest and rejects a successful ACL-filtered view. The LDAP transport requires bounds before decoding, and production enrollment, reporting, outbox delivery, deployed k6, and Microsoft AD DS qualification are outstanding. E1 and E2 remain unchecked.
+
+The sealed OpenLDAP reader now has bounded predecode framing and a passing native protocol run. The dormant IAM S01 gate passed 20 native writer tests, including the close-versus-draft race and denial of Test OAuth state creation after closure. There is still no production enrollment handshake, deployed run reporting, outbox delivery, provisioning k6 result, or Microsoft AD DS snapshot qualification.
+
+Hive writer checkpoint: all 25 native organization API cases passed. The reservation, exact acknowledgement and internal recovery preserve Pending, and deletion of a pending organization has a redacted 409 with unchanged writer state. The preceding dd3451c3 draft passed required CI and CodeQL with 95.6% Sonar new-code coverage on changed Rust. Private Hive-to-IAM transport, active WorkConnect enrollment and reporting, broker delivery, deployed k6, and the Microsoft qualification remain outstanding.
+
+Run processor checkpoint: the internal WorkConnect processor passed 9 native protocol cases and 73 unit cases; it refuses raw LDAP writer input, stale attempts and stale reports. The hosted k6 campaign on the previous head failed one interactive sign-in check (auth-work-ldap revoked-mfa-no-session). The product path for that check is unchanged from PR #142 and is covered by passing native tests; the campaign does not publish which part of the check failed, so the scenario now records a bounded observation for the next campaign. No provisioning k6 scenario, broker delivery, deployed administration or Microsoft qualification exists yet.
+
+Qualification update: head ef1aa49e aligns the story branch with master d7cc708; test merge 63045f1c has the required parents. Producer CI 50476495341/1 passed all 60 jobs, and CodeQL Rust/automation passed. Hosted campaign 50476954224/1 and its independent revision verification passed on merge 63045f1c using producer 50476495341/1. All 16 cases completed; auth-work-ldap passed 108/108 checks in one iteration and 21 requests, including cancel-* and revoked-mfa-no-session. SAN restoration, sandbox/renderer observation and cleanup passed with zero owned running resources. Diagnostic commit ff0176cf adds a bounded refusal receipt without changing the oracle; 26 campaign and 10 scenario-contract tests passed locally. Earlier functional failures did not reproduce, and no failure receipt is published on a successful case, so no product root cause is claimed. The earlier 50476017617 admission failure was PR_E2E_MERGE_IDENTITY from a stale base and was fixed by the ef1aa49e alignment. PR #144 remains draft and unmerged. Activation, broker delivery, deployed provisioning k6 and Microsoft AD DS qualification remain outstanding; acceptance criteria are unchanged and unchecked.
+
+Delivery waiver: the user explicitly requested pushing this backlog update and merging PR #144 without waiting for a new check. The successful hosted campaign applies to head ef1aa49e and test merge 63045f1c, not to the new backlog-commit head. No admin bypass is authorized by this note.
+<!-- SECTION:NOTES:END -->

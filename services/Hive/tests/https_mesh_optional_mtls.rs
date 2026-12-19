@@ -364,3 +364,5 @@ async fn administration_transport_preserves_issuer_and_never_redirects_credentia
         "a followed redirect would return a conflict"
     );
 }
+#[path = "https_mesh_optional_mtls/directory_enrollment.rs"]
+mod directory_enrollment;

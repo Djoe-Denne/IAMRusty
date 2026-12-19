@@ -1,11 +1,19 @@
 //! PostgreSQL is the shared consumption authority across replicas.
 
+mod claims;
+mod openldap_runs;
+mod outbox;
+mod publication;
+
+pub use openldap_runs::{OpenLdapAttempt, OpenLdapWork, RunOutcome, RunReport};
+pub use outbox::RevisionClaim;
+
 use async_trait::async_trait;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::time::Duration;
 use work_connect_domain::{port::repository::TransactionRepository, Failure, Transaction};
 
-/// Writer-only short-lived proof store.
+/// Shared writer pool for independent proof and provisioning repositories.
 #[derive(Clone)]
 pub struct Store(PgPool);
 
