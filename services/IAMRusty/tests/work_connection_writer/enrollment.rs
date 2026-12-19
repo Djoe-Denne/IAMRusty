@@ -121,7 +121,10 @@ async fn assert_exact_close(
         .close_administration_for_enrollment(org, operation, intent)
         .await
         .unwrap();
-    for (other_operation, other_intent) in [(operation, [8; 32]), (Uuid::new_v4(), intent)] {
+    let mut different_intent = intent;
+    different_intent[0] ^= 1;
+    for (other_operation, other_intent) in [(operation, different_intent), (Uuid::new_v4(), intent)]
+    {
         assert_eq!(
             writer
                 .close_administration_for_enrollment(org, other_operation, other_intent)
