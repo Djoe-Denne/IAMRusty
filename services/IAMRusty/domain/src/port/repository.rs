@@ -87,19 +87,17 @@ pub trait UserEmailReadRepository {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Get all emails for a user
-    async fn find_by_user_id(&self, user_id: Uuid) -> Result<Vec<UserEmail>, Self::Error>;
+    async fn emails_for_user(&self, user_id: Uuid) -> Result<Vec<UserEmail>, Self::Error>;
 
     /// Get a specific email by its ID
-    async fn find_by_id(&self, id: Uuid) -> Result<Option<UserEmail>, Self::Error>;
+    async fn email_by_id(&self, id: Uuid) -> Result<Option<UserEmail>, Self::Error>;
 
     /// Find a user email by email address
-    async fn find_by_email(&self, email: &str) -> Result<Option<UserEmail>, Self::Error>;
+    async fn email_by_address(&self, email: &str) -> Result<Option<UserEmail>, Self::Error>;
 
     /// Get the primary email for a user
-    async fn find_primary_by_user_id(
-        &self,
-        user_id: Uuid,
-    ) -> Result<Option<UserEmail>, Self::Error>;
+    async fn primary_email_for_user(&self, user_id: Uuid)
+        -> Result<Option<UserEmail>, Self::Error>;
 }
 
 /// Write operations for `UserEmail` entity
@@ -149,24 +147,21 @@ pub trait TokenReadRepository {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Get tokens for a user and provider
-    async fn get_provider_tokens(
+    async fn provider_tokens(
         &self,
         user_id: Uuid,
         provider: &Provider,
     ) -> Result<Option<ProviderTokens>, Self::Error>;
 
     /// Get provider link information (`user_id`, provider, `provider_user_id`)
-    async fn get_provider_link(
+    async fn provider_link(
         &self,
         user_id: Uuid,
         provider: &Provider,
     ) -> Result<Option<ProviderLink>, Self::Error>;
 
     /// Get all provider links for a user
-    async fn get_user_provider_links(
-        &self,
-        user_id: Uuid,
-    ) -> Result<Vec<ProviderLink>, Self::Error>;
+    async fn user_provider_links(&self, user_id: Uuid) -> Result<Vec<ProviderLink>, Self::Error>;
 }
 
 /// Write operations for `OAuth2` tokens

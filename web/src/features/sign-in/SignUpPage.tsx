@@ -33,6 +33,40 @@ export function SignUpPage() {
     active.current = null;
   }, []);
 
+  async function performWork(body: Record<string, string>, request: AbortController) {
+    const choice = choices?.find(item => item.connection_id === body.connection_id && item.signup_available);
+    if (!work || !choice) throw new BrowserSignInError("flow_unavailable");
+    const result = await startWorkSignup(work.entry, choice.connection_id, work.returnTo, request.signal);
+    if (active.current !== request || request.signal.aborted) return;
+    rememberWork("signup", work, result.bindingKeyId);
+    window.location.assign(result.authorizationUrl);
+  }
+
+  async function performGithub(request: AbortController) {
+    const destination = await startGithubSignup(request.signal);
+    if (active.current === request && !request.signal.aborted) window.location.assign(destination);
+  }
+
+  async function performResend(request: AbortController) {
+    await resendVerification(email, request.signal);
+    if (active.current !== request || request.signal.aborted) return;
+    setState({ kind: "inbox", resent: true });
+  }
+
+  async function performCredentials(
+    operation: "signup" | "signup_complete", body: Record<string, string>, request: AbortController,
+  ) {
+    const result = await browserSignup(operation, body, request.signal, bindingKeyId.current);
+    if (active.current !== request || request.signal.aborted) return;
+    bindingKeyId.current = result.bindingKeyId;
+    if (result.kind === "username_required") {
+      setEmail(body.email ?? "");
+      setState({ kind: "username" });
+    } else {
+      setState({ kind: "inbox" });
+    }
+  }
+
   async function perform(
     operation: "signup" | "signup_complete" | "resend" | "github" | "work",
     body: Record<string, string>,
@@ -42,31 +76,10 @@ export function SignUpPage() {
     active.current = request;
     setState(previous => ({ kind: previous.kind, pending: true }));
     try {
-      if (operation === "work") {
-        const choice = choices?.find(item => item.connection_id === body.connection_id && item.signup_available);
-        if (!work || !choice) throw new BrowserSignInError("flow_unavailable");
-        const result = await startWorkSignup(work.entry, choice.connection_id, work.returnTo, request.signal);
-        if (active.current !== request || request.signal.aborted) return;
-        rememberWork("signup", work, result.bindingKeyId);
-        window.location.assign(result.authorizationUrl);
-      } else if (operation === "github") {
-        const destination = await startGithubSignup(request.signal);
-        if (active.current === request && !request.signal.aborted) window.location.assign(destination);
-      } else if (operation === "resend") {
-        await resendVerification(email, request.signal);
-        if (active.current !== request || request.signal.aborted) return;
-        setState({ kind: "inbox", resent: true });
-      } else {
-        const result = await browserSignup(operation, body, request.signal, bindingKeyId.current);
-        if (active.current !== request || request.signal.aborted) return;
-        bindingKeyId.current = result.bindingKeyId;
-        if (result.kind === "username_required") {
-          setEmail(body.email ?? "");
-          setState({ kind: "username" });
-        } else {
-          setState({ kind: "inbox" });
-        }
-      }
+      if (operation === "work") await performWork(body, request);
+      else if (operation === "github") await performGithub(request);
+      else if (operation === "resend") await performResend(request);
+      else await performCredentials(operation, body, request);
     } catch (error) {
       if (active.current !== request || request.signal.aborted) return;
       setState(previous => ({ kind: previous.kind, error: signupError(error) }));

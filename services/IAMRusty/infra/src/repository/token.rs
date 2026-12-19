@@ -59,7 +59,7 @@ impl TokenRepositoryImpl {
 impl TokenReadRepository for TokenRepositoryImpl {
     type Error = DbErr;
 
-    async fn get_provider_tokens(
+    async fn provider_tokens(
         &self,
         user_id: Uuid,
         provider: &Provider,
@@ -73,7 +73,7 @@ impl TokenReadRepository for TokenRepositoryImpl {
         Ok(tokens.and_then(Self::to_domain))
     }
 
-    async fn get_provider_link(
+    async fn provider_link(
         &self,
         user_id: Uuid,
         provider: &Provider,
@@ -89,10 +89,7 @@ impl TokenReadRepository for TokenRepositoryImpl {
             .transpose()?)
     }
 
-    async fn get_user_provider_links(
-        &self,
-        user_id: Uuid,
-    ) -> Result<Vec<ProviderLink>, Self::Error> {
+    async fn user_provider_links(&self, user_id: Uuid) -> Result<Vec<ProviderLink>, Self::Error> {
         let tokens = ProviderTokensEntity::find()
             .filter(provider_tokens::Column::UserId.eq(user_id))
             .all(&self.db)

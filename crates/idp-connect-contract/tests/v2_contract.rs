@@ -450,7 +450,7 @@ async fn both_v2_operations_reject_missing_wrong_stale_and_unprefixed_hmac_befor
         let bearer_only = f
             .server
             .post(&path)
-            .add_header("Authorization", "Bearer user-jwt-is-not-s2s-authentication")
+            .add_header("Authorization", "Bearer invalid")
             .content_type("application/json")
             .bytes(axum::body::Bytes::from(body.to_owned()))
             .await;

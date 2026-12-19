@@ -307,7 +307,7 @@ where
     pub async fn signup(&self, request: SignupRequest) -> Result<String, AuthError> {
         if let Ok(Some(existing_email)) = self
             .user_email_repository
-            .find_by_email(&request.email)
+            .email_by_address(&request.email)
             .await
         {
             return self.signup_existing_email(request, existing_email).await;
@@ -404,7 +404,7 @@ where
     ) -> Result<(User, UserEmail), AuthError> {
         let user_email = self
             .user_email_repository
-            .find_by_email(email)
+            .email_by_address(email)
             .await
             .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
             .ok_or(AuthError::InvalidCredentials)?;
@@ -479,7 +479,7 @@ where
         }
         let current_email = self
             .user_email_repository
-            .find_by_email(&user_email.email)
+            .email_by_address(&user_email.email)
             .await
             .map_err(|error| {
                 AuthError::RepositoryError(DomainError::RepositoryError(error.to_string()))
@@ -613,7 +613,7 @@ where
         // Find user email
         let mut user_email = self
             .user_email_repository
-            .find_by_email(&request.email)
+            .email_by_address(&request.email)
             .await
             .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
             .ok_or(AuthError::EmailNotFound)?;
@@ -653,7 +653,7 @@ where
     async fn verification_lookup_error(&self, email: &str) -> Result<AuthError, AuthError> {
         let user_email_exists = self
             .user_email_repository
-            .find_by_email(email)
+            .email_by_address(email)
             .await
             .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
             .is_some();
@@ -695,7 +695,7 @@ where
         // Find user by email
         let user_email_result = self
             .user_email_repository
-            .find_by_email(&request.email)
+            .email_by_address(&request.email)
             .await
             .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?;
 

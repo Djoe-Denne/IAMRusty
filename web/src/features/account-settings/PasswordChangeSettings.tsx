@@ -34,9 +34,9 @@ function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }
     try {
       await onChangePassword(current, next, controller.signal);
       if (!controller.signal.aborted) onChanged();
-    } catch (failure) {
+    } catch (error_) {
       if (!controller.signal.aborted) {
-        const detail = showError(failure);
+        const detail = showError(error_);
         if (detail.field !== "next") setCurrent("");
         if (detail.field !== "current") setNext("");
         setError(detail);
@@ -77,7 +77,7 @@ function PasswordChangeForm({ onChangePassword, showError, onCancel, onChanged }
   );
 }
 
-export function PasswordChangeSettings(props: Props) {
+export function PasswordChangeSettings(props: Readonly<Props>) {
   const [editing, setEditing] = useState(false);
   const [changed, setChanged] = useState(false);
   const action = useRef<HTMLButtonElement>(null);

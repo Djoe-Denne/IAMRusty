@@ -8,7 +8,7 @@ import { restorable, stateNames, testNames, validLabel, type Catalogue, type Det
 type Submit = { submit: (change: Change) => void };
 const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1 } as const;
 
-function Label({ value, update }: { value: string; update: (label: string) => void }) {
+function Label({ value, update }: Readonly<{ value: string; update: (label: string) => void }>) {
   const invalid = !!value && !validLabel(value);
   return <TextField required fullWidth name="label" label="Nom affiché" value={value}
     onChange={event => { update(event.target.value); }} error={invalid}
@@ -17,8 +17,8 @@ function Label({ value, update }: { value: string; update: (label: string) => vo
 }
 
 export function CreateConnection({ registrations, submit }: Pick<Catalogue, "registrations"> & Submit) {
-  const [selected, select] = useState(registrations[0]?.registration_id ?? "");
-  const [label, update] = useState("");
+  const [selected, setSelected] = useState(registrations[0]?.registration_id ?? "");
+  const [label, setLabel] = useState("");
   const option = registrations.find(item => item.registration_id === selected);
   if (!registrations.length) return <Typography>Aucun autre annuaire approuvé à ajouter.</Typography>;
   return (
@@ -27,21 +27,21 @@ export function CreateConnection({ registrations, submit }: Pick<Catalogue, "reg
       if (option && validLabel(label)) submit({ fact: "created", registration: option.registration_id, label });
     }}>
       <Typography variant="h5" component="h2" tabIndex={-1} data-admin-focus>Nouvelle connexion</Typography>
-      <ChoiceField label="Annuaire approuvé" value={selected} onChange={select}
+      <ChoiceField label="Annuaire approuvé" value={selected} onChange={setSelected}
         options={registrations.map(item => ({
           value: item.registration_id, label: `${item.protocol.toUpperCase()} · ${item.registration_id}`,
         }))} />
       {option && <Typography variant="body2">{option.registration_id} · configuration {option.default_version}</Typography>}
-      <Label value={label} update={update} />
+      <Label value={label} update={setLabel} />
       <Box><ActionButton type="submit" disabled={!option || !validLabel(label)}>Créer le brouillon</ActionButton></Box>
     </Stack>
   );
 }
 
 function EditDraft({ item, submit }: { item: Detail } & Submit) {
-  const [label, update] = useState(item.label);
+  const [label, setLabel] = useState(item.label);
   const versions = item.configuration_versions;
-  const [version, select] = useState(versions.includes(item.configuration_version) ? String(item.configuration_version) : "");
+  const [version, setVersion] = useState(versions.includes(item.configuration_version) ? String(item.configuration_version) : "");
   const approved = versions.find(value => String(value) === version);
   return (
     <Box component="details">
@@ -53,8 +53,8 @@ function EditDraft({ item, submit }: { item: Detail } & Submit) {
           body: { label, configuration_version: approved },
         });
       }}>
-        <Label value={label} update={update} />
-        <ChoiceField label="Configuration approuvée" onChange={select} value={version}
+        <Label value={label} update={setLabel} />
+        <ChoiceField label="Configuration approuvée" onChange={setVersion} value={version}
           options={[{ value: "", label: "Choisir une configuration", disabled: true },
             ...versions.map(value => ({ value: String(value), label: `Version ${String(value)}` }))]} />
         <Typography>Chaque modification crée une nouvelle révision à tester, sans changer l’accès actuel.</Typography>

@@ -113,7 +113,7 @@ where
         // Get the primary email
         let primary_email = self
             .user_email_repo
-            .find_primary_by_user_id(id)
+            .primary_email_for_user(id)
             .await
             .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
         let github_linked = self

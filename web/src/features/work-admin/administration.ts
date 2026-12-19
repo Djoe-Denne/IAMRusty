@@ -208,7 +208,10 @@ function parseChange(response: Reply, expected: Expected): Result {
     return { status: value.status, connection, version: version + 1 };
   }
   const created = fact === "created" || fact === "drafted" || fact === "rolled_back";
-  return parseReceipt(validate(response, created ? 201 : fact === "test_started" ? 202 : 200), response.etag, expected);
+  let status = 200;
+  if (created) status = 201;
+  else if (fact === "test_started") status = 202;
+  return parseReceipt(validate(response, status), response.etag, expected);
 }
 
 export async function mutate(scope: Scope, change: Change, signal: AbortSignal): Promise<Outcome> {

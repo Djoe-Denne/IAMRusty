@@ -226,7 +226,7 @@ where
         };
         let Ok(Some(user_email)) = self
             .user_email_repository
-            .find_by_email(&request.email)
+            .email_by_address(&request.email)
             .await
         else {
             return Ok(response);
@@ -285,7 +285,7 @@ where
         // Get user email for response
         let user_email = if let Ok(Some(user_email)) = self
             .user_email_repository
-            .find_primary_by_user_id(token.user_id)
+            .primary_email_for_user(token.user_id)
             .await
         {
             Some(user_email.email)

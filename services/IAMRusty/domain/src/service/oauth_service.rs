@@ -130,7 +130,7 @@ where
             .ok_or(DomainError::UserNotFound)?;
         let email = self
             .user_email_repository
-            .find_by_user_id(user.id)
+            .emails_for_user(user.id)
             .await
             .map_err(|_| DomainError::RepositoryError("saved address lookup failed".into()))?
             .into_iter()
@@ -250,7 +250,7 @@ where
 
         let tokens = self
             .token_repository
-            .get_provider_tokens(user_id, &provider)
+            .provider_tokens(user_id, &provider)
             .await
             .map_err(|e| DomainError::RepositoryError(e.to_string()))?
             .ok_or(DomainError::NoTokenForProvider)?;
@@ -282,7 +282,7 @@ where
         // Check if tokens exist for this user and provider
         let existing_tokens = self
             .token_repository
-            .get_provider_tokens(user_id, &provider)
+            .provider_tokens(user_id, &provider)
             .await
             .map_err(|e| DomainError::RepositoryError(e.to_string()))?;
 
@@ -367,21 +367,21 @@ mod missing_client_tests {
     #[async_trait::async_trait]
     impl TokenReadRepository for StubTokens {
         type Error = StubError;
-        async fn get_provider_tokens(
+        async fn provider_tokens(
             &self,
             _: Uuid,
             _: &Provider,
         ) -> Result<Option<ProviderTokens>, Self::Error> {
             Err(StubError)
         }
-        async fn get_provider_link(
+        async fn provider_link(
             &self,
             _: Uuid,
             _: &Provider,
         ) -> Result<Option<ProviderLink>, Self::Error> {
             Err(StubError)
         }
-        async fn get_user_provider_links(&self, _: Uuid) -> Result<Vec<ProviderLink>, Self::Error> {
+        async fn user_provider_links(&self, _: Uuid) -> Result<Vec<ProviderLink>, Self::Error> {
             Err(StubError)
         }
     }
@@ -406,16 +406,16 @@ mod missing_client_tests {
     #[async_trait::async_trait]
     impl UserEmailReadRepository for StubEmails {
         type Error = StubError;
-        async fn find_by_user_id(&self, _: Uuid) -> Result<Vec<UserEmail>, Self::Error> {
+        async fn emails_for_user(&self, _: Uuid) -> Result<Vec<UserEmail>, Self::Error> {
             Err(StubError)
         }
-        async fn find_by_id(&self, _: Uuid) -> Result<Option<UserEmail>, Self::Error> {
+        async fn email_by_id(&self, _: Uuid) -> Result<Option<UserEmail>, Self::Error> {
             Err(StubError)
         }
-        async fn find_by_email(&self, _: &str) -> Result<Option<UserEmail>, Self::Error> {
+        async fn email_by_address(&self, _: &str) -> Result<Option<UserEmail>, Self::Error> {
             Err(StubError)
         }
-        async fn find_primary_by_user_id(&self, _: Uuid) -> Result<Option<UserEmail>, Self::Error> {
+        async fn primary_email_for_user(&self, _: Uuid) -> Result<Option<UserEmail>, Self::Error> {
             Err(StubError)
         }
     }

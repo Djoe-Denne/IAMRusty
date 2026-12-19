@@ -38,7 +38,7 @@ interface AccountSettingsViewProps {
 
 export function AccountSettingsView({
   state, onRetry, saving, saved, saveError, onSave, onResetSave, logoutState, onSignOut, signInMethods, notice,
-}: AccountSettingsViewProps) {
+}: Readonly<AccountSettingsViewProps>) {
   const [editing, setEditing] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);

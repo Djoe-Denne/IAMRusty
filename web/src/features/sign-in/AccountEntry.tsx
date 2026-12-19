@@ -5,7 +5,7 @@ import { BrowserSignInError, browserAccount, browserLogout, hasSessionHint, sess
 import { useActivityRenewal } from "./useActivityRenewal";
 import { ProtectionNotice } from "./ProtectionNotice";
 
-export function AccountEntry({ signInPath }: { signInPath: string }) {
+export function AccountEntry({ signInPath }: Readonly<{ signInPath: string }>) {
   const [account, setAccount] = useState<VerifiedBrowserAccount | null>(null);
   const [logout, setLogout] = useState<"idle" | "pending" | "failed">("idle");
   const reading = useRef<AbortController | null>(null);

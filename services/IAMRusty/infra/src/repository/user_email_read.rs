@@ -40,7 +40,7 @@ impl UserEmailReadRepositoryImpl {
 impl UserEmailReadRepository for UserEmailReadRepositoryImpl {
     type Error = DbErr;
 
-    async fn find_by_user_id(&self, user_id: Uuid) -> Result<Vec<DomainUserEmail>, Self::Error> {
+    async fn emails_for_user(&self, user_id: Uuid) -> Result<Vec<DomainUserEmail>, Self::Error> {
         debug!("Reading user emails for user ID: {}", user_id);
         let emails = UserEmails::find()
             .filter(user_emails::Column::UserId.eq(user_id))
@@ -50,14 +50,14 @@ impl UserEmailReadRepository for UserEmailReadRepositoryImpl {
         Ok(emails.into_iter().map(Self::to_domain).collect())
     }
 
-    async fn find_by_id(&self, id: Uuid) -> Result<Option<DomainUserEmail>, Self::Error> {
+    async fn email_by_id(&self, id: Uuid) -> Result<Option<DomainUserEmail>, Self::Error> {
         debug!("Reading user email by ID: {}", id);
         let email = UserEmails::find_by_id(id).one(self.db.as_ref()).await?;
 
         Ok(email.map(Self::to_domain))
     }
 
-    async fn find_by_email(&self, email: &str) -> Result<Option<DomainUserEmail>, Self::Error> {
+    async fn email_by_address(&self, email: &str) -> Result<Option<DomainUserEmail>, Self::Error> {
         debug!("Reading user email by address");
         let user_email = UserEmails::find()
             .filter(user_emails::Column::Email.eq(email))
@@ -67,7 +67,7 @@ impl UserEmailReadRepository for UserEmailReadRepositoryImpl {
         Ok(user_email.map(Self::to_domain))
     }
 
-    async fn find_primary_by_user_id(
+    async fn primary_email_for_user(
         &self,
         user_id: Uuid,
     ) -> Result<Option<DomainUserEmail>, Self::Error> {

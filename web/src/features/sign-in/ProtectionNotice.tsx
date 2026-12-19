@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { consumeRecommendation, hasRecommendation } from "./browserClient";
 
-export function ProtectionNotice({ bindingKeyId }: { bindingKeyId: string }) {
+export function ProtectionNotice({ bindingKeyId }: Readonly<{ bindingKeyId: string }>) {
   const [visible, setVisible] = useState(() => hasRecommendation(bindingKeyId));
   useEffect(() => { consumeRecommendation(bindingKeyId); }, [bindingKeyId]);
   if (!visible) return null;

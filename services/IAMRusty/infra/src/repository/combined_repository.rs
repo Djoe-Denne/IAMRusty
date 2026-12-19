@@ -127,27 +127,24 @@ where
 {
     type Error = DbErr;
 
-    async fn get_provider_tokens(
+    async fn provider_tokens(
         &self,
         user_id: Uuid,
         provider: &Provider,
     ) -> Result<Option<ProviderTokens>, Self::Error> {
-        self.read_repo.get_provider_tokens(user_id, provider).await
+        self.read_repo.provider_tokens(user_id, provider).await
     }
 
-    async fn get_provider_link(
+    async fn provider_link(
         &self,
         user_id: Uuid,
         provider: &Provider,
     ) -> Result<Option<ProviderLink>, Self::Error> {
-        self.read_repo.get_provider_link(user_id, provider).await
+        self.read_repo.provider_link(user_id, provider).await
     }
 
-    async fn get_user_provider_links(
-        &self,
-        user_id: Uuid,
-    ) -> Result<Vec<ProviderLink>, Self::Error> {
-        self.read_repo.get_user_provider_links(user_id).await
+    async fn user_provider_links(&self, user_id: Uuid) -> Result<Vec<ProviderLink>, Self::Error> {
+        self.read_repo.user_provider_links(user_id).await
     }
 }
 

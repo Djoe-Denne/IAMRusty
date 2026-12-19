@@ -16,7 +16,7 @@ function errorCode(error: unknown) {
   return error instanceof BrowserSignInError ? error.code : undefined;
 }
 
-export function TotpSettings({ bindingKeyId, username, owner }: { bindingKeyId: string; username: string; owner: string }) {
+export function TotpSettings({ bindingKeyId, username, owner }: Readonly<{ bindingKeyId: string; username: string; owner: string }>) {
   const heading = useId();
   const messageId = useId();
   const active = useRef<AbortController | null>(null);
@@ -67,6 +67,53 @@ export function TotpSettings({ bindingKeyId, username, owner }: { bindingKeyId: 
     (formTarget ?? activationStatus.current ?? startButton.current ?? retryButton.current ?? headingRef.current)?.focus();
   }, [enrollment, pending, status]);
 
+  async function beginEnrollment(signal: AbortSignal) {
+    const setup = await browserBeginTotp(bindingKeyId, signal);
+    if (!signal.aborted) setEnrollment(setup);
+  }
+
+  async function confirmEnrollment(current: BrowserTotpEnrollment, signal: AbortSignal) {
+    const recoveryCode = await browserConfirmTotp(bindingKeyId, current, password, code, signal);
+    if (!signal.aborted) {
+      setRecovery(recoveryCode);
+      setEnrollment(undefined);
+      setStatus({ kind: "ready", factor: { enabled: true, enrollmentAvailable: false } });
+    }
+  }
+
+  async function cancelEnrollment(current: BrowserTotpEnrollment, signal: AbortSignal) {
+    setEnrollment(undefined);
+    await browserCancelTotp(bindingKeyId, current.id, signal);
+    if (!signal.aborted) {
+      setStatus({ kind: "loading" });
+      await readStatus(signal);
+    }
+  }
+
+  function failureMessage(reason: string | undefined, action: "begin" | "confirm" | "cancel"): string {
+    if (reason === "enrollment_not_found") return "Cette configuration n’est plus disponible.";
+    if (action === "cancel") return "Annulation non confirmée.";
+    if (action === "confirm") return "Activation non confirmée.";
+    return "Impossible de démarrer la configuration.";
+  }
+
+  async function failTotp(error: unknown, action: "begin" | "confirm" | "cancel", signal: AbortSignal) {
+    if (signal.aborted) return;
+    const reason = errorCode(error);
+    if (action === "confirm" && (reason === "invalid_credentials" || reason === "invalid_totp_confirmation")) {
+      setMessage("Le mot de passe ou le code est incorrect. Saisis à nouveau ton mot de passe actuel et le code à 6 chiffres affiché dans ton application.");
+      return;
+    }
+    if (action === "confirm" && reason === "totp_throttled") {
+      setMessage("Trop de tentatives. Patiente un instant avant de réessayer.");
+      return;
+    }
+    setEnrollment(undefined);
+    setMessage(failureMessage(reason, action));
+    setStatus({ kind: "loading" });
+    await readStatus(signal);
+  }
+
   async function run(action: "begin" | "confirm" | "cancel") {
     if (active.current) return;
     const request = new AbortController();
@@ -78,40 +125,11 @@ export function TotpSettings({ bindingKeyId, username, owner }: { bindingKeyId: 
     setPassword("");
     setCode("");
     try {
-      if (action === "begin") {
-        const setup = await browserBeginTotp(bindingKeyId, signal);
-        if (!signal.aborted) setEnrollment(setup);
-      } else if (enrollment && action === "confirm") {
-        const recoveryCode = await browserConfirmTotp(bindingKeyId, enrollment, password, code, signal);
-        if (!signal.aborted) {
-          setRecovery(recoveryCode);
-          setEnrollment(undefined);
-          setStatus({ kind: "ready", factor: { enabled: true, enrollmentAvailable: false } });
-        }
-      } else if (enrollment) {
-        setEnrollment(undefined);
-        await browserCancelTotp(bindingKeyId, enrollment.id, signal);
-        if (!signal.aborted) {
-          setStatus({ kind: "loading" });
-          await readStatus(signal);
-        }
-      }
+      if (action === "begin") await beginEnrollment(signal);
+      else if (enrollment && action === "confirm") await confirmEnrollment(enrollment, signal);
+      else if (enrollment) await cancelEnrollment(enrollment, signal);
     } catch (error) {
-      if (signal.aborted) return;
-      const reason = errorCode(error);
-      if (action === "confirm" && (reason === "invalid_credentials" || reason === "invalid_totp_confirmation")) {
-        setMessage("Le mot de passe ou le code est incorrect. Saisis à nouveau ton mot de passe actuel et le code à 6 chiffres affiché dans ton application.");
-      } else if (action === "confirm" && reason === "totp_throttled") {
-        setMessage("Trop de tentatives. Patiente un instant avant de réessayer.");
-      } else {
-        setEnrollment(undefined);
-        setMessage(reason === "enrollment_not_found" ? "Cette configuration n’est plus disponible."
-          : action === "cancel" ? "Annulation non confirmée."
-          : action === "confirm" ? "Activation non confirmée."
-          : "Impossible de démarrer la configuration.");
-        setStatus({ kind: "loading" });
-        await readStatus(signal);
-      }
+      await failTotp(error, action, signal);
     } finally {
       if (!signal.aborted) {
         active.current = null;
@@ -122,7 +140,7 @@ export function TotpSettings({ bindingKeyId, username, owner }: { bindingKeyId: 
 
   function confirm(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (password.trim() && /^[0-9]{6}$/.test(code)) void run("confirm");
+    if (password.trim() && /^\d{6}$/.test(code)) void run("confirm");
   }
 
   return (

@@ -276,7 +276,7 @@ where
         // Get user's primary email
         let user_email = self
             .user_email_repo
-            .find_by_user_id(user_id)
+            .emails_for_user(user_id)
             .await
             .map_err(|e| DomainError::RepositoryError(e.to_string()))?
             .into_iter()

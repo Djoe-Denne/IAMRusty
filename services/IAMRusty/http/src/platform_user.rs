@@ -36,10 +36,8 @@ pub struct PlatformUser {
     pub user_id: Uuid,
 }
 
-impl<S: Send + Sync> FromRequestParts<S> for PlatformUser {
-    type Rejection = StatusCode;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+impl PlatformUser {
+    fn extract(parts: &Parts) -> Result<Self, StatusCode> {
         let expected = parts
             .extensions
             .get::<PlatformIssuer>()
@@ -63,6 +61,17 @@ impl<S: Send + Sync> FromRequestParts<S> for PlatformUser {
         Ok(Self {
             user_id: principal.sub,
         })
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for PlatformUser {
+    type Rejection = StatusCode;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Self::extract(parts))
     }
 }
 
