@@ -1,6 +1,7 @@
 //! Native `RustyCog` HTTP, shared PostgreSQL, `OpenLDAP` and `SimpleSAMLphp`.
 
 mod fixtures;
+mod openldap_runs;
 mod sealed_directory;
 
 mod provisioning_claims {
@@ -29,7 +30,7 @@ mod provisioning_claims {
         result
     }
 
-    fn initial(principal: AdminPrincipal) -> Claim {
+    pub fn initial(principal: AdminPrincipal) -> Claim {
         let organization = Uuid::new_v4();
         Claim {
             admin: Admin {
@@ -50,7 +51,7 @@ mod provisioning_claims {
     }
 
     // Test-only evidence. The repository has no production approval issuer.
-    async fn seed_fence(pool: &PgPool, admin: Admin) -> Result<()> {
+    pub async fn seed_fence(pool: &PgPool, admin: Admin) -> Result<()> {
         sqlx::query(
             "INSERT INTO work_connect_claim_authority (organization_id, principal, fence)
              VALUES ($1, $2, $3)",

@@ -5,12 +5,13 @@ mod resources;
 mod reviews;
 mod staging;
 
+use crate::directory::VerifiedOpenLdapCut;
 use sqlx::PgConnection;
 use work_connect_domain::{
     port::repository::Committed,
     provisioning::{
-        admit, decide, Authority, Binding, Control, Coverage, Cut, Decision, Facts, Input, Outcome,
-        Publication, Reason, Receipt, MAX_CHANGES,
+        admit, decide, Authority, Binding, Control, Coverage, Cut, Decision, Envelope, Facts,
+        Input, Order, Outcome, Position, Publication, Reason, Receipt, SourceKind, MAX_CHANGES,
     },
 };
 
@@ -20,6 +21,41 @@ use super::{
 };
 
 type Action = (Control, &'static str);
+
+pub(super) async fn lock_pull(
+    db: &mut PgConnection,
+    authority: Authority,
+    binding: Binding,
+) -> Result<Facts, Reason> {
+    locked(db, authority, binding, None).await
+}
+
+pub(super) async fn accept_pull(
+    db: &mut PgConnection,
+    facts: Facts,
+    verified: VerifiedOpenLdapCut,
+) -> Result<Receipt, Reason> {
+    let cut = verified.into_cut();
+    staging::retain(db, &facts, &cut, Coverage::Complete).await?;
+    let Committed::Source(receipt) = step(db, facts, &Input::FinishCut(cut), None).await? else {
+        return Err(Reason::Unavailable);
+    };
+    Ok(receipt)
+}
+
+pub(super) async fn pull_review(
+    db: &mut PgConnection,
+    facts: &mut Facts,
+    envelope: Envelope,
+    base: Position,
+) -> Result<Outcome, Reason> {
+    reviews::lookup(db, facts, envelope, false).await?;
+    let receipt = facts.lookup.review_operation.ok_or(Reason::Unavailable)?;
+    if receipt.envelope != envelope || receipt.order != Order::Snapshot(envelope.operation, base) {
+        return Err(Reason::Unavailable);
+    }
+    Ok(receipt.outcome)
+}
 
 async fn locked(
     db: &mut PgConnection,
@@ -76,6 +112,9 @@ pub(super) async fn stage(
     cut: &Cut,
     coverage: Coverage,
 ) -> Result<(), Reason> {
+    if cut.envelope.binding.kind != SourceKind::Scim {
+        return Err(Reason::Denied);
+    }
     let mut tx = store.0.begin().await.map_err(unavailable)?;
     let facts = locked(&mut tx, authority, cut.envelope.binding, None).await?;
     staging::retain(&mut tx, &facts, cut, coverage).await?;
@@ -88,13 +127,17 @@ pub(super) async fn apply(
     input: &Input,
 ) -> Result<Committed, Reason> {
     let (binding, action) = match input {
-        Input::Delta(delta) => (delta.envelope.binding, None),
-        Input::FinishCut(cut) => (cut.envelope.binding, None),
+        Input::Delta(delta) if delta.envelope.binding.kind == SourceKind::Scim => {
+            (delta.envelope.binding, None)
+        }
+        Input::FinishCut(cut) if cut.envelope.binding.kind == SourceKind::Scim => {
+            (cut.envelope.binding, None)
+        }
         Input::ConfirmCut(control, _, cut) => (cut.envelope.binding, Some((*control, "confirm"))),
         Input::ApproveRecovery(control, proof) => {
             (proof.active.binding, Some((*control, "recover")))
         }
-        Input::Drain(_) => return Err(Reason::Denied),
+        Input::Delta(_) | Input::FinishCut(_) | Input::Drain(_) => return Err(Reason::Denied),
     };
     let mut tx = store.0.begin().await.map_err(unavailable)?;
     let facts = locked(&mut tx, authority, binding, action).await?;
@@ -110,6 +153,9 @@ pub(super) async fn drain_next(
     let Authority::Workload(binding) = authority else {
         return Err(Reason::Denied);
     };
+    if binding.kind != SourceKind::Scim {
+        return Err(Reason::Denied);
+    }
     let mut tx = store.0.begin().await.map_err(unavailable)?;
     let facts = locked(&mut tx, authority, binding, None).await?;
     let Some(delta) = receipts::successor(&mut tx, &facts).await? else {

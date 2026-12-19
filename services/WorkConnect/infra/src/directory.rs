@@ -4,6 +4,7 @@ mod ad_ds;
 mod openldap_export;
 
 pub use ad_ds::ActiveDirectory;
+pub use openldap_export::VerifiedOpenLdapCut;
 pub use openldap_export::{OpenLdapExport, SealedExport};
 
 use async_trait::async_trait;

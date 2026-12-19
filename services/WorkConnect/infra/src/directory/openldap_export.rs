@@ -27,6 +27,7 @@ const MAX_LABEL_BYTES: usize = 1024;
 
 /// Approved manifest delivered to the worker through its trusted source
 /// configuration. An LDAP response or browser request is not a manifest.
+#[derive(Clone, Copy)]
 pub struct SealedExport {
     /// Binding associated with the producer and its approved directory scope.
     pub binding: Binding,
@@ -36,6 +37,19 @@ pub struct SealedExport {
     pub position: Position,
     /// Fingerprint from an independent projection of the sealed backend.
     pub projection: [u8; 32],
+}
+
+/// Evidence that this exact cut passed the bounded reader and manifest checks.
+pub struct VerifiedOpenLdapCut(Cut);
+
+impl VerifiedOpenLdapCut {
+    pub(crate) const fn as_cut(&self) -> &Cut {
+        &self.0
+    }
+
+    pub(crate) fn into_cut(self) -> Cut {
+        self.0
+    }
 }
 
 /// One approved suffix and a provisioning-only credential.
@@ -92,6 +106,21 @@ impl OpenLdapExport {
     /// The error is a redacted incomplete reason. A timed-out or dropped
     /// connection must be restarted from the first page; cookies do not survive it.
     pub async fn read(&self, head: Head, manifest: &SealedExport) -> Result<Cut, Issue> {
+        self.read_verified(
+            head,
+            manifest,
+            tokio::time::Instant::now() + SESSION_TIMEOUT,
+        )
+        .await
+        .map(VerifiedOpenLdapCut::into_cut)
+    }
+
+    pub(crate) async fn read_verified(
+        &self,
+        head: Head,
+        manifest: &SealedExport,
+        lease_deadline: tokio::time::Instant,
+    ) -> Result<VerifiedOpenLdapCut, Issue> {
         if self.binding != head.binding
             || manifest.binding != head.binding
             || !head.binding.enabled
@@ -100,14 +129,18 @@ impl OpenLdapExport {
         {
             return Err(Issue::Proof);
         }
-        let deadline = tokio::time::Instant::now() + SESSION_TIMEOUT;
+        let now = tokio::time::Instant::now();
+        let deadline = (now + SESSION_TIMEOUT).min(lease_deadline);
+        if deadline <= now {
+            return Err(Issue::Interrupted);
+        }
         let cut = tokio::time::timeout_at(deadline, self.read_connection(head, manifest))
             .await
             .map_err(|_| Issue::Interrupted)??;
         if tokio::time::Instant::now() >= deadline {
             return Err(Issue::Interrupted);
         }
-        Ok(cut)
+        Ok(VerifiedOpenLdapCut(cut))
     }
 
     async fn read_connection(&self, head: Head, manifest: &SealedExport) -> Result<Cut, Issue> {

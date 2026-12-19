@@ -33,8 +33,11 @@ fn envelope(binding: Binding, position: u64) -> Envelope {
     }
 }
 
-const fn person(binding: Binding) -> PersonKey {
-    PersonKey(binding.scope, Key::Ldap(Uuid::from_u128(42)))
+fn person(binding: Binding) -> PersonKey {
+    PersonKey(
+        binding.scope,
+        Key::Scim(ScimId::new(&format!("fixture-person-{}", binding.scope.source)).unwrap()),
+    )
 }
 
 fn change(binding: Binding, position: u64, active: bool) -> Delta {
@@ -51,7 +54,10 @@ async fn exercise(lab: &mut Lab) -> Result<()> {
     let pool = PgPool::connect(&url).await?;
     let principal = AdminPrincipal::from_verified("https://claims.example", Uuid::new_v4())
         .ok_or_else(|| anyhow!("invalid fixture identity"))?;
-    let request = initial(principal);
+    let request = Claim {
+        kind: SourceKind::Scim,
+        ..initial(principal)
+    };
     seed_fence(&pool, request.admin).await?;
     reject_nil_population(&store, &pool, request).await?;
     let head = store
@@ -155,7 +161,10 @@ async fn review_does_not_reserve_position(
     pool: &PgPool,
     principal: AdminPrincipal,
 ) -> Result<()> {
-    let request = initial(principal);
+    let request = Claim {
+        kind: SourceKind::Scim,
+        ..initial(principal)
+    };
     let admin = Authority::Administrator(request.admin);
     seed_fence(pool, request.admin).await?;
     seed_control_fences(pool, request.admin).await?;
@@ -268,7 +277,10 @@ async fn interrupted_cut(store: &Store, binding: Binding) -> Result<Cut> {
         store.apply(actor, &Input::FinishCut(cut.clone())).await
             == Err(Reason::Incomplete(Issue::Interrupted))
     );
-    let other = PersonKey(binding.scope, Key::Ldap(Uuid::from_u128(43)));
+    let other = PersonKey(
+        binding.scope,
+        Key::Scim(ScimId::new(&format!("fixture-other-{}", binding.scope.source)).unwrap()),
+    );
     cut.snapshot.people.insert(other, entry.clone());
     let mut omitted = cut.clone();
     omitted.snapshot.people.remove(&person(binding));

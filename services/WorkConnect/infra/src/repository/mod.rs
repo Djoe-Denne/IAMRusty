@@ -1,9 +1,11 @@
 //! PostgreSQL is the shared consumption authority across replicas.
 
 mod claims;
+mod openldap_runs;
 mod outbox;
 mod publication;
 
+pub use openldap_runs::{OpenLdapAttempt, OpenLdapWork, RunOutcome, RunReport};
 pub use outbox::RevisionClaim;
 
 use async_trait::async_trait;

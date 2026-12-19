@@ -68,6 +68,32 @@ CREATE TABLE IF NOT EXISTS work_connect_stages (
     FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings
 );
 
+-- A manifest UUID cannot be reused in an organization after a cutover.
+-- This does not reserve a source position. Only normal publication does.
+CREATE TABLE IF NOT EXISTS work_connect_openldap_runs (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    run uuid NOT NULL,
+    binding text NOT NULL,
+    projection bytea NOT NULL CHECK (octet_length(projection) = 32),
+    source_position bigint NOT NULL,
+    base_cursor bigint NOT NULL CHECK (base_cursor >= 0),
+    base_revision bigint NOT NULL CHECK (base_revision >= 0),
+    base_needs_cut boolean NOT NULL,
+    attempt uuid,
+    lease_until timestamptz,
+    outcome text,
+    PRIMARY KEY (organization_id, run),
+    FOREIGN KEY (organization_id, population_id, epoch) REFERENCES work_connect_provisioning_bindings,
+    CHECK (source_position > base_cursor),
+    CHECK ((attempt IS NULL) = (lease_until IS NULL)),
+    CHECK (attempt IS NULL OR outcome IS NULL)
+);
+CREATE INDEX IF NOT EXISTS work_connect_openldap_live_lease
+    ON work_connect_openldap_runs (organization_id, lease_until)
+    WHERE attempt IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS work_connect_receipts (
     organization_id uuid NOT NULL,
     population_id uuid NOT NULL,

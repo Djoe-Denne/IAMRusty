@@ -103,24 +103,46 @@ async fn lock_authority(db: &mut PgConnection, admin: Admin) -> Result<(), Reaso
     Ok(())
 }
 
+const HEAD_QUERY: &str = "SELECT h.population_id, h.epoch, h.source_cursor, h.directory_revision,
+            h.needs_cut, h.pending_gap, b.config_revision, b.source_id,
+            b.source_kind, b.scope_fingerprint, b.enabled
+     FROM work_connect_provisioning_heads h
+     JOIN work_connect_provisioning_bindings b USING (organization_id, population_id, epoch)
+     WHERE h.organization_id = ";
+
 pub(super) async fn lock_head(
     db: &mut PgConnection,
     organization: Uuid,
 ) -> Result<Option<(Head, bool)>, Reason> {
     // Deliberately do not filter by the requested population: another name
     // cannot hide the existing owner. The head lock also fences publication.
-    let row = sqlx::query(
-        "SELECT h.population_id, h.epoch, h.source_cursor, h.directory_revision,
-                h.needs_cut, h.pending_gap, b.config_revision, b.source_id,
-                b.source_kind, b.scope_fingerprint, b.enabled
-         FROM work_connect_provisioning_heads h
-         JOIN work_connect_provisioning_bindings b USING (organization_id, population_id, epoch)
-         WHERE h.organization_id = $1 FOR UPDATE OF h",
-    )
-    .bind(organization)
-    .fetch_optional(db)
-    .await
-    .map_err(unavailable)?;
+    fetch_head(db, organization, true).await
+}
+
+pub(super) async fn observe_head(
+    db: &mut PgConnection,
+    organization: Uuid,
+) -> Result<Option<Head>, Reason> {
+    Ok(fetch_head(db, organization, false)
+        .await?
+        .map(|(head, _)| head))
+}
+
+async fn fetch_head(
+    db: &mut PgConnection,
+    organization: Uuid,
+    locked: bool,
+) -> Result<Option<(Head, bool)>, Reason> {
+    let mut query = sqlx::QueryBuilder::new(HEAD_QUERY);
+    query.push_bind(organization);
+    if locked {
+        query.push(" FOR UPDATE OF h");
+    }
+    let row = query
+        .build()
+        .fetch_optional(db)
+        .await
+        .map_err(unavailable)?;
     row.map(|row| {
         Ok((
             read_head(&row, organization)?,

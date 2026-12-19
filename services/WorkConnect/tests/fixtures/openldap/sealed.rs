@@ -70,6 +70,28 @@ impl Peer {
         }
     }
 
+    pub async fn verify_empty(&self) -> Result<()> {
+        let (driver, mut ldap) = self.connect().await?;
+        let check = async {
+            bind(&mut ldap, ORACLE, &self.passwords[2]).await?;
+            let (entries, result) = ldap
+                .search(
+                    SUFFIX,
+                    Scope::Subtree,
+                    "(|(objectClass=inetOrgPerson)(objectClass=groupOfNames))",
+                    ["entryUUID"],
+                )
+                .await?
+                .success()?;
+            ensure!(result.refs.is_empty() && entries.is_empty());
+            Ok(())
+        };
+        tokio::select! {
+            outcome = check => outcome,
+            _ = driver.drive() => Err(anyhow!("empty fixture oracle connection closed")),
+        }
+    }
+
     async fn connect(&self) -> Result<(LdapConnAsync, Ldap)> {
         let mut roots = RootCertStore::empty();
         roots.add(rustls::pki_types::CertificateDer::from_pem_slice(
@@ -97,11 +119,19 @@ impl Peer {
 }
 
 pub async fn start(lab: &mut Lab) -> Result<Peer> {
+    start_export(lab, true).await
+}
+
+pub async fn start_empty(lab: &mut Lab) -> Result<Peer> {
+    start_export(lab, false).await
+}
+
+async fn start_export(lab: &mut Lab, with_people: bool) -> Result<Peer> {
     let tls = certificates(103)?;
     let port = free_port()?;
     let export_id = Uuid::new_v4();
     let passwords = [(); 3].map(|()| Zeroizing::new(Uuid::new_v4().simple().to_string()));
-    let entries = ldif(&passwords)?;
+    let entries = ldif(&passwords, with_people)?;
     let acls = format!(
         "olcAccess: to dn.exact=\"{}\" by dn.exact=\"{}\" none by * break\n\
          olcAccess: to attrs=entry,objectClass,entryDN,entryUUID,cn,employeeType,description,member \
@@ -150,7 +180,7 @@ pub async fn start(lab: &mut Lab) -> Result<Peer> {
     Ok(peer)
 }
 
-fn ldif(passwords: &[Zeroizing<String>; 3]) -> Result<String> {
+fn ldif(passwords: &[Zeroizing<String>; 3], with_people: bool) -> Result<String> {
     let mut entries = String::new();
     for (name, password) in [FULL, RESTRICTED, ORACLE].into_iter().zip(passwords) {
         write!(
@@ -160,6 +190,9 @@ fn ldif(passwords: &[Zeroizing<String>; 3]) -> Result<String> {
             dn(name),
             password.as_str(),
         )?;
+    }
+    if !with_people {
+        return Ok(entries);
     }
     for person in 0..PEOPLE {
         let status = if person == 1 { "inactive" } else { "active" };
