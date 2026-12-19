@@ -16,6 +16,15 @@ function errorCode(error: unknown) {
   return error instanceof BrowserSignInError ? error.code : undefined;
 }
 
+type TotpAction = "begin" | "confirm" | "cancel";
+
+export function failureMessage(reason: string | undefined, action: TotpAction): string {
+  if (reason === "enrollment_not_found") return "Cette configuration n’est plus disponible.";
+  if (action === "cancel") return "Annulation non confirmée.";
+  if (action === "confirm") return "Activation non confirmée.";
+  return "Impossible de démarrer la configuration.";
+}
+
 export function TotpSettings({ bindingKeyId, username, owner }: Readonly<{ bindingKeyId: string; username: string; owner: string }>) {
   const heading = useId();
   const messageId = useId();
@@ -90,14 +99,7 @@ export function TotpSettings({ bindingKeyId, username, owner }: Readonly<{ bindi
     }
   }
 
-  function failureMessage(reason: string | undefined, action: "begin" | "confirm" | "cancel"): string {
-    if (reason === "enrollment_not_found") return "Cette configuration n’est plus disponible.";
-    if (action === "cancel") return "Annulation non confirmée.";
-    if (action === "confirm") return "Activation non confirmée.";
-    return "Impossible de démarrer la configuration.";
-  }
-
-  async function failTotp(error: unknown, action: "begin" | "confirm" | "cancel", signal: AbortSignal) {
+  async function failTotp(error: unknown, action: TotpAction, signal: AbortSignal) {
     if (signal.aborted) return;
     const reason = errorCode(error);
     if (action === "confirm" && (reason === "invalid_credentials" || reason === "invalid_totp_confirmation")) {
@@ -114,7 +116,7 @@ export function TotpSettings({ bindingKeyId, username, owner }: Readonly<{ bindi
     await readStatus(signal);
   }
 
-  async function run(action: "begin" | "confirm" | "cancel") {
+  async function run(action: TotpAction) {
     if (active.current) return;
     const request = new AbortController();
     active.current = request;

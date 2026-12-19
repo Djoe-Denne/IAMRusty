@@ -135,11 +135,11 @@ async function transaction<T>(
   mode: "readonly" | "readwrite",
   signal: AbortSignal | undefined,
   work: (store: IDBObjectStore, tx: IDBTransaction) => () => Completion<T>,
-): Promise<T> {
+): Promise<Completion<T>> {
   const db = await openDatabase(signal);
   try {
     signal?.throwIfAborted();
-    return await new Promise<T>((resolve, reject) => {
+    return await new Promise<Completion<T>>((resolve, reject) => {
       const tx = db.transaction(storeName, mode);
       let result: () => Completion<T> = () => { throw new BindingUnavailable(); };
       const cleanup = () => {
@@ -157,7 +157,7 @@ async function transaction<T>(
       tx.oncomplete = () => {
         cleanup();
         if (signal?.aborted) reject(abortError(signal));
-        else resolve(result().value);
+        else resolve(result());
       };
       tx.onerror = tx.onabort = () => {
         cleanup();
@@ -173,12 +173,13 @@ async function transaction<T>(
 }
 
 async function readBinding(keyId: string, signal?: AbortSignal): Promise<unknown> {
-  return transaction("readonly", signal, (store) => {
+  const completion = await transaction("readonly", signal, (store) => {
     const request = store.get(keyId);
     let value: unknown;
     request.onsuccess = () => { value = request.result as unknown; };
     return () => ({ value });
   });
+  return completion.value;
 }
 
 async function insertBinding(candidate: StoredBinding, signal: AbortSignal | undefined, onAdded: () => void): Promise<void> {
