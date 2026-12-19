@@ -101,4 +101,7 @@ and runs Playwright through an isolated Envoy listener using the checked-in
 route matches and a simulated IAM endpoint. An independent Chromium fixture
 checks the sign-in interface, including appearance selection. The smoke
 verifies delivery routing, not the real IAM service, HTTPS, mesh authorization
-or a Kind rollout.
+or a Kind rollout. CI also imports Vitest LCOV into the canonical
+`Djoe-Denne_IAMRusty` SonarCloud project alongside Rust. Reduced Rust-only PR
+scopes generate Web coverage in the Sonar job without repeating the heavy Web
+build and browser smoke jobs.

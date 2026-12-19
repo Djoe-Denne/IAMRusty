@@ -592,7 +592,7 @@ class WorkflowTests(unittest.TestCase):
             ["build-iam", "build-oauth", "build-ext-authz", "build-monolith", "web"],
         )
         self.assertEqual(self.jobs["clippy"]["needs"], ["fmt", "plan"])
-        self.assertEqual(self.jobs["sonar"]["needs"], ["merge-coverage", "clippy", "plan"])
+        self.assertEqual(self.jobs["sonar"]["needs"], ["merge-coverage", "clippy", "plan", "web"])
         self.assertNotIn("build", self.jobs)
 
     def test_diagnostic_merge_and_canonical_sonar_admission_are_separate(self):
@@ -912,11 +912,13 @@ class ReportTests(unittest.TestCase):
     def test_sonar_runs_after_qualified_coverage_even_when_other_lanes_are_skipped(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         sonar = workflow["jobs"]["sonar"]
-        self.assertEqual(set(sonar["needs"]), {"merge-coverage", "clippy", "plan"})
+        self.assertEqual(set(sonar["needs"]), {"merge-coverage", "clippy", "plan", "web"})
         clause = " ".join(sonar["if"].split())
         self.assertEqual(clause, " ".join((
             "${{ !cancelled() && needs.merge-coverage.result == 'success' &&",
             "needs.clippy.result == 'success' && needs.plan.result == 'success' &&",
+            "(needs.web.result == 'success' ||",
+            "(needs.web.result == 'skipped' && !fromJSON(needs.plan.outputs.selection).full)) &&",
             "(needs.merge-coverage.outputs.authoritative == 'true' ||",
             "(github.event_name == 'pull_request' && needs.merge-coverage.outputs.pr_ready == 'true')) }}",
         )))
@@ -933,6 +935,55 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(wait_args, [
             "-Dsonar.qualitygate.wait=${{ github.event_name == 'pull_request' && 'true' || 'false' }}",
         ])
+
+    def test_sonar_scope_includes_web_application_tests_and_coverage(self):
+        properties = (ROOT / "sonar-project.properties").read_text(encoding="utf-8").splitlines()
+        for expected in (
+            "sonar.tests=web/src,web/e2e",
+            "sonar.inclusions=**/*.rs,web/src/**/*.ts,web/src/**/*.tsx",
+            "sonar.test.inclusions=web/src/**/*.test.ts,web/src/**/*.test.tsx,web/e2e/**/*.spec.ts",
+            "sonar.typescript.tsconfigPaths=web/tsconfig.json",
+            "sonar.javascript.lcov.reportPaths=web/coverage/lcov.info",
+        ):
+            self.assertIn(expected, properties)
+        vitest = (ROOT / "web/vitest.config.ts").read_text(encoding="utf-8")
+        self.assertIn("process.env.AIFORALL_SONAR_PROJECT_ROOT", vitest)
+        self.assertIn("projectRoot: sonarProjectRoot", vitest)
+
+    def test_web_lcov_is_fresh_repository_relative_and_bound_to_the_scan(self):
+        workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        web = workflow["jobs"]["web"]
+        self.assertEqual(web["outputs"]["artifact_id"],
+                         "${{ steps.web-lcov-upload.outputs.artifact-id }}")
+        producer = next(step for step in web["steps"] if step.get("id") == "web-lcov-upload")
+        self.assertEqual(producer["with"]["path"], "web/coverage/lcov.info")
+        test = next(step for step in web["steps"] if step.get("name") ==
+                    "Test Web code and produce independent LCOV")
+        self.assertEqual(test["env"]["AIFORALL_SONAR_PROJECT_ROOT"], "${{ github.workspace }}")
+
+        steps = workflow["jobs"]["sonar"]["steps"]
+        download = next(step for step in steps if step.get("name") ==
+                        "Download Web coverage from the same run")
+        self.assertEqual(download["if"], "needs.web.result == 'success'")
+        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.web.outputs.artifact_id }}")
+        self.assertEqual(download["with"]["digest-mismatch"], "error")
+        self.assertEqual(download["with"]["path"], "web/coverage")
+        verify = next(step for step in steps if step.get("name") ==
+                      "Verify Web LCOV for the monorepo scan")
+        self.assertIn('path.startswith("web/src/")', verify["run"])
+        self.assertIn("Path(path).is_file()", verify["run"])
+        for name in (
+            "Set up Node for reduced-scope Web coverage",
+            "Install Web dependencies for reduced-scope coverage",
+            "Generate Web coverage for reduced-scope Sonar",
+        ):
+            step = next(step for step in steps if step.get("name") == name)
+            self.assertIn("needs.web.result == 'skipped'", step["if"])
+            self.assertIn("steps.pr-source.outcome == 'success'", step["if"])
+            self.assertNotIn("SONAR_TOKEN", step.get("env", {}))
+        scan = next(step for step in steps if step.get("id") == "scan")
+        self.assertIn("-Dsonar.javascript.lcov.reportPaths=web/coverage/lcov.info",
+                      scan["with"]["args"])
 
     def test_docs_status_requires_every_heavy_job_to_be_explicitly_skipped(self):
         needs = {job: {"result": "skipped"} for job in self.full_needs()}
