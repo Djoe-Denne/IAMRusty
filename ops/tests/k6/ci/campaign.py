@@ -167,6 +167,20 @@ def read_factor_logout_response(path, run_id, case):
     return value
 
 
+def read_revoked_mfa_observation(path, run_id, case):
+    """Project only bounded booleans, counters and the observed status."""
+    fields = {"alert", "started", "failed", "single", "reason", "signed_out"}
+    value = read_response_receipt(path, run_id, case, fields)
+    if value is None:
+        return None
+    if (type(value["alert"]) is not bool or type(value["single"]) is not bool
+            or type(value["reason"]) is not bool or type(value["signed_out"]) is not bool
+            or type(value["started"]) is not int or not 0 <= value["started"] <= 10
+            or type(value["failed"]) is not int or not 0 <= value["failed"] <= 10):
+        return None
+    return value
+
+
 class Campaign:
     def __init__(self, runtime):
         self.r = runtime
@@ -637,6 +651,10 @@ class Campaign:
                                                         self.state["run_id"], case, set())
                         if receipt is not None:
                             process[f"test_{hop}_status"] = receipt["status"]
+                    observation = read_revoked_mfa_observation(
+                        output / "private/summary.json.revoked-mfa.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["revoked_mfa_observation"] = observation
                     # Correlate a lost browser response with the actual bridge
                     # transition. Neither the proof nor its identifier leaves SQL.
                     try:

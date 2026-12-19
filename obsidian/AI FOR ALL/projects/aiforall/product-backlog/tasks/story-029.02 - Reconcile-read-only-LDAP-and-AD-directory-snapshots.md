@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-19T07:52:13Z'
+updated_date: '2026-12-19T09:24:21Z'
 labels:
   - enterprise
   - technical
@@ -48,4 +48,6 @@ Draft validation: Windows-native unit and PostgreSQL tests exercise the recovere
 The sealed OpenLDAP reader now has bounded predecode framing and a passing native protocol run. The dormant IAM S01 gate passed 20 native writer tests, including the close-versus-draft race and denial of Test OAuth state creation after closure. There is still no production enrollment handshake, deployed run reporting, outbox delivery, provisioning k6 result, or Microsoft AD DS snapshot qualification.
 
 Hive writer checkpoint: all 25 native organization API cases passed. The reservation, exact acknowledgement and internal recovery preserve Pending, and deletion of a pending organization has a redacted 409 with unchanged writer state. The preceding dd3451c3 draft passed required CI and CodeQL with 95.6% Sonar new-code coverage on changed Rust. Private Hive-to-IAM transport, active WorkConnect enrollment and reporting, broker delivery, deployed k6, and the Microsoft qualification remain outstanding.
+
+Run processor checkpoint: the internal WorkConnect processor passed 9 native protocol cases and 73 unit cases; it refuses raw LDAP writer input, stale attempts and stale reports. The hosted k6 campaign on the previous head failed one interactive sign-in check (auth-work-ldap revoked-mfa-no-session). The product path for that check is unchanged from PR #142 and is covered by passing native tests; the campaign does not publish which part of the check failed, so the scenario now records a bounded observation for the next campaign. No provisioning k6 scenario, broker delivery, deployed administration or Microsoft qualification exists yet.
 <!-- SECTION:NOTES:END -->

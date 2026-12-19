@@ -18,6 +18,9 @@ const secondIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:1
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
+// Bounded diagnostic for the revoked-reference MFA refusal. Only booleans,
+// counters and the observed status leave the browser.
+let revokedMfaObservation = null;
 
 function inputs() {
   try {
@@ -347,7 +350,8 @@ function observeFailure(page, operation) {
     const envelope = typeof result.body?.error?.code === 'string'
       && !Object.prototype.hasOwnProperty.call(result.body, 'registration_token');
     return { single: result.single, status: result.status === status, envelope,
-      reason: envelope && result.body.error.code === code };
+      reason: envelope && result.body.error.code === code,
+      observed: Number.isInteger(result.status) ? result.status : 0 };
   };
 }
 
@@ -557,6 +561,13 @@ async function revokeDuringMfa(operator, factor) {
     && attempt?.reference_id === key && /^[\w-]{43}$/.test(attempt?.entry));
   const context = await browser.newContext();
   const page = await context.newPage();
+  const started = [], failed = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) started.push(req.url());
+  });
+  page.on('requestfailed', (req) => {
+    if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) failed.push(req.url());
+  });
   try {
     const failure = observeFailure(page, 'mfa');
     await page.goto(`${origin}/login?entry=${attempt.entry}`);
@@ -571,7 +582,17 @@ async function revokeDuringMfa(operator, factor) {
     await submitFactor(page, factor);
     const refused = await until(page, (selector) => Boolean(document.querySelector(selector)), 'main [role=alert]');
     const result = await failure(409, 'flow_unavailable');
-    expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && await signedOut(context));
+    const anonymous = await signedOut(context);
+    revokedMfaObservation = {
+      status: result.observed,
+      alert: Boolean(refused),
+      started: started.length,
+      failed: failed.length,
+      single: Boolean(result.single),
+      reason: Boolean(result.reason),
+      signed_out: anonymous,
+    };
+    expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && anonymous);
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -659,6 +680,9 @@ export function handleSummary(data) {
     if (Number.isInteger(status)) {
       summary[`${__ENV.K6_SUMMARY_PATH}.ldap-${hop}.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
     }
+  }
+  if (revokedMfaObservation) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.revoked-mfa.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...revokedMfaObservation });
   }
   return summary;
 }

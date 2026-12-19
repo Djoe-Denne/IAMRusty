@@ -349,6 +349,42 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(observed["bridge_proof_phase"], "pending")
             self.assertEqual(r.state["completed_cases"], [WORK])
 
+    def test_failed_ldap_revoked_mfa_reports_only_a_bounded_observation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "private/cases" / c.LDAP
+            (output / "private").mkdir(parents=True)
+            receipt = output / "private/summary.json.revoked-mfa.json"
+            observation = dict(case=c.LDAP, run_id=RUN, status=409, alert=True, started=1, failed=0,
+                               single=True, reason=False, signed_out=True)
+            receipt.write_text(json.dumps(observation), encoding="utf-8")
+            r = runtime(root)
+            r.cli = Mock()
+            r.state.update(tools={role: dict(path="/unexecuted/" + role, sha256="hash", version="pinned")
+                                  for role in ("k6", "chromium")}, values={"database": "k6_" + RUN},
+                           completed_cases=[WORK], process_evidence={})
+            parent = campaign.Campaign(r)
+            parent.publish = Mock()
+            parent.sql = Mock(return_value="pending")
+
+            def failure(*_, **kwargs):
+                r.state["ldap_browser"] = {"result": dict(result(), exit=99)}
+                raise b.Refused("E2E_BROWSER_CONTAINER_FAILED")
+
+            with patch.object(campaign, "new_output", return_value=output), \
+                 patch.object(campaign, "sha", side_effect=fixture_sha), patch.object(campaign.browser_profile, "trust"), \
+                 patch.object(c, "execute", side_effect=failure), self.assertRaises(b.Refused):
+                parent.scenario(c.LDAP)
+            observed = r.state["process_evidence"][c.LDAP]
+            self.assertEqual(observed["revoked_mfa_observation"],
+                             {key: value for key, value in observation.items() if key not in ("case", "run_id")})
+            for invalid in ({**observation, "run_id": "stale"}, {**observation, "started": True},
+                            {**observation, "alert": 1}, {**observation, "extra": "SENTINEL"},
+                            {**observation, "status": 42}):
+                with self.subTest(invalid=invalid):
+                    receipt.write_text(json.dumps(invalid), encoding="utf-8")
+                    self.assertIsNone(campaign.read_revoked_mfa_observation(receipt, RUN, c.LDAP))
+
     def test_threshold_exit_keeps_partial_counts_without_publishing_success(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
