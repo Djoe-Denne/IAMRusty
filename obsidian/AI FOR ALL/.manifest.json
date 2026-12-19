@@ -1,13 +1,23 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1399,
-                  "total_pages":  357,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-19 including the PR 144 provisioning record.",
-                  "last_commit_synced":  "e0f92b26dfe2c601475074cc25c633baa5d708e9"
+                  "total_sources_ingested":  1409,
+                  "total_pages":  358,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-19 including PR 149 CI flakiness and Sonar remediation reference.",
+                  "last_commit_synced":  "737d2089"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261219_ci_flakiness_sonar": {
+                                          "at": "2026-12-19T18:00:00Z",
+                                          "source_commit": "737d2089",
+                                          "rustycog_commit": "3c712be9259f6a7c89aed6fd1a12da967da6c68e",
+                                          "distillation": "projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219.md",
+                                          "pages_created": 1,
+                                          "pages_updated": 3,
+                                          "scope": "Root causes and fixes for k6 E2E rate-limit/spacing flakes, LocalStack SQS exit 245, vitest-v8 negative BRDA, and Sonar S3699/Web coverage (PR #149 and rustycog #9)",
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261219_workconnect_provisioning": {
                                           "at": "2026-12-19T11:12:58.577Z",
                                           "source_commit": "e0f92b26dfe2c601475074cc25c633baa5d708e9",

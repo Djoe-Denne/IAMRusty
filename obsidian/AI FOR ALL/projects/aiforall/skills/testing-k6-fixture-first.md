@@ -41,7 +41,13 @@ The latest producer attempt must contain all five matching bundles. A targeted r
 
 For browser refusals, observe the exact POST after [requestfinished](https://grafana.com/docs/k6/latest/javascript-api/k6-browser/page/on/). Check browser return, response count, HTTP status, parseable envelope, exact reason and absence of a session separately. Do not resubmit to collect evidence or publish the payload. A projection receipt is not a permission check: exercise both an allowed read and a denied write. Reconcile directory fixture state even if the mutation acknowledgement was lost.
 
-See [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142: failed attempts and final producer provenance]].
+See [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142: failed attempts and final producer provenance]] and [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI flakiness root causes and Sonar remediation (PR #149)]].
+
+### Avoid single-IP rate-limit and fallback-lane flakiness
+
+- All hosted Kind k6 scenarios share one source IP (`127.0.0.1` via Envoy). Keep `BrowserHttpContext::charge` (`browser_challenge_limit`) and `AuthRateLimitConfig` (`source_limit`) bounded in production, and raise only the disposable CI profile (`ops/tests/k6/ci/config/iam.toml.in`) while keeping `account_limit` and `disabled = false` intact.
+- Pace established-session operations in every browser helper (`browser-session.js` and `browser-oauth.js`) by `50 ms` to stay outside `ext-authz`'s `25 ms` reserved fallback spacing.
+- Transport refusal, revoked-MFA, and logout observations from k6 VUs to `handleSummary` through bounded `Gauge` metrics (`observationGauges` / `observationSummary`), never VU module globals.
 
 ## Historical Windows campaign (November 2026)
 

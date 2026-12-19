@@ -4,6 +4,7 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
@@ -50,6 +51,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Key Ideas
 
+- [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI flakiness and Sonar remediation (PR #149)]] documents why `auth-work-ldap`, `auth-oauth-browser`, Telegraph LocalStack SQS, and Web LCOV admission flaked or failed, and how they were fixed.
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] separates directory identity from account association and access. WorkConnect handles the protocol, IAM owns the session and Hive checks effective authority with OpenFGA.
 - The workspace is a [[concepts/event-driven-microservice-platform]] with shared local infrastructure (Postgres, LocalStack, OpenFGA).
 - A top-level Docker Compose flow runs the services plus PostgreSQL, LocalStack, and OpenFGA.
