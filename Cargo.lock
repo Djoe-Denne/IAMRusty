@@ -5580,6 +5580,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ldap-client-ber"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18d3f019559ef6073a1e0ba972f11f7d2a99e14bc4aabf59dcca697be80d1218"
+dependencies = [
+ "bytes",
+ "thiserror 2.0.21",
+ "tokio-util",
+]
+
+[[package]]
+name = "ldap-client-proto"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee3e40265c02e53bed3f323fdebf43fccf4f5c49a97cd30b805330f3ccaa2e5a"
+dependencies = [
+ "ldap-client-ber",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "ldap3"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11259,6 +11281,8 @@ dependencies = [
  "argon2",
  "async-trait",
  "chrono",
+ "ldap-client-ber",
+ "ldap-client-proto",
  "ldap3",
  "openidconnect",
  "rand 0.10.4",
@@ -11269,6 +11293,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-rustls",
  "url",
  "uuid",
  "work-connect-configuration",

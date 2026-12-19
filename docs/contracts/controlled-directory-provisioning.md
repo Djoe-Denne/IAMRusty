@@ -80,10 +80,13 @@ browser cannot produce or approve it.
   same immutable manifest and binding; a changed manifest or base is a new
   run. Publication retries use the original operation and exact receipt.
 
-The current candidate uses the pinned interactive LDAP client's transport.
-Its decoded row and paging limits are not limits on wire framing, BER decode
-or queueing. Before any production caller is wired, the worker requires a
-bounded transport and redacted incomplete outcomes for response failures.
+The sealed reader uses a distinct pull-driven LDAPS transport. It admits the
+entire LDAP frame, including its header, against a 9 MiB per-frame and 32 MiB
+per-read budget before reading or decoding the body. Responses use a bounded,
+borrowed grammar; one request is outstanding and decoded frames are not
+queued. These budgets do not describe TLS record buffering or process memory.
+Production activation additionally requires bounded concurrent admission and
+operator-approved endpoint and egress policy.
 
 ## Microsoft AD DS qualification
 
@@ -107,11 +110,37 @@ that accounts for every missing withdrawal. A changed scope cannot prove that
 an entry in the prior scope disappeared. Recovery needs strictly newer
 authority evidence for the same person and explicit approval.
 
+An unresolvable held delta must become an actionable failure at its original
+receipt without dropping the pending interval. An authoritative rebase must
+account for withdrawals in that interval before accepting a successor. Leave
+the interval fenced if that evidence is unavailable. Across an epoch change,
+evidence must also establish that the current immutable person continues the
+same identity and that the observation follows the withdrawal in a proven
+lineage. Raw sequence values in different epochs do not establish this.
+
 Retain receipts and a stable event intent with every publication in the same
 writer transaction. Delivery retries use the same event identity. Reports
 distinguish an observed directory fact, a registered withdrawal, and pending
 enforcement; enforcement itself belongs to STORY-031.01. No provisioning
 observation confers an IAM link, session, organizational role or OpenFGA tuple.
+
+The proposed outbound contract is a versioned revision notification, carrying
+an immutable event ID, organization and population IDs, authority epoch,
+directory revision, and bounded change counts. It points to the immutable
+publication and withdrawal facts for that revision. The private journal
+retains reason, observation revision and prior issuer-qualified target
+reference when it exists. Directory names, raw DNs, credentials and provider
+profiles do not travel in the notification. A SQLx recorder must stage the
+notification in the same writer transaction as the journal. Delivery
+acknowledgement never marks a withdrawal effective.
+
+Consumers deduplicate by event ID, reject older revisions, and reconcile gaps
+against authorized, authoritative revision reads rather than infer an absence
+from an event stream. STORY-029.03 may supply ordered SCIM inputs to the same
+reducer and writer, without granting the credential used for one source
+authority over another. STORY-030.01 uses confirmed stable IDs, association
+evidence and explicit mapping provenance. STORY-031.01 decides enforcement
+using the current authoritative block, including prior-epoch blocks.
 
 Protocol references: [RFC 4511](https://www.rfc-editor.org/rfc/rfc4511.html),
 [RFC 2696](https://www.rfc-editor.org/rfc/rfc2696.html),

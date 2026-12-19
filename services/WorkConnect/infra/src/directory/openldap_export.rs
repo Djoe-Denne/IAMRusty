@@ -1,13 +1,17 @@
 //! Read-only connector for independently attested, sealed `OpenLDAP` exports.
 
 mod search;
+mod transport;
+mod wire;
 
 use super::ldap_tls;
-use ldap3::{ldap_escape, Ldap, LdapConnAsync, LdapConnSettings, Scope};
+use ldap_client_proto::{Filter, SearchScope};
 use rustls::ClientConfig;
-use search::{paged_read, single_read, Record};
+use search::{paged_read, single_read};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use transport::Session;
 use uuid::Uuid;
+use wire::Record;
 use work_connect_domain::{
     provisioning::{
         export_fingerprint, Attributes, Binding, Cut, Edge, Entry, Envelope, GroupKey, Head, Issue,
@@ -20,8 +24,6 @@ use zeroize::Zeroizing;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DN_BYTES: usize = 2048;
 const MAX_LABEL_BYTES: usize = 1024;
-const PEOPLE_FILTER: &str = "(objectClass=inetOrgPerson)";
-const GROUPS_FILTER: &str = "(objectClass=groupOfNames)";
 
 /// Approved manifest delivered to the worker through its trusted source
 /// configuration. An LDAP response or browser request is not a manifest.
@@ -109,31 +111,17 @@ impl OpenLdapExport {
     }
 
     async fn read_connection(&self, head: Head, manifest: &SealedExport) -> Result<Cut, Issue> {
-        let settings = LdapConnSettings::new()
-            .set_config(Arc::clone(&self.tls))
-            .set_conn_timeout(Duration::from_secs(3));
-        let (driver, mut ldap) = LdapConnAsync::with_settings(settings, self.endpoint.as_str())
-            .await
-            .map_err(|_| Issue::Interrupted)?;
-        tokio::select! {
-            result = self.collect(&mut ldap, head, manifest) => result,
-            _ = driver.drive() => Err(Issue::Interrupted),
-        }
+        let mut ldap = Session::connect(&self.endpoint, Arc::clone(&self.tls)).await?;
+        self.collect(&mut ldap, head, manifest).await
     }
 
     async fn collect(
         &self,
-        ldap: &mut Ldap,
+        ldap: &mut Session,
         head: Head,
         manifest: &SealedExport,
     ) -> Result<Cut, Issue> {
-        let bind = ldap
-            .simple_bind(&self.reader_dn, self.secret.as_str())
-            .await
-            .map_err(|_| Issue::Interrupted)?;
-        if bind.rc != 0 || !bind.refs.is_empty() || !bind.ctrls.is_empty() {
-            return Err(Issue::Visibility);
-        }
+        ldap.bind(&self.reader_dn, self.secret.as_bytes()).await?;
         check_marker(ldap, &self.suffix, manifest.export_id).await?;
         let snapshot = read_projection(ldap, &self.suffix, head.binding).await?;
         check_marker(ldap, &self.suffix, manifest.export_id).await?;
@@ -153,12 +141,12 @@ impl OpenLdapExport {
     }
 }
 
-async fn check_marker(ldap: &mut Ldap, suffix: &str, expected: Uuid) -> Result<(), Issue> {
+async fn check_marker(ldap: &mut Session, suffix: &str, expected: Uuid) -> Result<(), Issue> {
     let marker = single_read(
         ldap,
         suffix,
-        Scope::Base,
-        "(objectClass=*)",
+        SearchScope::BaseObject,
+        Filter::present("objectClass"),
         ["description"],
         |entry| Uuid::parse_str(entry.single("description")?).map_err(|_| Issue::Proof),
     )
@@ -170,7 +158,7 @@ async fn check_marker(ldap: &mut Ldap, suffix: &str, expected: Uuid) -> Result<(
 }
 
 async fn read_projection(
-    ldap: &mut Ldap,
+    ldap: &mut Session,
     suffix: &str,
     binding: Binding,
 ) -> Result<Snapshot, Issue> {
@@ -181,7 +169,7 @@ async fn read_projection(
     paged_read(
         ldap,
         suffix,
-        PEOPLE_FILTER,
+        Filter::eq("objectClass", "inetOrgPerson"),
         ["entryUUID", "cn", "employeeType"],
         |entry| {
             reserve(&mut records, 1)?;
@@ -202,7 +190,7 @@ async fn read_projection(
     paged_read(
         ldap,
         suffix,
-        GROUPS_FILTER,
+        Filter::eq("objectClass", "groupOfNames"),
         ["entryUUID", "cn", "member"],
         |entry| {
             let key = GroupKey(scope, entry_key(&entry)?);
@@ -217,13 +205,12 @@ async fn read_projection(
             let dns = members
                 .iter()
                 .map(|value| {
-                    Record::text(value).and_then(|dn| {
-                        if valid_dn(dn) {
-                            Ok(dn.to_owned())
-                        } else {
-                            Err(Issue::Proof)
-                        }
-                    })
+                    let dn = value?;
+                    if valid_dn(dn) {
+                        Ok(dn.to_owned())
+                    } else {
+                        Err(Issue::Proof)
+                    }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             unique(&mut snapshot.groups, key.clone(), label(&entry)?)?;
@@ -237,7 +224,7 @@ async fn read_projection(
 }
 
 async fn resolve_members(
-    ldap: &mut Ldap,
+    ldap: &mut Session,
     suffix: &str,
     binding: Binding,
     snapshot: &mut Snapshot,
@@ -251,12 +238,12 @@ async fn resolve_members(
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     // Use the server's distinguishedNameMatch within the approved suffix.
                     // A directory-supplied DN is a filter value, never a search base.
-                    let filter = format!("(entryDN={})", ldap_escape(entry.key()));
+                    let filter = Filter::eq("entryDN", entry.key().as_str());
                     let key = single_read(
                         ldap,
                         suffix,
-                        Scope::Subtree,
-                        &filter,
+                        SearchScope::WholeSubtree,
+                        filter,
                         ["entryUUID"],
                         |entry| entry_key(&entry),
                     )
