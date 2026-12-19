@@ -36,7 +36,7 @@ async fn frame_limit_counts_header_and_refuses_before_reading_body() {
         received.and_then(|bytes| bind_response(&bytes, MessageId::FIRST)),
         Ok(())
     );
-    assert!(source.is_empty());
+    assert_eq!(source, &frame[frame.len()..]);
     assert_eq!(budget.remaining, 0);
 
     let mut source = frame.as_slice();
