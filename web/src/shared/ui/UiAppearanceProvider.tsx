@@ -1,6 +1,6 @@
 import { Box, CssBaseline } from "@mui/material";
 import { ThemeProvider } from "@mui/material/styles";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { carnetCommunAppearance, uiAppearances, type UiAppearance } from "./appearance";
 
 const preferenceKey = "oodhive.appearance";
@@ -21,10 +21,10 @@ function readAppearance() {
   }
 }
 
-export function UiAppearanceProvider({ children }: Readonly<{ children: ReactNode }>) {
+export function UiAppearanceProvider({ children }: { children: ReactNode }) {
   const [appearance, setAppearance] = useState(readAppearance);
 
-  const selectAppearance = useCallback((id: string) => {
+  function selectAppearance(id: string) {
     const selection = uiAppearances.find((candidate) => candidate.id === id);
     if (!selection) return;
     setAppearance(selection);
@@ -33,11 +33,10 @@ export function UiAppearanceProvider({ children }: Readonly<{ children: ReactNod
     } catch {
       // The visible selection still works when storage is disabled.
     }
-  }, []);
-  const preference = useMemo(() => ({ appearance, selectAppearance }), [appearance, selectAppearance]);
+  }
 
   return (
-    <UiAppearanceContext.Provider value={preference}>
+    <UiAppearanceContext.Provider value={{ appearance, selectAppearance }}>
       <ThemeProvider theme={appearance.theme}>
         <CssBaseline enableColorScheme />
         {children}
@@ -52,7 +51,7 @@ export function useUiAppearance() {
   return preference;
 }
 
-export function UiAppearanceSurface({ appearance, children }: Readonly<{ appearance: UiAppearance; children: ReactNode }>) {
+export function UiAppearanceSurface({ appearance, children }: { appearance: UiAppearance; children: ReactNode }) {
   return (
     <ThemeProvider theme={appearance.theme}>
       <Box

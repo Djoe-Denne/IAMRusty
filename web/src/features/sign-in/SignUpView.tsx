@@ -63,13 +63,7 @@ function AccountChoice({ onEmailChoice, onGithubChoice, workContext, workChoices
   );
 }
 
-function signupHeading(kind: SignUpState["kind"]): string {
-  if (kind === "inbox") return "Consultez votre boîte mail";
-  if (kind === "username") return "Choisissez votre nom d’utilisateur";
-  return "Créer un compte";
-}
-
-export function SignUpView(props: Readonly<SignUpViewProps>) {
+export function SignUpView(props: SignUpViewProps) {
   const { state, appearance, onAppearanceChange, signInPath, email } = props;
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -116,7 +110,7 @@ export function SignUpView(props: Readonly<SignUpViewProps>) {
           <Paper variant="outlined" sx={{ p: { xs: 3, sm: 5 }, borderTop: 4, borderTopColor: "primary.main" }}>
             <Stack spacing={3}>
               <Typography ref={heading} tabIndex={-1} component="h1" variant="h3" id={`${id}-title`}>
-                {signupHeading(state.kind)}
+                {state.kind === "inbox" ? "Consultez votre boîte mail" : state.kind === "username" ? "Choisissez votre nom d’utilisateur" : "Créer un compte"}
               </Typography>
               {state.error && <Alert ref={errorAlert} tabIndex={-1} severity="error" id={`${id}-error`}>{errorMessages[state.error]}</Alert>}
               {state.kind === "choice" && <AccountChoice onEmailChoice={props.onEmailChoice}

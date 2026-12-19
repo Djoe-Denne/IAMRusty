@@ -12,7 +12,7 @@ import {
 import { stateNames, uuid, type Catalogue, type Detail } from "./contract";
 
 function OrganizationPicker() {
-  const [id, setId] = useState("");
+  const [id, update] = useState("");
   const navigate = useNavigate();
   return (
     <Stack component="form" spacing={2} onSubmit={event => {
@@ -25,7 +25,7 @@ function OrganizationPicker() {
         slotProps={{ inputLabel: { shrink: true } }} error={!!id && !uuid(id)}
         helperText={id && !uuid(id) ? "Format invalide. Saisissez l’UUID seul, avec les quatre tirets."
           : "Exemple : 9f0c3210-4b95-45ac-809a-b86c6b0bd3a1"}
-        onChange={event => { setId(event.target.value.trim().toLowerCase()); }} />
+        onChange={event => { update(event.target.value.trim().toLowerCase()); }} />
       <Box><ActionButton type="submit" disabled={!uuid(id)}>Ouvrir l’organisation</ActionButton></Box>
     </Stack>
   );
@@ -39,17 +39,13 @@ const unconfirmed = {
   issue: "Création du lien non confirmée.", withdraw: "Retrait du lien non confirmé.",
 };
 
-function recoveryGuidance(pending: Pending, absent: boolean): string {
-  if (absent) return "Aucun reçu disponible. Actualisez et contrôlez l’état avant toute nouvelle modification.";
-  if ("expires" in pending) return "Confirmez cette opération avec le même identifiant.";
-  return "Vérifiez le reçu avant toute nouvelle tentative.";
-}
-
-function Recovery({ pending, absent, retry, abandon }: Readonly<{
+function Recovery({ pending, absent, retry, abandon }: {
   pending: Pending; absent: boolean; retry: () => void; abandon: () => void;
-}>) {
+}) {
   const message = useId();
-  const guidance = recoveryGuidance(pending, absent);
+  const guidance = absent ? "Aucun reçu disponible. Actualisez et contrôlez l’état avant toute nouvelle modification."
+    : "expires" in pending ? "Confirmez cette opération avec le même identifiant."
+    : "Vérifiez le reçu avant toute nouvelle tentative.";
   return (
     <Alert severity="warning">
       <Typography id={message}>{unconfirmed[pending.fact]} {guidance}</Typography>
@@ -75,9 +71,9 @@ async function load(scope: Scope, signal: AbortSignal, selected?: string): Promi
   return { list, item };
 }
 
-function Workspace({ scope, completion, initial, selection }: Readonly<{
+function Workspace({ scope, completion, initial, selection }: {
   scope: Scope; completion?: PendingTest; initial: Pending | null; selection: string | undefined;
-}>) {
+}) {
   const [view, setView] = useState<View>();
   const [busy, setBusy] = useState(!completion && !initial);
   const [error, setError] = useState("");
@@ -215,52 +211,6 @@ function Workspace({ scope, completion, initial, selection }: Readonly<{
     });
   }
 
-  function content() {
-    if (pending) {
-      return <Recovery pending={pending} absent={absent} retry={() => { execute(); }} abandon={() => {
-        clearPending(scope);
-        setPending(null);
-        if (!completion) refresh();
-      }} />;
-    }
-    if (completion) {
-      return !outcome && (
-        <Stack spacing={2}>
-          <Typography>Connexion : {completion.connection}</Typography>
-          <Typography>Demandez le résultat du test à l’annuaire. Cette action ne modifie pas la connexion active.</Typography>
-          <Box><ActionButton data-admin-focus onClick={() => { execute({ fact: "test_finished", pending: completion }); }}>
-            Terminer le test
-          </ActionButton></Box>
-        </Stack>
-      );
-    }
-    return (
-      <Stack spacing={3}>
-        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
-          <ActionButton emphasis="secondary" onClick={() => { refresh(item?.connection_id); }}>Actualiser</ActionButton>
-          <Button component={Link} to="/work-connections">Changer d’organisation</Button>
-        </Box>
-        {view && <>
-          {view.missing && <Alert severity="warning" tabIndex={-1} data-admin-focus>
-            La connexion sélectionnée ne figure plus dans cette organisation.
-          </Alert>}
-          {(view.list.connections.length > 1 || (view.missing && view.list.connections.length > 0)) &&
-            <ChoiceField label="Connexion" value={item?.connection_id ?? ""}
-              options={[...(item ? [] : [{ value: "", label: "Choisir une connexion", disabled: true }]),
-                ...view.list.connections.map(entry => ({
-                  value: entry.connection_id, label: `${entry.label} · ${stateNames[entry.state]} · ${entry.connection_id}`,
-                }))]} onChange={refresh} />}
-          {item && <ConnectionPanel key={`${item.connection_id}:${String(item.version)}`} item={item} submit={execute} />}
-          <CreateConnection key={view.list.registrations.map(entry => entry.registration_id).join(":")}
-            registrations={view.list.registrations} submit={execute} />
-          <Divider />
-          <References key={outcome?.reference?.id ?? "new"} issued={outcome?.reference} forget={forget}
-            enabled={view.list.connections.some(entry => entry.state === "enabled")} submit={execute} />
-        </>}
-      </Stack>
-    );
-  }
-
   return (
     <Stack ref={workspace} spacing={2}>
       <Typography>Organisation : {scope.organization}</Typography>
@@ -268,7 +218,41 @@ function Workspace({ scope, completion, initial, selection }: Readonly<{
       {error && <Alert data-admin-focus tabIndex={-1} severity="error">{error}</Alert>}
       {!pending && outcome && <Alert role="status" severity={outcome.failed ? "error" : "success"}>{outcome.message}</Alert>}
       <Box component="fieldset" disabled={busy} aria-busy={busy} sx={{ border: 0, m: 0, p: 0, minWidth: 0 }}>
-        {content()}
+        {pending ? <Recovery pending={pending} absent={absent} retry={() => { execute(); }} abandon={() => {
+          clearPending(scope);
+          setPending(null);
+          if (!completion) refresh();
+        }} /> : completion ? (
+          !outcome && <Stack spacing={2}>
+            <Typography>Connexion : {completion.connection}</Typography>
+            <Typography>Demandez le résultat du test à l’annuaire. Cette action ne modifie pas la connexion active.</Typography>
+            <Box><ActionButton data-admin-focus onClick={() => { execute({ fact: "test_finished", pending: completion }); }}>
+              Terminer le test
+            </ActionButton></Box>
+          </Stack>
+        ) : <Stack spacing={3}>
+          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
+            <ActionButton emphasis="secondary" onClick={() => { refresh(item?.connection_id); }}>Actualiser</ActionButton>
+            <Button component={Link} to="/work-connections">Changer d’organisation</Button>
+          </Box>
+          {view && <>
+            {view.missing && <Alert severity="warning" tabIndex={-1} data-admin-focus>
+              La connexion sélectionnée ne figure plus dans cette organisation.
+            </Alert>}
+            {(view.list.connections.length > 1 || (view.missing && view.list.connections.length > 0)) &&
+              <ChoiceField label="Connexion" value={item?.connection_id ?? ""}
+                options={[...(item ? [] : [{ value: "", label: "Choisir une connexion", disabled: true }]),
+                  ...view.list.connections.map(entry => ({
+                    value: entry.connection_id, label: `${entry.label} · ${stateNames[entry.state]} · ${entry.connection_id}`,
+                  }))]} onChange={refresh} />}
+            {item && <ConnectionPanel key={`${item.connection_id}:${String(item.version)}`} item={item} submit={execute} />}
+            <CreateConnection key={view.list.registrations.map(entry => entry.registration_id).join(":")}
+              registrations={view.list.registrations} submit={execute} />
+            <Divider />
+            <References key={outcome?.reference?.id ?? "new"} issued={outcome?.reference} forget={forget}
+              enabled={view.list.connections.some(entry => entry.state === "enabled")} submit={execute} />
+          </>}
+        </Stack>}
       </Box>
       {completion && <Button component={Link} replace to={`/work-connections/${scope.organization}`} data-admin-focus
         state={{ organization: scope.organization, testedConnection: completion.connection }}>
@@ -298,9 +282,9 @@ function resolveScreen(actor: Actor, transport: Transport, organization: string 
   }
 }
 
-export function WorkAdminPage({ actor, transport, organization, callback, selection }: Readonly<{
+export function WorkAdminPage({ actor, transport, organization, callback, selection }: {
   actor: Actor; transport: Transport; organization: string | undefined; callback: boolean; selection: string | undefined;
-}>) {
+}) {
   const [screen] = useState(() => resolveScreen(actor, transport, organization, callback));
   return (
     <Container maxWidth="md" sx={{ py: 4, overflowWrap: "anywhere" }}>

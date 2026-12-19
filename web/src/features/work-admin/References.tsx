@@ -6,7 +6,7 @@ import { uuid } from "./contract";
 
 type Issued = NonNullable<Outcome["reference"]>;
 
-function PrivateLinks({ issued }: Readonly<{ issued: Issued }>) {
+function PrivateLinks({ issued }: { issued: Issued }) {
   const [notice, setNotice] = useState("");
   async function copy(destination: "login" | "settings") {
     if (!issued.entry || now() >= issued.expires) return;
@@ -37,9 +37,9 @@ function PrivateLinks({ issued }: Readonly<{ issued: Issued }>) {
   );
 }
 
-export function References({ issued, enabled, submit, forget }: Readonly<{
+export function References({ issued, enabled, submit, forget }: {
   issued: Issued | undefined; enabled: boolean; submit: (change: Change) => void; forget: () => void;
-}>) {
+}) {
   const [id, setId] = useState(issued?.id ?? "");
   const [confirm, setConfirm] = useState(false);
   const revoke = useRef<HTMLButtonElement>(null);

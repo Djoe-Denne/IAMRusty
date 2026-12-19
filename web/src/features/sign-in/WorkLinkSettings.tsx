@@ -31,27 +31,21 @@ function failure(error: unknown): Stage {
   return { kind: "error", message: "Liaison indisponible. Rouvrez le lien de votre organisation pour réessayer." };
 }
 
-function selectedWorkEntry(entries: string[], hash: string, search: string, continuation: WorkContext | undefined) {
-  if (entries.length === 1) return entries[0];
-  if (!hash && !search) return continuation?.entry;
-  return undefined;
-}
-
-export function WorkLinkSettings({ bindingKeyId, onLinked }: Readonly<{ bindingKeyId: string; onLinked: () => void }>) {
+export function WorkLinkSettings({ bindingKeyId, onLinked }: { bindingKeyId: string; onLinked: () => void }) {
   const { search, hash, key } = useLocation();
   const entries = new URLSearchParams(hash.slice(1)).getAll("work");
   const saved = readWork("link");
   const continuation = saved?.keyId === bindingKeyId ? saved : undefined;
-  const entry = selectedWorkEntry(entries, hash, search, continuation);
+  const entry = entries.length === 1 ? entries[0] : !hash && !search ? continuation?.entry : undefined;
   const returning = new URLSearchParams(search).get("link") === "work";
   if (!entry && !returning) return null;
   return <WorkLinkPanel key={`${bindingKeyId}:${key}`} bindingKeyId={bindingKeyId}
     entry={returning ? undefined : entry} continuation={continuation} onLinked={onLinked} />;
 }
 
-function WorkLinkPanel({ bindingKeyId, entry, continuation, onLinked }: Readonly<{
+function WorkLinkPanel({ bindingKeyId, entry, continuation, onLinked }: {
   bindingKeyId: string; entry: string | undefined; continuation: WorkContext | undefined; onLinked: () => void;
-}>) {
+}) {
   const heading = useId();
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const active = useRef<AbortController | null>(null);
@@ -78,31 +72,6 @@ function WorkLinkPanel({ bindingKeyId, entry, continuation, onLinked }: Readonly
     return () => { active.current?.abort(); active.current = null; };
   }, [bindingKeyId, entry]);
 
-  async function startChoice(action: WorkConnectionChoice, entry: string, request: AbortController) {
-    const url = await startWorkLink(entry, action.connection_id, request.signal, bindingKeyId);
-    if (!request.signal.aborted && retry) {
-      rememberWork("link", retry, bindingKeyId);
-      window.location.assign(url);
-    }
-  }
-
-  async function cancelConfirmation(confirmation: Extract<Stage, { kind: "confirm" }>, request: AbortController) {
-    await cancelWorkLink(confirmation.preview.attemptId, request.signal, bindingKeyId);
-    if (!request.signal.aborted) {
-      forgetWork("link", bindingKeyId);
-      await navigate("/account/settings", { replace: true });
-    }
-  }
-
-  async function confirmConnection(confirmation: Extract<Stage, { kind: "confirm" }>, request: AbortController) {
-    await confirmWorkLink(confirmation.preview, request.signal, bindingKeyId);
-    if (!request.signal.aborted) {
-      forgetWork("link", bindingKeyId);
-      setStage({ kind: "linked" });
-      onLinked();
-    }
-  }
-
   async function submit(action: WorkConnectionChoice | "confirm" | "cancel") {
     if (active.current) return;
     const request = new AbortController();
@@ -110,11 +79,24 @@ function WorkLinkPanel({ bindingKeyId, entry, continuation, onLinked }: Readonly
     try {
       setStage({ kind: "loading" });
       if (typeof action === "object" && entry) {
-        await startChoice(action, entry, request);
+        const url = await startWorkLink(entry, action.connection_id, request.signal, bindingKeyId);
+        if (!request.signal.aborted && retry) {
+          rememberWork("link", retry, bindingKeyId);
+          window.location.assign(url);
+        }
       } else if (stage.kind === "confirm" && action === "cancel") {
-        await cancelConfirmation(stage, request);
+        await cancelWorkLink(stage.preview.attemptId, request.signal, bindingKeyId);
+        if (!request.signal.aborted) {
+          forgetWork("link", bindingKeyId);
+          await navigate("/account/settings", { replace: true });
+        }
       } else if (stage.kind === "confirm" && action === "confirm") {
-        await confirmConnection(stage, request);
+        await confirmWorkLink(stage.preview, request.signal, bindingKeyId);
+        if (!request.signal.aborted) {
+          forgetWork("link", bindingKeyId);
+          setStage({ kind: "linked" });
+          onLinked();
+        }
       }
     } catch (error) {
       if (!request.signal.aborted) setStage(failure(error));

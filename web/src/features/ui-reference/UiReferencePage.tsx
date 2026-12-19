@@ -8,7 +8,7 @@ import { ChoiceField, FilterChecklist } from "../../shared/ui/choices";
 const views = [{ value: "3d", label: "Vue 3D" }, { value: "2d", label: "Vue 2D" }];
 const topics = [{ value: "software", label: "Logiciels libres" }, { value: "culture", label: "Culture" }];
 
-function AppearancePreview({ appearance }: Readonly<{ appearance: (typeof uiAppearances)[number] }>) {
+function AppearancePreview({ appearance }: { appearance: (typeof uiAppearances)[number] }) {
   const [view, setView] = useState("3d");
   const [topicsSelected, setTopicsSelected] = useState<string[]>([]);
   const [message, setMessage] = useState("");

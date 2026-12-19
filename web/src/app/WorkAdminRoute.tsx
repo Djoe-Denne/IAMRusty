@@ -19,7 +19,7 @@ export function testReturnLoader() {
   return null;
 }
 
-export function WorkAdminRoute({ callback = false }: Readonly<{ callback?: boolean }>) {
+export function WorkAdminRoute({ callback = false }: { callback?: boolean }) {
   const { appearance } = useUiAppearance();
   const { state, retry } = useBrowserAccount();
   const { organizationId } = useParams();

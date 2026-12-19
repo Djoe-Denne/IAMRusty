@@ -1584,7 +1584,7 @@ async function linkedProviderFixture(
     pending.set(tab, challenges);
     const selector = request.headers()["x-oodhive-login-key"];
     if (work && path === "/iam/api/browser/enterprise/connections") {
-      expect(selector).toBeUndefined();
+      expect(selector === undefined).toBe(true);
       expect(request.postDataJSON()).toEqual({ entry: work.entry });
       await route.fulfill({ json: { connections: [{ connection_id: work.connection_id, label: "Annuaire Recherche" }] } });
       return;
@@ -1630,7 +1630,7 @@ async function linkedProviderFixture(
     if (workLogin) await expectBootstrapLock(tab, operation === "enterprise_start");
     await assertProof(request, key, challenge.nonce, operation === "account" ? "GET" : "POST");
     if (operation === "github_start" || operation === "enterprise_start") {
-      expect(sessionKey).not.toBe(providerKey);
+      expect(sessionKey === providerKey).toBe(false);
       const body: unknown = request.postDataJSON();
       if (!record(body) || typeof body.return_to !== "string") throw new Error("Missing login destination");
       if (work) {
@@ -1642,13 +1642,13 @@ async function linkedProviderFixture(
       destination = body.return_to;
       await route.fulfill({ json: { authorization_url: "https://provider.example.invalid/local-response-fixture" } });
     } else if (operation === "account") {
-      expect(request.postData()).toBeNull();
+      expect(request.postData()).toBe(null);
       expect(challenge.keyId).toBe(sessionKey);
       observed.accountReads += 1;
       await route.fulfill({ json: { ...account, github_linked: observed.completions > 0 } });
     } else if (operation === "password" || operation === "complete" || operation === "mfa") {
       if (operation === "complete") {
-        expect(challenge.keyId).toBe(providerKey);
+        expect(challenge.keyId === providerKey).toBe(true);
         observed.completions += 1;
         if (outcome === "unlinked") {
           await route.fulfill({ status: 400, json: { error: { code: "provider_authentication_failed", message: "Refused" } } });
@@ -1667,7 +1667,7 @@ async function linkedProviderFixture(
         expect(["factor", "race"]).toContain(outcome);
         expect(observed.completions).toBe(outcome === "race" ? 2 : 1);
         if (outcome === "race" && sessionKey) {
-          expect(challenge.keyId).not.toBe(sessionKey);
+          expect(challenge.keyId !== sessionKey).toBe(true);
           observed.conflicts += 1;
           await route.fulfill({ status: 409, json: { error: { code: "flow_unavailable", message: "Expired" } } });
           return;

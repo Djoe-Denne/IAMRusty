@@ -72,7 +72,7 @@ async function fixture(page: Page, scenario: "mail" | "notice" | "replace" | "re
       return route.fulfill({ status: observed.requests === 1 ? 202 : 429 });
     }
     if (path === "me/email-verification/confirm") {
-      expect(body.token).toBe(emailProof);
+      expect(body.token === emailProof).toBe(true);
       observed.confirmations += 1;
       return route.fulfill({ status: observed.confirmations === 1 ? 404 : 204 });
     }

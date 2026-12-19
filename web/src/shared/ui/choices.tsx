@@ -10,7 +10,7 @@ type ChoiceFieldProps = {
   onChange: (value: string) => void;
 };
 
-export function ChoiceField({ label, options, value, onChange }: Readonly<ChoiceFieldProps>) {
+export function ChoiceField({ label, options, value, onChange }: ChoiceFieldProps) {
   const id = useId();
   return (
     <TextField
@@ -31,12 +31,6 @@ export function ChoiceField({ label, options, value, onChange }: Readonly<Choice
   );
 }
 
-function selectionLabel(count: number): string {
-  if (count <= 0) return "Tous";
-  const plural = count > 1 ? "s" : "";
-  return `${String(count)} sélectionné${plural}`;
-}
-
 type FilterChecklistProps = {
   label: string;
   options: readonly ChoiceOption[];
@@ -44,7 +38,7 @@ type FilterChecklistProps = {
   onChange: (values: string[]) => void;
 };
 
-export function FilterChecklist({ label, options, selected, onChange }: Readonly<FilterChecklistProps>) {
+export function FilterChecklist({ label, options, selected, onChange }: FilterChecklistProps) {
   const countId = useId();
   const count = options.filter((option) => selected.includes(option.value)).length;
   return (
@@ -61,7 +55,7 @@ export function FilterChecklist({ label, options, selected, onChange }: Readonly
         <span>{label}</span>
         <Typography id={countId} component="span" variant="body2" color="text.secondary"
           sx={{ float: "right", ml: 1, fontFamily: "inherit" }}>
-          {selectionLabel(count)}
+          {count > 0 ? `${String(count)} sélectionné${count > 1 ? "s" : ""}` : "Tous"}
         </Typography>
       </Box>
       <Stack role="group" aria-label={label} sx={{ px: 1.5, pb: 1, borderTop: 1, borderColor: "divider" }}>

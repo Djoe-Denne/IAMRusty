@@ -57,7 +57,7 @@ export interface SignInViewProps {
  */
 const appearanceOptions = uiAppearances.map(({ id, name }) => ({ value: id, label: name }));
 
-export function SignInView(props: Readonly<SignInViewProps>) {
+export function SignInView(props: SignInViewProps) {
   const { appearance } = props;
   return (
     <UiAppearanceSurface appearance={appearance}>
@@ -80,7 +80,7 @@ function SignInPanel({
   onWorkConnection,
   onConfirmAccount,
   onRestart,
-}: Readonly<SignInViewProps>) {
+}: SignInViewProps) {
   const id = useId();
   const locked = useRef(false);
   const passwordInput = useRef<HTMLInputElement>(null);
@@ -96,7 +96,6 @@ function SignInPanel({
   const canRetryAccount = error !== "expired" && error !== "secure-session-unavailable";
   const errorId = `${id}-error`;
   const helpId = `${id}-help`;
-  const describedBy = error ? `${helpId} ${errorId}` : helpId;
   const errorMessages = {
     "secure-session-unavailable":
       "Une session sécurisée ne peut pas être établie dans ce navigateur. Utilisez un navigateur compatible avec la connexion sécurisée.",
@@ -160,167 +159,6 @@ function SignInPanel({
     }
   }
 
-  function description() {
-    if (verification) return "Une dernière vérification pour continuer.";
-    if (confirmation) return busy ? "Nous vérifions votre session." : "Confirmez votre session pour continuer.";
-    return "Retrouvez votre place dans oodhive.";
-  }
-
-  function formFields() {
-    if (verification) {
-      return (
-        <>
-          <Typography id={helpId} variant="body2" color="text.secondary">
-            {state.source === "github"
-              ? "Pour terminer votre connexion avec GitHub, saisissez le code de votre application d’authentification."
-              : "Saisissez le code de votre application d’authentification."}
-          </Typography>
-          <TextField
-            id={`${id}-code`}
-            name="code"
-            label="Code de vérification"
-            inputRef={codeInput}
-            autoComplete="one-time-code"
-            autoFocus
-            required
-            fullWidth
-            disabled={busy}
-            error={error === "rejected"}
-            slotProps={{
-              inputLabel: { required: false },
-              htmlInput: {
-                inputMode: "numeric",
-                "aria-describedby": describedBy,
-              },
-            }}
-          />
-        </>
-      );
-    }
-    return (
-      <>
-        <TextField
-          id={`${id}-email`}
-          name="email"
-          type="email"
-          label="Adresse e-mail"
-          autoComplete="username"
-          required
-          fullWidth
-          disabled={busy}
-          error={error === "rejected"}
-          slotProps={{
-            inputLabel: { required: false },
-            htmlInput: { "aria-describedby": error ? errorId : undefined },
-          }}
-        />
-        <TextField
-          id={`${id}-password`}
-          name="password"
-          type="password"
-          label="Mot de passe"
-          inputRef={passwordInput}
-          autoComplete="current-password"
-          required
-          fullWidth
-          disabled={busy}
-          error={error === "rejected"}
-          slotProps={{
-            inputLabel: { required: false },
-            htmlInput: { "aria-describedby": error ? errorId : undefined },
-          }}
-        />
-      </>
-    );
-  }
-
-  function accountSection() {
-    if (confirmation) {
-      return canRetryAccount && (
-        <ActionButton
-          ref={accountRetry}
-          fullWidth
-          size="large"
-          disabled={busy}
-          onClick={() => { void run(onConfirmAccount); }}
-        >
-          Vérifier la session
-        </ActionButton>
-      );
-    }
-    return (
-      <Box
-        component="form"
-        key={verification ? `verification-${state.source}` : "credentials"}
-        onSubmit={submit}
-        aria-labelledby={`${id}-title`}
-        aria-busy={busy}
-        aria-describedby={error ? errorId : undefined}
-      >
-        <Stack spacing={2.5}>
-          {formFields()}
-          <ActionButton type="submit" fullWidth size="large" disabled={busy}>
-            {verification ? "Vérifier le code" : "Se connecter"}
-          </ActionButton>
-          {!verification && <Link component={RouterLink} to="/reset-password">Mot de passe oublié ?</Link>}
-          {verification && onRecoverApp && <ActionButton emphasis="quiet" type="button" disabled={busy}
-            onClick={onRecoverApp}>Je n’ai plus accès à mon application</ActionButton>}
-        </Stack>
-      </Box>
-    );
-  }
-
-  function alternativeActions() {
-    if (verification || confirmation) {
-      return (
-        <ActionButton
-          emphasis="quiet"
-          ref={restart}
-          disabled={state.navigating}
-          onClick={() => { setCallbackFailed(false); onRestart(); }}
-        >
-          Recommencer la connexion
-        </ActionButton>
-      );
-    }
-    return (
-      <Stack spacing={2.5}>
-        <Divider><Typography variant="body2" color="text.secondary">ou</Typography></Divider>
-        <ActionButton
-          emphasis="secondary"
-          size="large"
-          fullWidth
-          disabled={busy}
-          onClick={() => { void run(onGitHub); }}
-        >
-          Continuer avec GitHub
-        </ActionButton>
-        {workConnections && workConnections.length > 0 && onWorkConnection && (
-          <Stack spacing={1} role="group" aria-labelledby={`${id}-work`}>
-            <Typography id={`${id}-work`} variant="body2" color="text.secondary">
-              Compte professionnel
-            </Typography>
-            {workConnections.map(({ connection_id, label }) => (
-              <ActionButton
-                key={connection_id}
-                emphasis="secondary"
-                size="large"
-                fullWidth
-                disabled={busy}
-                onClick={() => { void run(() => onWorkConnection(connection_id)); }}
-              >
-                {label}
-              </ActionButton>
-            ))}
-          </Stack>
-        )}
-        {workContext && <Link component={RouterLink} to={guidedExistingSignInPath} state={workContext}
-          sx={{ textAlign: "center" }}>Se connecter à un compte existant</Link>}
-        <Link component={RouterLink} to="/signup" state={workContext} sx={{ textAlign: "center" }}>Créer un compte</Link>
-      </Stack>
-    );
-  }
-
   return (
     <Container maxWidth="sm" sx={{ py: { xs: 3, sm: 7 }, px: { xs: 2, sm: 3 } }}>
       <Stack spacing={3}>
@@ -370,7 +208,11 @@ function SignInPanel({
                 Connexion
               </Typography>
               <Typography color="text.secondary">
-                {description()}
+                {verification
+                  ? "Une dernière vérification pour continuer."
+                  : confirmation
+                    ? (busy ? "Nous vérifions votre session." : "Confirmez votre session pour continuer.")
+                    : "Retrouvez votre place dans oodhive."}
               </Typography>
             </Box>
 
@@ -386,7 +228,97 @@ function SignInPanel({
               <VerificationResend key={unconfirmedEmail} email={unconfirmedEmail} disabled={busy} />
             )}
 
-            {accountSection()}
+            {confirmation ? (
+              canRetryAccount && (
+                <ActionButton
+                  ref={accountRetry}
+                  fullWidth
+                  size="large"
+                  disabled={busy}
+                  onClick={() => { void run(onConfirmAccount); }}
+                >
+                  Vérifier la session
+                </ActionButton>
+              )
+            ) : <Box
+              component="form"
+              key={verification ? `verification-${state.source}` : "credentials"}
+              onSubmit={submit}
+              aria-labelledby={`${id}-title`}
+              aria-busy={busy}
+              aria-describedby={error ? errorId : undefined}
+            >
+              <Stack spacing={2.5}>
+                {verification ? (
+                  <>
+                    <Typography id={helpId} variant="body2" color="text.secondary">
+                      {state.source === "github"
+                        ? "Pour terminer votre connexion avec GitHub, saisissez le code de votre application d’authentification."
+                        : "Saisissez le code de votre application d’authentification."}
+                    </Typography>
+                    <TextField
+                      id={`${id}-code`}
+                      name="code"
+                      label="Code de vérification"
+                      inputRef={codeInput}
+                      autoComplete="one-time-code"
+                      autoFocus
+                      required
+                      fullWidth
+                      disabled={busy}
+                      error={error === "rejected"}
+                      slotProps={{
+                        inputLabel: { required: false },
+                        htmlInput: {
+                          inputMode: "numeric",
+                          "aria-describedby": `${helpId}${error ? ` ${errorId}` : ""}`,
+                        },
+                      }}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <TextField
+                      id={`${id}-email`}
+                      name="email"
+                      type="email"
+                      label="Adresse e-mail"
+                      autoComplete="username"
+                      required
+                      fullWidth
+                      disabled={busy}
+                      error={error === "rejected"}
+                      slotProps={{
+                        inputLabel: { required: false },
+                        htmlInput: { "aria-describedby": error ? errorId : undefined },
+                      }}
+                    />
+                    <TextField
+                      id={`${id}-password`}
+                      name="password"
+                      type="password"
+                      label="Mot de passe"
+                      inputRef={passwordInput}
+                      autoComplete="current-password"
+                      required
+                      fullWidth
+                      disabled={busy}
+                      error={error === "rejected"}
+                      slotProps={{
+                        inputLabel: { required: false },
+                        htmlInput: { "aria-describedby": error ? errorId : undefined },
+                      }}
+                    />
+                  </>
+                )}
+                <ActionButton type="submit" fullWidth size="large" disabled={busy}>
+                  {verification ? "Vérifier le code" : "Se connecter"}
+                </ActionButton>
+                {!verification && <Link component={RouterLink} to="/reset-password">Mot de passe oublié ?</Link>}
+                {verification && onRecoverApp && <ActionButton emphasis="quiet" type="button" disabled={busy}
+                  onClick={onRecoverApp}>Je n’ai plus accès à mon application</ActionButton>}
+              </Stack>
+            </Box>}
 
             <Box role="status" aria-live="polite" aria-atomic="true" sx={{ position: busy ? "static" : "absolute" }}>
               {busy && (
@@ -399,7 +331,51 @@ function SignInPanel({
               )}
             </Box>
 
-            {alternativeActions()}
+            {verification || confirmation ? (
+              <ActionButton
+                emphasis="quiet"
+                ref={restart}
+                disabled={state.navigating}
+                onClick={() => { setCallbackFailed(false); onRestart(); }}
+              >
+                Recommencer la connexion
+              </ActionButton>
+            ) : (
+              <Stack spacing={2.5}>
+                <Divider><Typography variant="body2" color="text.secondary">ou</Typography></Divider>
+                <ActionButton
+                  emphasis="secondary"
+                  size="large"
+                  fullWidth
+                  disabled={busy}
+                  onClick={() => { void run(onGitHub); }}
+                >
+                  Continuer avec GitHub
+                </ActionButton>
+                {workConnections && workConnections.length > 0 && onWorkConnection && (
+                  <Stack spacing={1} role="group" aria-labelledby={`${id}-work`}>
+                    <Typography id={`${id}-work`} variant="body2" color="text.secondary">
+                      Compte professionnel
+                    </Typography>
+                    {workConnections.map(({ connection_id, label }) => (
+                      <ActionButton
+                        key={connection_id}
+                        emphasis="secondary"
+                        size="large"
+                        fullWidth
+                        disabled={busy}
+                        onClick={() => { void run(() => onWorkConnection(connection_id)); }}
+                      >
+                        {label}
+                      </ActionButton>
+                    ))}
+                  </Stack>
+                )}
+                {workContext && <Link component={RouterLink} to={guidedExistingSignInPath} state={workContext}
+                  sx={{ textAlign: "center" }}>Se connecter à un compte existant</Link>}
+                <Link component={RouterLink} to="/signup" state={workContext} sx={{ textAlign: "center" }}>Créer un compte</Link>
+              </Stack>
+            )}
           </Stack>
         </Paper>
       </Stack>

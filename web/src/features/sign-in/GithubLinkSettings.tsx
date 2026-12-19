@@ -39,8 +39,8 @@ function canRetryPreview(error: unknown) {
     || ["authentication_unavailable", "invalid_response", "too_many_attempts"].includes(error.code);
 }
 
-export function GithubLinkSettings({ bindingKeyId, githubLinked }: Readonly<{ bindingKeyId: string; githubLinked: boolean }>) {
-  const [attempt, setAttempt] = useState<LinkState>(() => ({ kind: isReturning(bindingKeyId) ? "loading" : "idle" }));
+export function GithubLinkSettings({ bindingKeyId, githubLinked }: { bindingKeyId: string; githubLinked: boolean }) {
+  const [attempt, setState] = useState<LinkState>(() => ({ kind: isReturning(bindingKeyId) ? "loading" : "idle" }));
   const state: LinkState = githubLinked ? { kind: "linked" } : attempt;
   const active = useRef<AbortController | null>(null);
 
@@ -48,37 +48,34 @@ export function GithubLinkSettings({ bindingKeyId, githubLinked }: Readonly<{ bi
     if (active.current) return;
     const request = new AbortController();
     active.current = request;
-    const current = () => active.current === request && !request.signal.aborted;
-    function fail(error: unknown) {
-      if (!current()) return;
-      if (operation === "complete" && canRetryPreview(error)) {
-        setAttempt({ kind: "preview-retry" });
-        return;
-      }
-      clearReturnHint();
-      setAttempt(linkFailure(error));
-    }
     try {
       if (operation === "start") {
         const url = await startGithubLink(request.signal, bindingKeyId);
-        if (!current()) return;
+        if (active.current !== request || request.signal.aborted) return;
         window.sessionStorage.setItem(returnHint, bindingKeyId);
         window.location.assign(url);
         return;
       }
       if (operation === "complete") {
         const profile = await readGithubLink(request.signal, bindingKeyId);
-        if (!current()) return;
-        setAttempt({ kind: "preview", profile });
+        if (active.current !== request || request.signal.aborted) return;
+        setState({ kind: "preview", profile });
         return;
       }
       await confirmGithubLink(request.signal, bindingKeyId);
-      if (current()) {
+      if (active.current === request && !request.signal.aborted) {
         clearReturnHint();
-        setAttempt({ kind: "linked" });
+        setState({ kind: "linked" });
       }
     } catch (error) {
-      fail(error);
+      if (active.current === request && !request.signal.aborted) {
+        if (operation === "complete" && canRetryPreview(error)) {
+          setState({ kind: "preview-retry" });
+        } else {
+          clearReturnHint();
+          setState(linkFailure(error));
+        }
+      }
     } finally {
       if (active.current === request) active.current = null;
     }
@@ -100,13 +97,13 @@ export function GithubLinkSettings({ bindingKeyId, githubLinked }: Readonly<{ bi
 
   function act(operation: "start" | "complete" | "confirm") {
     if (active.current) return;
-    setAttempt({ kind: "loading" });
+    setState({ kind: "loading" });
     void perform(operation);
   }
 
   function cancelPreview() {
     clearReturnHint();
-    setAttempt({ kind: "idle" });
+    setState({ kind: "idle" });
   }
 
   return (

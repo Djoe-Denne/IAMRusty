@@ -10,7 +10,7 @@ import {
 
 const pendingKey = "oodhive-app-replacement";
 
-function CopyableValue({ label, value }: Readonly<{ label: string; value: string }>) {
+function CopyableValue({ label, value }: { label: string; value: string }) {
   return <TextField fullWidth multiline label={label} value={value} autoComplete="off"
     onFocus={event => { event.target.select(); }}
     slotProps={{
@@ -19,7 +19,7 @@ function CopyableValue({ label, value }: Readonly<{ label: string; value: string
     }} />;
 }
 
-export function ManualSetup({ setup, username }: Readonly<{ setup: BrowserTotpEnrollment; username?: string }>) {
+export function ManualSetup({ setup, username }: { setup: BrowserTotpEnrollment; username?: string }) {
   return <>
     <Typography>
       Pour une saisie manuelle, utilise le nom {setup.issuer}{username && ` — ${username}`} et choisis un code
@@ -29,7 +29,7 @@ export function ManualSetup({ setup, username }: Readonly<{ setup: BrowserTotpEn
   </>;
 }
 
-export function RecoveryCode({ value, onDone }: Readonly<{ value: string; onDone: () => void }>) {
+export function RecoveryCode({ value, onDone }: { value: string; onDone: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   return <Stack spacing={1.5} sx={{ width: "100%", alignItems: "flex-start" }}>
@@ -40,14 +40,7 @@ export function RecoveryCode({ value, onDone }: Readonly<{ value: string; onDone
   </Stack>;
 }
 
-function submitLabel(busy: boolean, setup: BrowserTotpEnrollment | undefined, lost: boolean): string {
-  if (busy) return "Vérification…";
-  if (setup) return "Confirmer la nouvelle application";
-  if (lost) return "Vérifier le code de secours";
-  return "Configurer la nouvelle application";
-}
-
-function ChangeForm({ change, onBack }: Readonly<{ change: AppChange; onBack: () => void }>) {
+function ChangeForm({ change, onBack }: { change: AppChange; onBack: () => void }) {
   const lost = change.kind === "recover";
   const [setup, setSetup] = useState<BrowserTotpEnrollment>();
   const [proof, setProof] = useState("");
@@ -56,42 +49,6 @@ function ChangeForm({ change, onBack }: Readonly<{ change: AppChange; onBack: ()
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-
-  async function cancelChange(signal: AbortSignal) {
-    if (setup) await cancelApp(change, setup.id, signal);
-    if (!signal.aborted) onBack();
-  }
-
-  async function confirmChange(current: BrowserTotpEnrollment, signal: AbortSignal) {
-    const code = await confirmApp(change, current.id, proof, signal);
-    if (signal.aborted) return;
-    setSetup(undefined);
-    setResult(code);
-    if (!lost) clearIntent();
-  }
-
-  async function prepareChange(signal: AbortSignal) {
-    const next = await prepareApp(change, proof.trim(), signal);
-    if (!signal.aborted) setSetup(next);
-  }
-
-  function failChange(error: unknown, cancel: boolean, signal: AbortSignal) {
-    if (signal.aborted) return;
-    const code = error instanceof BrowserSignInError ? error.code : "";
-    if (cancel) {
-      onBack();
-      return;
-    }
-    if (code === "too_many_attempts") {
-      setError("Trop de tentatives. Patiente avant de réessayer.");
-      return;
-    }
-    if (code === "invalid_code" || code === "invalid_credentials") {
-      setError(setup ? "Vérifie le code de ta nouvelle application." : "Code de secours non valide ou déjà utilisé.");
-      return;
-    }
-    setError("Opération non confirmée. Recommence la connexion pour vérifier l’état de ton compte.");
-  }
 
   async function run(cancel: boolean) {
     if (request.current) return;
@@ -102,11 +59,29 @@ function ChangeForm({ change, onBack }: Readonly<{ change: AppChange; onBack: ()
     setError("");
     setProof("");
     try {
-      if (cancel) await cancelChange(signal);
-      else if (setup) await confirmChange(setup, signal);
-      else await prepareChange(signal);
-    } catch (error_) {
-      failChange(error_, cancel, signal);
+      if (cancel) {
+        if (setup) await cancelApp(change, setup.id, signal);
+        if (!signal.aborted) onBack();
+      } else if (setup) {
+        const code = await confirmApp(change, setup.id, proof, signal);
+        if (signal.aborted) return;
+        setSetup(undefined);
+        setResult(code);
+        if (!lost) clearIntent();
+      } else {
+        const next = await prepareApp(change, proof.trim(), signal);
+        if (!signal.aborted) setSetup(next);
+      }
+    } catch (failure) {
+      if (signal.aborted) return;
+      const code = failure instanceof BrowserSignInError ? failure.code : "";
+      if (cancel) onBack();
+      else if (code === "too_many_attempts") setError("Trop de tentatives. Patiente avant de réessayer.");
+      else if (code === "invalid_code" || code === "invalid_credentials") {
+        setError(setup ? "Vérifie le code de ta nouvelle application." : "Code de secours non valide ou déjà utilisé.");
+      } else {
+        setError("Opération non confirmée. Recommence la connexion pour vérifier l’état de ton compte.");
+      }
     } finally {
       request.current = null;
       if (!signal.aborted) setBusy(false);
@@ -115,30 +90,7 @@ function ChangeForm({ change, onBack }: Readonly<{ change: AppChange; onBack: ()
 
   function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (setup ? /^\d{6}$/.test(proof) : !lost || proof.trim()) void run(false);
-  }
-
-  function content() {
-    if (setup) return <>
-      <Typography>Scanne ce QR code avec ta nouvelle application. L’ancienne reste active jusqu’à la confirmation.</Typography>
-      <QRCodeSVG value={setup.uri} size={192} marginSize={4} level="M" role="img"
-        aria-label="QR code pour la nouvelle application" style={{ maxWidth: "100%", height: "auto" }} />
-      <ManualSetup setup={setup} />
-      <TextField name="new-app-code" label="Code de la nouvelle application" value={proof} required autoFocus
-        onChange={event => { setProof(event.target.value); }} disabled={busy} autoComplete="one-time-code"
-        slotProps={{ htmlInput: { inputMode: "numeric", pattern: "[0-9]{6}", maxLength: 6 } }} />
-      <Typography variant="body2" color="text.secondary">
-        {lost ? "Toutes tes sessions seront fermées." : "Seule cette session restera ouverte."} Un nouveau code de secours remplacera le précédent.
-      </Typography>
-    </>;
-    if (lost) return <>
-      <Typography>Utilise le dernier code de secours que tu as enregistré et qui n’a pas encore servi.</Typography>
-      <TextField name="recovery-code" label="Code de secours" type="password" autoComplete="off" autoFocus
-        required value={proof} disabled={busy} onChange={event => { setProof(event.target.value); }}
-        slotProps={{ htmlInput: { maxLength: 64, autoCapitalize: "none", spellCheck: false } }} />
-      <Typography variant="body2" color="text.secondary">Le lien de réinitialisation du mot de passe ne remplace pas ce code.</Typography>
-    </>;
-    return <Typography>Configure une nouvelle application pour ce compte. La double authentification restera activée.</Typography>;
+    if (setup ? /^[0-9]{6}$/.test(proof) : !lost || proof.trim()) void run(false);
   }
 
   if (result) return <Stack spacing={2}>
@@ -153,11 +105,28 @@ function ChangeForm({ change, onBack }: Readonly<{ change: AppChange; onBack: ()
   </Stack>;
 
   return <Stack component="form" onSubmit={submit} spacing={2} sx={{ width: "100%" }}>
-    {content()}
+    {setup ? <>
+      <Typography>Scanne ce QR code avec ta nouvelle application. L’ancienne reste active jusqu’à la confirmation.</Typography>
+      <QRCodeSVG value={setup.uri} size={192} marginSize={4} level="M" role="img"
+        aria-label="QR code pour la nouvelle application" style={{ maxWidth: "100%", height: "auto" }} />
+      <ManualSetup setup={setup} />
+      <TextField name="new-app-code" label="Code de la nouvelle application" value={proof} required autoFocus
+        onChange={event => { setProof(event.target.value); }} disabled={busy} autoComplete="one-time-code"
+        slotProps={{ htmlInput: { inputMode: "numeric", pattern: "[0-9]{6}", maxLength: 6 } }} />
+      <Typography variant="body2" color="text.secondary">
+        {lost ? "Toutes tes sessions seront fermées." : "Seule cette session restera ouverte."} Un nouveau code de secours remplacera le précédent.
+      </Typography>
+    </> : lost ? <>
+      <Typography>Utilise le dernier code de secours que tu as enregistré et qui n’a pas encore servi.</Typography>
+      <TextField name="recovery-code" label="Code de secours" type="password" autoComplete="off" autoFocus
+        required value={proof} disabled={busy} onChange={event => { setProof(event.target.value); }}
+        slotProps={{ htmlInput: { maxLength: 64, autoCapitalize: "none", spellCheck: false } }} />
+      <Typography variant="body2" color="text.secondary">Le lien de réinitialisation du mot de passe ne remplace pas ce code.</Typography>
+    </> : <Typography>Configure une nouvelle application pour ce compte. La double authentification restera activée.</Typography>}
     {error && <Alert severity="warning">{error}</Alert>}
     <Stack direction="row" useFlexGap sx={{ gap: 1, flexWrap: "wrap" }}>
       <Button variant="contained" type="submit" disabled={busy}>
-        {submitLabel(busy, setup, lost)}
+        {busy ? "Vérification…" : setup ? "Confirmer la nouvelle application" : lost ? "Vérifier le code de secours" : "Configurer la nouvelle application"}
       </Button>
       <Button type="button" disabled={busy} onClick={() => { void run(true); }}>Annuler</Button>
     </Stack>
@@ -178,7 +147,7 @@ function readIntent(owner: string, bindingKeyId: string): string | null {
   return null;
 }
 
-export function ReplaceApp({ bindingKeyId, owner }: Readonly<{ bindingKeyId: string; owner: string }>) {
+export function ReplaceApp({ bindingKeyId, owner }: { bindingKeyId: string; owner: string }) {
   const [intent, setIntent] = useState(() => readIntent(owner, bindingKeyId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -221,9 +190,9 @@ export function ReplaceApp({ bindingKeyId, owner }: Readonly<{ bindingKeyId: str
   </Stack>;
 }
 
-export function LostApp({ onBack, source = "password", workKeyId }: Readonly<{
+export function LostApp({ onBack, source = "password", workKeyId }: {
   onBack: () => void; source?: SignInSource; workKeyId?: string | undefined;
-}>) {
+}) {
   const { appearance } = useUiAppearance();
   return <UiAppearanceSurface appearance={appearance}>
     <Container component="main" maxWidth="sm" sx={{ py: 6 }}>

@@ -16,7 +16,7 @@ const feedback = {
   unavailable: "Le service est momentanément indisponible. Réessaie dans quelques instants.",
 };
 
-function RecoveryForm({ entry, onRetry }: Readonly<{ entry: RecoveryEntry; onRetry: () => void }>) {
+function RecoveryForm({ entry, onRetry }: { entry: RecoveryEntry; onRetry: () => void }) {
   const active = useRef<AbortController | null>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const checkingStatus = useRef<HTMLParagraphElement>(null);
@@ -115,16 +115,12 @@ function RecoveryForm({ entry, onRetry }: Readonly<{ entry: RecoveryEntry; onRet
   );
 }
 
-function initialRecoveryEntry(hash: string, token: string | undefined): RecoveryEntry {
-  if (!hash) return { kind: "request" };
-  if (token) return { kind: "checking" };
-  return { kind: "invalid-link" };
-}
-
-function RecoveryJourney({ hash }: Readonly<{ hash: string }>) {
+function RecoveryJourney({ hash }: { hash: string }) {
   const tokens = new URLSearchParams(hash.slice(1)).getAll("token");
   const token = tokens.length === 1 ? tokens[0] : undefined;
-  const [entry, setEntry] = useState<RecoveryEntry>(initialRecoveryEntry(hash, token));
+  const [entry, setEntry] = useState<RecoveryEntry>({
+    kind: !hash ? "request" : token ? "checking" : "invalid-link",
+  });
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
