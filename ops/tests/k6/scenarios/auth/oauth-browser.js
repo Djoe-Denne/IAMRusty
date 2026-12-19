@@ -2,6 +2,7 @@ import { browser } from 'k6/browser';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { authorization, browserOAuth, header, safeBody } from '../../lib/browser-oauth.js';
+import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
 // Real Chromium -> IAM -> OAuthConnect -> approved synthetic provider.
 // Independent parent counters and database correspondence remain mandatory.
@@ -10,6 +11,11 @@ const contract = scenarioContract('auth-oauth-browser');
 const origin = target.origin;
 const sessionName = '__Host-oodhive_session';
 const oauthName = '__Host-iam-oauth-browser';
+const logoutGauges = observationGauges('oauth_test_logout', ['phase', 'status', 'no_store']);
+const logoutPhases = { origin: 1, final: 2 };
+const logoutPhaseNames = Object.fromEntries(
+  Object.entries(logoutPhases).map(([name, value]) => [value, name]),
+);
 const signupCallback = '/iam/api/auth/github/signup-callback';
 const loginCallback = '/iam/api/auth/github/callback';
 
@@ -128,6 +134,10 @@ export default async function () {
       expect(direct ? 'direct-login-account' : 'login-account',
         privateResult(loggedIn) && loggedIn.body?.id === user.id && loggedIn.body.email === email);
       const signedOut = await signer.signed('logout', 'logout', {}, false);
+      const phase = direct ? 'final' : 'origin';
+      recordObservation(logoutGauges,
+        { phase, status: signedOut.status, no_store: signedOut.noStore },
+        { phase: (value) => logoutPhases[value] });
       expect(direct ? 'final-logout' : 'origin-logout', signedOut.status === 204 && signedOut.noStore);
       const refused = await signer.send('/iam/api/browser/session-challenge', { operation: 'account' });
       expect(direct ? 'logout-session-refused' : 'origin-logout-session-refused',
@@ -167,4 +177,14 @@ export default async function () {
   contract.finish();
 }
 
-export function handleSummary(data) { return contract.summary(data); }
+export function handleSummary(data) {
+  const summary = contract.summary(data);
+  const logout = observationSummary(data, logoutGauges,
+    { phase: (value) => logoutPhaseNames[value] }, ['no_store']);
+  if (logout) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.logout.json`] = JSON.stringify({
+      case: 'auth-oauth-browser', run_id: __ENV.K6_RUN_ID, ...logout,
+    });
+  }
+  return summary;
+}
