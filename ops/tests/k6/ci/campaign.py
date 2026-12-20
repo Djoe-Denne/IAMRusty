@@ -1155,6 +1155,8 @@ class Campaign:
                 require(browser_accounts is not None, "E2E_WORK_LDAP_ORDER")
                 if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
                     self.seed_work_organizations_fixture(browser_accounts)
+                if evidence.CUSTODY_CASE not in self.state["completed_cases"]:
+                    self.seed_shared_custody_fixture(browser_accounts["auth-browser-logout"])
                 if evidence.WORK_CONNECT_CASE not in self.state["completed_cases"]:
                     self.seed_work_directory_fixture()
                 correlation["ldap"] = self.run_work_ldap(browser_accounts["auth-browser-logout"])
@@ -1220,6 +1222,34 @@ class Campaign:
         require(len({first, second, archive}) == 3, "E2E_WORK_ORGANIZATION_ISOLATION")
         self.work_tenants = (first, second, archive)
         self.archive_admin = other
+
+    def seed_shared_custody_fixture(self, owner):
+        from custody_lab import prepare_shared_custody
+
+        run = self.state["run_id"]
+        organization = self.work_tenants[0]
+        prepare_shared_custody(self)
+        require(sha(self.state["tools"]["k6"]["path"]) == self.state["tools"]["k6"]["sha256"],
+                "E2E_STIMULUS_TOOL_CHANGED")
+        output = new_output(str(self.root / "private/fixture-shared-custody"))
+        env = stimulus_environment(output, self.root, self.state, False)
+        fixture = output / "private/browser-account.json"
+        write_json(fixture, {"run_id": run, "owner": owner, "organization": organization})
+        env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
+        child = Child()
+        code = child.execute(
+            [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
+             "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
+             str(HERE / "verify-shared-custody.js")],
+            output=output, env=env, timeout=45, browser=False,
+        )
+        require(code == 0 and child.cleanup is True, "E2E_SHARED_CUSTODY_FIXTURE")
+        ready = self.sql(
+            f"SELECT count(*) FROM hive_custody WHERE organization_id='{organization}' "
+            "AND policy->>'mode'='shared' AND policy->>'phase'='ready'",
+            self.state["values"]["database"] + "_hive",
+        )
+        require(ready == "1", "E2E_SHARED_CUSTODY_READY")
 
     def seed_work_directory_fixture(self):
         from work_connect_peers import create_peers

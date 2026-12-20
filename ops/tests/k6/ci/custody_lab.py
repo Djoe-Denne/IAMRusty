@@ -362,6 +362,22 @@ def _dedicated_loss(campaign, authority, organization):
     require(authority.request("GET", key)["data"]["min_available_version"] == 2, "E2E_CUSTODY_LOSS_UNPROVEN")
 
 
+def prepare_shared_custody(campaign):
+    """Deploy disposable OpenBao Transit and activate custody on Hive for shards without auth-organization-custody."""
+    run_id = campaign.state["run_id"]
+    tenants = tuple(_uuid(org) for org in campaign.work_tenants)
+    require(re.fullmatch(r"[a-f0-9]{32}", run_id) and campaign.state["name"] == "k6-" + run_id
+            and campaign.state["values"]["database"] == "k6_" + run_id
+            and len(tenants) == len(set(tenants)) == 3, "E2E_CUSTODY_SCOPE")
+    try:
+        authority, origin = _deploy(campaign)
+        references = _activate(campaign, authority, origin, tenants)
+        _transport(campaign, origin)
+        return references
+    except FixtureError:
+        raise Refused("E2E_CUSTODY_PROVIDER") from None
+
+
 def run(campaign, owner, case, expected):
     run_id = campaign.state["run_id"]
     tenants = tuple(_uuid(org) for org in campaign.work_tenants)

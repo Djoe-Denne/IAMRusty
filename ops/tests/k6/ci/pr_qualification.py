@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import time
 
 from artifacts import GitHub, positive, premerge_job, qualification_roles, save_bundles, validate_jobs
 from binaries import ROLES, Refused, command, require, strict_json
@@ -12,6 +13,7 @@ SHA = re.compile(r"[a-f0-9]{40}")
 WORKFLOW = ".github/workflows/ci.yml"
 LOGIN = re.compile(r"[A-Za-z0-9-]{1,39}")
 NUMBER = re.compile(r"[1-9][0-9]{0,9}")
+PULL_MERGEABLE_DELAYS = (2, 4, 6)
 
 
 def same_repo(repository, repo, repo_id):
@@ -88,8 +90,20 @@ def check_dispatch_ref(environment, target):
                 "PR_E2E_PREVIEW_REF")
 
 
+def fetch_pull(api, number, *, delays=PULL_MERGEABLE_DELAYS):
+    """Retry only GitHub's transient mergeable=None recalculation on open PRs."""
+    pull = api.json(f"pulls/{number}")
+    for delay in delays:
+        if not (isinstance(pull, dict) and pull.get("state") == "open"
+                and pull.get("merged") is False and pull.get("mergeable") is None):
+            return pull
+        time.sleep(delay)
+        pull = api.json(f"pulls/{number}")
+    return pull
+
+
 def check_current(api, environment, number, expected_merge):
-    current = revision(api.json(f"pulls/{number}"), number, environment["GITHUB_REPOSITORY"],
+    current = revision(fetch_pull(api, number), number, environment["GITHUB_REPOSITORY"],
                        positive(environment["GITHUB_REPOSITORY_ID"]))
     require(current.merge == expected_merge, "PR_E2E_REVISION_MOVED")
 
@@ -131,7 +145,7 @@ def acquire(output, dispatch_number, env):
     repo, repo_id = env["GITHUB_REPOSITORY"], positive(env["GITHUB_REPOSITORY_ID"])
     api = GitHub(repo, env.get("GH_TOKEN", ""))
     authorize(api, env)
-    target = revision(api.json(f"pulls/{number}"), number, repo, repo_id)
+    target = revision(fetch_pull(api, number), number, repo, repo_id)
     check_dispatch_ref(env, target)
     roles = qualification_roles(env)
     workflow_id, run_id, attempt = pick_producer(api, target, repo, repo_id, roles=roles)
