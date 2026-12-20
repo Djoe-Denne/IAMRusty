@@ -196,6 +196,21 @@ def read_revoked_mfa_observation(path, run_id, case):
     return value
 
 
+def read_federation_observation(path, run_id, case):
+    """Keep only closed observations of the latest federated Test navigation."""
+    flags = {"oidc", "navigation", "code", "returned", "account"}
+    statuses = {"authorize", "provider", "post", "finish", "enabled"}
+    value = read_response_receipt(path, run_id, case, flags | statuses | {"callbacks"})
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    if type(value["callbacks"]) is not int or not 0 <= value["callbacks"] <= 10:
+        return None
+    if any(type(value[key]) is not int or (value[key] != 0 and not 100 <= value[key] <= 599)
+           for key in statuses):
+        return None
+    return value
+
+
 def read_refusal_observation(path, run_id, case):
     """Project the bounded challenge/complete diagnostic, never request data."""
     fields = {
@@ -692,6 +707,26 @@ class Campaign:
                     if observation is not None:
                         process["logout_observation"] = observation
                 if case == evidence.LDAP_CASE and child.cleanup is True:
+                    observation = read_federation_observation(
+                        output / "private/summary.json.federation.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["federation_observation"] = observation
+                        try:
+                            # The fixture has one Test per federated slug. Only
+                            # its closed writer outcome may leave the database.
+                            slug = "vega" if observation["oidc"] else "lyra"
+                            outcome = self.sql(
+                                "SELECT CASE WHEN count(*)=0 THEN 'missing' "
+                                "WHEN count(*)<>1 THEN 'multiple' WHEN bool_and(r.passed) THEN 'passed' "
+                                "ELSE 'failed' END FROM iam_work_connection_test_results r "
+                                "JOIN iam_work_connection_history h USING(test_id) "
+                                "JOIN iam_work_connections c ON c.connection_id=h.connection_id "
+                                f"WHERE c.slug_hash=sha256('{slug}'::bytea)",
+                                self.state["values"]["database"], record_stage=False)
+                            if outcome in ("missing", "multiple", "passed", "failed"):
+                                process["federated_test_result"] = outcome
+                        except (OSError, Refused, subprocess.SubprocessError):
+                            process["federated_test_result"] = "unavailable"
                     for hop in ("directory", "callback"):
                         receipt = read_response_receipt(output / f"private/summary.json.ldap-{hop}.json",
                                                         self.state["run_id"], case, set())

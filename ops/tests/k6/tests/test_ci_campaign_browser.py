@@ -318,6 +318,19 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(r.state["work_connect_browser"]["result"]["diagnostic"], "BROWSER_EXECUTION_FAILED")
             self.assertFalse((root / "public/cases" / (WORK + ".json")).exists())
 
+    def test_federated_return_receipt_is_bounded_and_rejects_private_or_unrelated_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.federation.json"
+            observed = dict(oidc=False, authorize=303, provider=200, post=303, status=303, callbacks=1,
+                            navigation=True, code=True, returned=True, account=True, finish=200, enabled=200)
+            valid = dict(observed, case=c.LDAP, run_id=RUN)
+            path.write_text(json.dumps(valid), encoding="utf-8")
+            self.assertEqual(campaign.read_federation_observation(path, RUN, c.LDAP), observed)
+            for invalid in (dict(url="private"), dict(code="private"), dict(run_id="stale"),
+                            dict(post=True), dict(authorize=600), dict(callbacks=11), dict(oidc=0)):
+                path.write_text(json.dumps(valid | invalid), encoding="utf-8")
+                self.assertIsNone(campaign.read_federation_observation(path, RUN, c.LDAP))
+
     def test_failed_ldap_return_reports_only_current_status_and_closed_proof_phase(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -326,6 +339,10 @@ class LaunchTests(unittest.TestCase):
             for hop, run in (("directory", RUN), ("callback", "stale")):
                 path = output / f"private/summary.json.ldap-{hop}.json"
                 path.write_text(json.dumps(dict(case=c.LDAP, run_id=run, status=400)), encoding="utf-8")
+            observation = dict(oidc=False, authorize=303, provider=200, post=303, status=303, callbacks=1,
+                               navigation=True, code=True, returned=False, account=False, finish=0, enabled=0)
+            (output / "private/summary.json.federation.json").write_text(
+                json.dumps(dict(observation, case=c.LDAP, run_id=RUN)), encoding="utf-8")
             r = runtime(root)
             r.cli = Mock()
             r.state.update(tools={role: dict(path="/unexecuted/" + role, sha256="hash", version="pinned")
@@ -333,7 +350,7 @@ class LaunchTests(unittest.TestCase):
                            completed_cases=[WORK], process_evidence={})
             parent = campaign.Campaign(r)
             parent.publish = Mock()
-            parent.sql = Mock(return_value="pending")
+            parent.sql = Mock(side_effect=["passed", "pending"])
 
             def failure(*_, **kwargs):
                 r.state["ldap_browser"] = {"result": dict(result(), exit=99)}
@@ -347,6 +364,9 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(observed["test_directory_status"], 400)
             self.assertNotIn("test_callback_status", observed)
             self.assertEqual(observed["bridge_proof_phase"], "pending")
+            self.assertEqual(observed["federation_observation"], observation)
+            self.assertEqual(observed["federated_test_result"], "passed")
+            self.assertIn("c.slug_hash=sha256('lyra'::bytea)", parent.sql.call_args_list[0].args[0])
             self.assertEqual(r.state["completed_cases"], [WORK])
 
     def test_failed_ldap_revoked_mfa_reports_only_a_bounded_observation(self):

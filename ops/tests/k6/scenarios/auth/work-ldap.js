@@ -32,6 +32,10 @@ const refusalGauges = observationGauges('ldap_test_refusal', [
 const revokedMfaGauges = observationGauges('ldap_test_revoked_mfa', [
   'status', 'alert', 'started', 'failed', 'error', 'single', 'reason', 'signed_out',
 ]);
+const federationGauges = observationGauges('work_test_federation', [
+  'oidc', 'authorize', 'provider', 'post', 'status', 'callbacks', 'navigation',
+  'code', 'returned', 'account', 'finish', 'enabled',
+]);
 const refusalAttempts = { cancel: 1, unlinked: 2, 'same-name': 3, 'wrong-password': 4, disabled: 5 };
 const refusalAttemptNames = Object.fromEntries(
   Object.entries(refusalAttempts).map(([name, value]) => [value, name]),
@@ -367,6 +371,31 @@ async function providerReturn(page, profile, destination, selector) {
   return ready(page, destination, selector);
 }
 
+function observeFederatedTest(page, profile, endpoint) {
+  const callback = `${origin}/iam/api/auth/${profile.slug}/test-callback?`;
+  const observed = {
+    oidc: profile.protocol === 'oidc', authorize: 0, provider: 0, post: 0, status: 0,
+    callbacks: 0, navigation: false, code: false, returned: false, account: false, finish: 0, enabled: 0,
+  };
+  page.on('response', (res) => {
+    const url = res.url();
+    const method = res.request().method();
+    if (url.startsWith(endpoint) && method === 'GET') observed.authorize = res.status();
+    const provider = observed.oidc ? `${dexIssuer}/approval` : 'https://localhost:18447/simplesaml/';
+    if (url.startsWith(provider) && method === 'GET') observed.provider = res.status();
+    if (method === 'POST' && (observed.oidc ? url.startsWith(provider) : url === `${samlIssuer}/acs`)) {
+      observed.post = res.status();
+    }
+    if (url.startsWith(callback) && method === 'GET') {
+      observed.status = res.status();
+      observed.callbacks += 1;
+      observed.navigation = res.request().isNavigationRequest();
+      observed.code = /[?&]code=[^&]+/.test(url) && !/[?&]error=/.test(url);
+    }
+  });
+  return observed;
+}
+
 async function activateFederated(page, profile) {
   const path = `${admin}/${profile.connection}`;
   const draft = await change(page, admin, { registration_id: profile.registration, label: profile.label });
@@ -378,21 +407,25 @@ async function activateFederated(page, profile) {
     { test_id: test.value.test_id }, 'enterprise_test_start');
   const endpoint = profile.protocol === 'oidc' ? `${dexIssuer}/auth?` : `${samlIssuer}/authorize?`;
   expect(`${profile.protocol}-start`, start.status === 200 && start.value?.authorization_url?.startsWith(endpoint));
-  const callback = `${origin}/iam/api/auth/${profile.slug}/test-callback?`;
-  const statuses = [];
-  page.on('response', (res) => {
-    if (res.url().startsWith(callback) && res.request().method() === 'GET'
-        && res.request().isNavigationRequest()) statuses.push(res.status());
-  });
-  await page.goto(start.value.authorization_url);
-  const returned = await providerReturn(page, profile, settings, 'main h1');
-  expect(`${profile.protocol}-callback`, statuses.length === 1 && statuses[0] === 303
-    && returned && await account(page));
-  const finish = await change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
-  if (finish.status !== 200 || finish.value?.status !== 'verified') throw new Error('WORK_TEST_RESULT');
-  const enable = await change(page, `${path}/enable`, { revision: 1 }, finish.etag);
-  expect(`${profile.protocol}-verified`, enable.status === 200 && enable.value?.fact === 'enabled'
-    && enable.value.connection_id === profile.connection && enable.value.revision === 1);
+  const observed = observeFederatedTest(page, profile, endpoint);
+  try {
+    // Let the first navigation commit before the provider's automatic form
+    // submission replaces its document. Wait for the final document separately.
+    await page.goto(start.value.authorization_url, { waitUntil: 'domcontentloaded' });
+    observed.returned = await providerReturn(page, profile, settings, 'main h1');
+    observed.account = observed.returned && await account(page);
+    expect(`${profile.protocol}-callback`, observed.callbacks === 1 && observed.status === 303
+      && observed.navigation && observed.code && observed.account);
+    const finish = await change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
+    observed.finish = finish.status;
+    if (finish.status !== 200 || finish.value?.status !== 'verified') throw new Error('WORK_TEST_RESULT');
+    const enable = await change(page, `${path}/enable`, { revision: 1 }, finish.etag);
+    observed.enabled = enable.status;
+    expect(`${profile.protocol}-verified`, enable.status === 200 && enable.value?.fact === 'enabled'
+      && enable.value.connection_id === profile.connection && enable.value.revision === 1);
+  } finally {
+    recordObservation(federationGauges, observed);
+  }
 }
 
 async function linkFederated(page, profile, entry) {
@@ -891,6 +924,12 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  const federation = observationSummary(data, federationGauges, {},
+    ['oidc', 'navigation', 'code', 'returned', 'account']);
+  if (federation) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.federation.json`] =
+      JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...federation });
+  }
   for (const hop of ['directory', 'callback']) {
     const status = data.metrics[`ldap_test_${hop}_status`]?.values?.value;
     if (Number.isInteger(status)) {
