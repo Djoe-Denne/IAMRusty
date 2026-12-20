@@ -1,0 +1,138 @@
+use super::{
+    envelope::{Binding, Record},
+    transit::Registry,
+};
+use hive_configuration::custody::TransitProfile;
+use hive_domain::port::custody::{Fault, Mode, Purpose, Scope};
+use uuid::Uuid;
+
+#[path = "../../../tests/fixtures/transit.rs"]
+mod fixture;
+
+#[test]
+fn choices_bind_one_explicit_key_and_never_adopt_another_organization() {
+    let organization = Uuid::new_v4();
+    let reference = Uuid::new_v4();
+    let mut profile = TransitProfile {
+        reference: reference.to_string(),
+        organization: Some(organization.to_string()),
+        mode: "enterprise".into(),
+        origin: "https://transit.invalid".into(),
+        key: "scoped".into(),
+        ca_file: "not-mounted.crt".into(),
+        token_file: "not-mounted.token".into(),
+    };
+    let registry = Registry::new(std::slice::from_ref(&profile)).unwrap();
+    assert!(registry
+        .select(organization, Mode::Enterprise, Some(reference))
+        .is_ok());
+    assert!(registry
+        .select(organization, Mode::Enterprise, None)
+        .is_err());
+    assert!(registry
+        .select(organization, Mode::Dedicated, Some(reference))
+        .is_err());
+    assert!(registry
+        .select(Uuid::new_v4(), Mode::Enterprise, Some(reference))
+        .is_err());
+    let mut copy = profile.clone();
+    copy.reference = Uuid::new_v4().to_string();
+    copy.token_file = "distinct.token".into();
+    assert!(Registry::new(&[profile.clone(), copy]).is_err());
+    for origin in [
+        "http://localhost",
+        "https://a@host",
+        "https://host/path",
+        "https://host?q=1",
+    ] {
+        profile.origin = origin.into();
+        assert!(Registry::new(std::slice::from_ref(&profile)).is_err());
+    }
+    profile.origin = "https://transit.invalid".into();
+    profile.organization = None;
+    assert!(Registry::new(std::slice::from_ref(&profile)).is_err());
+    assert_eq!(format!("{profile:?}"), "TransitProfile([redacted])");
+}
+
+#[tokio::test]
+#[ignore = "requires the verified OODHIVE_TEST_BAO 2.6.2 executable and OpenSSL"]
+async fn real_transit_authority() {
+    let mut authority = fixture::Authority::start();
+    let org = Uuid::new_v4();
+    let profile = authority.profile("enterprise", Some(org));
+    let reference = Uuid::parse_str(&profile.reference).unwrap();
+    let registry = Registry::new(&[profile]).unwrap();
+    let provider = registry
+        .select(org, Mode::Enterprise, Some(reference))
+        .unwrap();
+    let scope = Scope {
+        organization: org,
+        object: Uuid::new_v4(),
+        revision: 1,
+        purpose: Purpose::Project,
+    };
+    let meta = provider.metadata().await.unwrap();
+    assert_eq!(meta.latest_version, 1);
+    let binding = Binding::verify(org, provider, 1).await.unwrap();
+    binding.continuity(org, provider).await.unwrap();
+    assert!(binding.continuity(Uuid::new_v4(), provider).await.is_err());
+    let clear = b"private project field";
+    let mut record = Record::seal(scope, clear, provider, &binding)
+        .await
+        .unwrap();
+    let other = Record::seal(scope, clear, provider, &binding)
+        .await
+        .unwrap();
+    assert!(
+        record.id != other.id
+            && record.wrapped != other.wrapped
+            && record.ciphertext != other.ciphertext
+    );
+    assert!(matches!(record.open(provider).await, Ok(data) if data.as_slice() == clear));
+    for altered in [
+        Scope {
+            organization: Uuid::new_v4(),
+            ..scope
+        },
+        Scope {
+            object: Uuid::new_v4(),
+            ..scope
+        },
+        Scope {
+            revision: 2,
+            ..scope
+        },
+        Scope {
+            purpose: Purpose::Generated,
+            ..scope
+        },
+    ] {
+        record.scope = altered;
+        assert!(record.open(provider).await.is_err());
+    }
+    record.scope = scope;
+    record.ciphertext[0] ^= 1;
+    assert!(matches!(record.open(provider).await, Err(Fault::Integrity)));
+    record.ciphertext[0] ^= 1;
+    authority.apply("refuse:enterprise");
+    assert!(matches!(record.open(provider).await, Err(Fault::Refused)));
+    assert!(matches!(
+        Record::seal(scope, clear, provider, &binding).await,
+        Err(Fault::Refused)
+    ));
+    authority.apply("allow:enterprise");
+    authority.apply("rotate:enterprise");
+    let next = provider.metadata().await.unwrap();
+    assert_eq!(next.latest_version, 2);
+    record.wrapped = record.rewrap(provider, 2).await.unwrap();
+    record.version = 2;
+    assert!(matches!(record.open(provider).await, Ok(data) if data.as_slice() == clear));
+    assert!(matches!(other.open(provider).await, Ok(data) if data.as_slice() == clear));
+    authority.apply("trim-first:enterprise");
+    assert_eq!(
+        provider.metadata().await.unwrap().require(1, false),
+        Err(Fault::Lost)
+    );
+    assert!(other.open(provider).await.is_err());
+    assert!(matches!(record.open(provider).await, Ok(data) if data.as_slice() == clear));
+}

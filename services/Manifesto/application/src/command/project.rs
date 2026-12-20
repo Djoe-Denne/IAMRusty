@@ -295,16 +295,16 @@ impl CommandHandler<UpdateProjectCommand> for UpdateProjectCommandHandler {
 pub struct DeleteProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl DeleteProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -340,7 +340,7 @@ impl DeleteProjectCommandHandler {
 impl CommandHandler<DeleteProjectCommand> for DeleteProjectCommandHandler {
     async fn handle(&self, command: DeleteProjectCommand) -> Result<(), CommandError> {
         self.project_usecase
-            .delete_project(command.project_id, command.user_id)
+            .delete_project(command.project_id, &command.actor)
             .await
             .map_err(CommandError::from)
     }
@@ -452,16 +452,16 @@ impl CommandHandler<ListProjectsCommand> for ListProjectsCommandHandler {
 pub struct PublishProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl PublishProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -500,7 +500,7 @@ impl CommandHandler<PublishProjectCommand> for PublishProjectCommandHandler {
         command: PublishProjectCommand,
     ) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .publish_project(command.project_id, command.user_id)
+            .publish_project(command.project_id, &command.actor)
             .await
             .map_err(CommandError::from)
     }
@@ -514,16 +514,16 @@ impl CommandHandler<PublishProjectCommand> for PublishProjectCommandHandler {
 pub struct ArchiveProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl ArchiveProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -562,7 +562,7 @@ impl CommandHandler<ArchiveProjectCommand> for ArchiveProjectCommandHandler {
         command: ArchiveProjectCommand,
     ) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .archive_project(command.project_id, command.user_id)
+            .archive_project(command.project_id, &command.actor)
             .await
             .map_err(CommandError::from)
     }
@@ -576,16 +576,16 @@ impl CommandHandler<ArchiveProjectCommand> for ArchiveProjectCommandHandler {
 pub struct SuspendProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl SuspendProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -624,7 +624,7 @@ impl CommandHandler<SuspendProjectCommand> for SuspendProjectCommandHandler {
         command: SuspendProjectCommand,
     ) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .suspend_project(command.project_id, command.user_id)
+            .suspend_project(command.project_id, &command.actor)
             .await
             .map_err(CommandError::from)
     }
@@ -638,16 +638,16 @@ impl CommandHandler<SuspendProjectCommand> for SuspendProjectCommandHandler {
 pub struct ResumeProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl ResumeProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -683,7 +683,7 @@ impl ResumeProjectCommandHandler {
 impl CommandHandler<ResumeProjectCommand> for ResumeProjectCommandHandler {
     async fn handle(&self, command: ResumeProjectCommand) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .resume_project(command.project_id, command.user_id)
+            .resume_project(command.project_id, &command.actor)
             .await
             .map_err(CommandError::from)
     }

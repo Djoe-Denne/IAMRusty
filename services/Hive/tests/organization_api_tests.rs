@@ -535,9 +535,13 @@ async fn create_organization_happy_path() {
     let token = owner_id;
 
     let create_body = CreateOrganizationRequest {
+        protection: hive_domain::port::custody::Selection {
+            mode: hive_domain::port::custody::Mode::Shared,
+            intent: Uuid::new_v4(),
+        },
         name: "Org A".to_string(),
         slug: format!("org-a-{}", &Uuid::new_v4().to_string()[..8]),
-        description: Some("desc".to_string()),
+        description: None,
         avatar_url: None,
     };
 
@@ -722,6 +726,10 @@ async fn create_scoped_role_test_organization(
     label: &str,
 ) -> OrganizationResponse {
     let body = CreateOrganizationRequest {
+        protection: hive_domain::port::custody::Selection {
+            mode: hive_domain::port::custody::Mode::Dedicated,
+            intent: Uuid::new_v4(),
+        },
         name: format!("Scoped roles {label}"),
         slug: format!("scoped-roles-{}", Uuid::new_v4()),
         description: None,
@@ -795,6 +803,13 @@ async fn remove_empty_enrollment_table_from_legacy_fixture(tx: &sea_orm::Databas
     assert!(!row.try_get::<bool>("", "enrolled").unwrap());
     // Model the initial schema in this disposable, rolled-back transaction.
     // The production enrollment migration remains irreversible.
+    // Keep creation receipts intact when the historical migration temporarily
+    // drops its organization table. This constraint returns on rollback.
+    tx.execute_unprepared(
+        "ALTER TABLE hive_custody DROP CONSTRAINT hive_custody_organization_scope",
+    )
+    .await
+    .unwrap();
     tx.execute_unprepared("DROP TABLE hive_directory_permits, hive_directory_rules, hive_directory_subjects, hive_directory_bindings, hive_directory_enrollments")
         .await
         .unwrap();
@@ -961,7 +976,7 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
         versions.sort_unstable();
         assert_eq!(versions, vec!["m20240101_000001_initial_schema", "m20261028_000002_owner_issuer",
             "m20261218_000001_directory_authority", "m20261219_000001_directory_enrollments",
-            "m20261220_000001_directory_policy"],
+            "m20261220_000001_directory_policy", "m20261220_000002_custody"],
             "all Hive migrations must be recorded after reset");
         let directory = reset["columns"].as_array().unwrap().iter()
             .find(|column| column["table_name"] == "organizations" && column["column_name"] == "directory_managed")
@@ -1248,11 +1263,20 @@ async fn update_and_delete_organization_with_permissions() {
         .await
         .expect("Failed to grant organization admin");
 
-    // Update
-    let update_body = serde_json::json!({
-        "name": "Org Updated",
-        "description": "new description"
-    });
+    for rejected in [
+        serde_json::json!({"description": "new description"}),
+        serde_json::json!({"settings":{"protection":"shared"}}),
+    ] {
+        let reply = client
+            .put(format!("{server_url}/api/organizations/{}", org.id))
+            .browser_as(token)
+            .json(&rejected)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    }
+    let update_body = serde_json::json!({"name": "Org Updated"});
     let res = client
         .put(format!("{}/api/organizations/{}", server_url, org.id))
         .browser_as(token)
@@ -1555,6 +1579,7 @@ async fn create_validation_errors() {
 
     // Create with invalid payload (empty name)
     let bad_create = serde_json::json!({
+        "protection": {"intent":Uuid::new_v4(),"mode":"enterprise"},
         "name": "",
         "slug": "abc",
         "description": null,

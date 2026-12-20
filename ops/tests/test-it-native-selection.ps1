@@ -16,7 +16,8 @@ $names = @(
     'apparatus_p3_t4_gateway', 'apparatus_p3_t5_consent',
     'apparatus_p1_t1_migration', 'apparatus_p2_t2_migration', 'apparatus_p3_t2_migration',
     'apparatus_p2_t4_resume', 'apparatus_p2_t7_cleanup', 'transaction_readiness_tests',
-    'runtime_writer_postgres', 'coverage90_member_persistence', 'apparatus_p1_t6_http'
+    'runtime_writer_postgres', 'coverage90_member_persistence', 'apparatus_p1_t6_http',
+    'project_visibility_acl_api_tests'
 )
 foreach ($name in $names) {
     if ((Resolve-ItTestBinary -Suites @('manifesto') -Binary $name) -cne $name) { throw 'Valid named selection rejected' }
@@ -29,7 +30,7 @@ foreach ($name in $names) {
         catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Cross-suite Manifesto selection accepted' } }
     }
 }
-$hiveBinaries = @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests')
+$hiveBinaries = @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests', 'organization_custody')
 foreach ($name in $hiveBinaries) {
     if ((Resolve-ItTestBinary -Suites @('hive') -Binary $name) -cne $name) { throw 'Valid exact Hive selection rejected' }
     foreach ($badName in @($name.ToUpperInvariant(), (' ' + $name), ($name + ' '), ('tests/' + $name + '.rs'), ($name + '; anything'))) {
@@ -155,7 +156,10 @@ foreach ($selected in @('manifesto', 'iam', 'hive', 'lazaret', 'telegraph')) {
     foreach ($testBinary in $selections) {
         $script:seen = @()
         . ([scriptblock]::Create($branch.Extent.Text))
-        $expected = if ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }
+        $expected = if ($testBinary -ceq 'organization_custody') {
+                        @('test','--locked','-p','hive-service','--test','organization_custody','--','--include-ignored','--nocapture')
+                    }
+                    elseif ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }
                     else { @('test','-p',$packages[$selected],'--tests') }
         if (($script:seen -join '|') -cne ($expected -join '|')) { throw 'Actual Cargo arguments do not match the closed selection' }
     }

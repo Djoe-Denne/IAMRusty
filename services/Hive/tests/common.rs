@@ -406,12 +406,15 @@ pub async fn setup_test_server_with_iam_service(
 pub async fn browser_listener_for(
     fixture: &HiveTestFixture,
 ) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
-    browser_listener_with_peers(fixture, None).await
+    browser_listener_with_peers(fixture, None, Vec::new()).await
 }
 
-async fn browser_listener_with_peers(
+/// # Errors
+/// Returns an error if the owned writer or the selected private peer configuration is unavailable.
+pub async fn browser_listener_with_peers(
     fixture: &HiveTestFixture,
     peers: Option<hive_setup::HiveOutboundOverrides>,
+    custody: Vec<hive_configuration::custody::TransitProfile>,
 ) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
     let db = fixture.db();
     let mut config = owned_listeners()
@@ -423,6 +426,7 @@ async fn browser_listener_with_peers(
         .app
         .config
         .clone();
+    config.custody = custody;
     browser_gateway::configure(&mut config.auth)?;
     let app = if let Some(peers) = peers {
         config.directory_enrollment.enabled = true;
@@ -448,7 +452,8 @@ pub async fn with_directory_peers(
     fixture: &mut HiveTestFixture,
     peers: hive_setup::HiveOutboundOverrides,
 ) -> anyhow::Result<(String, Client)> {
-    let (listener, base, client) = browser_listener_with_peers(fixture, Some(peers)).await?;
+    let (listener, base, client) =
+        browser_listener_with_peers(fixture, Some(peers), Vec::new()).await?;
     fixture.browser_server = Some(listener);
     Ok((base, client))
 }

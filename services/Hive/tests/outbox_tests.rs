@@ -276,6 +276,10 @@ async fn hive_create_organization_rolls_back_when_outbox_fails() {
         .create_organization(
             organization,
             TEST_ISSUER.to_string(),
+            hive_domain::port::custody::Selection {
+                mode: hive_domain::port::custody::Mode::Dedicated,
+                intent: Uuid::new_v4(),
+            },
             Box::new(BadEvent { event_id }),
         )
         .await
@@ -333,7 +337,15 @@ async fn hive_create_organization_records_domain_and_outbox_together() {
     let event_id = event.event_id();
 
     HiveOutboxUnitOfWorkImpl::new(db_pool, OutboxRecorder::new())
-        .create_organization(organization, TEST_ISSUER.to_string(), event.into())
+        .create_organization(
+            organization,
+            TEST_ISSUER.to_string(),
+            hive_domain::port::custody::Selection {
+                mode: hive_domain::port::custody::Mode::Shared,
+                intent: Uuid::new_v4(),
+            },
+            event.into(),
+        )
         .await
         .expect("organization and outbox should commit together");
 

@@ -1,4 +1,4 @@
-pub use manifesto_domain::{DirectoryVerdict, OrganizationDirectory};
+pub use manifesto_domain::{DirectoryVerdict, OrganizationDirectory, ProjectCustody, ProjectScope};
 use std::sync::Arc;
 
 use axum::Router;
@@ -101,6 +101,8 @@ pub async fn build_and_run(
 pub struct ManifestoOutboundOverrides {
     /// Trusted host capability. Standalone clients use the private HTTPS profile.
     pub directory: Option<Arc<dyn OrganizationDirectory>>,
+    /// Opaque protected records. An absent capability closes organization data use.
+    pub custody: Option<Arc<dyn ProjectCustody>>,
 }
 
 /// Application context for dependency injection.
@@ -173,7 +175,8 @@ impl Application {
         overrides: ManifestoOutboundOverrides,
     ) -> Result<Self, Error> {
         tracing::info!("Initializing Manifesto application...");
-        let directory = directory_client(&config, overrides).await?;
+        let peers = organization_clients(&config, overrides).await?;
+        let directory = peers.directory.clone();
 
         // Setup database connection
         let db = setup_database(&config).await?;
@@ -221,7 +224,7 @@ impl Application {
             &config,
             event_publisher,
             permission_checker.clone(),
-            directory.clone(),
+            peers,
         )
         .await?;
 
@@ -512,26 +515,35 @@ fn commands(
     Arc::new(GenericCommandService::new(Arc::new(registry)))
 }
 
-async fn directory_client(
+async fn organization_clients(
     config: &AppConfig,
     overrides: ManifestoOutboundOverrides,
-) -> Result<Option<Arc<dyn OrganizationDirectory>>, Error> {
-    if let Some(client) = overrides.directory {
-        return Ok(Some(client));
+) -> Result<ManifestoOutboundOverrides, Error> {
+    if overrides.directory.is_some() || overrides.custody.is_some() {
+        return Ok(overrides);
     }
     let Some(settings) = config.directory_access.clone() else {
-        return Ok(None);
+        return Ok(ManifestoOutboundOverrides::default());
     };
-    let client = tokio::task::spawn_blocking(move || {
-        manifesto_infra::directory::HttpOrganizationDirectory::new(
+    tokio::task::spawn_blocking(move || {
+        let directory = manifesto_infra::directory::HttpOrganizationDirectory::new(
             &settings.origin,
             &settings.ca_file,
             &settings.identity_file,
             &settings.token_file,
-        )
+        )?;
+        let custody = settings
+            .custody_token_file
+            .as_deref()
+            .map(|path| directory.custody(path))
+            .transpose()?
+            .map(|client| Arc::new(client) as Arc<dyn ProjectCustody>);
+        Ok(ManifestoOutboundOverrides {
+            directory: Some(Arc::new(directory)),
+            custody,
+        })
     })
-    .await??;
-    Ok(Some(Arc::new(client)))
+    .await?
 }
 
 fn setup_permission_checker(config: &AppConfig) -> Result<Arc<dyn PermissionChecker>, Error> {
@@ -617,8 +629,9 @@ async fn setup_application(
     config: &AppConfig,
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     org_permission_checker: Arc<dyn PermissionChecker>,
-    directory: Option<Arc<dyn OrganizationDirectory>>,
+    peers: ManifestoOutboundOverrides,
 ) -> Result<ApplicationUseCases, Error> {
+    let ManifestoOutboundOverrides { directory, custody } = peers;
     let (project_service, component_service, member_service, permission_service) =
         setup_domain(&db, config)?;
     let apparatus_binding_source = Arc::new(SqlApparatusBindingSourceLookup::new(
@@ -648,6 +661,7 @@ async fn setup_application(
         )
         .with_project_authorization_uow(project_authorization_uow.clone())
         .with_directory(directory.clone())
+        .with_custody(custody)
         .with_org_scope(org_scope),
     );
 
@@ -757,7 +771,8 @@ fn setup_domain(db: &DbConnectionPool, config: &AppConfig) -> Result<DomainServi
 }
 
 fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
-    let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_read_connection()));
+    // Custody references and organization ownership must come from the writer.
+    let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_write_connection()));
     let project_write_repo = Arc::new(ProjectWriteRepositoryImpl::new(db.get_write_connection()));
     let project_repo = Arc::new(ProjectRepositoryImpl::new(
         project_read_repo,
@@ -782,7 +797,7 @@ fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
     ));
 
     let role_permission_read_repo = Arc::new(RolePermissionReadRepositoryImpl::new(
-        db.get_read_connection(),
+        db.get_write_connection(),
     ));
     let role_permission_write_repo = Arc::new(RolePermissionWriteRepositoryImpl::new(
         db.get_write_connection(),
@@ -793,7 +808,7 @@ fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
     ));
 
     let pmrp_read_repo = Arc::new(ProjectMemberRolePermissionReadRepositoryImpl::new(
-        db.get_read_connection(),
+        db.get_write_connection(),
         role_permission_read_repo.clone(),
     ));
     let pmrp_write_repo = Arc::new(ProjectMemberRolePermissionWriteRepositoryImpl::new(
@@ -806,7 +821,7 @@ fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
     ));
 
     let member_read_repo = Arc::new(MemberReadRepositoryImpl::new(
-        db.get_read_connection(),
+        db.get_write_connection(),
         pmrp_read_repo.clone(),
     ));
     let member_write_repo = Arc::new(MemberWriteRepositoryImpl::new(

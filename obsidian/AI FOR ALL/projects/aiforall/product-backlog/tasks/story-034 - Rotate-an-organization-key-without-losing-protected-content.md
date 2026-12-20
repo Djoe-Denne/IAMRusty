@@ -1,10 +1,10 @@
 ---
 id: STORY-034
 title: Rotate an organization key without losing protected content
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-12T16:00:16Z'
+updated_date: '2026-12-20T03:22:55Z'
 labels:
   - enterprise
   - business
@@ -36,3 +36,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #2 E2 - I can distinguish a successful switch from completed migration. An interrupted rotation can resume without losing content or duplicating it.
 - [ ] #3 E3 - Before retirement I can see unresolved dependencies, including backups. If an external key has been permanently destroyed, oodhive does not claim that dependent content is recoverable.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Rotation qualification tracked in STORY-034.01. New-write selection, historical migration, snapshot migration and irreversible provider loss require distinct evidence.
+<!-- SECTION:NOTES:END -->

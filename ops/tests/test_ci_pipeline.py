@@ -212,6 +212,20 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.partition([], 2, 2)
 
+    def test_only_the_dedicated_custody_binary_runs_the_opt_in_provider_test(self):
+        hive = next(pkg for pkg in self.data["packages"] if pkg["name"] == "hive-service")
+        hive["targets"].append({"name": "organization_custody", "kind": ["test"], "test": True})
+        owners = []
+        for shard in range(p.GROUPS["hive"][1]):
+            for command in p.coverage_commands(self.data, "hive", "tests", shard, self.root):
+                if "organization_custody" in command:
+                    owners.append(shard)
+                    self.assertEqual(command[-4:], ["--test", "organization_custody", "--", "--include-ignored"])
+                    self.assertEqual(command.count("--test"), 1)
+                else:
+                    self.assertNotIn("--include-ignored", command)
+        self.assertEqual(owners, [1])
+
     def test_telegraph_preserves_legacy_first_shard_and_splits_only_the_second(self):
         targets = p.test_targets(self.data, "telegraph", self.root)
         rows = [p.test_partition(targets, "telegraph", index) for index in range(4)]

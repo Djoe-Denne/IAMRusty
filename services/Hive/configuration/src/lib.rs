@@ -11,6 +11,7 @@ pub use rustycog::config::{
 
 pub use rustycog::logger::setup_logging;
 
+pub mod custody;
 pub mod directory_enrollment;
 
 /// IAM service configuration
@@ -93,6 +94,9 @@ pub struct AppConfig {
     /// Internal close coordinator. No browser routes are registered.
     #[serde(default)]
     pub directory_enrollment: directory_enrollment::DirectoryEnrollmentConfig,
+    /// Operator allowlist for organization wrapping keys. Empty keeps writes closed.
+    #[serde(default)]
+    pub custody: Vec<custody::TransitProfile>,
     /// External Provider service configuration
     pub external_provider_service: ExternalProviderServiceConfig,
     /// Logging configuration

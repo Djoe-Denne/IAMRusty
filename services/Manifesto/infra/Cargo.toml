@@ -28,6 +28,7 @@ sea-orm = { workspace = true }
 
 # HTTP client
 reqwest = { workspace = true }
+zeroize = "=1.8.2"
 
 # Utilities
 serde = { workspace = true }

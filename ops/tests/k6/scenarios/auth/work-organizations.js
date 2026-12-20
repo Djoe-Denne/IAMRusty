@@ -63,12 +63,16 @@ export default async function () {
   record(contract, 'second-owner-authenticated',
     identity(await second.password(other, 'second-password'), other, true) && Boolean(second.sessionCookie()), true);
   const slug = `k6-work-${target.run_id}`;
-  const created = await second.resource('POST', orgs, { name: slug, slug }, 'create-other');
+  const created = await second.resource('POST', orgs, {
+    name: slug, slug, protection: { mode: 'dedicated', intent: crypto.randomUUID() },
+  }, 'create-other');
   const org = json(created);
   record(contract, 'separate-organization-created', created.status === 200 && tokenless(created)
     && uuid.test(org?.id) && org.id !== organization && org.owner_user_id === other.id && org.slug === slug, true);
   const archiveSlug = `k6-archive-${target.run_id}`;
-  const archiveReply = await second.resource('POST', orgs, { name: archiveSlug, slug: archiveSlug }, 'create-archive');
+  const archiveReply = await second.resource('POST', orgs, {
+    name: archiveSlug, slug: archiveSlug, protection: { mode: 'enterprise', intent: crypto.randomUUID() },
+  }, 'create-archive');
   const archive = json(archiveReply);
   record(contract, 'sealed-population-created', archiveReply.status === 200 && tokenless(archiveReply)
     && uuid.test(archive?.id) && ![organization, org.id].includes(archive.id)

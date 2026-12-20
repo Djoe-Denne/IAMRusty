@@ -26,7 +26,7 @@ fn error_mapper(error: &CommandError) -> HttpError {
             message: error.to_string(),
         },
         CommandError::Business { code, message }
-            if code
+            if code == "creation_conflict" || code
                 == hive_domain::port::repository::directory_enrollment::PENDING_DELETION_RULE =>
         {
             HttpError::Conflict {

@@ -203,12 +203,16 @@ async fn routes_organization_created_to_sentinel_sync_queue() {
     let owner_id = Uuid::new_v4();
     let token = owner_id;
     let create_body = CreateOrganizationRequest {
+        protection: hive_domain::port::custody::Selection {
+            mode: hive_domain::port::custody::Mode::Shared,
+            intent: Uuid::new_v4(),
+        },
         name: "SQS Routed Org".to_string(),
         slug: {
             let short_id = &Uuid::new_v4().to_string()[..8];
             format!("sqs-routed-org-{short_id}")
         },
-        description: Some("Created through SQS routing test".to_string()),
+        description: None,
         avatar_url: None,
     };
 

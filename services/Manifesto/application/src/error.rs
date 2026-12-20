@@ -21,6 +21,9 @@ pub enum ApplicationError {
 
     #[error("Internal error: {0}")]
     Internal(String),
+
+    #[error("Protected project unavailable")]
+    ProtectedContentUnavailable,
 }
 
 impl From<ApplicationError> for CommandError {
@@ -57,6 +60,9 @@ impl From<ApplicationError> for CommandError {
             ApplicationError::AlreadyExists(msg) => Self::business("already_exists", msg),
             ApplicationError::Conflict(msg) => Self::business("conflict", msg),
             ApplicationError::Internal(msg) => Self::infrastructure("internal_error", msg),
+            ApplicationError::ProtectedContentUnavailable => {
+                Self::business("protection_unavailable", "Protected project unavailable")
+            }
         }
     }
 }

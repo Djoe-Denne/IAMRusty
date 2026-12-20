@@ -1,9 +1,10 @@
 ---
 id: STORY-034.01
 title: Rotate key versions and prove backup recovery
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
+updated_date: '2026-12-20T03:20:00Z'
 labels:
   - enterprise
   - technical
@@ -36,3 +37,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #1 E1 - Verify concurrent writes, interruption and resumption across rotation. Older content remains readable only with the required authorization; unfinished migration is visible.
 - [ ] #2 E2 - Restore representative backups from before and after the switch. Show remaining key dependencies and report unavailable or permanently lost versions accurately.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required (E1-E2). Prove verified version switches, resumable rewrap and independent restore of registered encrypted snapshots on the writer and real provider.
+<!-- SECTION:NOTES:END -->

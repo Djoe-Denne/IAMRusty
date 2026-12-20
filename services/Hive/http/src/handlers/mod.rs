@@ -1,3 +1,4 @@
+pub(crate) mod custody;
 pub(crate) mod directory;
 pub mod external_links;
 pub mod invitations;

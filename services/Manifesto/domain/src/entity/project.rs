@@ -4,11 +4,22 @@ use uuid::Uuid;
 use crate::value_objects::{DataClassification, FieldUpdate, OwnerType, ProjectStatus, Visibility};
 use rustycog::core::error::DomainError;
 
+/// Immutable record reference. Permission-only changes advance the project
+/// revision without duplicating the protected content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProtectedContent {
+    pub record: Uuid,
+    pub revision: i64,
+}
+
+pub const PROTECTED_LABEL: &str = "Protected project";
+
 #[derive(Debug, Clone)]
 pub struct Project {
     pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
+    pub protected: Option<ProtectedContent>,
     pub status: ProjectStatus,
     pub owner_type: OwnerType,
     pub owner_id: Uuid,
@@ -242,6 +253,7 @@ impl ProjectBuilder {
                 .name
                 .ok_or_else(|| DomainError::invalid_input("Project name is required"))?,
             description: self.description,
+            protected: None,
             status: self.status.unwrap_or(ProjectStatus::Draft),
             owner_type: self
                 .owner_type

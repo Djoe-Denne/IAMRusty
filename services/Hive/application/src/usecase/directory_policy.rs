@@ -40,7 +40,7 @@ pub enum DirectoryStatus {
 }
 
 impl DirectoryPolicy {
-    async fn administrator(&self, actor: &PrincipalRef, org: Uuid) -> Result<(), Error> {
+    pub(crate) async fn administrator(&self, actor: &PrincipalRef, org: Uuid) -> Result<(), Error> {
         let subject =
             Subject::from_principal(actor.clone(), &self.policy).map_err(|_| Error::Denied)?;
         if !self

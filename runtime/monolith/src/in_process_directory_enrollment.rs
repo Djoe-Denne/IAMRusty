@@ -66,6 +66,65 @@ pub struct InProcessDirectory(pub(super) work_connect_setup::DirectoryControl);
 /// Host-provided capability. Only Hive owns the decision and mapping data.
 pub struct ProjectDirectory(pub(super) Arc<hive_setup::DirectoryPolicy>);
 
+/// Only Manifesto receives this handle. Both deployments execute the same
+/// Hive command and validate the same actor, project and content version.
+pub struct ProjectProtection(pub(super) Arc<rustycog::command::GenericCommandService>);
+
+fn unavailable_content() -> rustycog::core::error::DomainError {
+    rustycog::core::error::DomainError::internal_error("Protected project unavailable")
+}
+
+impl ProjectProtection {
+    async fn execute(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        operation: hive_setup::ProjectOperation,
+    ) -> Result<hive_setup::ProjectResult, rustycog::core::error::DomainError> {
+        let command = hive_setup::ProjectCommand::new(hive_setup::ProjectRequest {
+            organization: scope.organization,
+            project: scope.project,
+            revision: scope.revision,
+            actor: scope.actor.clone(),
+            operation,
+        });
+        self.0
+            .execute_once(command, rustycog::command::CommandContext::new())
+            .await
+            .map_err(|_| unavailable_content())
+    }
+}
+
+#[async_trait]
+impl manifesto_setup::ProjectCustody for ProjectProtection {
+    async fn store(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        payload: &str,
+    ) -> Result<uuid::Uuid, rustycog::core::error::DomainError> {
+        let action = hive_setup::ProjectOperation::Store {
+            payload: payload.to_owned(),
+        };
+        match self.execute(scope, action).await? {
+            hive_setup::ProjectResult::Stored { record } if !record.is_nil() => Ok(record),
+            _ => Err(unavailable_content()),
+        }
+    }
+
+    async fn recover(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        record: uuid::Uuid,
+    ) -> Result<String, rustycog::core::error::DomainError> {
+        match self
+            .execute(scope, hive_setup::ProjectOperation::Recover { record })
+            .await?
+        {
+            hive_setup::ProjectResult::Recovered { payload } => Ok(payload),
+            hive_setup::ProjectResult::Stored { .. } => Err(unavailable_content()),
+        }
+    }
+}
+
 #[async_trait]
 impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
     async fn decision(

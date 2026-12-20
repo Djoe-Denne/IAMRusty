@@ -34,7 +34,7 @@ function Resolve-ItTestBinary {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'hive' -and
-        $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests')) {
+        $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests', 'organization_custody')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'lazaret' -and $Binary -ceq 'redis_tls') {
@@ -63,7 +63,8 @@ function Resolve-ItTestBinary {
             'apparatus_p3_t4_gateway', 'apparatus_p3_t5_consent',
             'apparatus_p1_t1_migration', 'apparatus_p2_t2_migration', 'apparatus_p3_t2_migration',
             'apparatus_p2_t4_resume', 'apparatus_p2_t7_cleanup', 'transaction_readiness_tests',
-            'runtime_writer_postgres', 'coverage90_member_persistence', 'apparatus_p1_t6_http'
+            'runtime_writer_postgres', 'coverage90_member_persistence', 'apparatus_p1_t6_http',
+            'project_visibility_acl_api_tests'
         )) {
         throw 'Named IT selection requires one exact approved suite/binary pair; STOP before runtime'
     }
@@ -83,23 +84,32 @@ if ($IamOpenApi) {
 }
 $testThreads = Resolve-ItTestThreads $env:AIFORALL_IT_TEST_THREADS
 $testBinary = Resolve-ItTestBinary -Suites $Suite -Binary $TestBinary
+if ($testBinary -ceq 'organization_custody') {
+    if (-not $env:OODHIVE_TEST_BAO -or $env:OODHIVE_TEST_BAO -cnotmatch '^[A-Za-z]:[\\/]' -or
+        -not (Test-Path -LiteralPath $env:OODHIVE_TEST_BAO -PathType Leaf)) {
+        throw 'Set OODHIVE_TEST_BAO to the verified OpenBao 2.6.2 executable; STOP before runtime'
+    }
+    Get-Command python -ErrorAction Stop | Out-Null
+    if ($env:OPENSSL) { Get-Command $env:OPENSSL -ErrorAction Stop | Out-Null }
+    else { Get-Command openssl -ErrorAction Stop | Out-Null }
+}
 # The caller owns the single Cargo slot. This invocation owns ONLY IDs proved by
 # its fresh fixture ledgers, never a name match or a before/after inventory diff.
 Get-Command cargo -ErrorAction Stop | Out-Null
 Get-Command docker -ErrorAction Stop | Out-Null
-if ($IamOpenApi) {
+if ($IamOpenApi -or $testBinary -ceq 'organization_custody') {
     # Check Docker CLI metadata without contacting an Engine. The shared
     # inventory and testcontainers must not follow remote host overrides.
     if ($env:DOCKER_HOST -or $env:TESTCONTAINERS_HOST_OVERRIDE -or $env:TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE) {
-        throw '-IamOpenApi does not accept Docker host overrides'
+        throw 'This operation does not accept Docker host overrides'
     }
     $context = [string](& docker context show)
     if ($LASTEXITCODE -ne 0 -or $context -cne 'desktop-linux') {
-        throw '-IamOpenApi requires the local desktop-linux context'
+        throw 'This operation requires the local desktop-linux context'
     }
     $endpoint = [string](& docker context inspect $context --format '{{.Endpoints.docker.Host}}')
     if ($LASTEXITCODE -ne 0 -or $endpoint -cne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
-        throw '-IamOpenApi requires the local Docker Desktop named pipe'
+        throw 'This operation requires the local Docker Desktop named pipe'
     }
 }
 $runId = 'it-' + [guid]::NewGuid().ToString('N')
@@ -344,6 +354,13 @@ try {
                 $cargoArgs = @(
                     'test', '--locked', '-p', 'iam-service', '--test', 'auth_password_reset',
                     'iam_openapi_contract', '--', '--ignored', '--exact'
+                )
+                & cargo @cargoArgs 2>&1
+            }
+            elseif ($testBinary -ceq 'organization_custody') {
+                $cargoArgs = @(
+                    'test', '--locked', '-p', 'hive-service', '--test', 'organization_custody',
+                    '--', '--include-ignored', '--nocapture'
                 )
                 & cargo @cargoArgs 2>&1
             }

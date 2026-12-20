@@ -47,6 +47,7 @@ impl ProjectFixture {
 /// Project fixture builder with fluent API
 #[derive(Debug, Clone)]
 pub struct ProjectFixtureBuilder {
+    content_id: Option<Uuid>,
     id: Option<Uuid>,
     name: Option<String>,
     description: Option<String>,
@@ -63,6 +64,7 @@ impl ProjectFixtureBuilder {
     /// Create a new project fixture builder
     pub const fn new() -> Self {
         Self {
+            content_id: None,
             id: None,
             name: None,
             description: None,
@@ -79,6 +81,14 @@ impl ProjectFixtureBuilder {
     /// Set the project ID
     pub const fn id(mut self, id: Uuid) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    /// Use the opaque reference returned by a test custody provider.
+    pub fn protected(mut self, record: Uuid) -> Self {
+        self.content_id = Some(record);
+        self.name = Some(manifesto_domain::entity::project::PROTECTED_LABEL.to_owned());
+        self.description = None;
         self
     }
 
@@ -197,6 +207,8 @@ impl ProjectFixtureBuilder {
 
         let active_model = ProjectActiveModel {
             id: ActiveValue::Set(id),
+            content_id: ActiveValue::Set(self.content_id),
+            content_revision: ActiveValue::Set(self.content_id.map(|_| 0)),
             name: ActiveValue::Set(self.name.unwrap_or_else(|| format!("Test Project {id}"))),
             description: ActiveValue::Set(self.description),
             status: ActiveValue::Set(self.status.unwrap_or_else(|| "draft".to_string())),

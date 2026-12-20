@@ -1,9 +1,10 @@
 ---
 id: STORY-032.02
 title: Apply the selected encryption mode during organization creation
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:54Z'
+updated_date: '2026-12-20T03:18:45Z'
 labels:
   - enterprise
   - technical
@@ -34,3 +35,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #1 E1 - Verify the three choices through the creation API and UI. Record who controls the key and show the actual effective state, including incomplete external setup.
 - [ ] #2 E2 - Prove failed setup and repeated submission cannot admit unprotected writes, silently change mode or create duplicate organizations. Specify the readiness condition for the first protected write in each mode.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required (E1-E2). The deployed gateway, owner creation transaction, replay check, and current protection status need the browser-bound entry point.
+<!-- SECTION:NOTES:END -->

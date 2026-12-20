@@ -114,6 +114,7 @@ pub fn create_router(state: AppState) -> Router {
 }
 
 fn with_organization_signer_routes(builder: RouteBuilder) -> RouteBuilder {
+    let builder = handlers::custody::routes(builder);
     handlers::work_connections::routes(handlers::directory::routes(builder))
         // Organization signer (Hive → IAM ADR-0306)
         .post(
@@ -173,7 +174,10 @@ pub async fn serve_with_directory(
             && config.port == 0
             && !config.tls_client_ca_path.trim().is_empty()
             && peer.client_leaf_sha256 != [0; 32]
-            && peer.token_sha256 != [0; 32],
+            && peer.token_sha256 != [0; 32]
+            && peer
+                .custody_token_sha256
+                .is_none_or(|pin| pin != [0; 32] && pin != peer.token_sha256),
         "Invalid directory decision peer"
     );
     let routes =

@@ -1,9 +1,10 @@
 ---
 id: STORY-033.01
 title: Qualify an organization-scoped external KMS connection
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:54Z'
+updated_date: '2026-12-20T03:19:07Z'
 labels:
   - enterprise
   - technical
@@ -37,3 +38,9 @@ References: [Workload identity](../../../../../../docs/adr/0307-workload-identit
 - [ ] #1 E1 - Qualify a first provider in an isolated environment using a non-exported master key. Document version support, identity requirements, cost, latency, availability and rotation constraints. Distinguish simulated from provider-backed evidence.
 - [ ] #2 E2 - Demonstrate scoped connection tests and activation, refused changes across organizations, preserved active configuration on failure and redacted status and audit records.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required (E1-E2). Qualify a restricted TLS OpenBao 2.6.2 Transit identity and scoped references independently of browser simulations. Check the same binding on the deployed edge.
+<!-- SECTION:NOTES:END -->

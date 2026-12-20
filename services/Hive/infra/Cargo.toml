@@ -42,6 +42,12 @@ thiserror = { workspace = true }
 
 # HTTP client for external providers
 reqwest = { workspace = true }
+aws-lc-rs = { version = "=1.19.0", default-features = false }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+zeroize = "=1.8.2"
+tokio = { workspace = true }
 
 # Email sending
 lettre = { workspace = true }
@@ -50,11 +56,10 @@ lettre = { workspace = true }
 test-utils = []
 
 [dev-dependencies]
-tokio = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 wiremock = { workspace = true }
 serde_json = { workspace = true }
 serial_test = { workspace = true }
 tempfile = { workspace = true }
-rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] } 
+rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full", "test-utils"] }

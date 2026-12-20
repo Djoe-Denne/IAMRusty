@@ -1,10 +1,10 @@
 ---
 id: STORY-035
 title: Revoke or restore access to protected organization content
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-12T16:00:16Z'
+updated_date: '2026-12-20T03:23:05Z'
 labels:
   - enterprise
   - business
@@ -37,3 +37,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #3 E3 - Only the minimal administration and recovery information needed to diagnose and restore key access remains available. Other organizations and personal accounts remain usable.
 - [ ] #4 E4 - After access is restored and positively verified, authorized operations can resume. I can review the time, scope and outcome of connection, rotation, withdrawal and restoration events without seeing private content or key material.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Withdrawal and recovery qualification tracked in STORY-035.01. No reusable authorization or data key and no automatic reopening after a refusal.
+<!-- SECTION:NOTES:END -->

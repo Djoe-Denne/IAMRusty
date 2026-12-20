@@ -20,6 +20,8 @@ use rustycog::permission::{
     InMemoryPermissionChecker, Permission as FgaPermission, ResourceRef, Subject,
 };
 use uuid::Uuid;
+#[path = "fixtures/custody.rs"]
+mod custody;
 
 fn unused<T>(name: &'static str) -> Result<T, DomainError> {
     Err(DomainError::internal_error(name))
@@ -436,6 +438,12 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
     let mut project = build_project(Visibility::Private);
     project.owner_type = OwnerType::Organization;
     project.owner_id = Uuid::new_v4();
+    let records = Arc::new(custody::Records::default());
+    project.protected = Some(manifesto_domain::entity::project::ProtectedContent {
+        record: records.seed(project.owner_id, project.id, &project.name),
+        revision: 0,
+    });
+    project.name = manifesto_domain::entity::project::PROTECTED_LABEL.to_owned();
     let reader = account(Uuid::new_v4());
     let owner = account(project.created_by);
     let gate = Arc::new(ProjectGate {
@@ -445,7 +453,9 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
         blocked: owner.subject,
     });
     let publisher = Arc::new(RecordingEventPublisher::default());
-    let usecase = usecase(&project, publisher.clone()).with_directory(Some(gate));
+    let usecase = usecase(&project, publisher.clone())
+        .with_directory(Some(gate))
+        .with_custody(Some(records.clone()));
     let foreign =
         rustycog::permission::PrincipalRef::new("https://other.example/iam", reader.subject)
             .expect("foreign authority");
@@ -455,6 +465,7 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
         .await
         .is_err());
     assert!(usecase.get_project(project.id, Some(&owner)).await.is_err());
+    assert_eq!(records.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     let request = UpdateProjectRequest {
         name: Some("Denied".into()),
         description: FieldUpdate::Unchanged,
@@ -538,7 +549,7 @@ async fn publish_project_does_not_emit_visibility_changed() {
     let usecase = usecase(&project, publisher.clone());
 
     usecase
-        .publish_project(project.id, project.created_by)
+        .publish_project(project.id, &account(project.created_by))
         .await
         .expect("publish should succeed");
 

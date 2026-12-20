@@ -36,8 +36,13 @@ fn map_all(mapper: &impl CommandErrorMapper) {
 #[test]
 fn organization_commands_validate_and_map_errors() {
     let user_id = Uuid::new_v4();
+    let protection = hive_domain::port::custody::Selection {
+        intent: Uuid::new_v4(),
+        mode: hive_domain::port::custody::Mode::Shared,
+    };
     let empty = CreateOrganizationCommand::new(
         CreateOrganizationRequest {
+            protection,
             name: " ".to_string(),
             slug: "hive".to_string(),
             description: None,
@@ -49,6 +54,7 @@ fn organization_commands_validate_and_map_errors() {
     assert!(empty.validate().is_err());
     let empty_slug = CreateOrganizationCommand::new(
         CreateOrganizationRequest {
+            protection,
             name: "Hive".to_string(),
             slug: " ".to_string(),
             description: None,
@@ -60,6 +66,7 @@ fn organization_commands_validate_and_map_errors() {
     assert!(empty_slug.validate().is_err());
     let created = CreateOrganizationCommand::new(
         CreateOrganizationRequest {
+            protection,
             name: "Hive".to_string(),
             slug: "hive".to_string(),
             description: None,

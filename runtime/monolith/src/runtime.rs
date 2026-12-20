@@ -130,6 +130,11 @@ async fn setup_manifesto(
         directory: Some(Arc::new(
             crate::in_process_directory_enrollment::ProjectDirectory(hive.directory_policy()),
         )),
+        custody: Some(Arc::new(
+            crate::in_process_directory_enrollment::ProjectProtection(
+                hive.state.command_service.clone(),
+            ),
+        )),
     };
     Box::pin(manifesto_setup::Application::with_outbound(
         config,

@@ -1,9 +1,10 @@
 ---
 id: STORY-035.01
 title: Enforce immediate KMS withdrawal and verified restoration
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
+updated_date: '2026-12-20T03:21:11Z'
 labels:
   - enterprise
   - technical
@@ -37,3 +38,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #2 E2 - Verify recovery-only administration, independent organization availability, explicit positive revalidation and redacted audit evidence. Measure per-operation cost and latency without introducing a grace period.
 - [ ] #3 E3 - Document the boundary for work already admitted and information already disclosed. A provider whose guarantees cannot meet the cutoff remains unqualified.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required (E1-E3). Exercise current provider refusal, queued use, recovery-only availability, tenant isolation, and explicit verification with cost and timing evidence.
+<!-- SECTION:NOTES:END -->

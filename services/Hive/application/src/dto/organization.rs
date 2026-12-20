@@ -8,7 +8,10 @@ use hive_domain::Organization;
 
 /// DTO for creating a new organization
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateOrganizationRequest {
+    pub protection: hive_domain::port::custody::Selection,
+
     #[validate(length(
         min = 1,
         max = 255,
@@ -32,6 +35,7 @@ pub struct CreateOrganizationRequest {
 
 /// DTO for updating an organization
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateOrganizationRequest {
     #[validate(length(
         min = 1,

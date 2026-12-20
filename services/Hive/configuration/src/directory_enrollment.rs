@@ -28,6 +28,9 @@ pub struct ProjectPeer {
     pub client_leaf_sha256: [u8; 32],
     /// Digest of the independently generated project decision credential.
     pub token_sha256: [u8; 32],
+    /// Optional, independently provisioned content action credential.
+    #[serde(default)]
+    pub custody_token_sha256: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

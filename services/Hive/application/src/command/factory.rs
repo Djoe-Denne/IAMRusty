@@ -1,3 +1,4 @@
+use super::custody::{Administration, CustodyHandler, CustodyMapper, ProjectCommand};
 use super::directory::{
     DirectoryCommand, DirectoryHandler, DirectoryMapper, ResolveDirectoryAccess,
 };
@@ -49,6 +50,7 @@ use std::sync::Arc;
 
 /// Ports required to register the full Hive command set.
 pub struct HiveCommandRegistryParams {
+    pub custody: Arc<CustodyHandler>,
     pub directory: Arc<crate::usecase::directory_policy::DirectoryPolicy>,
     pub organization_usecase: Arc<dyn OrganizationUseCase>,
     pub member_usecase: Arc<dyn MemberUseCase>,
@@ -72,6 +74,7 @@ impl HiveCommandRegistryFactory {
         command_config: &CommandConfig,
     ) -> CommandRegistry {
         let HiveCommandRegistryParams {
+            custody,
             directory,
             organization_usecase,
             member_usecase,
@@ -95,6 +98,16 @@ impl HiveCommandRegistryFactory {
         let builder =
             register_organization_signer_commands(builder, iam_signer_client, organization_repo);
         builder
+            .register::<Administration, _>(
+                Administration::KEY.to_owned(),
+                custody.clone(),
+                Arc::new(CustodyMapper),
+            )
+            .register::<ProjectCommand, _>(
+                ProjectCommand::KEY.to_owned(),
+                custody,
+                Arc::new(CustodyMapper),
+            )
             .register::<ResolveDirectoryAccess, _>(
                 ResolveDirectoryAccess::KEY.to_owned(),
                 Arc::new(DirectoryHandler(directory.clone())),

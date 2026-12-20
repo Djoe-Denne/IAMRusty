@@ -1,10 +1,10 @@
 ---
 id: STORY-032
 title: Choose who controls encryption when I create an organization
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-12T16:00:15Z'
+updated_date: '2026-12-20T03:22:18Z'
 labels:
   - enterprise
   - business
@@ -38,3 +38,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #3 E3 - The selected mode must be ready before protected data can be stored. If configuration fails, I can correct it; oodhive does not silently select another mode.
 - [ ] #4 E4 - Authorized services may use plaintext for permitted processing, including search and AI. This is not a promise of client-only encryption or authorization to share content with a third party.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery in progress: explicit creation intent and provider-gated first write. Qualification gates are recorded on STORY-032.01 through STORY-032.03.
+<!-- SECTION:NOTES:END -->

@@ -67,6 +67,8 @@ mod projects {
                     )
                     .col(ColumnDef::new(Projects::Name).string_len(255).not_null())
                     .col(ColumnDef::new(Projects::Description).text().null())
+                    .col(ColumnDef::new(Projects::ContentId).uuid().null())
+                    .col(ColumnDef::new(Projects::ContentRevision).big_integer().null())
                     .col(
                         ColumnDef::new(Projects::Status)
                             .string_len(50)
@@ -132,6 +134,12 @@ mod projects {
                             .not_null()
                             .default(0),
                     )
+                    .check(Expr::cust(
+                        "(owner_type='personal' AND content_id IS NULL AND content_revision IS NULL)
+                         OR (owner_type='organization' AND content_id IS NOT NULL
+                         AND content_revision IS NOT NULL AND content_revision BETWEEN 0 AND revision
+                         AND name='Protected project' AND description IS NULL AND visibility <> 'public')",
+                    ))
                     .to_owned(),
             )
             .await
@@ -178,6 +186,8 @@ mod projects {
         Id,
         Name,
         Description,
+        ContentId,
+        ContentRevision,
         Status,
         OwnerType,
         OwnerId,

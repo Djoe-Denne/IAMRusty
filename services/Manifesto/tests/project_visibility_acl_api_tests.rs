@@ -7,8 +7,12 @@
 //! wildcard once the project is no longer world-readable.
 
 mod common;
+#[path = "fixtures/custody.rs"]
+mod custody;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
+#[path = "project_visibility_acl_api_tests/protection.rs"]
+mod protection;
 
 use common::*;
 use reqwest::{Client, StatusCode};
@@ -775,15 +779,18 @@ async fn authenticated_list_contains(
 
 async fn seed_org_project(
     db: std::sync::Arc<sea_orm::DatabaseConnection>,
+    records: &custody::Records,
     org_id: Uuid,
     creator: Uuid,
     visibility: &str,
     name: &str,
 ) -> Uuid {
+    let id = Uuid::new_v4();
     let fixture = fixtures::DbFixtures::project()
+        .id(id)
         .organization(org_id, creator)
         .visibility(visibility)
-        .name(name)
+        .protected(records.seed(org_id, id, name))
         .commit(db)
         .await
         .expect("seed org project");
@@ -837,17 +844,38 @@ async fn grant_internal_org_viewer(openfga: &TestOpenFga, project_id: Uuid, org_
 #[tokio::test]
 #[serial]
 async fn org_member_gets_internal_but_not_private_and_anonymous_internal_is_403() {
+    let records = std::sync::Arc::new(custody::Records::default());
     let (fixture, base_url, client, openfga, _components) =
-        setup_test_server().await.expect("setup");
+        setup_with_peers(manifesto_setup::ManifestoOutboundOverrides {
+            custody: Some(records.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("setup");
     let db = fixture.db();
     let org_id = Uuid::new_v4();
     let creator = Uuid::new_v4();
     let org_member = Uuid::new_v4();
     let internal_name = format!("OrgInternal-{}", Uuid::new_v4());
     let private_name = format!("OrgPrivate-{}", Uuid::new_v4());
-    let internal_id =
-        seed_org_project(db.clone(), org_id, creator, "internal", &internal_name).await;
-    let private_id = seed_org_project(db.clone(), org_id, creator, "private", &private_name).await;
+    let internal_id = seed_org_project(
+        db.clone(),
+        &records,
+        org_id,
+        creator,
+        "internal",
+        &internal_name,
+    )
+    .await;
+    let private_id = seed_org_project(
+        db.clone(),
+        &records,
+        org_id,
+        creator,
+        "private",
+        &private_name,
+    )
+    .await;
 
     grant_org_member(&openfga, org_member, org_id).await;
     link_project_to_org(&openfga, internal_id, org_id).await;
@@ -880,14 +908,21 @@ async fn org_member_gets_internal_but_not_private_and_anonymous_internal_is_403(
 #[tokio::test]
 #[serial]
 async fn org_admin_gets_private_org_owned_project() {
+    let records = std::sync::Arc::new(custody::Records::default());
     let (fixture, base_url, client, openfga, _components) =
-        setup_test_server().await.expect("setup");
+        setup_with_peers(manifesto_setup::ManifestoOutboundOverrides {
+            custody: Some(records.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("setup");
     let db = fixture.db();
     let org_id = Uuid::new_v4();
     let creator = Uuid::new_v4();
     let org_admin = Uuid::new_v4();
     let name = format!("OrgAdminPrivate-{}", Uuid::new_v4());
-    let project_id = seed_org_project(db.clone(), org_id, creator, "private", &name).await;
+    let project_id =
+        seed_org_project(db.clone(), &records, org_id, creator, "private", &name).await;
 
     grant_org_admin(&openfga, org_admin, org_id).await;
     link_project_to_org(&openfga, project_id, org_id).await;

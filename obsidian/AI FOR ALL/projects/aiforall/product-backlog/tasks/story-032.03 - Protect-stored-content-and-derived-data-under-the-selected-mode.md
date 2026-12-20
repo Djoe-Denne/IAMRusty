@@ -1,9 +1,10 @@
 ---
 id: STORY-032.03
 title: Protect stored content and derived data under the selected mode
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
+updated_date: '2026-12-20T03:19:41Z'
 labels:
   - enterprise
   - technical
@@ -36,3 +37,9 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #1 E1 - Verify storage and authorized recovery for every covered category, including indexes, embeddings, generated results and backups. Demonstrate separation from personal accounts and other organizations.
 - [ ] #2 E2 - Verify protected searches and AI processing respect the selected mode. No unsupported storage or processing path may be advertised as protected or silently accept plaintext persistence.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required (E1-E2). The Manifesto writer, protected project reads and bounded search require the real Hive custody command, Transit, and current organization access. Unimplemented content surfaces must remain closed.
+<!-- SECTION:NOTES:END -->

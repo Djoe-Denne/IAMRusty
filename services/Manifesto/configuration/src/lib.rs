@@ -63,7 +63,7 @@ pub struct ManifestoConfig {
     pub apparatus: ApparatusConfig,
 }
 
-/// The application receives only an authenticated action decision.
+/// Separate authenticated capabilities on the same verified Hive origin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectoryAccessConfig {
@@ -75,6 +75,9 @@ pub struct DirectoryAccessConfig {
     pub ca_file: String,
     /// Dedicated workload credential.
     pub token_file: String,
+    /// A separate credential is required for protected project content.
+    #[serde(default)]
+    pub custody_token_file: Option<String>,
 }
 
 /// Apparatus-specific Manifesto configuration.

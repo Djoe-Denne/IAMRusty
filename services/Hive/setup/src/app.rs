@@ -1,3 +1,7 @@
+use hive_application::command::custody::CustodyHandler;
+pub use hive_application::command::custody::{
+    ProjectCommand, ProjectOperation, ProjectRequest, ProjectResult,
+};
 use hive_application::command::work_connection::WorkAdministrationHandler;
 use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
 pub use hive_application::usecase::directory_policy::DirectoryPolicy;
@@ -190,6 +194,7 @@ impl Application {
             OutboxConfig::default(),
         ));
 
+        let custody = setup_custody(&db, &config, directory_policy.clone()).await?;
         let use_cases = setup_application(
             db,
             &config,
@@ -199,12 +204,7 @@ impl Application {
             directory_policy.clone(),
         )?;
 
-        let command_service = setup_commands(
-            &config,
-            use_cases,
-            work_administration,
-            directory_policy.clone(),
-        );
+        let command_service = setup_commands(&config, use_cases, work_administration, custody);
 
         // A current withdrawal must override even a previously cached allow.
         let permission_checker = Arc::new(DirectoryChecker {
@@ -258,7 +258,7 @@ impl Application {
             let probe = self.readiness.clone();
             let directory = self.config.directory_enrollment.clone();
             tokio::spawn(async move {
-                if directory.provisioning {
+                if directory.provisioning || directory.project_peer.is_some() {
                     let peer = directory
                         .project_peer
                         .ok_or_else(|| Error::msg("Missing project decision peer"))?;
@@ -520,11 +520,29 @@ fn setup_domain(
     ))
 }
 
+async fn setup_custody(
+    db: &DbConnectionPool,
+    config: &AppConfig,
+    directory: Arc<DirectoryPolicy>,
+) -> Result<Arc<CustodyHandler>, Error> {
+    let writer = db.get_write_connection();
+    let profiles = config.custody.clone();
+    let store = tokio::task::spawn_blocking(move || {
+        hive_infra::custody::ProtectedStore::new(writer, &profiles)
+    })
+    .await?
+    .map_err(|_| Error::msg("Invalid organization custody profiles"))?;
+    Ok(Arc::new(CustodyHandler {
+        directory,
+        store: Arc::new(store),
+    }))
+}
+
 fn setup_commands(
     config: &AppConfig,
     use_cases: ApplicationUseCases,
     work_administration: WorkAdministrationHandler,
-    directory: Arc<DirectoryPolicy>,
+    custody: Arc<CustodyHandler>,
 ) -> Arc<GenericCommandService> {
     let (
         organization_usecase,
@@ -538,7 +556,8 @@ fn setup_commands(
     ) = use_cases;
     let registry = HiveCommandRegistryFactory::create_hive_registry(
         HiveCommandRegistryParams {
-            directory,
+            directory: custody.directory.clone(),
+            custody,
             work_administration,
             organization_usecase,
             member_usecase,

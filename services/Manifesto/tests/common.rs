@@ -135,14 +135,36 @@ impl Drop for ManifestoServerFixture {
 /// Returns an error if the auth configuration, application, or listener cannot start.
 pub async fn start_browser_server(
     fixture: TestFixture,
-    mut config: ManifestoConfig,
+    config: ManifestoConfig,
     publisher: Option<
         Arc<dyn rustycog::events::EventPublisher<rustycog::core::error::DomainError>>,
     >,
 ) -> anyhow::Result<(ManifestoServerFixture, String, Client)> {
+    start_with_peers(
+        fixture,
+        config,
+        publisher,
+        manifesto_setup::ManifestoOutboundOverrides::default(),
+    )
+    .await
+}
+
+async fn start_with_peers(
+    fixture: TestFixture,
+    mut config: ManifestoConfig,
+    publisher: Option<
+        Arc<dyn rustycog::events::EventPublisher<rustycog::core::error::DomainError>>,
+    >,
+    peers: manifesto_setup::ManifestoOutboundOverrides,
+) -> anyhow::Result<(ManifestoServerFixture, String, Client)> {
     browser_gateway::configure(&mut config.auth)?;
-    let app =
-        manifesto_setup::Application::new_with_maybe_event_publisher(config, publisher).await?;
+    let app = Box::pin(manifesto_setup::Application::with_outbound(
+        config,
+        publisher,
+        manifesto_setup::runtime_maintenance::RuntimeMaintenanceOverrides::default(),
+        peers,
+    ))
+    .await?;
     let router = axum::Router::new().nest(SERVICE_PREFIX, app.router());
     let (server, url, client) = match browser_gateway::start(router, SERVICE_PREFIX).await {
         Ok(started) => started,
@@ -271,6 +293,23 @@ pub async fn setup_test_server() -> Result<
     ),
     Box<dyn std::error::Error>,
 > {
+    setup_with_peers(manifesto_setup::ManifestoOutboundOverrides::default()).await
+}
+
+/// # Errors
+/// Returns an error if the owned database, authorization fixture or HTTP listener fails.
+pub async fn setup_with_peers(
+    peers: manifesto_setup::ManifestoOutboundOverrides,
+) -> Result<
+    (
+        ManifestoServerFixture,
+        String,
+        Client,
+        TestOpenFga,
+        ComponentServiceMockService,
+    ),
+    Box<dyn std::error::Error>,
+> {
     // Bring up the OpenFGA testcontainer + database first so the env
     // vars are populated before the app boots.
     let descriptor = Arc::new(ManifestoTestDescriptor);
@@ -289,6 +328,6 @@ pub async fn setup_test_server() -> Result<
 
     let config = rustycog::config::load_config_fresh::<ManifestoConfig>()?;
     let (fixture, server_url, client) =
-        Box::pin(start_browser_server(fixture, config, None)).await?;
+        Box::pin(start_with_peers(fixture, config, None, peers)).await?;
     Ok((fixture, server_url, client, openfga, components))
 }
