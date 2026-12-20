@@ -4,7 +4,7 @@ title: Synchronize users, groups and memberships from my enterprise
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T07:47:04Z'
+updated_date: '2026-12-20T08:29:59Z'
 labels:
   - enterprise
   - business
@@ -50,4 +50,6 @@ STORY-029.02 draft evidence: E1 has writer-level source conflict tests and a rea
 E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527), 202/202 auth-work-ldap checks. Three populations used distinct bindings, overlapping ownership was refused, two sealed read-only LDAP generations and 15 SCIM changes were observed, and an unresolved identity remained unassociated until the exact trusted correlation. The next run adds an interrupted export and a separate read of the previous effective state for E3.
 
 E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) distinguished incomplete and completed imports with different writer and authorization outcomes. The administrative Web test also covers unresolved counts and the incomplete state. The proof covers OpenLDAP, with Microsoft qualification still open in STORY-029.02. The base advanced during the hosted campaign.
+
+The independent revision check and all 470 checks passed in [50599380728](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) after updating the base. The tested OpenLDAP and SCIM results are distinct from the pending Microsoft AD DS qualification.
 <!-- SECTION:NOTES:END -->

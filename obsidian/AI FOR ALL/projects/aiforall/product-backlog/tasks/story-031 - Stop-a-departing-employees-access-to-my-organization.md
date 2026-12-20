@@ -4,7 +4,7 @@ title: Stop a departing employee's access to my organization
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T07:47:04Z'
+updated_date: '2026-12-20T08:30:00Z'
 labels:
   - enterprise
   - business
@@ -47,4 +47,6 @@ Backend k6 E2E: required. Prove a current denial on the same bound session and o
 E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) observed current denials after each authoritative input and the administrator's effective status. The original account could still sign in through Altair and read the control organization. Affected organization and project access stayed blocked. A missing source read is being qualified separately.
 
 E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) preserved direct access through the incomplete cut and differentiated loss of group support from deactivation. A complete sealed withdrawal and a separate SCIM deactivation denied protected actions by existing sessions and alternate sign-in. A later positive record did not override the block. The hosted revision must be refreshed after the base change.
+
+All deployed directory and SCIM withdrawal examples passed on [c8708cc0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728). STORY-031.01 records writer and outage controls. The rendered status and recovery interface still awaits user review.
 <!-- SECTION:NOTES:END -->

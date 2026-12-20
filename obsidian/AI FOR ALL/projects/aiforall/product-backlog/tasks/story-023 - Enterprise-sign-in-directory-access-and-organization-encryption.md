@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T07:47:03Z'
+updated_date: '2026-12-20T08:30:00Z'
 labels:
   - enterprise
   - epic
@@ -74,4 +74,6 @@ Directory deployment: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMR
 PR #153 merged as 4188f1ff. Tree 20ec16f94a10689a2dfbedac80441d5f1e443f36 is identical to the accepted head 683df573. [CI 50594163513](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50594163513) and [hosted k6 50594649028](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50594649028) passed: 16 cases, 392 named checks, 345 requests, final writer correlation, SAN restoration and clean release. The earlier failed retention check is retained separately. This establishes STORY-026 and STORY-027, without extending the result to managed Windows.
 
 The [directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) executed the exact 4efd136c candidate on 37a5ea7f as 65d896b0: 16 cases, 470 checks and 457 requests, writer correlation, SAN restoration and both cleanups passed. The separate freshness job failed when #153 merged. These are historical observations; a fresh campaign must validate the current PR merge.
+
+The [fresh directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) passed both jobs (16 cases, 470 checks, 457 requests) using producer 50598763468. The merged federation result also passed its independent [master push CI and full k6 run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50597131122) on 4188f1ff. No Microsoft or visual acceptance is inferred.
 <!-- SECTION:NOTES:END -->

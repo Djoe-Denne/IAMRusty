@@ -74,6 +74,15 @@ checks and certificate restoration passed. The separate final revision
 check failed when the base advanced to `4188f1ff`. Requalification on the
 updated merge is required.
 
+The [next hosted campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728)
+on `c8708cc0` passed both the functional campaign and the final revision
+check (16 cases, 470 checks, 457 requests). Both provider campaigns used
+the exact same LDAP and SCIM effects. An additional native Hive test
+observed an effective withdrawal, required HTTP 503 with no reported
+outcome when the authority was unavailable, then observed a fresh effective
+withdrawal when service returned. The [master push](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50597131122)
+also independently verified the merged federation tree.
+
 ## Organization keys
 
 **032 E1–4, 033 E1–3, 034 E1–3 and 035 E1–4 unverified.** Inventory the
