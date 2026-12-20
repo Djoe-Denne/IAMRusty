@@ -1,10 +1,10 @@
 ---
 id: STORY-022.02
 title: Qualify Argon2id and the three password-verifier protection profiles
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-08T17:48:55Z'
-updated_date: '2026-12-08T17:57:41Z'
+updated_date: '2026-12-20T07:01:29Z'
 labels: []
 dependencies:
   - STORY-022.01
@@ -28,3 +28,9 @@ E2, E7, E8. Compare all six Argon2id memory profiles under the same synthetic lo
 - [ ] #3 Prove separate key custody, no persisted plaintext intermediate, progressive rehash and profile-specific key rotation/reset. Verify that outage, throttling or stale proofs cannot bypass writer or factor policy, and that no implicit profile fallback is possible.
 - [ ] #4 Produce a profile recommendation, operating capacity envelope or explicit no-qualification decision against the documented 60 logins/s and latency objectives.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required for login, registration, recovery, renewal and provider failure. Native controls use RustCrypto Argon2id v19 and a dedicated software HMAC-SHA-512 authority. The selected memory is 524288 KiB. HSM and hardware-backed KMS profiles remain unqualified without separate hardware evidence.
+<!-- SECTION:NOTES:END -->

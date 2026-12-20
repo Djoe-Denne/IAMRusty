@@ -1,9 +1,10 @@
 ---
 id: STORY-022.04
 title: Compare opaque browser sessions and distributed ML-DSA-87 JWT admission
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-08T17:48:55Z'
+updated_date: '2026-12-20T07:01:29Z'
 labels: []
 dependencies:
   - STORY-022.02
@@ -27,3 +28,9 @@ E3, E4, E7, E8, E9. Compare the unsigned-authorization opaque baseline, per-use 
 - [ ] #2 Demonstrate no usable partial session and correct rejection of identity/scope substitution, replay, stale/revoked state and stripped signatures; distinguish a stolen bearer token from possession-bound browser proof.
 - [ ] #3 Measure requests and login end to end under the same load with cold, warm and failed caches. Check JWKS/header budgets, sustained availability, user impact and capacity against the qualification targets.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required for any change to live browser admission or lookup. Compare the opaque and signed candidates in isolated fixtures first. ADR 0417 remains authoritative: the distributed JWT comparator cannot become a public user entry point.
+<!-- SECTION:NOTES:END -->

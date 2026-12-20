@@ -1,9 +1,10 @@
 ---
 id: STORY-022.06
 title: Exercise profile retirement and cryptographic failure containment
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-08T17:48:55Z'
+updated_date: '2026-12-20T07:01:30Z'
 labels: []
 dependencies:
   - STORY-022.04
@@ -27,3 +28,9 @@ E6, E7, E8, E9. Integrate the qualification decisions, capacity and surviving gu
 - [ ] #2 Run each synthetic failure scenario from the qualification plan, including separate family and key failures, database/backup exposure, pepper, session registry/cache, provider outage and token theft; document verified remediation and residual risk.
 - [ ] #3 Record measured capacity, versioned decisions and user impact across all candidates, including a no-qualification decision when requirements cannot all be met. Keep legacy backfill and production rollout out of scope.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required for deployed rotation and recovery. Use disposable profiles and offline negative policy tests for rejection and retirement. Preserve all earlier qualification boundaries; unsupported profiles must remain disabled.
+<!-- SECTION:NOTES:END -->

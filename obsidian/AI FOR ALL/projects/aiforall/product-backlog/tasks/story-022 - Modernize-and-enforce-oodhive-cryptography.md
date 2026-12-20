@@ -1,10 +1,10 @@
 ---
 id: STORY-022
 title: Modernize and enforce oodhive cryptography
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-08T17:12:10Z'
-updated_date: '2026-12-08T18:09:21Z'
+updated_date: '2026-12-20T06:45:19Z'
 labels: []
 dependencies: []
 documentation:
@@ -33,3 +33,9 @@ As an oodhive platform maintainer, I want one reviewed and versioned SECURITY MA
 - [ ] #8 E8 - Availability and qualification: Reproduce password, signer and session benchmarks at the target of 60 successful eligible logins/s and check the proposed end-to-end P95 of 1,000 ms; record P50/P95/P99, CPU, peak RSS, total RAM, memory bandwidth, throughput, provider capacity and latency, storage/network and user impact, hostile-load behavior and infrastructure cost. Compare the SLH-DSA variants on equivalent software before sizing hardware. Account for 34,419 (256s) or 54,483 (256f) raw signature bytes per dual authorization and document measured signing, verification and storage trade-offs without silently weakening the profile.
 - [ ] #9 E9 - Failure containment: Run isolated synthetic primitive and trust-boundary failures from the qualification plan. Record which guarantees survive or disappear and the tested remediation. In particular, cover possession and bearer replay separately: a valid dual authorization is not proof that its bearer credential has not been stolen.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The subsequent owner delivery request schedules this story last and fixes Argon2id memory at 512 MiB (524288 KiB) per password operation. No production rollout, legacy verification window or backfill is required. Baseline 4280ea35 includes the enterprise and custody changes. Backend k6 E2E: required for application sign-in, renewal, revocation, provider availability and deployment effects. Existing ADRs remain authoritative where a candidate is unqualified. Local component measurements cannot establish end-to-end capacity.
+<!-- SECTION:NOTES:END -->
