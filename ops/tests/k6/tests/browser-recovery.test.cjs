@@ -6,12 +6,14 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const root = path.dirname(__dirname);
-const source = fs.readFileSync(path.join(root, 'scenarios/auth/browser-recovery-cutoff.js'), 'utf8')
+const source = ['lib/summary.js', 'scenarios/auth/browser-recovery-cutoff.js']
+  .map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n')
   .replace(/^import[\s\S]*?;\r?$/gm, '')
   .replace('export default async function ()', 'async function runCase()')
   .replace(/^export /gm, '');
 
-async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 503, unsolicitedNotice = false } = {}) {
+async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 503, unsolicitedNotice = false,
+  observations = [] } = {}) {
   const account = { id: 'id', email: 'account@example.invalid', password: 'Old-password' };
   const records = new Map();
   const submissions = [];
@@ -19,9 +21,15 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
   let resetStarted;
   let resetReceived;
   let sequence = 0;
+  const metrics = Object.create(null);
+  class OfflineMetric {
+    constructor(name) { this.name = name; }
+    add(value) { metrics[this.name] = { values: { value } }; }
+  }
   function reply(status, body = null) { return { status, body, headers: {} }; }
   const context = {
-    __ENV: { K6_RUN_ID: 'run' },
+    __ENV: { K6_RUN_ID: 'run', K6_SUMMARY_PATH: 'summary' },
+    Gauge: OfflineMetric, Counter: OfflineMetric, metrics,
     Date: { now: () => now },
     open: () => JSON.stringify({ run_id: 'run', token: 't'.repeat(32), new_password: 'a'.repeat(32) }),
     http: { post: () => {
@@ -54,7 +62,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
         },
       };
     },
-    scenarioContract: () => ({ start() {}, finish() {} }),
+    scenarioContract: () => ({ start() {}, finish() {}, summary() { return {}; } }),
     record: (_, name, condition, required) => {
       assert.equal(records.has(name), false);
       records.set(name, Boolean(condition));
@@ -67,7 +75,13 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
     json: (response) => response.body,
     tokenless: () => true,
   };
-  await vm.runInNewContext(`${source}\nrunCase()`, context);
+  const sandbox = vm.createContext(context);
+  try {
+    await vm.runInContext(`${source}\nrunCase()`, sandbox);
+  } finally {
+    const receipt = vm.runInContext('handleSummary({ metrics })["summary.cutoff.json"]', sandbox);
+    if (receipt) observations.push(JSON.parse(receipt));
+  }
   return { records, submissions, resetStarted, resetReceived };
 }
 
@@ -85,4 +99,16 @@ test('cutoff uses unused proofs and measures both bounds on the reset commit', {
   await assert.rejects(exercise({ cutoffDelay: 1_001 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ outageStatus: 403 }), /unavailable-authority-refuses-without-identity/);
   await assert.rejects(exercise({ unsolicitedNotice: true }), /reset-alone-omits-recommendation/);
+});
+
+test('cutoff reports distinguish a slow denial from an admission without exposing account data', async () => {
+  const observations = [];
+  await assert.rejects(exercise({ observations, cutoffStatus: 200 }), /cutoff-before-five-seconds/);
+  await assert.rejects(exercise({ observations, cutoffDelay: 1001 }), /cutoff-before-five-seconds/);
+  const common = { case: 'auth-browser-recovery-cutoff', run_id: 'run', confirmation_ms: 1000,
+    probe_start_ms: 4000, valid_proof: true };
+  assert.deepEqual(observations, [
+    { ...common, probe_end_ms: 4000, status: 200, edge_refused: false },
+    { ...common, probe_end_ms: 5001, status: 403, edge_refused: true },
+  ]);
 });

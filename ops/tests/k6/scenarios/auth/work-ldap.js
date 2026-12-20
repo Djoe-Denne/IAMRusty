@@ -6,6 +6,7 @@ import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
 import { codeAt } from '../../lib/totp.js';
+import { confirmedBrowserLogout, observeProviderInterruption } from '../../lib/browser-oauth.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
@@ -16,6 +17,8 @@ const origin = target.origin;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const issuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion';
 const secondIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/nova';
+const samlIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/lyra';
+const dexIssuer = 'https://work-dex.aiforall-local-full.svc.cluster.local:18449/dex';
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
@@ -29,6 +32,11 @@ const refusalGauges = observationGauges('ldap_test_refusal', [
 ]);
 const revokedMfaGauges = observationGauges('ldap_test_revoked_mfa', [
   'status', 'alert', 'started', 'failed', 'error', 'single', 'reason', 'signed_out',
+]);
+const federationGauges = observationGauges('work_test_federation', [
+  'oidc', 'authorize', 'provider', 'post', 'status', 'callbacks', 'navigation',
+  'code', 'returned', 'account', 'finish', 'enabled', 'landing', 'page', 'test', 'start',
+  'challenge', 'guard', 'review',
 ]);
 const refusalAttempts = { cancel: 1, unlinked: 2, 'same-name': 3, 'wrong-password': 4, disabled: 5 };
 const refusalAttemptNames = Object.fromEntries(
@@ -52,8 +60,10 @@ function inputs() {
         || !target.secureCookie || __ENV.K6_RUN_ID !== target.run_id) throw new Error();
     const data = JSON.parse(raw);
     const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
-      data.second.registration, data.second.connection];
+      data.second.registration, data.second.connection, data.saml.registration, data.saml.connection,
+      data.oidc.registration, data.oidc.connection];
     if (data.run_id !== target.run_id || data.issuer !== issuer
+        || data.saml.issuer !== samlIssuer || data.oidc.issuer !== dexIssuer
         || data.second.issuer !== secondIssuer || !/^[\w-]{43}$/.test(data.second.directory_password)
         || data.second.directory_password === data.directory_password
         || data.owner.email !== `${target.run_id}-auth-browser-logout@example.invalid`
@@ -65,13 +75,17 @@ function inputs() {
 }
 
 const fixture = inputs();
+const federated = [
+  { ...fixture.saml, protocol: 'saml', slug: 'lyra', label: 'Lyra SAML' },
+  { ...fixture.oidc, protocol: 'oidc', slug: 'vega', label: 'Vega OIDC' },
+];
 const scope = `/hive/api/organizations/${fixture.organization}`;
 const admin = `${scope}/work-connections`;
 const connection = `${admin}/${fixture.connection}`;
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: '225s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
+    maxDuration: '345s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
@@ -191,7 +205,7 @@ function change(page, path, body, etag, id = crypto.randomUUID()) {
   });
 }
 
-async function visible(page, entry, enabled, nova = false) {
+async function visible(page, entry, enabled, nova = false, federation = false) {
   const choices = await page.evaluate(async (entry) => {
     const response = await fetch('/iam/api/browser/enterprise/connections', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
@@ -199,7 +213,8 @@ async function visible(page, entry, enabled, nova = false) {
     });
     return response.status === 200 ? (await response.json()).connections : null;
   }, entry);
-  return Array.isArray(choices) && choices.length === Number(enabled) + Number(nova)
+  return Array.isArray(choices) && choices.length === Number(enabled) + Number(nova) + (federation ? 2 : 0)
+    && (!federation || federated.every((p) => choices.some((c) => c.connection_id === p.connection && c.label === p.label)))
     && (!enabled || choices.some((c) => c.connection_id === fixture.connection && c.label === 'Annuaire Orion'))
     && (!nova || choices.some((c) => c.connection_id === fixture.second.connection && c.label === 'Annuaire Nova'));
 }
@@ -275,8 +290,9 @@ async function suspendAndResume(page, entry, draft) {
 
 async function activate(page, context) {
   const list = await bound(page, 'GET', admin, null);
-  expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 2
-    && [fixture, fixture.second].every((p) => list.value.registrations.some((r) => r.registration_id === p.registration))
+  expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 4
+    && [fixture, fixture.second, ...federated].every((p) => list.value.registrations.some((r) =>
+      r.registration_id === p.registration && r.protocol === (p.protocol || 'ldap')))
     && list.value.connections.length === 0);
   const draft = await change(page, admin, { registration_id: fixture.registration, label: 'Annuaire Orion' });
   expect('inactive-draft', draft.status === 201 && draft.etag === '"1"' && draft.value?.connection_id === fixture.connection
@@ -335,7 +351,228 @@ async function activate(page, context) {
   const activated = await change(page, `${admin}/${fixture.second.connection}/enable`, { revision: 1 }, tested.etag);
   expect('separate-authorities', tested.status === 200 && tested.value?.status === 'verified'
     && activated.status === 200 && activated.value?.fact === 'enabled' && await visible(page, reference.value.entry, true, true));
+  for (const profile of federated) {
+    // The operator owns the login. Each provider owns a new tab, with no
+    // outstanding confirmation, old return page or listener from a predecessor.
+    const tab = await context.newPage();
+    try { await activateFederated(page, tab, profile); }
+    finally { await tab.close(); }
+  }
   return reference.value;
+}
+
+// SimpleSAMLphp posts a signed assertion. Dex can remember consent across
+// visits; only interact with its own exact approval page.
+async function providerReturn(page, profile, destination, selector) {
+  if (profile.protocol === 'oidc') {
+    const arrived = await until(page, ({ expected, approval }) => {
+      if (location.href === expected) return true;
+      if (location.origin + location.pathname !== approval) return false;
+      const approve = document.querySelector('input[name=approval][value=approve]');
+      const button = approve?.form?.querySelector('button[type=submit]');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    }, { expected: destination, approval: `${dexIssuer}/approval` });
+    if (!arrived) return false;
+  }
+  // SAML crosses several renderer processes. Wait for the final document
+  // before spending the DOM readiness budget on the framework's route.
+  const landed = await page.waitForURL(destination, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    .then(() => true).catch(() => false);
+  return landed && ready(page, destination, selector);
+}
+
+// Compare the single public connection label in the VU, using the same
+// identifier as the draft and the finish endpoint. Only state codes enter
+// the receipt. No arbitrary DOM text, URL or browser storage leaves the page.
+function reviewState(expected) {
+  if (location.href !== expected) return 0;
+  const main = document.querySelector('main');
+  if (!main) return 2;
+  const finish = Array.from(main.querySelectorAll('button'))
+    .filter(node => node.textContent.trim() === 'Terminer le test' && !node.matches(':disabled'));
+  if (finish.length === 1) {
+    const ids = Array.from(main.querySelectorAll('p'))
+      .map(node => /^Connexion\s*:\s*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(node.textContent.trim())?.[1])
+      .filter(Boolean);
+    return ids.length === 1 ? ids[0] : 3;
+  }
+  if (main.textContent.includes('Session indisponible')) return 4;
+  if (main.textContent.includes('autre session')) return 5;
+  if (main.textContent.includes('expiré')) return 6;
+  if (main.querySelector('[role=alert]')) return 7;
+  return 8;
+}
+
+async function reviewReturn(page, destination, profile, observed) {
+  const rendered = await providerReturn(page, profile, destination, 'main');
+  if (rendered) {
+    await until(page, () => Boolean(document.querySelector('main [role=alert]'))
+      || Array.from(document.querySelectorAll('main button')).some(node =>
+        node.textContent.trim() === 'Terminer le test' && !node.matches(':disabled')));
+  }
+  const result = await page.evaluate(reviewState, destination).catch(() => 0);
+  if (typeof result === 'string') {
+    observed.review = result === profile.connection ? 1 : 9;
+  } else {
+    observed.review = result;
+  }
+  return rendered && observed.review === 1;
+}
+
+function observeFederatedTest(page, profile, endpoint) {
+  const callback = `${origin}/iam/api/auth/${profile.slug}/test-callback?`;
+  const observed = {
+    oidc: profile.protocol === 'oidc', authorize: 0, provider: 0, post: 0, status: 0,
+    callbacks: 0, navigation: false, code: false, returned: false, account: false, finish: 0, enabled: 0,
+    landing: 0, page: 0, test: 0, start: 0, challenge: 0, guard: 0, review: 0,
+  };
+  page.on('response', (res) => {
+    const url = res.url();
+    const method = res.request().method();
+    if (method === 'POST' && url === `${origin}${admin}/${profile.connection}/test`) observed.test = res.status();
+    if (method === 'POST' && url === `${origin}/iam/api/browser/enterprise/test/start`) observed.start = res.status();
+    if (method === 'GET' && url === `${origin}/work-connections/test/complete`) observed.landing = res.status();
+    if (observed.landing && !observed.review) {
+      if (method === 'POST' && url === `${origin}/iam/api/browser/session-challenge`) observed.challenge = res.status();
+      if (method === 'GET' && url === `${origin}/iam/api/browser/account`) observed.guard = res.status();
+    }
+    if (method === 'POST' && url.startsWith(`${origin}${admin}/${profile.connection}/tests/`)
+        && url.endsWith('/finish')) observed.finish = res.status();
+    if (url.startsWith(endpoint) && method === 'GET') observed.authorize = res.status();
+    const provider = observed.oidc ? `${dexIssuer}/approval` : 'https://localhost:18447/simplesaml/';
+    if (url.startsWith(provider) && method === 'GET') observed.provider = res.status();
+    if (method === 'POST' && (observed.oidc ? url.startsWith(provider) : url === `${samlIssuer}/acs`)) {
+      observed.post = res.status();
+    }
+    if (url.startsWith(callback) && method === 'GET') {
+      observed.status = res.status();
+      observed.callbacks += 1;
+      observed.navigation = res.request().isNavigationRequest();
+      observed.code = /[?&]code=[^&]+/.test(url) && !/[?&]error=/.test(url);
+    }
+  });
+  return observed;
+}
+
+async function selectCandidate(page, profile) {
+  await page.goto(`${origin}/work-connections/${fixture.organization}`);
+  const found = await until(page, (connection) => {
+    const select = Array.from(document.querySelectorAll('main select'))
+      .find((element) => Array.from(element.options).some(option => option.value === connection));
+    if (!select || select.matches(':disabled')) return false;
+    if (select.value !== connection) {
+      select.value = connection;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return true;
+  }, profile.connection);
+  if (!found || !await until(page, label =>
+    document.querySelector('main section h2')?.textContent === label, profile.label)) {
+    throw new Error('WORK_CANDIDATE_MISSING');
+  }
+}
+
+async function activateFederated(operator, page, profile) {
+  const path = `${admin}/${profile.connection}`;
+  const draft = await change(operator, admin, { registration_id: profile.registration, label: profile.label });
+  if (draft.status !== 201 || draft.value?.connection_id !== profile.connection
+      || draft.value.fact !== 'created' || draft.value.generation !== 0) throw new Error('WORK_DRAFT');
+  await selectCandidate(page, profile);
+  const endpoint = profile.protocol === 'oidc' ? `${dexIssuer}/auth?` : `${samlIssuer}/authorize?`;
+  const observed = observeFederatedTest(page, profile, endpoint);
+  try {
+    // The Web action owns the tab-local Test intent. Its return page is the
+    // review step, and it must still identify the requested connection.
+    await press(page, 'Tester la connexion');
+    const destination = `${origin}/work-connections/test/complete`;
+    observed.returned = await reviewReturn(page, destination, profile, observed);
+    observed.page = await page.evaluate(({ base, expected }) => {
+      if (location.href === expected) return 1;
+      if (location.origin !== base) return 2;
+      if (location.pathname === '/account/settings') return 3;
+      if (location.pathname === '/work-connections/test/complete') return 4;
+      if (location.pathname.startsWith('/iam/api/auth/')) return 5;
+      return 6;
+    }, { base: origin, expected: destination }).catch(() => 0);
+    expect(`${profile.protocol}-start`, observed.test === 202 && observed.start === 200
+      && [200, 302, 303, 307].includes(observed.authorize));
+    observed.account = observed.page === 1 && await account(page).catch(() => false);
+    const pending = await bound(operator, 'GET', path, null);
+    expect(`${profile.protocol}-callback`, observed.callbacks === 1 && observed.status === 303
+      && observed.navigation && observed.code && observed.landing === 200 && observed.returned && observed.account
+      && pending.status === 200 && pending.value?.connection_id === profile.connection
+      && pending.value.test_status === 'pending' && pending.value.active_revision === null);
+    await press(page, 'Terminer le test');
+    const passed = await until(page, (text) =>
+      document.querySelector('main [role=status]')?.textContent.includes(text), 'Test réussi');
+    const verified = await bound(page, 'GET', path, null);
+    if (!passed || observed.finish !== 200 || verified.status !== 200 || verified.value?.test_status !== 'verified'
+        || verified.value.revision !== 1 || verified.value.active_revision !== null) throw new Error('WORK_TEST_RESULT');
+    const enable = await change(page, `${path}/enable`, { revision: 1 }, verified.etag);
+    observed.enabled = enable.status;
+    expect(`${profile.protocol}-verified`, enable.status === 200 && enable.value?.fact === 'enabled'
+      && enable.value.connection_id === profile.connection && enable.value.revision === 1);
+  } finally {
+    recordObservation(federationGauges, observed);
+  }
+}
+
+async function linkFederated(page, profile, entry) {
+  await page.goto(`${settings}#work=${entry}`);
+  await press(page, `Lier ${profile.label}`);
+  expect(`${profile.protocol}-confirmation`, await providerReturn(page, profile, `${settings}?link=work`, 'main h1')
+    && await until(page, (text) => document.querySelector('main')?.textContent.includes(text), 'Confirmer la liaison'));
+  await press(page, 'Confirmer la liaison');
+  expect(`${profile.protocol}-linked`, await until(page, (text) =>
+    document.querySelector('main')?.textContent.includes(text), 'Compte professionnel lié.') && await account(page));
+}
+
+async function interruptedLogin(profile, entry, reason) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    const login = `${origin}/login?entry=${entry}`;
+    await page.goto(login);
+    const witnessed = await observeProviderInterruption(page, origin, profile.protocol, reason);
+    await press(page, profile.label);
+    const deadline = Date.now() + 15000;
+    while (!witnessed() && Date.now() < deadline) await delay(50);
+    const anonymous = witnessed() && await signedOut(context);
+    // Return through the public entry, retaining the same browser context.
+    // The following positive cases use the unmodified provider endpoints.
+    await page.goto(login);
+    const retry = await until(page, label => Array.from(document.querySelectorAll('main button'))
+      .some(button => !button.disabled && button.textContent.trim() === label), profile.label);
+    const outcome = reason === 'aborted' ? 'cancelled' : 'unreachable';
+    expect(`${profile.protocol}-navigation-${outcome}`, anonymous && retry && witnessed() && await signedOut(context));
+  } finally { try { await page.close(); } finally { await context.close(); } }
+}
+
+async function loginFederated(profile, entry, factor) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    const failure = factor ? null : observeFailure(page, 'complete');
+    await page.goto(`${origin}/login?entry=${entry}&return_to=%2Faccount%2Fsettings`);
+    await press(page, profile.label);
+    const returned = await providerReturn(page, profile, `${origin}/login/complete?method=work`,
+      factor ? 'main input[name=code]' : 'main [role=alert]');
+    if (!factor) {
+      const result = await failure(400, 'provider_authentication_failed');
+      expect(`${profile.protocol}-unlinked`, returned && result.single && result.status && result.envelope
+        && result.reason && await signedOut(context));
+      return;
+    }
+    expect(`${profile.protocol}-local-factor`, returned && await signedOut(context));
+    await submitFactor(page, factor);
+    expect(`${profile.protocol}-return-account`, await ready(page, settings, 'main h1') && await account(page));
+    const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
+    expect(`${profile.protocol}-no-foreign-grant`, denied.status === 403 && !denied.value?.id);
+    const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+    expect(`${profile.protocol}-logout`, await confirmedBrowserLogout(page, context, origin, ended));
+  } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
 // Response headers and a rendered alert do not establish that the body is
@@ -590,7 +827,7 @@ async function explicitSignup(entry, operator) {
     const forbidden = await change(page, `${connection}/suspend`, {}, `"${version}"`);
     const after = await operator.resource('GET', connection, undefined, 'after-forbidden-write');
     expect('member-cannot-suspend', forbidden.status === 403 && after.status === 200
-      && json(after)?.version === version && json(after).state === 'enabled' && await visible(page, entry, true, true));
+      && json(after)?.version === version && json(after).state === 'enabled' && await visible(page, entry, true, true, true));
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('signup-session-ended', ended.status === 204 && ended.private);
   } finally { try { await page.close(); } finally { await context.close(); } }
@@ -650,6 +887,7 @@ async function prepare(reference) {
   const page = await context.newPage();
   try {
     expect('link-owner-reauthenticated', await passwordPage(page) && await account(page));
+    for (const profile of federated) await linkFederated(page, profile, reference.entry);
     const factor = await associate(page, reference.entry);
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('prior-session-ended', ended.status === 204 && ended.private);
@@ -751,12 +989,17 @@ async function concurrentLogin(page, context, login, factor) {
 
 export default async function () {
   contract.start();
-  expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
+  expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   const reference = await administer();
+  for (const profile of federated) {
+    await interruptedLogin(profile, reference.entry, 'aborted');
+    await interruptedLogin(profile, reference.entry, 'addressunreachable');
+  }
   expect('test-only-writer-effects', directoryPhase(fixture, 'administration'));
   await refusal(reference.entry, 'cancel');
   await refusal(reference.entry, 'unlinked');
+  for (const profile of federated) await loginFederated(profile, reference.entry);
   // Independent, real password login in the existing k6 API client. Never
   // import its session into the browser under test.
   const operator = await browserSession(origin);
@@ -769,6 +1012,7 @@ export default async function () {
   await revokeDuringMfa(operator, factor);
   await exerciseDirectory(reference.entry, factor);
   expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
+  for (const profile of federated) await loginFederated(profile, reference.entry, factor);
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -782,7 +1026,7 @@ export default async function () {
     const detail = await bound(page, 'GET', connection, null);
     const retired = await change(page, `${connection}/revoke`, {}, detail.etag);
     expect('terminal-revocation', detail.status === 200 && detail.value?.active_revision === 3
-      && retired.status === 200 && retired.value?.fact === 'revoked' && await visible(page, reference.entry, false, true)
+      && retired.status === 200 && retired.value?.fact === 'revoked' && await visible(page, reference.entry, false, true, true)
       && (await change(page, `${connection}/test`, { revision: 3 }, retired.etag)).status === 409
       && await account(page));
     const revoked = await bound(page, 'POST', `${admin}/references/${reference.reference_id}/revoke`, {},
@@ -796,6 +1040,12 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  const federation = observationSummary(data, federationGauges, {},
+    ['oidc', 'navigation', 'code', 'returned', 'account']);
+  if (federation) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.federation.json`] =
+      JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...federation });
+  }
   for (const hop of ['directory', 'callback']) {
     const status = data.metrics[`ldap_test_${hop}_status`]?.values?.value;
     if (Number.isInteger(status)) {

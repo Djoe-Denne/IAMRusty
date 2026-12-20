@@ -78,8 +78,40 @@ local MFA and browser sessions. Hive and OpenFGA determine effective access.
 OpenLDAP was qualified through the public gateway. Microsoft AD DS is
 implemented but has **not** been qualified against a Microsoft environment.
 Neither interactive profile imports groups or provisions accounts on login.
-The SAML configuration above does not close STORY-026/STORY-026.01; the complete
-oodhive-initiated SAML 2.0 journey and its independent qualification remain open.
+For SAML use `protocol = "saml"` in IAM and `type = "saml"` in WorkConnect.
+The issuer shared by IAM and OAuthConnect is WorkConnect's exact issuer.
+Configure the upstream IdP entity in WorkConnect. Register the SP's exact
+`/acs` endpoint with the IdP, request a persistent NameID, and preserve
+RelayState through HTTP Redirect and POST. For native OIDC use
+`protocol = "oidc"` and the provider's exact issuer in IAM and OAuthConnect.
+The native path requires no WorkConnect instance. Follow the
+[coordinated registration contract](../contracts/enterprise-delivery.md)
+on both paths. Restart both peers together when the registration changes.
+
+### Managed Windows sign-in
+
+The design delegates integrated sign-in to the organization's OIDC or SAML
+provider. On Windows 11 the first qualification target is a managed Microsoft
+Edge profile, an Entra joined or hybrid joined device with a valid primary
+refresh token, and a tenant-specific application registration. Use the
+tenant's approved conditional access and browser policies. The provider
+decides whether to reuse device sign-in or show interactive authentication.
+See [Microsoft's device prerequisites](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-sso)
+and [OIDC subject stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability).
+
+Keep the ordinary browser redirect. Do not send a Windows username, accept
+a proxy identity header, force silent authentication, or collect a work
+password at IAM. Enrollment, tenant administration and managed browser policy
+are deployment costs. If the provider cannot confirm identity, start another
+attempt using an available method. A new identity still requires explicit
+signup or linking; IAM may require a local factor.
+
+Qualification requires the managed device and a separate interactive control.
+Record OS, browser and policy versions, the prompt outcome, first use, local
+factor and protected-resource decisions, without collecting tokens or device
+identifiers. The disposable Dex and SimpleSAMLphp peers exercise federation.
+They provide no Windows or Microsoft AD DS qualification. All Windows
+combinations remain unverified until a managed run is recorded.
 
 ### Provisioning status
 

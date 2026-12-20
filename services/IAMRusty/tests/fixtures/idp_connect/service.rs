@@ -300,8 +300,17 @@ fn hmac_ok(request: &Request) -> bool {
     let Ok(now) = unix_timestamp_secs() else {
         return false;
     };
+    let mut key = idp_connect_contract::HmacKey::new(TEST_HMAC_SECRET);
+    if request.url.path().starts_with("/oauth-connect/orion/") {
+        let Ok(bound) =
+            key.for_work_authority("orion", "https://work.example/work-connect/orion", "orion")
+        else {
+            return false;
+        };
+        key = bound;
+    }
     verify(
-        TEST_HMAC_SECRET.as_bytes(),
+        key.as_bytes(),
         "POST",
         request.url.path(),
         timestamp,

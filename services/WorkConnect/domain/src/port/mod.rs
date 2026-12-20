@@ -18,15 +18,22 @@ pub enum Evidence {
     /// Directory credentials, used only while binding.
     Directory(String, String),
     /// Signed SAML POST from the upstream identity provider.
-    Assertion(String),
+    Assertion {
+        /// Raw form value passed to the SAML verifier.
+        response: String,
+        /// Non-secret browser attempt selector returned by the identity provider.
+        relay_state: String,
+    },
 }
 
 /// Authentication methods never grant roles or mutate a platform account.
 #[async_trait]
 pub trait Authenticator: Send + Sync {
+    /// Begin the upstream request with a non-authorizing browser selector.
+    ///
     /// # Errors
     /// Refuses to start if a protocol request cannot be prepared.
-    async fn start(&self) -> Result<Option<Redirect>, Failure>;
+    async fn start(&self, selector: &str) -> Result<Option<Redirect>, Failure>;
 
     /// # Errors
     /// Refuses invalid, expired or uncorrelated proof and unavailable peers.

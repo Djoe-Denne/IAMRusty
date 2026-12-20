@@ -86,7 +86,12 @@ Condition : même run direct corrélé, primaire observé avant cleanup, identit
 contemporaines et cleanup enfants attestés. Sinon, aucune nouvelle facette ; ne
 pas modifier l'arrêt ni sonder de nouveau pour satisfaire cette condition.
 
-Les archives/ELF/pins k6v2.3.0 et CfT156.0.8078.73 restent ceux du lock ratifié.
+Historical observations use the k6 v2.3.0 and CfT 156.0.8078.73 pins.
+The [current lock](../../ops/tests/k6/config/tools.lock.json) selects CfT
+159.0.8154.112 for new runs to preserve completed Fetch observations
+([Chromium change 8508456](https://chromium-review.googlesource.com/c/chromium/src/+/8508456)).
+The private consumer checks the new version. No historical site mapping,
+host qualification or permission to collect a private observation carries over.
 Le tag156 rend la source vérifiable ; ce n'est pas à lui seul une preuve de build
 reproductible ou de correspondance des localisations du binaire Google. Une
 divergence de build, patch, format ou ligne interdit cette entrée. Une assertion

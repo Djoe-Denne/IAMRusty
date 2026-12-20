@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPSConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import re
 import secrets
 import ssl
@@ -12,7 +13,7 @@ from xml.etree import ElementTree as ET
 
 from binaries import ROOT, Refused, require, strict_json
 from runtime import NS
-from work_connect_bridge import LDAP_ROLE, ROLE as PILOT_ROLE
+from work_connect_bridge import DEX_HOST, DEX_ORIGIN, DEX_PORT, LDAP_ORIGIN, LDAP_ROLE, ROLE as PILOT_ROLE
 
 
 FIXTURES = ROOT / "services/WorkConnect/tests/fixtures"
@@ -20,6 +21,7 @@ FIXTURES = ROOT / "services/WorkConnect/tests/fixtures"
 IMAGES = {
     "openldap": "osixia/openldap:2.6.15@sha256:b804ae8b3f3e50be7315916e929ad7b21897a2f7eb3a482096967f509c61d264",
     "saml": "cirrusid/simplesamlphp:v2.5.3.1.20261023T014150@sha256:ae33d1faa5ce1ca0171ffb30916261bdb90bc4e734154db254c9735de8696240",
+    "dex": "dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab",
 }
 ENTITY = "https://sso.example.org/idp"
 SAML_PORT = 18447
@@ -131,6 +133,12 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
                         "ports": [{"protocol": "TCP", "port": port}]})
         campaign.create({"apiVersion": "v1", "kind": "Service", "metadata": {"name": name},
                          "spec": {"selector": labels, "ports": [{"name": "ldaps", "port": port}]}})
+    elif role == "dex":
+        ingress.append({"from": [{"podSelector": {"matchLabels": _labels(campaign, "oauth")}}],
+                        "ports": [{"protocol": "TCP", "port": port}]})
+        campaign.create({"apiVersion": "v1", "kind": "Service",
+                         "metadata": {"name": "work-dex", "namespace": NS},
+                         "spec": {"selector": labels, "ports": [{"name": "https", "port": port}]}})
     campaign.create({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": {"name": name},
                      "spec": {"podSelector": {"matchLabels": labels}, "policyTypes": ["Ingress", "Egress"],
                               "ingress": ingress, "egress": []}})
@@ -159,6 +167,8 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
         # into these UID-owned directories before bootstrap reads them.
         container["args"] = ["--pre-startup-cmd",
                              f"mkdir -p {env['OPENLDAP_MODULES_DIR']} {env['OPENLDAP_SCHEMAS_DIR']}"]
+    elif role == "dex":
+        container["command"] = ["/usr/local/bin/dex", "serve", "/etc/dex/config.json"]
     else:
         # Modules are already installed. Skip the root-only staging script and
         # mount a private key directory traversable by the Apache worker UID.
@@ -448,6 +458,28 @@ def directory_phases(campaign, verify_test_only, verify_membership):
         directory.restore()
 
 
+def create_dex(campaign, client_secret, callbacks):
+    """A real OIDC server with a synthetic upstream identity, confined to this run."""
+    crt, key = _leaf(campaign, "dex", "DNS:" + DEX_HOST)
+    issuer = DEX_ORIGIN + "/dex"
+    config = {
+        "issuer": issuer, "storage": {"type": "memory"},
+        "web": {"https": f"0.0.0.0:{DEX_PORT}", "tlsCert": "/etc/dex/tls.crt", "tlsKey": "/etc/dex/tls.key"},
+        "frontend": {"dir": "/srv/dex/web"},
+        "logger": {"level": "error"},
+        "oauth2": {"grantTypes": ["authorization_code"], "responseTypes": ["code"],
+                   "skipApprovalScreen": False, "pkce": {"enforce": True, "codeChallengeMethodsSupported": ["S256"]}},
+        "connectors": [{"type": "mockCallback", "id": "test", "name": "Test workforce"}],
+        "staticClients": [{"id": "vega", "name": "Vega", "secret": client_secret, "redirectURIs": callbacks}],
+    }
+    files = {"config.json": json.dumps(config), "tls.crt": crt, "tls.key": key}
+    _deploy(campaign, "dex", 1001, DEX_PORT, files, {key: "/etc/dex/" + key for key in files},
+            ["/tmp"], {}, {"httpGet": {"scheme": "HTTPS", "port": DEX_PORT,
+                                      "path": "/dex/.well-known/openid-configuration"}})
+    campaign.forward("dex", DEX_PORT, DEX_PORT)
+    return issuer
+
+
 def _identity_provider(campaign, bridge_origin, saml_origin, ca):
     crt, key = _leaf(campaign, "saml", "DNS:localhost")
     signing, signing_key = _leaf(campaign, "saml-signing")
@@ -461,6 +493,7 @@ def _identity_provider(campaign, bridge_origin, saml_origin, ca):
         mounts[filename] = f"/var/simplesamlphp/{folder}/{filename}"
         files[filename] = (FIXTURES / "saml_idp/resources" / filename).read_text(encoding="utf-8")
     env = {"WORK_TEST_BASE": saml_origin + BASE, "WORK_TEST_ORIGIN": bridge_origin,
+           "WORK_ENTERPRISE_SP": LDAP_ORIGIN + "/work-connect/lyra",
            "SSP_ENABLE_IDP": "true", "APACHE_CERT_NAME": "local"}
     _deploy(campaign, "saml", 33, 443, files, mounts,
             ["/tmp", "/run/apache2", "/run/lock/apache2", "/var/log/apache2", "/var/cache/simplesamlphp",

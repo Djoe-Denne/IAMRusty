@@ -167,6 +167,20 @@ def read_factor_logout_response(path, run_id, case):
     return value
 
 
+def read_cutoff_observation(path, run_id, case):
+    """Keep only elapsed time, HTTP status and the two independent refusal checks."""
+    times = ("confirmation_ms", "probe_start_ms", "probe_end_ms")
+    flags = {"valid_proof", "edge_refused"}
+    value = read_response_receipt(path, run_id, case, set(times) | flags)
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    if any(type(value[key]) is not int or not 0 <= value[key] <= 55_000 for key in times):
+        return None
+    if not value["confirmation_ms"] <= value["probe_start_ms"] <= value["probe_end_ms"]:
+        return None
+    return value
+
+
 def read_oauth_logout_observation(path, run_id, case):
     """Project only the last bounded OAuth logout status and cache directive."""
     fields = {"phase", "no_store"}
@@ -196,6 +210,25 @@ def read_revoked_mfa_observation(path, run_id, case):
     return value
 
 
+def read_federation_observation(path, run_id, case):
+    """Keep only closed observations of the latest federated Test navigation."""
+    flags = {"oidc", "navigation", "code", "returned", "account"}
+    statuses = {"authorize", "provider", "post", "finish", "enabled", "landing", "test", "start", "challenge", "guard"}
+    value = read_response_receipt(path, run_id, case, flags | statuses | {"callbacks", "page", "review"})
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    if type(value["callbacks"]) is not int or not 0 <= value["callbacks"] <= 10:
+        return None
+    if type(value["page"]) is not int or not 0 <= value["page"] <= 6:
+        return None
+    if type(value["review"]) is not int or not 0 <= value["review"] <= 9:
+        return None
+    if any(type(value[key]) is not int or (value[key] != 0 and not 100 <= value[key] <= 599)
+           for key in statuses):
+        return None
+    return value
+
+
 def read_refusal_observation(path, run_id, case):
     """Project the bounded challenge/complete diagnostic, never request data."""
     fields = {
@@ -220,6 +253,36 @@ def read_refusal_observation(path, run_id, case):
         if type(value[name]) is not int or (value[name] != 0 and not 100 <= value[name] <= 599):
             return None
     return value
+
+
+def abandoned_saml(sql, database):
+    """Two interrupted IdP navigations can leave only live, unapproved Lyra attempts."""
+    witnessed = sql(
+        "SELECT CASE WHEN count(*)=2 AND count(*) FILTER (WHERE "
+        "payload::jsonb->'Pending'->'request'->>'client_id'='lyra' "
+        "AND jsonb_typeof(payload::jsonb->'Pending'->'saml')='string' "
+        "AND NOT (payload::jsonb ? 'Approved') AND expires_at>clock_timestamp() "
+        "AND expires_at<=clock_timestamp()+interval '300 seconds')=2 THEN 2 ELSE -1 END "
+        "FROM work_connect_proofs WHERE payload IS NOT NULL", database)
+    require(witnessed == "2", "E2E_WORK_SAML_PENDING")
+    return 2
+
+
+def settled_work_proofs(sql, database):
+    """Respect the original server deadline. Require real deletion even on an idle bridge."""
+    seconds = sql(
+        "SELECT CASE WHEN count(*)=0 THEN 0 WHEN count(*)<=2 AND count(*) FILTER (WHERE "
+        "payload::jsonb->'Pending'->'request'->>'client_id'='lyra' "
+        "AND jsonb_typeof(payload::jsonb->'Pending'->'saml')='string' "
+        "AND NOT (payload::jsonb ? 'Approved'))=count(*) "
+        "THEN greatest(0,ceil(extract(epoch FROM max(expires_at)-clock_timestamp())))::int "
+        "ELSE -1 END FROM work_connect_proofs WHERE payload IS NOT NULL", database)
+    require(seconds.isdecimal() and 0 <= int(seconds) <= 300, "E2E_WORK_PROOF_LIFETIME")
+    if int(seconds):
+        time.sleep(int(seconds))
+    wait_for(lambda: sql("SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL",
+                         database) == "0", "E2E_WORK_ABANDONED_PROOF", 15)
+    return 0
 
 
 class Campaign:
@@ -692,6 +755,26 @@ class Campaign:
                     if observation is not None:
                         process["logout_observation"] = observation
                 if case == evidence.LDAP_CASE and child.cleanup is True:
+                    observation = read_federation_observation(
+                        output / "private/summary.json.federation.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["federation_observation"] = observation
+                        try:
+                            # The fixture has one Test per federated slug. Only
+                            # its closed writer outcome may leave the database.
+                            slug = "vega" if observation["oidc"] else "lyra"
+                            outcome = self.sql(
+                                "SELECT CASE WHEN count(*)=0 THEN 'missing' "
+                                "WHEN count(*)<>1 THEN 'multiple' WHEN bool_and(r.passed) THEN 'passed' "
+                                "ELSE 'failed' END FROM iam_work_connection_test_results r "
+                                "JOIN iam_work_connection_history h USING(test_id) "
+                                "JOIN iam_work_connections c ON c.connection_id=h.connection_id "
+                                f"WHERE c.slug_hash=sha256('{slug}'::bytea)",
+                                self.state["values"]["database"], record_stage=False)
+                            if outcome in ("missing", "multiple", "passed", "failed"):
+                                process["federated_test_result"] = outcome
+                        except (OSError, Refused, subprocess.SubprocessError):
+                            process["federated_test_result"] = "unavailable"
                     for hop in ("directory", "callback"):
                         receipt = read_response_receipt(output / f"private/summary.json.ldap-{hop}.json",
                                                         self.state["run_id"], case, set())
@@ -719,6 +802,11 @@ class Campaign:
                             process["bridge_proof_phase"] = phase
                     except (OSError, Refused, subprocess.SubprocessError):
                         process["bridge_proof_phase"] = "unavailable"
+                if case == BROWSER_RECOVERY_CASE and child.cleanup is True:
+                    observation = read_cutoff_observation(
+                        output / "private/summary.json.cutoff.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["cutoff_observation"] = observation
                 if case == "auth-browser-totp" and child.cleanup is True:
                     checks = process.get("failed_summary", {}).get("checks", {})
                     if checks.get("existing-session-survives-activation", {}).get("fails"):
@@ -1050,20 +1138,23 @@ class Campaign:
         require(previous > 0, "E2E_WORK_MISSING_GRANT")
         started = self.sql("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint", database)
         require(started.isdecimal(), "E2E_WORK_CLOCK")
+        interrupted = None
 
         def verify_test_only():
+            nonlocal interrupted
             # Before any Link, Signup or operator API login, only the one
             # legitimate administrator session may have been created.
             observe = partial(self.sql, record_stage=False)
             effects = strict_json(observe(f"""SELECT json_build_object(
                 'users', (SELECT count(*) FROM users),
-                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
+                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
                 'sessions', count(*),
                 'administrator', count(*) FILTER (WHERE user_id='{subject}' AND terminated))
                 FROM iam_browser_states WHERE kind='session'
                 AND extract(epoch FROM created_at) * 1000000 >= {started}""", database))
             require(effects == dict(users=users, work_links=0, sessions=1, administrator=1)
                     and int(observe(grants, database + "_hive")) == previous, "E2E_WORK_TEST_SIDE_EFFECT")
+            interrupted = abandoned_saml(observe, database + "_orion")
 
         def verify_membership():
             observe = partial(self.sql, record_stage=False)
@@ -1090,9 +1181,17 @@ class Campaign:
                            WHERE p.provider='nova' AND p.work_connection_id='{slot["second"]["connection"]}'
                            AND p.user_id<>'{subject}' AND e.email='{run}-nova@example.invalid'
                            AND e.is_primary AND NOT e.is_verified),
-            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
-            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')
+            'saml_links', (SELECT count(*) FROM provider_tokens WHERE provider='lyra'
+                           AND work_connection_id='{slot["saml"]["connection"]}' AND user_id='{subject}'),
+            'oidc_links', (SELECT count(*) FROM provider_tokens WHERE provider='vega'
+                           AND work_connection_id='{slot["oidc"]["connection"]}' AND user_id='{subject}'),
+            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
+            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')
                              AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
+            'federated_tests', (SELECT count(DISTINCT h.connection_id) FROM iam_work_connection_test_results r
+                                JOIN iam_work_connection_history h USING(test_id)
+                                WHERE h.connection_id IN ('{slot["saml"]["connection"]}',
+                                                          '{slot["oidc"]["connection"]}') AND r.passed),
             'nova_tests', (SELECT count(*) FROM iam_work_connection_test_results r
                            JOIN iam_work_connection_history h USING(test_id)
                            WHERE h.connection_id='{slot["second"]["connection"]}' AND r.passed),
@@ -1104,11 +1203,11 @@ class Campaign:
                              WHERE h.connection_id='{slot["connection"]}' AND NOT r.passed),
             'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL),
             'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE kind='session' AND NOT terminated
-                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova'))),
+                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega'))),
             'users_delta', (SELECT count(*) FROM users) - {users})""", database))
         observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
-        observed["outstanding"] = int(self.sql(
-            "SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL", database + "_orion"))
+        observed["interrupted_saml"] = interrupted
+        observed["outstanding"] = settled_work_proofs(self.sql, database + "_orion")
         require(observed == evidence.LDAP_CORRELATION and all(evidence.integer(v) for v in observed.values()),
                 "E2E_WORK_LDAP_EFFECTS")
         return observed

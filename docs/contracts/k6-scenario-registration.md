@@ -49,7 +49,9 @@ isolated OpenLDAP entry or change readiness. Chromium traffic is verified
 by named checks. The parent verifies Link, Test, MFA and session effects on
 the writers. Only the explicit Nova signup creates an account. It must not
 grant access; the subsequent read-only membership is a separate owner action.
-Neither directory link stores delegated credentials.
+Neither directory link stores delegated credentials. This lifecycle alone
+admits up to 256 named checks; all other cases remain capped at 128.
+Each declared check must still execute once and pass.
 
 ## Standard scenario interface
 

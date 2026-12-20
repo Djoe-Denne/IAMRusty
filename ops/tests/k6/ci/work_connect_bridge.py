@@ -22,11 +22,15 @@ PROXY = "/run/pilot"
 PROXY_PORT = 9443
 LANDING = "<!doctype html><meta charset=utf-8><title>WorkConnect pilot return</title>"
 SLUGS = ("northwind", "northwindsso")
-ENTERPRISE_SLUGS = ("orion", "nova")
+ENTERPRISE_SLUGS = ("orion", "nova", "lyra")
+PROTOCOLS = {"orion": "ldap", "nova": "ldap", "lyra": "saml", "vega": "oidc"}
 LDAP_ROLE = "work-orion"
 LDAP_HOST = f"{LDAP_ROLE}.{NS}.svc.cluster.local"
 LDAP_PORT = 18448
 LDAP_ORIGIN = f"https://{LDAP_HOST}:{LDAP_PORT}"
+DEX_HOST = f"work-dex.{NS}.svc.cluster.local"
+DEX_PORT = 18449
+DEX_ORIGIN = f"https://{DEX_HOST}:{DEX_PORT}"
 PLATFORM = "https://127.0.0.1:18443"
 PEER_FIELDS = {"ldap_endpoint", "ldap_ca", "saml_metadata", "saml_certificate", "saml_entity_id"}
 
@@ -179,7 +183,8 @@ def _envoy_config(port, *, enterprise=False):
             {"match": {"path": f"/work-connect/{slug}/{action}",
                        "headers": [{"name": ":method", "string_match": {"exact": method}}]},
              "route": {"cluster": ROLE}}
-            for slug in ENTERPRISE_SLUGS for method, action in (("GET", "authorize"), ("POST", "ldap"))]]
+            for slug in ENTERPRISE_SLUGS
+            for method, action in (("GET", "authorize"), ("POST", "acs" if PROTOCOLS[slug] == "saml" else "ldap"))]]
     # No admin listener, access logs, wildcard host, rewrite, external DNS or fallback route.
     manager = {
         "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
@@ -352,8 +357,8 @@ def _callbacks(slug):
 
 
 def create_enterprise(campaign, peers, organization, iam, oauth):
-    """Deploy two isolated authorities behind one verified enterprise bridge."""
-    from work_connect_peers import create_nova_directory
+    """Deploy two directories, a SAML SP and a separate native OIDC provider."""
+    from work_connect_peers import create_dex, create_nova_directory
 
     state = campaign.state
     run = state["run_id"]
@@ -393,7 +398,6 @@ tls_key_path = "{MOUNT}/tls.key"
         slots[slug] = {"registration": str(uuid.uuid4()), "connection": str(uuid.uuid4()), "issuer": issuer}
         connectors[slug] = secrets.token_hex(32)
         files[slug + "-client"] = secrets.token_urlsafe(32)
-        files[slug + "-ca.pem"] = directories[slug]["ldap_ca"]
         config += f"""[[connections]]
 organization = "{organization}"
 slug = "{slug}"
@@ -404,7 +408,18 @@ signup_redirect_uri = "{signup_callback}"
 client_secret_file = "{MOUNT}/{slug}-client"
 signing_key_file = "{MOUNT}/{slug}.pem"
 [connections.provider]
-type = "ldap"
+"""
+        if slug == "lyra":
+            files["idp.xml"] = peers["saml_metadata"]
+            files["metadata-signer.crt"] = peers["saml_certificate"]
+            config += f"""type = "saml"
+entity_id = {json.dumps(peers["saml_entity_id"])}
+metadata_file = "{MOUNT}/idp.xml"
+certificate_file = "{MOUNT}/metadata-signer.crt"
+"""
+        else:
+            files[slug + "-ca.pem"] = directories[slug]["ldap_ca"]
+            config += f"""type = "ldap"
 endpoint = {json.dumps(directories[slug]["ldap_endpoint"])}
 people_dn = "dc=example,dc=org"
 ca_file = "{MOUNT}/{slug}-ca.pem"
@@ -422,15 +437,22 @@ ca_file = "{MOUNT}/{slug}-ca.pem"
     campaign.create(deployment)
     campaign.rollout(name)
     campaign.forward(LDAP_ROLE, LDAP_PORT, PROXY_PORT)
+    dex_secret = secrets.token_urlsafe(32)
+    issuer = create_dex(campaign, dex_secret, _callbacks("vega"))
+    slots["vega"] = {"registration": str(uuid.uuid4()), "connection": str(uuid.uuid4()), "issuer": issuer}
+    connectors["vega"] = secrets.token_hex(32)
+    vendors["vega"] = _vendor("vega", issuer, dex_secret, connectors["vega"])
     _activate_config(campaign, "oauth", oauth, "".join(vendors.values()))
     policy = "".join(_policy(state, organization, slug, slots[slug], files, vendors[slug], connectors[slug])
-                     for slug in ENTERPRISE_SLUGS)
+                     for slug in PROTOCOLS)
     _activate_config(campaign, "iam", iam, policy)
     campaign.wait_endpoint()
-    return {**slots["orion"], "second": {**slots["nova"], "directory_password": password}}
+    return {**slots["orion"], "second": {**slots["nova"], "directory_password": password},
+            "saml": slots["lyra"], "oidc": slots["vega"]}
 
 
 def _vendor(slug, issuer, client, connector):
+    origin = DEX_ORIGIN if slug == "vega" else LDAP_ORIGIN
     return f"""[[providers]]
 id = "{slug}"
 client_id = "{slug}"
@@ -446,15 +468,22 @@ token_auth_method = "client_secret_basic"
 [providers.profile]
 kind = "oidc"
 issuer = "{issuer}"
-allowed_endpoint_origins = ["{LDAP_ORIGIN}"]
+allowed_endpoint_origins = ["{origin}"]
 """
 
 
 def _policy(state, organization, slug, slot, files, vendor, connector):
     # The approved fixture material is the exact tenant-specific deployment,
     # not a caller-submitted version or an external verification result.
-    fingerprint = list(hashlib.sha256(files["work-connect.toml"].encode() + vendor.encode()
-                                       + files[slug + "-ca.pem"].encode() + files[slug + ".pem"]).digest())
+    trust = {"oidc": ["ca.crt"], "saml": ["idp.xml", "metadata-signer.crt"],
+             "ldap": [slug + "-ca.pem"]}[PROTOCOLS[slug]]
+    if slug in ENTERPRISE_SLUGS:
+        trust.extend(["work-connect.toml", slug + ".pem"])
+    digest = hashlib.sha256(vendor.encode())
+    for key in trust:
+        material = files[key]
+        digest.update(material.encode() if isinstance(material, str) else material)
+    fingerprint = list(digest.digest())
     return f"""[[idp.connectors]]
 id = "{slug}"
 base_url = "https://{state['name']}-oauth.{NS}.svc.cluster.local:8443/oauth-connect/{slug}"
@@ -467,7 +496,7 @@ registration_id = "{slot['registration']}"
 connection_id = "{slot['connection']}"
 authority_id = "{uuid.uuid4()}"
 slug = "{slug}"
-protocol = "ldap"
+protocol = "{PROTOCOLS[slug]}"
 issuer = "{slot['issuer']}"
 namespace = "{slug}-{state['run_id']}"
 client_id = "{slug}"

@@ -15,6 +15,64 @@ export function header(headers, name) {
   return key === undefined ? undefined : headers[key];
 }
 
+// Exercise the browser's front channel only. Do not synthesize a callback,
+// read an assertion, or use an unrelated transport failure as a witness.
+export async function observeProviderInterruption(page, origin, protocol, reason) {
+  const provider = {
+    saml: /^https:\/\/localhost:18447\/simplesaml\/[^?#]+\?(?:[^#]*&)?SAMLRequest=/,
+    oidc: /^https:\/\/work-dex\.aiforall-local-full\.svc\.cluster\.local:18449\/dex\/auth\?/,
+  }[protocol];
+  const expected = { aborted: 'net::ERR_ABORTED', addressunreachable: 'net::ERR_ADDRESS_UNREACHABLE' }[reason];
+  if (!(provider instanceof RegExp) || typeof expected !== 'string') throw new Error('UNSUPPORTED_INTERRUPTION');
+  const navigation = req => req.method() === 'GET' && req.isNavigationRequest() && provider.test(req.url());
+  let started = 0;
+  let interrupted = 0;
+  let failed = 0;
+  let invalid = false;
+  page.on('response', res => {
+    if (res.url() === `${origin}/iam/api/browser/enterprise/start` && res.request().method() === 'POST') {
+      started++;
+      if (res.status() !== 200) invalid = true;
+    }
+  });
+  page.on('request', req => {
+    if (req.url().startsWith(`${origin}/iam/api/auth/`) || req.url() === `${origin}/iam/api/browser/complete`) {
+      invalid = true;
+    }
+  });
+  page.on('requestfailed', req => {
+    if (!navigation(req)) return;
+    failed++;
+    if (req.failure()?.errorText !== expected) invalid = true;
+  });
+  await page.route(provider, async route => {
+    if (!navigation(route.request())) invalid = true;
+    await route.abort(reason);
+    interrupted++;
+  });
+  return () => !invalid && started === 1 && interrupted === 1 && failed === 1;
+}
+
+// A confirmed logout leaves the old reference inert. Cookie absence alone
+// cannot prove that the edge would reject a fresh account challenge.
+export async function confirmedBrowserLogout(page, context, origin, receipt) {
+  if (receipt.status !== 204 || !receipt.private) return false;
+  const refs = (await context.cookies()).filter(cookie => cookie.name === '__Host-oodhive_session');
+  if (refs.length !== 1 || !refs[0].httpOnly || !refs[0].secure || refs[0].path !== '/') return false;
+  return page.evaluate(async expected => {
+    if (location.origin !== expected) return false;
+    const response = await fetch('/iam/api/browser/session-challenge', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation: 'account' }),
+    });
+    if (response.status !== 403 || !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(response.headers.get('cache-control') || '')
+        || /json/i.test(response.headers.get('content-type') || '')
+        || Array.from(response.headers.keys()).some(name => name.startsWith('x-principal-'))) return false;
+    const text = await response.text();
+    try { JSON.parse(text); return false; } catch { return true; }
+  }, origin);
+}
+
 export function authorization(url, provider, callback) {
   if (typeof url !== 'string' || !url.startsWith(provider + '?') || url.includes('#')) return false;
   const params = Object.create(null);

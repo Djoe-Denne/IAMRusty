@@ -10,7 +10,7 @@ const load = async (file) => (await readFile(new URL(`../lib/${file}`, import.me
     "const encoding = { b64encode: (value) => Buffer.from(typeof value === 'string' ? value : new Uint8Array(value)).toString('base64url') };");
 const keyUrl = `data:text/javascript;base64,${Buffer.from(await load('browser-key.js')).toString('base64')}`;
 const source = (await load('browser-oauth.js')).replace("'./browser-key.js'", JSON.stringify(keyUrl));
-const { authorization, browserOAuth, safeBody } = await import(
+const { authorization, browserOAuth, confirmedBrowserLogout, observeProviderInterruption, safeBody } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const metricValues = new Map();
 class OfflineMetric {
@@ -43,6 +43,91 @@ test('safe response oracle finds nested credentials without rejecting safe profi
   for (const name of ['access_token', 'refresh_token', 'id_token', 'authorization',
     'token', 'preparation_token', 'registration_token']) {
     assert.equal(safeBody({ nested: [{ [name]: 'private' }] }), false);
+  }
+});
+
+test('a provider interruption requires a matching failed navigation and no IAM completion', async () => {
+  for (const [protocol, url] of [
+    ['oidc', 'https://work-dex.aiforall-local-full.svc.cluster.local:18449/dex/auth?client_id=vega'],
+    ['saml', 'https://localhost:18447/simplesaml/module.php/saml/idp/singleSignOnService?SAMLRequest=synthetic'],
+  ]) {
+    for (const [reason, errorText] of [['aborted', 'net::ERR_ABORTED'], ['addressunreachable', 'net::ERR_ADDRESS_UNREACHABLE']]) {
+      const handlers = {};
+      let intercept;
+      const page = {
+        on: (event, listener) => { handlers[event] = listener; },
+        route: async (pattern, listener) => {
+          assert.ok(pattern.test(url));
+          assert.ok(!pattern.test(url.replace('https://', 'https://elsewhere.invalid/')));
+          assert.ok(!pattern.test(`${origin}/iam/api/browser/complete`));
+          intercept = listener;
+        },
+      };
+      const completed = await observeProviderInterruption(page, origin, protocol, reason);
+      const request = { url: () => url, method: () => 'GET', isNavigationRequest: () => true,
+        failure: () => ({ errorText }) };
+      handlers.response({ url: () => `${origin}/iam/api/browser/enterprise/start`,
+        request: () => ({ method: () => 'POST' }), status: () => 200 });
+      assert.equal(completed(), false);
+      await intercept({ request: () => request, abort: async value => assert.equal(value, reason) });
+      assert.equal(completed(), false);
+      handlers.requestfailed({ ...request, url: () => 'https://unrelated.invalid/' });
+      assert.equal(completed(), false);
+      handlers.requestfailed(request);
+      assert.equal(completed(), true);
+      handlers.request({ url: () => `${origin}/iam/api/browser/complete` });
+      assert.equal(completed(), false);
+      const wrong = await observeProviderInterruption(page, origin, protocol, reason);
+      handlers.response({ url: () => `${origin}/iam/api/browser/enterprise/start`,
+        request: () => ({ method: () => 'POST' }), status: () => 200 });
+      await intercept({ request: () => request, abort: async () => {} });
+      handlers.requestfailed({ ...request, failure: () => ({ errorText: 'net::ERR_TIMED_OUT' }) });
+      assert.equal(wrong(), false);
+    }
+  }
+});
+
+test('federated logout requires confirmed termination and an inert, retained HttpOnly reference', async () => {
+  const previous = globalThis.fetch;
+  const location = globalThis.location;
+  const receipt = { status: 204, private: true };
+  const cookie = { name: '__Host-oodhive_session', httpOnly: true, secure: true, path: '/' };
+  const page = { evaluate: (fn, arg) => fn(arg) };
+  const context = { cookies: async () => [cookie] };
+  const check = () => confirmedBrowserLogout(page, context, origin, receipt);
+  const headers = { 'cache-control': 'no-store', 'content-type': 'text/plain' };
+  let probes = 0;
+  try {
+    globalThis.location = { origin };
+    globalThis.fetch = async (target, options) => {
+      assert.equal(target, '/iam/api/browser/session-challenge');
+      assert.equal(options.credentials, 'same-origin');
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { operation: 'account' });
+      probes++;
+      return new Response('', { status: 403, headers });
+    };
+    for (const result of [{ ...receipt, status: 503 }, { ...receipt, private: false }]) {
+      assert.equal(await confirmedBrowserLogout(page, context, origin, result), false);
+    }
+    for (const cookies of [[], [cookie, cookie], [{ ...cookie, httpOnly: false }], [{ ...cookie, secure: false }]]) {
+      assert.equal(await confirmedBrowserLogout(page, { cookies: async () => cookies }, origin, receipt), false);
+    }
+    assert.equal(probes, 0);
+    assert.equal(await check(), true);
+    assert.equal(probes, 1);
+    for (const [status, responseHeaders, body] of [
+      [200, headers, ''], [503, headers, ''], [403, {}, ''], [403, headers, '{}'],
+      [403, { ...headers, 'x-principal-issuer': 'unexpected' }, ''],
+      [403, { ...headers, 'content-type': 'application/json' }, ''],
+    ]) {
+      globalThis.fetch = async () => new Response(body, { status, headers: responseHeaders });
+      assert.equal(await check(), false);
+    }
+  } finally {
+    globalThis.fetch = previous;
+    if (location === undefined) delete globalThis.location;
+    else globalThis.location = location;
   }
 });
 
@@ -188,7 +273,7 @@ test('linked sign-in checks both originating page and direct home through the sa
     },
   };
   globalThis.__oauthBrowser = {
-    version: () => '156.0.8078.73',
+    version: () => '159.0.8154.112',
     async newContext() { return {
       async newPage() { return page; }, async close() {},
       async cookies() { return [
@@ -207,7 +292,7 @@ test('linked sign-in checks both originating page and direct home through the sa
   };
   globalThis.__ENV = { K6_CAMPAIGN_FILE: 'offline-only', K6_ORIGIN: origin,
     K6_RUN_ID: 'a'.repeat(32), K6_SUMMARY_PATH: 'offline-only',
-    K6_EXPECTED_BROWSER_VERSION: '156.0.8078.73' };
+    K6_EXPECTED_BROWSER_VERSION: '159.0.8154.112' };
   const helperUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   const scenario = (await readFile(new URL('../scenarios/auth/oauth-browser.js', import.meta.url), 'utf8'))
     .replace("import { browser } from 'k6/browser';", 'const browser = globalThis.__oauthBrowser;')

@@ -26,6 +26,14 @@ Login does not start signup. If the directory identity is already linked
 elsewhere, stop and ask for help rather than creating another account.
 Do not send passwords, authenticator codes or private entry links to support.
 
+## Using an organization identity provider
+
+For SAML or OpenID Connect, choose the named connection and complete sign-in
+on your organization's site. On a managed computer your provider may recognize
+your existing Windows sign-in. If it asks you to sign in again, follow its
+instructions or choose another available method. Complete any local oodhive
+verification. A matching email or Windows username cannot link an account.
+
 ## When sign-in stops
 
 - **No connection listed:** check that you have the right organization's

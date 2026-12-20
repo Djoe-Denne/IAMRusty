@@ -1,10 +1,10 @@
 ---
 id: STORY-023
 title: Enterprise sign-in, directory access and organization encryption
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-12T16:00:11Z'
+updated_date: '2026-12-20T06:16:05Z'
 labels:
   - enterprise
   - epic
@@ -13,6 +13,7 @@ documentation:
   - docs/adr/0305-account-identity-trust-domain.md
   - docs/adr/0314-principal-authority-through-openfga.md
   - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/enterprise-delivery.md
 ordinal: 44000
 ---
 
@@ -60,3 +61,11 @@ Sign-in, provisioning, authorization and data encryption are separate decisions.
 
 References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+
+Enterprise browser access: [CI 50587546628](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50587546628) and [hosted k6 50588054831](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588054831), attempt 1, ec648a51 + 37a5ea7f tested as 7ccaa3e5. All 16 cases, 388 named checks and 345 expected HTTP requests passed. This includes both federated logouts, recovery cutoff, the Chromium sandbox and writer checks. SAN restoration, package and campaign cleanup passed. The new browser interruption checks, directory and key custody extensions require their own current verdicts. The Microsoft and independent content integration limits remain open.
+<!-- SECTION:NOTES:END -->

@@ -43,9 +43,9 @@ class EnvoyIngressTests(unittest.TestCase):
             return False
 
         for action in ("callback", "test-callback", "signup-callback"):
-            for slug in ("orion", "nova"):
+            for slug in ("orion", "nova", "lyra", "vega"):
                 path = f"/iam/api/auth/{slug}/{action}"
-                self.assertTrue(admitted("GET", path))
+                self.assertTrue(admitted("GET", path), path)
                 for method in ("HEAD", "POST", "PUT"):
                     self.assertFalse(admitted(method, path))
                 self.assertFalse(admitted("GET", path + "/another"))
@@ -93,6 +93,23 @@ class SanResponseTests(unittest.TestCase):
                 with self.subTest(delta=delta):
                     path.write_text(json.dumps(receipt | delta), encoding="utf-8")
                     self.assertIsNone(c.read_factor_logout_response(path, run, case))
+
+    def test_cutoff_observation_separates_late_delivery_from_a_wrong_refusal(self):
+        run = "a" * 32
+        case = c.BROWSER_RECOVERY_CASE
+        observation = dict(status=403, confirmation_ms=402, probe_start_ms=4001, probe_end_ms=5102,
+                           valid_proof=True, edge_refused=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.cutoff.json"
+            for change in ({}, {"status": 503, "probe_end_ms": 4030, "edge_refused": False}):
+                path.write_text(json.dumps(dict(run_id=run, case=case) | observation | change), encoding="utf-8")
+                self.assertEqual(c.read_cutoff_observation(path, run, case), observation | change)
+            for change in ({"run_id": "b" * 32}, {"status": False}, {"body": "unexpected"},
+                           {"confirmation_ms": -1}, {"probe_start_ms": True}, {"probe_end_ms": 55_001},
+                           {"probe_end_ms": 3999}, {"confirmation_ms": 4002}, {"edge_refused": 1},
+                           {"valid_proof": 0}):
+                path.write_text(json.dumps(dict(run_id=run, case=case) | observation | change), encoding="utf-8")
+                self.assertIsNone(c.read_cutoff_observation(path, run, case))
 
     def test_failed_activation_only_publishes_the_current_childs_account_status(self):
         run = "a" * 32
@@ -581,9 +598,9 @@ class RestorationTests(unittest.TestCase):
                 parent.publish_case("iam-health", value)
 
     def test_browser_environment_carries_pinned_version_and_keeps_sandbox_tls(self):
-        state = dict(run_id="a" * 32, tools=dict(chromium=dict(path="/private/chrome", version="156.0.8078.73")))
+        state = dict(run_id="a" * 32, tools=dict(chromium=dict(path="/private/chrome", version="159.0.8154.112")))
         env = c.stimulus_environment(Path("/private/case"), Path("/private/campaign"), state, True)
-        self.assertEqual(env["K6_EXPECTED_BROWSER_VERSION"], "156.0.8078.73")
+        self.assertEqual(env["K6_EXPECTED_BROWSER_VERSION"], "159.0.8154.112")
         self.assertEqual(env["K6_BROWSER_EXECUTABLE_PATH"], "/private/chrome")
         self.assertEqual(env["K6_BROWSER_ARGS"], "enable-logging,log-level=2,log-file=" + str(Path("/private/case/private/chromium.log")))
         self.assertEqual(env["K6_BROWSER_DEBUG"], "false")

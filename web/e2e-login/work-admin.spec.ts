@@ -218,6 +218,10 @@ for (const profile of profiles) {
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(callback);
     await expect(button("Terminer le test")).toBeFocused();
+    const reviewed = page.locator("main p").filter({ hasText: /^Connexion\s*:/ });
+    await expect(reviewed).toHaveText(`Connexion : ${connection}`);
+    await expect(reviewed).toBeVisible();
+    await expect(page.locator("main")).not.toContainText(firstConnection);
     await review(page, profile.id, "return");
     expect(observed.finishes).toBe(0);
     await page.keyboard.press("Enter");

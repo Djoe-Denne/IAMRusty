@@ -78,15 +78,26 @@ async fn expired_row(db: &impl ConnectionTrait) -> uuid::Uuid {
     id
 }
 
+// A full listener starts its own cleanup task. These assertions must observe
+// the single actor whose failure, retry and shutdown the test controls.
+async fn cleanup_writer() -> common::TestFixture {
+    common::prepare_primary_fixture()
+        .await
+        .expect("exclusive fixture");
+    Box::pin(common::TestFixture::new(Arc::new(
+        common::IAMRustyTestDescriptor,
+    )))
+    .await
+    .expect("migrated PostgreSQL writer")
+}
+
 #[tokio::test]
 #[serial]
 async fn real_cleanup_failure_is_observable_redacted_and_retries_after_writer_recovers() {
-    let (fixture, _, _) = Box::pin(common::setup_test_server())
-        .await
-        .expect("Postgres harness");
+    let fixture = cleanup_writer().await;
     fixture_cleanup::run(&fixture, async {
     let db = fixture.db();
-    // Publish the row and its failure seam together: the normal app actor is already live.
+    // Publish the row and its failure seam in one transaction.
     let transaction = db.begin().await.expect("primary fixture transaction");
     let id = expired_row(&transaction).await;
     let name = format!("test_cleanup_{}", uuid::Uuid::new_v4().simple());
@@ -159,9 +170,7 @@ async fn real_cleanup_failure_is_observable_redacted_and_retries_after_writer_re
 #[tokio::test]
 #[serial]
 async fn stop_joins_cleanup_while_real_primary_io_is_blocked() {
-    let (fixture, _, _) = Box::pin(common::setup_test_server())
-        .await
-        .expect("Postgres harness");
+    let fixture = cleanup_writer().await;
     fixture_cleanup::run(&fixture, async {
         let db = fixture.db();
         expired_row(db.as_ref()).await;

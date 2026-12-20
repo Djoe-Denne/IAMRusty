@@ -77,10 +77,16 @@ impl Bindings {
         })
     }
 
-    fn verify(&self, id: String, response: String) -> Result<(String, Reservations), Failure> {
+    fn verify(
+        &self,
+        id: String,
+        response: String,
+        relay_state: String,
+    ) -> Result<(String, Reservations), Failure> {
         let pending = PendingAuthnRequest::try_new(
             MessageId::try_new(id).map_err(|_| Failure::Denied)?,
-            RelayStateParam::absent(),
+            RelayStateParam::try_from_option(Some(relay_state.as_str()))
+                .map_err(|_| Failure::Denied)?,
             self.acs.clone(),
             SsoResponseBinding::Post,
             self.peer.clone(),
@@ -95,7 +101,10 @@ impl Bindings {
         let context =
             SamlValidationContext::new(SystemTime::now(), ReplayPolicy::RequireCache(&mut replay))
                 .with_replay_retention(Duration::from_secs(600));
-        let fields = vec![FormField::new("SAMLResponse", response)];
+        let fields = vec![
+            FormField::new("SAMLResponse", response),
+            FormField::new("RelayState", relay_state),
+        ];
         let session = self
             .sp
             .finish_sso(
@@ -149,13 +158,17 @@ impl ReplayCache for Reservations {
 
 #[async_trait]
 impl Authenticator for ServiceProvider {
-    async fn start(&self) -> Result<Option<Redirect>, Failure> {
+    async fn start(&self, selector: &str) -> Result<Option<Redirect>, Failure> {
+        let relay =
+            RelayStateParam::try_from_option(Some(selector)).map_err(|_| Failure::Denied)?;
         let started = self
             .bindings
             .sp
             .start_sso(
                 &self.bindings.idp,
-                StartSso::redirect().response_binding(SsoResponseBinding::Post),
+                StartSso::redirect()
+                    .relay_state(relay)
+                    .response_binding(SsoResponseBinding::Post),
             )
             .map_err(|_| Failure::Unavailable)?;
         let location = started
@@ -176,11 +189,21 @@ impl Authenticator for ServiceProvider {
         pending: Option<String>,
         evidence: Evidence,
     ) -> Result<String, Failure> {
-        let (Some(id), Evidence::Assertion(response)) = (pending, evidence) else {
+        let (
+            Some(id),
+            Evidence::Assertion {
+                response,
+                relay_state,
+            },
+        ) = (pending, evidence)
+        else {
             return Err(Failure::Denied);
         };
         let bindings = self.bindings.clone();
-        let (subject, reservations) = self.cpu.run(move || bindings.verify(id, response)).await?;
+        let (subject, reservations) = self
+            .cpu
+            .run(move || bindings.verify(id, response, relay_state))
+            .await?;
         self.store.reserve(reservations.keys).await?;
         Ok(subject)
     }

@@ -1,9 +1,10 @@
 ---
 id: STORY-028.01
 title: Support managed Windows SSO and its interactive fallback
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
+updated_date: '2026-12-20T00:44:34Z'
 labels:
   - enterprise
   - technical
@@ -13,6 +14,8 @@ documentation:
   - >-
     https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-identity
   - docs/adr/0417-browser-only-platform-user-access.md
+  - docs/contracts/enterprise-delivery.md
+  - docs/services/work-connect.md
 parent_task_id: STORY-028
 type: task
 ordinal: 62000
@@ -33,6 +36,14 @@ References: [Windows work sign-in](https://learn.microsoft.com/en-us/deployedge/
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Record device, browser, provider and policy prerequisites, deployment burden and available evidence. Mark untested combinations unverified.
+- [x] #1 E1 - Record device, browser, provider and policy prerequisites, deployment burden and available evidence. Mark untested combinations unverified.
 - [ ] #2 E2 - Deliver and demonstrate the selected SSO and interactive fallback journeys on an authorized managed environment, including first use and required local factors. Without that evidence the profile remains unqualified.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+
+E1: recorded Windows 11, managed Edge, tenant-specific Entra registration and device policy requirements, deployment burden and evidence limits. E2 unverified: the available workstation is outside AD DS and no authorized managed identity environment has been provided.
+<!-- SECTION:NOTES:END -->

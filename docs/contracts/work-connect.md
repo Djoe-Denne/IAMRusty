@@ -7,10 +7,10 @@ The user requested a RustyCog service following the comparison in STORY-024.01.
 
 One immutable connection binds one organization, a unique lowercase instance
 slug, a protocol, an HTTPS issuer, a confidential client and an exact IAM
-callback. On 2026-12-18 the owner authorized an optional second, exact
-`test_redirect_uri` for LDAP connection verification. When configured, the
+callback. Organization registration requires a second, exact
+`test_redirect_uri` for connection verification. When configured, the
 two callbacks must be the same IAM origin's `/iam/api/auth/{instance}/callback`
-and `/iam/api/auth/{instance}/test-callback`. Explicit LDAP signup additionally
+and `/iam/api/auth/{instance}/test-callback`. Explicit work signup additionally
 requires `signup_redirect_uri` with the same origin and exact path
 `/iam/api/auth/{instance}/signup-callback`. Login never initiates signup.
 Authorization, cancellation and
@@ -85,7 +85,11 @@ client authentication over TLS. Publish no role, membership or account events.
   arbitrary request value, state or code. LDAP busy (51) and unavailable (52) during
   bind or search return HTTP 503 locally, not a user refusal.
 - `POST /acs` accepts only a response to this connection's outstanding SAML
-  request. Check trusted metadata, signature coverage, time, issuer,
+  request. Relay the digest of the random HttpOnly browser handle as the
+  43-byte SAML `RelayState`. Require exactly one corresponding `SameSite=None`
+  cookie and reject a missing or relabelled binding before consumption. Verify
+  the request ID independently; the selector alone conveys no identity.
+  Check trusted metadata, signature coverage, time, issuer,
   audience, recipient, correlation and replay before using a persistent ID.
 - A successful upstream login returns an opaque single-use code and the
   original state to the registered callback. `POST /token` requires client
@@ -106,6 +110,14 @@ Use the [OIDC code flow](https://openid.net/specs/openid-connect-core-1_0.html#C
 and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html). Keep secrets
 and private protocol payloads out of diagnostics. Bound inputs, concurrency,
 storage lifetime and provider waits. Validation failures grant nothing.
+
+Abandoning a SAML navigation can leave a pending attempt without a callback.
+On the PostgreSQL writer, pending attempts live for 300 seconds and an
+approved code for 60 seconds. Expiration denies redemption independently
+of cleanup. Both serving roots run a five-second cleanup tick, including
+while idle. Each tick removes at most 32 expired rows, skips locked rows
+and retries writer failures on the next tick. A backlog can extend physical
+retention. Live response and assertion reservations remain in force.
 
 ## Evidence required
 

@@ -53,6 +53,16 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(list(result), [case["id"] for case in self.document["cases"]])
         self.assertEqual(result, expected)
 
+    def test_only_the_combined_enterprise_case_has_a_larger_check_budget(self):
+        for case_id, limit in ((evidence.LDAP_CASE, 256), ("iam-health", 128)):
+            document = copy.deepcopy(self.document)
+            case = next(row for row in document["cases"] if row["id"] == case_id)
+            case["checks"] = {f"step-{n}": "functional" for n in range(limit)}
+            self.write(document)
+            self.assertEqual(len(self.loader(self.path)[case_id]["checks"]), limit)
+            case["checks"]["extra"] = "functional"
+            self.reject(document)
+
     def test_ordinary_registration_needs_no_second_python_list(self):
         ordinary = copy.deepcopy(next(
             case for case in self.document["cases"] if case["id"] == "iam-health"))

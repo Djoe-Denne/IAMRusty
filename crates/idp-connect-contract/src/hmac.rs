@@ -51,6 +51,38 @@ impl HmacKey {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// Bind v2 request authentication to the exact operator-approved OIDC
+    /// authority. Both peers derive once, before serving either operation.
+    ///
+    /// # Errors
+    /// Rejects missing authority fields, weak input keys or expansion failure.
+    pub fn for_work_authority(
+        &self,
+        slug: &str,
+        issuer: &str,
+        client_id: &str,
+    ) -> Result<Self, HmacError> {
+        if self.0.len() < 16 {
+            return Err(HmacError::InvalidKey);
+        }
+        let mut info = Vec::new();
+        for field in [slug, issuer, client_id] {
+            if field.is_empty() || field.trim() != field || field.chars().any(char::is_control) {
+                return Err(HmacError::InvalidKey);
+            }
+            info.extend_from_slice(&(field.len() as u64).to_be_bytes());
+            info.extend_from_slice(field.as_bytes());
+        }
+        let kdf = hkdf::Hkdf::<sha2_kdf::Sha512>::new(
+            Some(b"oodhive/idp-connect/work-oidc/v1"),
+            self.as_bytes(),
+        );
+        let mut key = [0u8; 32];
+        kdf.expand(&info, &mut key)
+            .map_err(|_| HmacError::InvalidKey)?;
+        Ok(Self::new(key))
+    }
 }
 
 /// HMAC helper failure. Display strings never include secrets or signatures.
@@ -180,6 +212,30 @@ mod tests {
     const BARE: &str = "/v1/token";
     const TS: i64 = 1_700_000_000;
     const BODY: &str = r#"{"code":"x","redirect_uri":"https://app.example/cb"}"#;
+
+    #[test]
+    fn work_authority_must_agree_before_dispatch() {
+        let root = HmacKey::new(SECRET);
+        let derive = |slug, issuer, client| root.for_work_authority(slug, issuer, client).unwrap();
+        let expected = derive("orion", "https://idp.example/a", "bc");
+        let peer = derive("orion", "https://idp.example/a", "bc");
+        for suffix in ["authorize", "complete"] {
+            let path = format!("/oauth-connect/orion/v2/{suffix}");
+            let signature = sign(expected.as_bytes(), METHOD, &path, TS, BODY).unwrap();
+            let check =
+                |key: &HmacKey| verify(key.as_bytes(), METHOD, &path, TS, BODY, &signature, TS);
+            assert!(check(&peer).is_ok());
+            for other in [
+                root.clone(),
+                derive("nova", "https://idp.example/a", "bc"),
+                derive("orion", "https://idp.example/a/", "bc"),
+                derive("orion", "https://idp.example/a", "BC"),
+                derive("orion", "https://idp.example/ab", "c"),
+            ] {
+                assert!(matches!(check(&other), Err(HmacError::SignatureMismatch)));
+            }
+        }
+    }
 
     #[test]
     fn canonical_string_is_four_newline_separated_parts() {

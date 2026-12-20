@@ -17,6 +17,20 @@ SPEC.loader.exec_module(provision)
 
 
 class ProvisioningTests(unittest.TestCase):
+    def test_browser_pin_preserves_finished_events_for_no_store_streams(self):
+        # Chromium change 8508456 first shipped in 157.0.8090.0. Older builds
+        # could report cancellation after the page consumed a full refusal.
+        browser = json.loads((ROOT / "config/tools.lock.json").read_text())["chromium"]
+        version = browser["version"]
+        self.assertGreaterEqual(tuple(map(int, version.split("."))), (157, 0, 8090, 0))
+        self.assertEqual(browser["url"], "https://storage.googleapis.com/chrome-for-testing-public/"
+                         + version + "/linux64/chrome-linux64.zip")
+        self.assertEqual(runner.site_channel.BROWSER_VERSION, version)
+        for case in ("auth/oauth-browser", "auth/work-ldap", "pilots/work-connect"):
+            script = (ROOT / "scenarios" / (case + ".js")).read_text(encoding="utf-8")
+            self.assertIn(f"__ENV.K6_EXPECTED_BROWSER_VERSION === '{version}'", script)
+            self.assertIn("browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION", script)
+
     def fixture_tools(self, root):
         lock = json.loads((ROOT / "config/tools.lock.json").read_text())
         tools = root / "tools"

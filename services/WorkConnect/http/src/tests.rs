@@ -185,16 +185,24 @@ impl TransactionRepository for Pending {
     }
 }
 
-struct Peer;
+struct Peer {
+    saml: bool,
+}
 
 #[async_trait]
 impl Authenticator for Peer {
-    async fn start(&self) -> Result<Option<Upstream>, Failure> {
-        Ok(None)
+    async fn start(&self, _: &str) -> Result<Option<Upstream>, Failure> {
+        Ok(self.saml.then(|| Upstream {
+            location: "https://idp.example/login".into(),
+            pending: "request".into(),
+        }))
     }
 
     async fn authenticate(&self, _: Option<String>, proof: Evidence) -> Result<String, Failure> {
         match proof {
+            Evidence::Assertion { response, .. } if self.saml && response == "signed" => {
+                Ok("member".into())
+            }
             Evidence::Directory(user, password) if user == "alex" && password == "synthetic" => {
                 Ok("directory-id".into())
             }
@@ -221,6 +229,10 @@ impl Signer for Peer {
 }
 
 fn router() -> Router {
+    router_with_protocol(false)
+}
+
+fn router_with_protocol(saml: bool) -> Router {
     let bridge = Bridge::new(
         Connection {
             organization: Uuid::from_u128(1),
@@ -231,9 +243,9 @@ fn router() -> Router {
             signup_redirect_uri: None,
         },
         "synthetic",
-        Arc::new(Peer),
+        Arc::new(Peer { saml }),
         Arc::new(Pending::default()),
-        Arc::new(Peer),
+        Arc::new(Peer { saml }),
     );
     let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
         BTreeMap::from([("east".to_owned(), bridge)]),
@@ -355,6 +367,79 @@ fn directory_post(server: &TestServer, cookies: &str, body: String) -> axum_test
         .add_header(header::COOKIE, cookies)
         .content_type("application/x-www-form-urlencoded")
         .bytes(axum::body::Bytes::from(body))
+}
+
+#[tokio::test]
+async fn saml_posts_select_and_clear_their_own_browser_binding() {
+    let server = TestServer::new(router_with_protocol(true)).unwrap();
+    let mut attempts = Vec::new();
+    for state in ["first", "second"] {
+        let response = server
+            .get(&authorize_path(state, "code", ENCODED_CALLBACK))
+            .await;
+        assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
+        let binding = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        let (cookie, flags) = binding.split_once(';').unwrap();
+        let (name, handle) = cookie.split_once('=').unwrap();
+        let selector = digest(handle);
+        assert_eq!(name, format!("__Host-work-east.{selector}"));
+        assert!(
+            flags.contains("HttpOnly")
+                && flags.contains("Secure")
+                && flags.contains("SameSite=None")
+        );
+        assert!(!response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains(handle));
+        attempts.push((state, selector, cookie.to_owned()));
+    }
+    let cookies = format!("{}; {}", attempts[0].2, attempts[1].2);
+    let post = |binding: &str, body: String| {
+        server
+            .post("/east/acs")
+            .add_header(header::COOKIE, binding)
+            .content_type("application/x-www-form-urlencoded")
+            .bytes(axum::body::Bytes::from(body))
+    };
+    let selector = &attempts[0].1;
+    for invalid in [
+        "SAMLResponse=signed".to_owned(),
+        "SAMLResponse=signed&RelayState=bad".to_owned(),
+        format!("SAMLResponse=signed&RelayState={selector}&RelayState={selector}"),
+    ] {
+        assert_eq!(
+            post(&cookies, invalid).await.status_code(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let body = format!("SAMLResponse=signed&RelayState={selector}");
+    assert_eq!(
+        post(&attempts[1].2, body.clone()).await.status_code(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(&format!("{cookies}; {}", attempts[0].2), body)
+            .await
+            .status_code(),
+        StatusCode::BAD_REQUEST
+    );
+    for (state, selector, _) in attempts.into_iter().rev() {
+        let body = format!("SAMLResponse=signed&RelayState={selector}");
+        let response = post(&cookies, body.clone()).await;
+        assert_eq!(response.status_code(), StatusCode::SEE_OTHER);
+        assert!(response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .starts_with(&format!("{CALLBACK}?state={state}&code=")));
+        let cleared = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cleared.starts_with(&format!("__Host-work-east.{selector}=;")));
+        assert!(cleared.contains("Max-Age=0"));
+        assert_eq!(
+            post(&cookies, body).await.status_code(),
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
 
 #[tokio::test]
