@@ -34,7 +34,7 @@ async function tabTo(page: Page, target: Locator) {
   await expect(target, "The control must be reachable using Tab").toBeFocused();
 }
 
-test("UI-login-direct: direct visit and reload expose the labeled sign-in form", async ({ page }) => {
+test("UI-login-direct: direct visit and reload expose the labeled sign-in form", { tag: ["@STORY-002", "@STORY-002.01", "@STORY-007.03"] }, async ({ page }) => {
   const response = await page.goto("/login");
   expect(response?.status()).toBe(200);
   await expectSignInSurface(page);
@@ -43,7 +43,7 @@ test("UI-login-direct: direct visit and reload expose the labeled sign-in form",
   await expectSignInSurface(page);
 });
 
-test("UI-login-work: an organization link adds scoped professional choices", async ({ page }, testInfo) => {
+test("UI-login-work: an organization link adds scoped professional choices", { tag: ["@STORY-025", "@STORY-002.01"] }, async ({ page }, testInfo) => {
   const entry = "A".repeat(43);
   const connection_id = "f1088db5-45c5-4bb4-97a5-dfe364cb09e6";
   let lookups = 0;
@@ -77,7 +77,7 @@ test("UI-login-work: an organization link adds scoped professional choices", asy
   expect(lookups).toBe(1);
 });
 
-test("UI-login-keyboard: the public sign-in link opens the form with Enter", async ({ page }) => {
+test("UI-login-keyboard: the public sign-in link opens the form with Enter", { tag: ["@STORY-002", "@STORY-002.01", "@STORY-007.03"] }, async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveTitle("oodhive");
   await expect(page.getByRole("heading", { name: "oodhive is coming" })).toBeVisible();
@@ -93,7 +93,7 @@ test("UI-login-keyboard: the public sign-in link opens the form with Enter", asy
   await tabTo(page, password);
 });
 
-test("UI-login-narrow: the form and actions reflow at 390 CSS pixels", async ({ page }) => {
+test("UI-login-narrow: the form and actions reflow at 390 CSS pixels", { tag: ["@STORY-002", "@STORY-002.01", "@STORY-007.03"] }, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/login");
   const { heading, email, password, form, submit, github } = await expectSignInSurface(page);
@@ -116,7 +116,7 @@ test("UI-login-narrow: the form and actions reflow at 390 CSS pixels", async ({ 
   await tabTo(page, github);
 });
 
-test("UI-login-appearances: one selection styles the page and its controls", async ({ page }) => {
+test("UI-login-appearances: one selection styles the page and its controls", { tag: ["@STORY-002", "@STORY-002.01", "@STORY-007.03"] }, async ({ page }) => {
   await page.addInitScript(() => {
     if (!localStorage.getItem("oodhive.appearance")) localStorage.setItem("oodhive.appearance", "origine");
   });

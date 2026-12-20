@@ -40,7 +40,7 @@ async function assertProof(request: BrowserRequest, publicKey: CryptoKey, nonce:
   )).toBe(true);
 }
 
-test("binding fixture: distinct password attempts rotate keys and active MFA restores its exact signer", async ({ page }) => {
+test("binding fixture: distinct password attempts rotate keys and active MFA restores its exact signer", { tag: ["@STORY-010.01"] }, async ({ page }) => {
   let publicKey: CryptoKey | undefined;
   let keyId: string | undefined;
   let nonce = "";
@@ -545,7 +545,7 @@ async function openAccountSettingsFixture(page: Page,
   return { saved, counts, writes, link, password, logout, totp, unexpected, handleSettingsRequest };
 }
 
-test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then confirmation clears both", async ({ page }) => {
+test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then confirmation clears both", { tag: ["@STORY-004"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page);
   const main = page.getByRole("main");
   const qr = main.getByRole("img", { name: totpQrName, exact: true });
@@ -586,7 +586,7 @@ test("STORY-004 TOTP QR: setup offers an accessible QR and manual key, then conf
   expect(fixture.unexpected).toEqual([]);
 });
 
-test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an explicit fresh-proof retry", async ({ page }) => {
+test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an explicit fresh-proof retry", { tag: ["@STORY-004"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, false, undefined, "wrong-code");
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { name: "Double authentification", exact: true })).toBeVisible();
@@ -612,7 +612,7 @@ test("STORY-004 TOTP: wrong code keeps the account and pending enrollment for an
   expect(fixture.unexpected).toEqual([]);
 });
 
-test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading abandoned setup never resumes it", async ({ page }) => {
+test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading abandoned setup never resumes it", { tag: ["@STORY-004"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, false, undefined, "delayed-cancel");
   const main = page.getByRole("main");
   const qr = main.getByRole("img", { name: totpQrName, exact: true });
@@ -666,7 +666,7 @@ test("STORY-004 TOTP QR: cancellation clears QR provisioning and reloading aband
   expect(fixture.unexpected).toEqual([]);
 });
 
-test("STORY-011 protected logout: failure stays on account and retry navigates only after confirmation", async ({ page }) => {
+test("STORY-011 protected logout: failure stays on account and retry navigates only after confirmation", { tag: ["@STORY-011"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, false, "retry");
   const main = page.getByRole("main");
   // The home page also offers logout and can remain visible during navigation.
@@ -704,7 +704,7 @@ test("STORY-011 protected logout: failure stays on account and retry navigates o
   }
 });
 
-test("STORY-011 protected logout: a late confirmation cannot clear a replacement session", async ({ page, context }) => {
+test("STORY-011 protected logout: a late confirmation cannot clear a replacement session", { tag: ["@STORY-011"] }, async ({ page, context }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, false, "replacement");
   let replacement: Page | undefined;
   try {
@@ -749,7 +749,7 @@ test("STORY-011 protected logout: a late confirmation cannot clear a replacement
   }
 });
 
-test("STORY-011 protected logout: a replacement-key challenge refreshes settings without submitting logout", async ({ page, context }) => {
+test("STORY-011 protected logout: a replacement-key challenge refreshes settings without submitting logout", { tag: ["@STORY-011"] }, async ({ page, context }) => {
   const replacement = await context.newPage();
   const next = await openAccountSettingsFixture(replacement, undefined, false, "retry", undefined, true);
   const original = await openAccountSettingsFixture(page, undefined, false, "retry");
@@ -768,7 +768,7 @@ test("STORY-011 protected logout: a replacement-key challenge refreshes settings
   expect(next.unexpected).toEqual([]);
 });
 
-test("STORY-003 E5: signed-in password change requires both passwords and retries with fresh existing-key proof", async ({ page }) => {
+test("STORY-003 E5: signed-in password change requires both passwords and retries with fresh existing-key proof", { tag: ["@STORY-003"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, undefined, true);
   const original = { ...fixture.saved };
   const main = page.getByRole("main");
@@ -825,7 +825,7 @@ test("STORY-003 E5: signed-in password change requires both passwords and retrie
 
 // STORY-012: the account read, not the login response, supplies saved values.
 // Simulated response fixtures do not prove real IAM admission or persistence.
-test("account settings read: authenticated entry displays saved profile with text-only email", async ({ page }) => {
+test("account settings read: authenticated entry displays saved profile with text-only email", { tag: ["@STORY-012"] }, async ({ page }) => {
   const { saved, counts } = await openAccountSettingsFixture(page);
   const main = page.getByRole("main");
   await expect(main).toContainText(saved.username);
@@ -840,7 +840,7 @@ test("account settings read: authenticated entry displays saved profile with tex
 });
 
 for (const { id, accent, display } of profiles) {
-  test(`Work link: ${id} cancels the exact preview before returning to settings`, async ({ page }) => {
+  test(`Work link: ${id} cancels the exact preview before returning to settings`, { tag: ["@STORY-024.02"] }, async ({ page }) => {
     const fixture = await openAccountSettingsFixture(page, { workAppearance: id });
     await page.goto(`/account/settings#work=${workEntry}`);
     const panel = page.getByRole("region", { name: "Compte professionnel", exact: true });
@@ -854,7 +854,7 @@ for (const { id, accent, display } of profiles) {
     expect(fixture.link.confirmed).toBe(false);
   });
 
-  test(`Work link: ${id} survives the provider return and keeps separate session proofs`, async ({ page }, testInfo) => {
+  test(`Work link: ${id} survives the provider return and keeps separate session proofs`, { tag: ["@STORY-024.02"] }, async ({ page }, testInfo) => {
     const fixture = await openAccountSettingsFixture(page, { workAppearance: id });
     await page.goto(`/account/settings#work=${workEntry}`);
     const panel = page.getByRole("region", { name: "Compte professionnel", exact: true });
@@ -888,7 +888,7 @@ for (const { id, accent, display } of profiles) {
 }
 
 for (const guided of ["reauthentication_required", "verified_address_required", "provider_email_conflict", "provider_already_linked"] as const) {
-  test(`Work signup: guided account link handles ${guided} after established sign-in and MFA`, async ({ page }) => {
+  test(`Work signup: guided account link handles ${guided} after established sign-in and MFA`, { tag: ["@STORY-006", "@STORY-024.02"] }, async ({ page }) => {
     const fixture = await openAccountSettingsFixture(page, { workAppearance: "carnet", guided });
     await workSignupChoice(page, "carnet");
     await page.getByRole("link", { name: "Se connecter à un compte existant" }).click();
@@ -934,7 +934,7 @@ for (const guided of ["reauthentication_required", "verified_address_required", 
   });
 }
 
-test("GitHub link: established proof previews provider and explicit confirmation preserves current profile", async ({ page }) => {
+test("GitHub link: established proof previews provider and explicit confirmation preserves current profile", { tag: ["@STORY-005"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "success");
   const original = { ...fixture.saved };
   const main = page.getByRole("main");
@@ -973,7 +973,7 @@ async function expectGithubLinked(main: ReturnType<Page["getByRole"]>) {
   await expect(main.getByRole("button", { name: "Lier GitHub", exact: true })).toHaveCount(0);
 }
 
-test("GitHub link: a temporary error and reload resume the same unconfirmed preview", async ({ page }) => {
+test("GitHub link: a temporary error and reload resume the same unconfirmed preview", { tag: ["@STORY-005"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "resume");
   const main = page.getByRole("main");
   await main.getByRole("button", { name: /lier github/i }).click();
@@ -991,7 +991,7 @@ test("GitHub link: a temporary error and reload resume the same unconfirmed prev
   ]);
 });
 
-test("GitHub link: guided refusal explains the verified oodhive address requirement", async ({ page }) => {
+test("GitHub link: guided refusal explains the verified oodhive address requirement", { tag: ["@STORY-005"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "verified-address-required");
   const main = page.getByRole("main");
   await main.getByRole("button", { name: /lier github/i }).click();
@@ -1003,7 +1003,7 @@ test("GitHub link: guided refusal explains the verified oodhive address requirem
   expect(fixture.link.confirmed).toBe(false);
 });
 
-test("STORY-005 E7: stale GitHub link requires fresh sign-in, a required factor and explicit confirmation", async ({ page }) => {
+test("STORY-005 E7: stale GitHub link requires fresh sign-in, a required factor and explicit confirmation", { tag: ["@STORY-005"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page, "reauthentication");
   const main = page.getByRole("main");
   await main.getByRole("button", { name: /lier github/i }).click();
@@ -1053,7 +1053,7 @@ test("STORY-005 E7: stale GitHub link requires fresh sign-in, a required factor 
   expect(fixture.writes).toEqual([]);
 });
 
-test("account settings edit: saving changed fields replaces the snapshot and cancel makes no request", async ({ page }) => {
+test("account settings edit: saving changed fields replaces the snapshot and cancel makes no request", { tag: ["@STORY-012"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page);
   const main = page.getByRole("main");
   const originalEmail = fixture.saved.email;
@@ -1103,7 +1103,7 @@ test("account settings edit: saving changed fields replaces the snapshot and can
   expect(fixture.counts.resourceChallenges, "Cancel must not request resource admission").toBe(challengesBeforeCancel);
 });
 
-test("account settings edit: duplicate username explains correction and preserves saved values and pending edits", async ({ page }) => {
+test("account settings edit: duplicate username explains correction and preserves saved values and pending edits", { tag: ["@STORY-012"] }, async ({ page }) => {
   const fixture = await openAccountSettingsFixture(page);
   const original = { ...fixture.saved };
   const main = page.getByRole("main");
@@ -1131,7 +1131,7 @@ test("account settings edit: duplicate username explains correction and preserve
   expect(fixture.writes).toHaveLength(1);
 });
 
-test("account settings read: anonymous direct access offers sign-in with settings return target and no profile", async ({ page }) => {
+test("account settings read: anonymous direct access offers sign-in with settings return target and no profile", { tag: ["@STORY-012"] }, async ({ page }) => {
   await page.route("**/iam/api/browser/**", (route) => route.fulfill({
     status: 401,
     json: { error: { code: "session_unavailable", message: "Unavailable" } },
@@ -1153,7 +1153,7 @@ test("account settings read: anonymous direct access offers sign-in with setting
   await expect(page).toHaveURL(destination.href);
 });
 
-test("binding fixture: unavailable IndexedDB never submits credentials or falls back", async ({ page }) => {
+test("binding fixture: unavailable IndexedDB never submits credentials or falls back", { tag: ["@STORY-010.01"] }, async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(globalThis, "indexedDB", { get() { throw new Error("Synthetic storage refusal"); } });
   });
@@ -1337,7 +1337,7 @@ async function workSignupChoice(page: Page, appearance: string, review?: TestInf
 }
 
 for (const { id } of profiles) {
-  test(`Work signup: ${id} collects missing email, retries a taken username and verifies the first session`, async ({ page, context, baseURL }, testInfo) => {
+  test(`Work signup: ${id} collects missing email, retries a taken username and verifies the first session`, { tag: ["@STORY-006", "@STORY-024.02"] }, async ({ page, context, baseURL }, testInfo) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const fixture = await providerSignupFixture(context, baseURL, { kind: "signup", emailRequired: true, suggestion: null }, true);
     try {
@@ -1368,7 +1368,7 @@ for (const { id } of profiles) {
   });
 }
 
-test("Work signup: supplied email is not resubmitted and the edited username creates the session", async ({ page, context, baseURL }) => {
+test("Work signup: supplied email is not resubmitted and the edited username creates the session", { tag: ["@STORY-006", "@STORY-024.02"] }, async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
   const fixture = await providerSignupFixture(context, baseURL, { kind: "signup", emailRequired: false, suggestion: "suggestion" }, true);
   fixture.releaseAccount();
@@ -1384,7 +1384,7 @@ test("Work signup: supplied email is not resubmitted and the edited username cre
   expect(fixture.counts.providerVisits).toBe(1);
 });
 
-test("Work signup: editable suggestion and supplied email, signed cancellation leaves no resumable signup", async ({ page, context, baseURL }) => {
+test("Work signup: editable suggestion and supplied email, signed cancellation leaves no resumable signup", { tag: ["@STORY-006", "@STORY-024.02"] }, async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
   const fixture = await providerSignupFixture(context, baseURL, { kind: "signup", emailRequired: false, suggestion: "suggestion" }, true);
   await (await workSignupChoice(page, "carnet")).click();
@@ -1401,7 +1401,7 @@ test("Work signup: editable suggestion and supplied email, signed cancellation l
 });
 
 for (const code of ["existing_account", "provider_sign_in_required", "provider_cancelled"] as const) {
-  test(`Work signup: ${code} never signs in or associates automatically`, async ({ page, context, baseURL }) => {
+  test(`Work signup: ${code} never signs in or associates automatically`, { tag: ["@STORY-006", "@STORY-024.02"] }, async ({ page, context, baseURL }) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const fixture = await providerSignupFixture(context, baseURL, { kind: "conflict", code }, true);
     await (await workSignupChoice(page, "carnet")).click();
@@ -1434,7 +1434,7 @@ for (const scenario of [
   { name: "GitHub signup E1 E8: editable suggestion confirms once and guarded account read precedes navigation", emailRequired: false, suggestion: "githubsuggestion" },
   { name: "GitHub signup E6: missing provider email and empty suggestion accept manually chosen values", emailRequired: true, suggestion: "" },
 ]) {
-  test(scenario.name, async ({ page, context, baseURL }) => {
+  test(scenario.name, { tag: ["@STORY-006"] }, async ({ page, context, baseURL }) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const { user, counts, operations, unexpected, releaseAccount } =
       await providerSignupFixture(context, baseURL, { kind: "signup", ...scenario });
@@ -1519,7 +1519,7 @@ for (const scenario of [
     guidance: /github.*(?:d[ée]j[àa]|li[ée]|associ)|(?:li[ée]|associ).*github/i,
   },
 ]) {
-  test(scenario.name, async ({ page, context, baseURL }) => {
+  test(scenario.name, { tag: ["@STORY-006"] }, async ({ page, context, baseURL }) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const fixture = await providerSignupFixture(context, baseURL, { kind: "conflict", code: scenario.code });
     try {
@@ -1703,7 +1703,7 @@ async function expectBootstrapLock(tab: Page, expected: boolean) {
   expect(held).toBe(expected);
 }
 
-test("work login: changing the login query aborts a pending start and ignores its late redirect", async ({ page, context, baseURL }) => {
+test("work login: changing the login query aborts a pending start and ignores its late redirect", { tag: ["@STORY-025"] }, async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
   await linkedProviderFixture(context, baseURL, "factor", { entry: workEntry, connection_id: workChoice.connection_id });
   await page.goto(`/login?entry=${workEntry}&return_to=%2Fstatus`);
@@ -1729,7 +1729,7 @@ test("work login: changing the login query aborts a pending start and ignores it
   expect(await page.evaluate(() => sessionStorage.getItem("oodhive-enterprise-login-key") === null)).toBe(true);
 });
 
-test("work login: two independent tabs reach MFA and the losing proof cannot clear the first session", async ({ page, context, baseURL }) => {
+test("work login: two independent tabs reach MFA and the losing proof cannot clear the first session", { tag: ["@STORY-025"] }, async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
   const other = await context.newPage();
   const work = { entry: workEntry, connection_id: workChoice.connection_id };
@@ -1765,7 +1765,7 @@ test("work login: two independent tabs reach MFA and the losing proof cannot cle
   }
 });
 
-test("work login: an unlinked identity offers separate guided sign-in without opening a session", async ({ page, context, baseURL }) => {
+test("work login: an unlinked identity offers separate guided sign-in without opening a session", { tag: ["@STORY-025"] }, async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
   const observed = await linkedProviderFixture(context, baseURL, "unlinked", { entry: workEntry, connection_id: workChoice.connection_id });
   await page.goto(`/login?entry=${workEntry}&return_to=%2Fstatus`);
@@ -1778,7 +1778,7 @@ test("work login: an unlinked identity offers separate guided sign-in without op
 });
 
 for (const replaced of [false, true]) {
-  test(`work login: MFA restart clears only its original selector (replaced=${String(replaced)})`, async ({ page, context, baseURL }) => {
+  test(`work login: MFA restart clears only its original selector (replaced=${String(replaced)})`, { tag: ["@STORY-025"] }, async ({ page, context, baseURL }) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const observed = await linkedProviderFixture(context, baseURL, "factor", { entry: workEntry, connection_id: workChoice.connection_id });
     await page.goto(`/login?entry=${workEntry}&return_to=%2Fstatus`);
@@ -1802,7 +1802,7 @@ for (const replaced of [false, true]) {
 }
 
 for (const outcome of ["factor", "cancelled"] as const) {
-  test(`STORY-025: work sign-in handles ${outcome} with the bound browser key`, async ({ page, context, baseURL }) => {
+  test(`STORY-025: work sign-in handles ${outcome} with the bound browser key`, { tag: ["@STORY-025"] }, async ({ page, context, baseURL }) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const work = { entry: "A".repeat(43), connection_id: "f1088db5-45c5-4bb4-97a5-dfe364cb09e6" };
     const observed = await linkedProviderFixture(context, baseURL, outcome, work);
@@ -1827,7 +1827,7 @@ for (const outcome of ["factor", "cancelled"] as const) {
 }
 
 for (const outcome of ["success", "factor", "cancelled"] as const) {
-  test(`STORY-007: linked GitHub login handles ${outcome} before protected navigation`, async ({ page, context, baseURL }) => {
+  test(`STORY-007: linked GitHub login handles ${outcome} before protected navigation`, { tag: ["@STORY-007", "@STORY-007.03"] }, async ({ page, context, baseURL }) => {
     if (!baseURL) throw new Error("Missing local fixture origin");
     const observed = await linkedProviderFixture(context, baseURL, outcome);
     await page.goto(outcome === "factor" ? "/login?return_to=%2Fstatus" : "/login");
@@ -1855,7 +1855,7 @@ for (const outcome of ["success", "factor", "cancelled"] as const) {
   });
 }
 
-test("binding fixture: provider continuation and logout keep their exact signer", async ({ page, context, baseURL }) => {
+test("binding fixture: provider continuation and logout keep their exact signer", { tag: ["@STORY-010.01"] }, async ({ page, context, baseURL }) => {
   if (!baseURL) throw new Error("Missing local fixture origin");
   const observed = await linkedProviderFixture(context, baseURL, "success");
   async function signInWithPassword() {
@@ -1915,7 +1915,7 @@ test("binding fixture: provider continuation and logout keep their exact signer"
   expect(observed.renewals).toBe(2);
 });
 
-test("binding fixture: capacity refuses new keys without evicting retained signers, then reclaims only an expired key", async ({ page }) => {
+test("binding fixture: capacity refuses new keys without evicting retained signers, then reclaims only an expired key", { tag: ["@STORY-010.01"] }, async ({ page }) => {
   test.setTimeout(60_000);
   await page.goto("/");
   const result = await page.evaluate(async () => {

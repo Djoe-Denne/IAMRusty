@@ -8,8 +8,10 @@ import { mergeUnitAndPlaywrightCoverage } from "./merge-coverage.mjs";
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(currentDir, "..");
 const v8Dir = resolve(webRoot, "coverage/.e2e-v8");
+const playwrightJsonReport = resolve(webRoot, "coverage/playwright-e2e.json");
 
 rmSync(v8Dir, { recursive: true, force: true });
+rmSync(playwrightJsonReport, { force: true });
 
 const unitResult = spawnSync(
   process.execPath,
@@ -33,6 +35,7 @@ const e2eResult = spawnSync(
     env: {
       ...process.env,
       AIFORALL_E2E_COVERAGE_DIR: v8Dir,
+      AIFORALL_PLAYWRIGHT_JSON_REPORT: playwrightJsonReport,
     },
   },
 );

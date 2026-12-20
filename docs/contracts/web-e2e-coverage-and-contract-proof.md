@@ -121,3 +121,22 @@ transcripts covering Manifesto public project reads, IAM browser DPoP sign-in /
 account / recovery envelopes, and Hive work-connection CAS mutations. Both
 TypeScript production parsers and real Rust Axum routers / DTO codecs replay
 and verify these transcripts in CI.
+
+## 5. Story-Linked Allure Reporting (`ops/ci/web_allure.py`)
+
+- Every Playwright test in `web/e2e-login/*.spec.ts` carries one or more native
+  Playwright `{ tag: ["@STORY-XXX", ...] }` annotations referencing canonical
+  product backlog entries under
+  `obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-*.md`.
+- `web/tooling/run-merged-coverage.mjs` sets `AIFORALL_PLAYWRIGHT_JSON_REPORT`
+  so Playwright writes `web/coverage/playwright-e2e.json` alongside V8 coverage
+  with zero additional npm dependencies.
+- `web-coverage-admission` runs `ops/ci/web_allure.py project --require-stories`,
+  rejecting any untagged or unknown `@STORY-*` test and emitting strictly
+  allowlisted Allure 2 `*-result.json` files (`parentSuite: "Web E2E"`, `suite`,
+  `epic`, `feature`, `story`, `tag`) without raw Playwright stacks, stdout,
+  cookies, or attachments.
+- On `master` pushes, `e2e-pages-stage` merges the sanitized Web E2E Allure
+  results into the staged k6 E2E report (which emits matching `epic`/`story`
+  labels per k6 scenario) and regenerates the unified GitHub Pages Allure HTML
+  using the pinned Allure CLI from `ops/tests/k6/ci/allure.lock.json`.

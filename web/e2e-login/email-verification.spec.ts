@@ -97,7 +97,7 @@ async function expectAnonymousSurface(page: Page) {
   await expect(page.getByRole("link", { name: /param[eè]tres du compte/i })).toHaveCount(0);
 }
 
-test("email verification E4: independent valid link confirms email and offers separate sign-in", async ({ page }) => {
+test("email verification E4: independent valid link confirms email and offers separate sign-in", { tag: ["@STORY-001"] }, async ({ page }) => {
   expect(await page.context().cookies()).toEqual([]);
   const calls = await mockVerification(page, false);
   await page.goto(`/verify-email?${new URLSearchParams({ email, token })}`);
@@ -123,7 +123,7 @@ test("email verification E4: independent valid link confirms email and offers se
   expect(calls.unexpected, "Verification never admits an account or creates a session").toEqual([]);
 });
 
-test("email verification E5: independent expired link offers direct anonymous resend with generic acknowledgement", async ({ page }) => {
+test("email verification E5: independent expired link offers direct anonymous resend with generic acknowledgement", { tag: ["@STORY-001"] }, async ({ page }) => {
   expect(await page.context().cookies()).toEqual([]);
   const calls = await mockVerification(page, true);
   await page.goto(`/verify-email?${new URLSearchParams({ email, token })}`);

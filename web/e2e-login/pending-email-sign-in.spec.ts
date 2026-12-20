@@ -98,7 +98,7 @@ async function expectNoAuthenticatedSurface(page: Page) {
   expect(cookies.filter((cookie) => cookie.name === "__Host-oodhive_session")).toEqual([]);
 }
 
-test("email signup E3: unverified password refusal offers anonymous resend to the submitted email", async ({ page }) => {
+test("email signup E3: unverified password refusal offers anonymous resend to the submitted email", { tag: ["@STORY-001", "@STORY-002"] }, async ({ page }) => {
   const submittedEmail = "pending+sign-in@example.invalid";
   const calls = await mockPasswordRejection(page, { status: 409, code: "email_not_verified" });
   await submitPassword(page, submittedEmail);
@@ -126,7 +126,7 @@ test("email signup E3: unverified password refusal offers anonymous resend to th
   await expectNoAuthenticatedSurface(page);
 });
 
-test("email signup E3: incomplete registration has no resend and wrong or unknown credentials stay generic", async ({ page }) => {
+test("email signup E3: incomplete registration has no resend and wrong or unknown credentials stay generic", { tag: ["@STORY-001", "@STORY-002"] }, async ({ page }) => {
   const rejection: Rejection = { status: 409, code: "registration_incomplete" };
   const calls = await mockPasswordRejection(page, rejection);
   await submitPassword(page, "incomplete-sign-in@example.invalid");
