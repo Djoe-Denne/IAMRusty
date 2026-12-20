@@ -4,7 +4,8 @@ use super::{record::validate_tag, unavailable, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use iam_configuration::password::SoftwareAuthority;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{fs::File, io::Read, path::Path, path::PathBuf};
+use std::{fs::File, io::Read, path::Path, sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 use transit_http::{header::HeaderValue, Client, StatusCode, Url};
 use zeroize::Zeroizing;
 
@@ -81,7 +82,8 @@ struct Verification {
 pub(super) struct Transit {
     client: Client,
     origin: Url,
-    credential: PathBuf,
+    credential: Arc<Path>,
+    role_reads: Arc<Semaphore>,
 }
 
 fn read(path: &Path, limit: u64) -> Result<Zeroizing<Vec<u8>>> {
@@ -122,6 +124,23 @@ fn token(path: &Path) -> Result<HeaderValue> {
     Ok(header)
 }
 
+// A caller can time out or be cancelled while the OS is still reading.
+// The worker owns its permit until it has actually finished with the file.
+async fn blocking_role_read(
+    slots: Arc<Semaphore>,
+    read_role: impl FnOnce() -> Result<HeaderValue> + Send + 'static,
+) -> Result<HeaderValue> {
+    let permit = slots.try_acquire_owned().map_err(|_| unavailable())?;
+    let worker = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        read_role()
+    });
+    tokio::time::timeout(Duration::from_secs(2), worker)
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
+}
+
 impl Transit {
     pub async fn new(config: &SoftwareAuthority) -> Result<Self> {
         let origin = Url::parse(&config.origin).map_err(|_| unavailable())?;
@@ -142,7 +161,8 @@ impl Transit {
         Ok(Self {
             client,
             origin,
-            credential: config.token_file.clone(),
+            credential: Arc::from(config.token_file.as_path()),
+            role_reads: Arc::new(Semaphore::new(config.workers)),
         })
     }
 
@@ -153,10 +173,9 @@ impl Transit {
     ) -> Result<T> {
         let mut endpoint = self.origin.clone();
         endpoint.set_path(path);
-        let path = self.credential.clone();
-        let credential = tokio::task::spawn_blocking(move || token(&path))
-            .await
-            .map_err(|_| unavailable())??;
+        let path = Arc::clone(&self.credential);
+        let credential =
+            blocking_role_read(Arc::clone(&self.role_reads), move || token(&path)).await?;
         let builder = match request {
             Some(body) => self.client.post(endpoint).json(body),
             None => self.client.get(endpoint),
@@ -218,8 +237,47 @@ impl Transit {
 
 #[cfg(test)]
 mod tests {
-    use super::Metadata;
+    use super::{blocking_role_read, unavailable, Metadata};
     use serde_json::json;
+    use std::{
+        sync::{mpsc, Arc},
+        time::Duration,
+    };
+    use tokio::sync::{oneshot, Semaphore};
+
+    #[tokio::test]
+    async fn cancellation_keeps_role_file_admission_until_the_reader_exits() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (start, started) = oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        let task = tokio::spawn(blocking_role_read(Arc::clone(&slots), move || {
+            let _ = start.send(());
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+            Err(unavailable())
+        }));
+        started.await.unwrap();
+        task.abort();
+        assert!(task.await.is_err_and(|e| e.is_cancelled()));
+        assert_eq!(slots.available_permits(), 0);
+        let (dispatch, mut dispatched) = oneshot::channel();
+        let result = blocking_role_read(Arc::clone(&slots), move || {
+            let _ = dispatch.send(());
+            Err(unavailable())
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(matches!(
+            dispatched.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        release.send(()).unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(2), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(permit);
+        assert_eq!(slots.available_permits(), 1);
+    }
 
     #[test]
     fn only_a_current_dedicated_non_exportable_mac_key_can_be_used() {

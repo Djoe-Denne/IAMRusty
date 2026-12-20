@@ -80,7 +80,9 @@ Two fixed 512 MiB Argon2id slots require a 1536 MiB container limit including
 service overhead. The hosted run is a functional test, not a capacity result.
 `auth-browser-password-binding` verifies a protected writer record, suspends
 the role, requires HTTP 503 with no new session or failure debit, and reads
-the existing session. A second one-use operator step restores the role.
+the existing session. While the role is unavailable, empty and oversized
+passwords must receive the same generic 401 for a known and an unknown
+account. A second one-use operator step checks the writer and restores the role.
 The parent exports only aggregate counts and never exports a verifier.
 
 The case also exercises the signed-in password change

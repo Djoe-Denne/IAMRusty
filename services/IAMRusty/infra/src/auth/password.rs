@@ -4,7 +4,7 @@ mod record;
 mod transit;
 
 use iam_configuration::{password::PasswordVerifier, SecurityMode};
-use iam_domain::error::DomainError;
+use iam_domain::{error::DomainError, service::password_authentication::accepts_password_input};
 use password_kdf::{derive, salt, Derived, Salt};
 use record::{mac_input, Policy};
 use std::{sync::Arc, time::Duration};
@@ -119,7 +119,7 @@ impl PasswordService {
         salt: Salt,
         version: u32,
     ) -> Result<(OwnedSemaphorePermit, Derived)> {
-        if password.is_empty() || password.len() > 4096 {
+        if !accepts_password_input(password) {
             return Err(unavailable());
         }
         let slot = self

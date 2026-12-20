@@ -2,7 +2,7 @@
 # Requires: `just up-infra`. Port 8080 must be free (do not start iam-service).
 $ErrorActionPreference = "Stop"
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
+$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $repoRoot
 
 # rustycog-config selects config/{RUN_ENV}.toml (ADR-0500). Pin development so a

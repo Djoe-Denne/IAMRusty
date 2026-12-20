@@ -38,7 +38,57 @@ impl fmt::Debug for PasswordVerifier {
 #[cfg(test)]
 mod tests {
     use super::PasswordVerifier;
+    use crate::AppConfig;
+    use rustycog::config::{Config, ConfigLoader, Environment, File, FileFormat};
     use serde_json::json;
+
+    #[test]
+    fn operator_inputs_complete_the_development_profile_with_the_iam_prefix() {
+        let fields = [
+            ("PROFILE", "standard"),
+            ("TLS_GROUP", "X25519MLKEM768"),
+            ("WORKERS", "2"),
+            ("CA_FILE", "/run/iam-verifier/ca.crt"),
+            ("TOKEN_FILE", "/run/iam-verifier/token"),
+            ("ORIGIN", "https://verifier.example.invalid:8200"),
+            ("KEY_ID", "4ed39f81-47fa-412f-98a7-a7fe9b977806"),
+            ("VERSION", "1"),
+        ];
+        let settings = fields
+            .into_iter()
+            .map(|(key, value)| (format!("IAM_PASSWORD_VERIFIER__{key}"), value.to_owned()))
+            .collect();
+        let env = Environment::with_prefix(AppConfig::config_prefix())
+            .prefix_separator("_")
+            .separator("__")
+            .try_parsing(true)
+            .source(Some(settings));
+        let app = Config::builder()
+            .add_source(File::from_str(
+                include_str!("../../config/development.toml"),
+                FileFormat::Toml,
+            ))
+            .add_source(env)
+            .build()
+            .unwrap()
+            .try_deserialize::<AppConfig>()
+            .unwrap();
+        let PasswordVerifier::Standard(profile) = app.password_verifier else {
+            panic!("operator settings must select the standard verifier")
+        };
+        assert_eq!((profile.workers, profile.version), (2, 1));
+        assert_eq!(profile.tls_group, "X25519MLKEM768");
+        assert_eq!(profile.origin, "https://verifier.example.invalid:8200");
+        assert_eq!(
+            profile.ca_file,
+            std::path::Path::new("/run/iam-verifier/ca.crt")
+        );
+        assert_eq!(
+            profile.token_file,
+            std::path::Path::new("/run/iam-verifier/token")
+        );
+        assert!(profile.previous_until.is_none());
+    }
 
     #[test]
     fn explicit_verifier_policy_never_interprets_unknown_material_as_a_fallback() {

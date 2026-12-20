@@ -427,6 +427,11 @@ where
         email: &str,
         password: &str,
     ) -> Result<(User, UserEmail), AuthError> {
+        // The browser has already consumed the proof and charged the attempt.
+        // A malformed input gives no evidence of an account-specific mismatch.
+        if !super::password_authentication::accepts_password_input(password) {
+            return Err(AuthError::InvalidCredentials);
+        }
         let address = self
             .user_email_repository
             .email_by_address(email)

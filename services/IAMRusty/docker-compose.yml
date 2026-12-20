@@ -1,11 +1,9 @@
-version: '3.8'
-
 services:
   platform-mesh-certs:
     image: alpine:3.20
     volumes:
-      - ../certs/platform-mesh:/certs
-      - ../scripts/generate-platform-mesh-certs.sh:/generate-platform-mesh-certs.sh:ro
+      - ../../ops/certs/platform-mesh:/certs
+      - ../../ops/scripts/generate-platform-mesh-certs.sh:/generate-platform-mesh-certs.sh:ro
     command: ["sh", "-c", "apk add --no-cache openssl && sh /generate-platform-mesh-certs.sh"]
 
   postgres:
@@ -46,18 +44,35 @@ services:
       start_period: 10s
 
   iam-service:
+    mem_limit: 1536m
     build:
-      context: ..
+      context: ../..
       dockerfile: services/IAMRusty/Dockerfile
     ports:
       - "8080:8080"   # HTTP port
       - "8443:8443"   # HTTPS port
     env_file:
-      - .env
+      - path: .env
+        required: false
+      - path: ${OODHIVE_IAM_VERIFIER_DIR:-../../../oodhive-iam-verifier}/profile.env
+        required: false
+    environment:
+      - RUN_ENV=development
+      - IAM_PASSWORD_VERIFIER__PROFILE=standard
+      - IAM_PASSWORD_VERIFIER__TLS_GROUP=X25519MLKEM768
+      - IAM_PASSWORD_VERIFIER__WORKERS=2
+      - IAM_PASSWORD_VERIFIER__CA_FILE=/run/iam-verifier/ca.crt
+      - IAM_PASSWORD_VERIFIER__TOKEN_FILE=/run/iam-verifier/token
     volumes:
       - ./config/keys:/app/keys
       - ./config:/app/config
-      - ../certs/platform-mesh:/app/certs
+      - ../../ops/certs/platform-mesh:/app/certs
+      - type: bind
+        source: ${OODHIVE_IAM_VERIFIER_DIR:-../../../oodhive-iam-verifier}/runtime
+        target: /run/iam-verifier
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,4 +125,4 @@ services:
       - tools
 
 volumes:
-  postgres-data: 
+  postgres-data:

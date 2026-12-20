@@ -6,6 +6,21 @@ Le HelmRelease Flux `../kind/helmrelease-envoy-gateway.yaml` reste **commenté**
 
 ## Apply
 
+Before applying the overlay, provision the independent IAM Transit authority
+as described by the [verifier contract](../../../../../docs/contracts/password-verifier.md#operator-inputs).
+The operator supplies the `iam-password-verifier` Secret in
+`aiforall-platform`. Its required keys are `origin`, `key-id`, `version`,
+`ca.crt` and `token`. The optional `previous-until` is the Unix timestamp
+of an approved predecessor deadline. Keep the Secret outside Git. Only IAM
+mounts the two files, without `subPath`, so an updated role can be reread.
+Roll the deployment after changes to the other inputs.
+
+Use the certificate's HTTPS service name for `origin`. The dedicated
+egress rule permits IAM to reach TCP 8200 on pods labelled
+`app.kubernetes.io/name=iam-password-verifier` in `aiforall-verifier`.
+The provider operator must allow that source at ingress. No provisioner
+or root credential is installed by this overlay.
+
 ```bash
 # Contexte kind-aiforall-local uniquement. Ne pas viser kind-apparatus-p4-it.
 pwsh ops/deploy/deploy-mesh.ps1
@@ -23,7 +38,6 @@ pwsh ops/deploy/deploy-mesh.ps1
 
 Les SAN DNS `*.aiforall-platform.svc.cluster.local` sont sur les certificats de service. Compose et un pod Kind branché sur le port hôte 5432 restent exclusifs : le `DROP DATABASE … WITH (FORCE)` du compose de base ne voit pas ce Postgres.
 
-Les anciens lanceurs E2E shell ont été retirés le 6 novembre 2026 à la demande de
-l'utilisateur. Le seul circuit E2E conservé est [k6](../../../../tests/k6/AUTH-WINDOWS-PARENT.md).
-Leur retrait ne qualifie pas cet overlay avec k6 et ne prouve pas le portage des
-anciens cas mesh ; le raccord au profil GitHub seul reste à établir.
+The former E2E shell launchers were retired on 2026-11-06. The
+[hosted k6 campaign](../../../../tests/k6/ci/README.md) runs its own
+disposable deployment. Its results do not qualify this optional overlay.

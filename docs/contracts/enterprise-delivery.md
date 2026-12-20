@@ -85,17 +85,30 @@ also independently verified the merged federation tree.
 
 ## Organization keys
 
-**032 E1–4, 033 E1–3, 034 E1–3 and 035 E1–4 unverified.** Inventory the
-real writers and recovery paths before enabling a mode. Require explicit
-selection and verified readiness, current authorization per operation, and
-separate switch, rewrap and retirement evidence. Include backups and queued
-jobs. **Backend k6 E2E: required** for all four stories through the actual
-creation, access and recovery paths, with an isolated provider.
+The [custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50603934317)
+on `29a152f0` passed 17 scenarios and 524 checks, including 52 organization
+checks. The [custody contract](organization-custody.md) gives the provider,
+writer and recovery boundaries. These results belong to that revision.
+
+- **032:** Hive records and Manifesto project text exercised the protected
+  paths. Messaging, attachments, vector and AI payloads used synthetic
+  records. Their independent services and infrastructure backups remain
+  unverified.
+- **033:** the isolated creation flow exercised explicit selection and
+  retries. Visual acceptance of the administration screens remains open.
+- **034:** the provider and writer checks covered version selection,
+  interruption and rewrapping. Concurrent project conflicts and mixed
+  recoverable and lost versions require separate evidence.
+- **035:** protected reads, search, deferred operations and isolated restores
+  exercised current authorization. No inference service was qualified.
+
+**Backend k6 E2E: required** on the updated candidate with an isolated provider.
 
 ## Final cryptography work
 
-**022 E1–9 unverified.** Evaluate after the enterprise changes, with the
-owner-selected Argon2id memory parameter of 524288 KiB. No production
-backfill or legacy acceptance window. **Backend k6 E2E: required** for the
-deployed login, renewal, retirement, revocation and transport outcomes in
-E2–9. Inventory and offline vectors have separate evidence.
+**022: partial.** The [conformance record](cryptography-results.md) covers
+the selected 524288 KiB Argon2id profile, independent software authority,
+published controls and tested transport boundaries. No production backfill
+or legacy acceptance window is required. **Backend k6 E2E: required** for
+deployed sign-in, renewal, retirement, revocation and provider failures.
+Performance work is deferred to STORY-036 and excluded from GitHub CI.

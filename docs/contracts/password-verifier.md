@@ -56,6 +56,37 @@ mode can explicitly request `isolated_fixture`. Its process-random key,
 distinct record prefix and lack of persistence make it unsuitable for a
 deployment. The hosted browser campaign uses `standard`.
 
+### Operator inputs
+
+For either Compose entry point, set `OODHIVE_IAM_VERIFIER_DIR` to an
+absolute private directory outside the checkout. The default is the
+`oodhive-iam-verifier` sibling of the repository. Supply:
+
+- `profile.env` with `IAM_PASSWORD_VERIFIER__ORIGIN`,
+  `IAM_PASSWORD_VERIFIER__KEY_ID` and `IAM_PASSWORD_VERIFIER__VERSION`.
+  Set `IAM_PASSWORD_VERIFIER__PREVIOUS_UNTIL` only for an approved overlap.
+  Keep this file limited to non-secret metadata. It is optional at Compose
+  parse time so infrastructure-only commands work without an IAM profile.
+- `runtime/ca.crt` and `runtime/token`, readable by IAM's UID 1000.
+  Only the IAM container mounts `runtime`, read-only at `/run/iam-verifier`.
+  IAM requires a complete profile and a valid CA. Missing role material
+  denies password operations. The origin must be reachable over HTTPS
+  from IAM and match the provider certificate.
+
+The [Kind mesh](../../ops/deploy/apps/overlays/kind-mesh/README.md)
+consumes the same settings through a dedicated Secret supplied by the
+operator. The [native Kind chart](../../ops/deploy/charts/kind-minimal/README.md#iam-password-protection)
+uses its private application configuration directory. Both keep two
+workers and a 1,536 MiB IAM memory limit. Replace the role file atomically.
+Restart IAM when changing boot-time settings, including the CA or version.
+
+For a native host or the monolith, export the same metadata and set
+`IAM_PASSWORD_VERIFIER__PROFILE=standard`, `IAM_PASSWORD_VERIFIER__WORKERS=2`,
+`IAM_PASSWORD_VERIFIER__TLS_GROUP=X25519MLKEM768` and absolute host paths
+in `IAM_PASSWORD_VERIFIER__CA_FILE` and `IAM_PASSWORD_VERIFIER__TOKEN_FILE`.
+The shared config loader recognizes the `IAM_` prefix and `__` separators.
+Never pass the role value or underlying key in an environment variable.
+
 ## Bytes, limits and failure decisions
 
 Use the shared `password-kdf` implementation: Argon2id version 19,
@@ -95,6 +126,11 @@ or is cancelled. The worker deadline is 12 seconds; each provider call
 allows two seconds for connection establishment within four seconds total.
 These are component bounds, not an end-to-end response guarantee.
 
+Each call rereads the role file. A separate pool with one permit per
+configured worker bounds these blocking reads. There is no waiting queue.
+The caller stops waiting after two seconds. A cancelled or timed-out
+read keeps its permit until the blocking worker exits. No role is cached.
+
 **Known limitation (2026-12-20).** The owner accepts the current
 two-worker restriction. The 60 successful logins/s objective remains
 unqualified and belongs to the separate STORY-036.
@@ -110,8 +146,11 @@ Metadata is checked before work and after the MAC operation. A normal
 write or verification therefore makes three provider calls. The provider
 performs comparison. A malformed record, unavailable key, expired overlap
 or capacity refusal cannot become a password mismatch or authorize a
-session. Unknown, passwordless and disabled accounts also incur bounded
-work. The browser API returns a generic invalid-credential response for
+session. For a password of 1–4,096 UTF-8 bytes, unknown, passwordless and
+disabled accounts also incur bounded work. Outside those bounds, the
+browser returns `401 invalid_credentials` after proof and rate admission
+without consulting the account or the provider and without debiting a
+password mismatch. The browser API returns the same generic response for
 a mismatch and `503 authentication_unavailable` for unavailable verification.
 Independently valid sessions still require their own fresh proof, writer
 and revocation checks.

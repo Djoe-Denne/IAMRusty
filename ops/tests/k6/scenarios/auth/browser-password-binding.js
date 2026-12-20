@@ -50,6 +50,15 @@ function operator(index, name) {
   record(contract, name, result.status === 204, true);
 }
 
+async function invalidInputRefused(password, label) {
+  const known = await browserSession(origin);
+  const absent = await browserSession(origin);
+  const first = await known.password({ ...account, password }, `${label}-known`);
+  const second = await absent.password({ ...account, email: `unknown-${account.email}`, password }, `${label}-unknown`);
+  return genericRefusal(first) && genericRefusal(second) && first.body === second.body
+    && !known.sessionCookie() && !absent.sessionCookie();
+}
+
 async function assertVerifierOutage(owner) {
   operator(0, 'verifier-restricted');
   const independent = await browserSession(origin);
@@ -57,6 +66,10 @@ async function assertVerifierOutage(owner) {
   record(contract, 'verifier-outage-no-session', denied.status === 503
     && json(denied)?.error?.code === 'authentication_unavailable'
     && tokenless(denied) && noStore(denied) && !independent.sessionCookie(), true);
+  // The writer witness at restoration also requires zero mismatch debits.
+  record(contract, 'empty-password-uniform-refusal', await invalidInputRefused('', 'empty'), true);
+  record(contract, 'oversized-password-uniform-refusal',
+    await invalidInputRefused('é'.repeat(2048) + 'x', 'oversized'), true);
   record(contract, 'existing-session-independent',
     identity(await owner.account('read-during-outage'), account), true);
   operator(1, 'verifier-restored');

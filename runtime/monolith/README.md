@@ -10,6 +10,10 @@ Monolithe modulaire : un listener HTTP, cinq nests IAM / Telegraph / Hive / Mani
 
 ## J1 — hôte (infra compose + binaire)
 
+Before launching the monolith, provide the [IAM verifier settings](../../docs/contracts/password-verifier.md#operator-inputs)
+in the host environment. `just up-infra` does not provision this independent
+authority. Use absolute host file paths for the CA and restricted role.
+
 Le port **8080 doit être libre** (`iam-service` compose le prend). Ne pas utiliser le stub nginx de `ops/deploy/`.
 
 ```bash
@@ -47,5 +51,5 @@ Postgres/OpenFGA restent sur l’hôte (`just up-infra`) : le pod utilise `host.
 
 ## Documentation
 
-- [`docs/services/monolith.md`](../docs/services/monolith.md)
-- [`docs/platform/runtime.md`](../docs/platform/runtime.md)
+- [`docs/services/monolith.md`](../../docs/services/monolith.md)
+- [`docs/platform/runtime.md`](../../docs/platform/runtime.md)
