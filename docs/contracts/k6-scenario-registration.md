@@ -40,6 +40,17 @@ IAM account, a platform session or effective organization access.
 `auth-work-organizations` requires two independent owners and three organizations. The parent
 observes each organization on Hive's writer and waits for publication and
 the corresponding Sentinel Sync receipt. It never writes an OpenFGA tuple.
+
+`auth-organization-custody` runs next on `enterprise-work`. Its two owners
+use browser-bound project and administration requests. The parent owns a
+disposable Transit instance and a sequence of single-use operation tickets.
+For one revision only, a temporary check constraint blocks Hive confirmation.
+The parent observes the pending record on both writers, releases the fault
+and requires reconciliation by the deployed dispatcher. It never edits the
+project or the delivery decision. The separate dedicated-key fixture verifies
+partial loss, rotation of surviving dependencies and refusal of an incomplete
+restore. The unified report requires this shard's exact integer counters.
+
 `auth-work-ldap` uses the `work-ldap` lifecycle after this case and the
 bridge pilot. It requires the compiled Web bundle, its own Chromium receipt
 and a separate issuer for the actual IAM callbacks. Its HTTP request count

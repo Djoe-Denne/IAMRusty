@@ -406,7 +406,35 @@ def directory_phases(campaign, verify_test_only, verify_membership, advance):
     nova = _Directory(campaign, NOVA)
     require(nova.service_uid != directory.service_uid and nova.uid != directory.uid
             and nova.ip != directory.ip and nova.subject != directory.subject, "E2E_DIRECTORY_NOT_DISTINCT")
-    tickets = [secrets.token_urlsafe(32) for _ in DIRECTORY_PHASES]
+    def apply(phase):
+        if phase == "administration":
+            verify_test_only()
+        elif phase == "membership":
+            verify_membership()
+        elif phase in ("managed", "resume"):
+            advance(phase)
+        else:
+            directory.apply(phase)
+
+    try:
+        with operator_phases(DIRECTORY_PHASES, apply, "E2E_DIRECTORY_INCOMPLETE") as fixture:
+            yield fixture
+        nova._endpoint(True)
+        require(nova._subject("alex") == nova.subject, "E2E_NOVA_SUBJECT_CHANGED")
+    except BaseException as primary:
+        try:
+            directory.restore()
+        except Exception as cleanup:
+            raise primary from cleanup
+        raise
+    else:
+        directory.restore()
+
+
+@contextmanager
+def operator_phases(phases, apply, incomplete):
+    """Bound a fixed sequence of parent operations to opaque, one-use k6 tickets."""
+    tickets = [secrets.token_urlsafe(32) for _ in phases]
     completed = 0
     failure = None
 
@@ -429,15 +457,7 @@ def directory_phases(campaign, verify_test_only, verify_membership, advance):
                 self.send_error(403)
                 return
             try:
-                phase = DIRECTORY_PHASES[completed]
-                if phase == "administration":
-                    verify_test_only()
-                elif phase == "membership":
-                    verify_membership()
-                elif phase in ("managed", "resume"):
-                    advance(phase)
-                else:
-                    directory.apply(phase)
+                apply(phases[completed])
             except Exception as error:
                 failure = error
                 self.send_error(503)
@@ -446,27 +466,16 @@ def directory_phases(campaign, verify_test_only, verify_membership, advance):
             self.send_response(204)
             self.end_headers()
 
-    try:
-        with HTTPServer(("127.0.0.1", 0), Rendezvous) as server, ThreadPoolExecutor(max_workers=1) as worker:
-            listener = worker.submit(server.serve_forever, 0.1)
-            try:
-                yield {"port": server.server_port, "tickets": tickets}
-            finally:
-                server.shutdown()
-                listener.result()
-        if failure is not None:
-            raise failure
-        require(completed == len(tickets), "E2E_DIRECTORY_INCOMPLETE")
-        nova._endpoint(True)
-        require(nova._subject("alex") == nova.subject, "E2E_NOVA_SUBJECT_CHANGED")
-    except BaseException as primary:
+    with HTTPServer(("127.0.0.1", 0), Rendezvous) as server, ThreadPoolExecutor(max_workers=1) as worker:
+        listener = worker.submit(server.serve_forever, 0.1)
         try:
-            directory.restore()
-        except Exception as cleanup:
-            raise primary from cleanup
-        raise
-    else:
-        directory.restore()
+            yield {"port": server.server_port, "tickets": tickets}
+        finally:
+            server.shutdown()
+            listener.result()
+    if failure is not None:
+        raise failure
+    require(completed == len(tickets), incomplete)
 
 
 def create_dex(campaign, client_secret, callbacks):

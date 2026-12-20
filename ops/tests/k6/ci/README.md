@@ -143,6 +143,57 @@ run-specific Hive certificate identity and service credential. The reference
 is never part of a public report. This HTTP case qualifies the prerequisites;
 it does not assert an LDAP-authenticated IAM session.
 
+### Organization protection and recovery
+
+`auth-work-organizations` creates three organizations through the gateway
+with explicit shared, dedicated and enterprise choices. An identical
+creation replay must return the same organization. Changing an existing
+intent must fail. `auth-organization-custody` runs before directory grants,
+using the two actual administrators and a separate disposable OpenBao
+2.6.2 Transit instance. Its TLS certificate is bound to the run. Only Hive
+receives the three restricted workload credentials. The operator initializes
+the in-memory instance and supplies opaque references to the scenario.
+The deployment update checks the expected UID and prior configuration.
+The disposable Hive deployment uses `Recreate` to retire the initial
+process before activating the configured one. The parent verifies the
+provider health endpoint from this Hive Pod using its mounted CA and
+checks the receiver UID again. No provider credential is used by this probe.
+
+The scenario verifies that missing setup, cross-organization administration,
+an unapproved key and a failed replacement cannot admit a private write or
+displace a working key. It uses Manifesto's project API and waits for the
+real Sentinel Sync receipt. It exercises protected reads, edits and search,
+rotation across two backups, interrupted work, explicit withdrawal, provider
+refusal and reauthorization, and separate personal and dedicated projects.
+The operator can perform only the fixed sequence of single-use actions via
+the loopback channel. It observes version, copy, audit and opaque-reference
+counts on the writers. A separate refusal occurs after k6 queues an archive
+reference and before it requests a fresh proof for verification. The writer
+must record the refused operation, preserve the prior verification time and
+require explicit restoration. This models deferred submission by a client;
+the native test also defers a task inside the process. A failed campaign
+may report the last committed mode, operation and outcome from a closed list.
+The parent temporarily blocks confirmation of the second enterprise
+revision with a check constraint on the disposable Hive writer. It first
+verifies the original publication. While the constraint is active, the
+browser must receive no private text and the inventory must show only the
+original version. The parent matches the committed Manifesto receipt to
+the exact pending Hive preparation. It removes the constraint even on
+error. The running dispatcher must finish publication without another
+project mutation. A subsequent edit must succeed normally. The parent checks
+three confirmed enterprise revisions, the failed setup's discard receipt
+and no pending preparations or deliveries.
+In the dedicated organization the isolated operator creates versions two
+and three. It verifies the active writer version and both prior dependencies
+before retiring version one on this disposable key. The scenario requires
+version two's surviving record and backup copies to move to version three,
+preserves the permanent loss in the report, and refuses a complete restore.
+The case declares 71 checks and 135 HTTP requests.
+Never publish project text or provider material.
+This scenario covers application snapshots and project metadata; physical
+backup recovery and independent messaging or AI systems require separate
+qualification. See [the coverage matrix](../../../../docs/contracts/organization-custody.md).
+
 ### LDAP, SAML and native OIDC session qualification
 
 After the independent bridge pilot, `auth-work-ldap` binds an operator
@@ -481,12 +532,12 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   including restoration, `auth-oauth-browser` and any other unassigned cases.
 - `browser-account`: publishes `auth-browser-signup-setup`, then runs
   `auth-provider-link-email`, `auth-profile-email-request`,
-  `auth-profile-email-confirm`, `auth-browser-password-binding`,
-  `auth-browser-recovery-cutoff`, and `auth-browser-totp`.
+  `auth-profile-email-confirm`, `auth-browser-totp`, `auth-browser-password-binding`
+  and `auth-browser-recovery-cutoff`.
 - `enterprise-work`: seeds its own run-scoped signup accounts
-  (`publish_case=False`), runs the standalone `work-connect-browser` Chromium
-  pilot, then `auth-browser-logout`, `auth-work-organizations`, and
-  `auth-work-ldap`.
+  (`publish_case=False`), runs `auth-browser-logout`, `auth-work-organizations`,
+  `auth-organization-custody`, the standalone `work-connect-browser` Chromium
+  pilot and `auth-work-ldap`.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as

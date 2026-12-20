@@ -1,10 +1,10 @@
 ---
 id: STORY-034
 title: Rotate an organization key without losing protected content
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-12T16:00:16Z'
+updated_date: '2026-12-20T08:40:23Z'
 labels:
   - enterprise
   - business
@@ -32,7 +32,17 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - After a verified switch, new writes use the new version. Earlier records and backups remain readable while the necessary key versions are authorized.
-- [ ] #2 E2 - I can distinguish a successful switch from completed migration. An interrupted rotation can resume without losing content or duplicating it.
-- [ ] #3 E3 - Before retirement I can see unresolved dependencies, including backups. If an external key has been permanently destroyed, oodhive does not claim that dependent content is recoverable.
+- [x] #1 E1 - After a verified switch, new writes use the new version. Earlier records and backups remain readable while the necessary key versions are authorized.
+- [x] #2 E2 - I can distinguish a successful switch from completed migration. An interrupted rotation can resume without losing content or duplicating it.
+- [x] #3 E3 - Before retirement I can see unresolved dependencies, including backups. If an external key has been permanently destroyed, oodhive does not claim that dependent content is recoverable.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Rotation qualification tracked in STORY-034.01. New-write selection, historical migration, snapshot migration and irreversible provider loss require distinct evidence.
+
+E1–E3: [auth-organization-custody](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) verified the switch before migration completion, subsequent writes, old dependencies, resumable rewrap and both snapshot generations. The native destruction control recorded an irrecoverable old-version dependency. The administrative Web view distinguishes switch, outstanding dependencies and completion. Updated merge and visual review remain open.
+
+Rotation, dependency tracking and application snapshot recovery passed on [ad0a25c9](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599). The user-facing migration progress and recovery views await visual acceptance.
+<!-- SECTION:NOTES:END -->

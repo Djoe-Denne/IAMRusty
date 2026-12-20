@@ -53,14 +53,14 @@ pub async fn create_project(
     actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectResponse>), HttpError> {
-    tracing::info!("Creating project: {}", request.name);
+    tracing::info!("Creating project");
 
     let command = CreateProjectCommand::new(request, actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
@@ -143,7 +143,7 @@ pub async fn update_project(
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
@@ -160,10 +160,11 @@ pub async fn delete_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
 ) -> Result<(StatusCode, Json<()>), HttpError> {
     tracing::info!("Deleting project: {}", project_id);
 
-    let command = DeleteProjectCommand::new(project_id.id(), auth_user.user_id);
+    let command = DeleteProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     state
@@ -186,13 +187,7 @@ pub async fn list_projects(
     auth_user: OptionalAuthPrincipal,
     Query(params): Query<ProjectQueryParams>,
 ) -> Result<Json<ProjectListResponse>, HttpError> {
-    tracing::info!(
-        "Listing projects - owner_type: {:?}, owner_id: {:?}, status: {:?}, search: {:?}",
-        params.owner_type,
-        params.owner_id,
-        params.status,
-        params.search
-    );
+    tracing::info!("Listing projects");
 
     let (user_id, context) = super::public_read_identity(&auth_user);
     let command = ListProjectsCommand::new(
@@ -226,10 +221,11 @@ pub async fn publish_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
 ) -> Result<Json<ProjectResponse>, HttpError> {
     tracing::info!("Publishing project: {}", project_id);
 
-    let command = PublishProjectCommand::new(project_id.id(), auth_user.user_id);
+    let command = PublishProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
@@ -251,10 +247,11 @@ pub async fn archive_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
 ) -> Result<Json<ProjectResponse>, HttpError> {
     tracing::info!("Archiving project: {}", project_id);
 
-    let command = ArchiveProjectCommand::new(project_id.id(), auth_user.user_id);
+    let command = ArchiveProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
@@ -276,9 +273,10 @@ pub async fn suspend_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
 ) -> Result<Json<ProjectResponse>, HttpError> {
     tracing::info!("Suspending project: {}", project_id);
-    let command = SuspendProjectCommand::new(project_id.id(), auth_user.user_id);
+    let command = SuspendProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
     let result = state
         .command_service
@@ -298,9 +296,10 @@ pub async fn resume_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
 ) -> Result<Json<ProjectResponse>, HttpError> {
     tracing::info!("Resuming project: {}", project_id);
-    let command = ResumeProjectCommand::new(project_id.id(), auth_user.user_id);
+    let command = ResumeProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
     let result = state
         .command_service

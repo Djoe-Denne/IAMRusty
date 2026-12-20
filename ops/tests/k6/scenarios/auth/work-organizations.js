@@ -63,16 +63,29 @@ export default async function () {
   record(contract, 'second-owner-authenticated',
     identity(await second.password(other, 'second-password'), other, true) && Boolean(second.sessionCookie()), true);
   const slug = `k6-work-${target.run_id}`;
-  const created = await second.resource('POST', orgs, { name: slug, slug }, 'create-other');
+  const intent = crypto.randomUUID();
+  const choice = { name: slug, slug, protection: { mode: 'dedicated', intent } };
+  const created = await second.resource('POST', orgs, choice, 'create-other');
   const org = json(created);
-  record(contract, 'separate-organization-created', created.status === 200 && tokenless(created)
+  record(contract, 'separate-organization-created', created.status === 200 && noStore(created) && tokenless(created)
+    && org?.settings?.protection === 'dedicated'
     && uuid.test(org?.id) && org.id !== organization && org.owner_user_id === other.id && org.slug === slug, true);
+  const same = await second.resource('POST', orgs, choice, 'repeat-creation');
+  record(contract, 'same-protection-intent', same.status === 200 && json(same)?.id === org.id
+    && json(same)?.settings?.protection === 'dedicated', true);
+  const changed = await second.resource('POST', orgs, {
+    ...choice, slug: `altered-${target.run_id}`, protection: { mode: 'shared', intent },
+  }, 'altered-creation');
+  record(contract, 'changed-protection-intent-refused', changed.status === 409, true);
   const archiveSlug = `k6-archive-${target.run_id}`;
-  const archiveReply = await second.resource('POST', orgs, { name: archiveSlug, slug: archiveSlug }, 'create-archive');
+  const archiveReply = await second.resource('POST', orgs, {
+    name: archiveSlug, slug: archiveSlug, protection: { mode: 'enterprise', intent: crypto.randomUUID() },
+  }, 'create-archive');
   const archive = json(archiveReply);
   record(contract, 'sealed-population-created', archiveReply.status === 200 && tokenless(archiveReply)
     && uuid.test(archive?.id) && ![organization, org.id].includes(archive.id)
-    && archive.owner_user_id === other.id && archive.slug === archiveSlug, true);
+    && archive.owner_user_id === other.id && archive.slug === archiveSlug
+    && archive.settings?.protection === 'enterprise', true);
   record(contract, 'second-owner-logout', logoutConfirmed(await second.logout('second-end')), true);
 
   const first = await browserSession(target.origin);
@@ -81,7 +94,8 @@ export default async function () {
   const allowed = await first.resource('GET', `${orgs}/${organization}`, undefined, 'owner-organization');
   record(contract, 'owner-read-authorized', allowed.status === 200, true);
   record(contract, 'first-owner-projected', json(allowed)?.id === organization
-    && json(allowed)?.owner_user_id === owner.id && tokenless(allowed), true);
+    && json(allowed)?.owner_user_id === owner.id && json(allowed)?.settings?.protection === 'shared'
+    && tokenless(allowed), true);
   const list = await first.resource('GET', admin, undefined, 'owner-administration');
   record(contract, 'first-owner-admin-admitted', list.status === 200 && tokenless(list) && noStore(list)
     && Array.isArray(json(list)?.connections) && Array.isArray(json(list)?.registrations), true);

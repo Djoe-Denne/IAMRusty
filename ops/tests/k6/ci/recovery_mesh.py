@@ -126,7 +126,7 @@ timeout_seconds = 30
 
 
 def create_projection(campaign):
-    """Consume only Hive's queue in the disposable campaign. No grant seeding."""
+    """Consume the isolated Hive and Manifesto projection queue without grant seeding."""
     state = campaign.state
     values = state["values"]
     database = values["database"] + "_sentinel"
@@ -222,10 +222,13 @@ max_retries = 0
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
             "organization_created", "organization_updated", "organization_deleted",
             "member_joined", "member_removed", "member_roles_updated"))
+    manifesto_config = listener.format(port=8080) + config + projection_queue(values)
+    manifesto_config += '[queue.queues]\nproject_created = ["sentinel-sync-events"]\n'
     application_files = {
         "hive": campaign.directory_material.hive(hive_config),
-        "manifesto": campaign.directory_material.manifesto(data["k6.toml"]),
+        "manifesto": campaign.directory_material.manifesto(manifesto_config),
     }
+    campaign.custody_source = application_files["hive"]
     for service, config_files in application_files.items():
         campaign.secret(name + "-" + service, config_files)
     root = campaign.root / "private/pki"
@@ -279,7 +282,10 @@ max_retries = 0
         config_keys = sorted(application_files.get(service, {"k6.toml": None}))
         campaign.create({
             "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": deployment},
-            "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": {
+            # Hive restarts with a different custody configuration after
+            # creation. Do not serve old and new profiles concurrently.
+            "spec": {"replicas": 1, **({"strategy": {"type": "Recreate"}} if service == "hive" else {}),
+                     "selector": {"matchLabels": labels}, "template": {
                 "metadata": {"labels": labels | {"aiforall.dev/kind-minimal": "true"}},
                 "spec": {"automountServiceAccountToken": False, "securityContext": {
                     "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,

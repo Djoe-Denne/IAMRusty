@@ -220,6 +220,28 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.lpt_partition([], 2, 2)
 
+    def test_only_dedicated_provider_binaries_run_opt_in_tests_on_the_provisioned_shard(self):
+        for group, binary in (("hive", "organization_custody"), ("iam", "auth_password_authority")):
+            service = next(pkg for pkg in self.data["packages"] if pkg["name"] == group + "-service")
+            service["targets"].append({"name": binary, "kind": ["test"], "test": True})
+            owners = []
+            targets = p.test_targets(self.data, group, self.root)
+            for row in p.matrix_for(self.data, group, self.root)["include"]:
+                shard = row["shard"]
+                assigned = row["lane"] == "tests" and (service["name"], binary) in p.test_partition(targets, group, shard)
+                self.assertIs(row.get("transit", False), assigned)
+                for command in p.coverage_commands(self.data, group, row["lane"], shard, self.root):
+                    if binary in command:
+                        owners.append(shard)
+                        self.assertTrue(assigned)
+                        self.assertEqual(command[-4:], ["--test", binary, "--", "--include-ignored"])
+                        self.assertEqual(command.count("--test"), 1)
+                        self.assertEqual(command.count("--package"), 1)
+                        self.assertIn(service["name"], command)
+                    else:
+                        self.assertNotIn("--include-ignored", command)
+            self.assertEqual(len(owners), 1)
+
     def test_lpt_shards_isolate_heavy_targets_and_balance_loads(self):
         targets = p.test_targets(self.data, "telegraph", self.root)
         rows = [p.test_partition(targets, "telegraph", index) for index in range(4)]
@@ -624,6 +646,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(set(coverage["jobs"]), {"coverage"})
         self.assertNotIn("needs", coverage["jobs"]["coverage"])
         self.assertEqual(coverage["jobs"]["coverage"]["strategy"]["matrix"], "${{ fromJSON(inputs.matrix) }}")
+        transit, = [step for step in coverage["jobs"]["coverage"]["steps"] if "OODHIVE_TEST_BAO" in step.get("run", "")]
+        self.assertIn("matrix.transit == true", transit["if"])
+        self.assertNotIn("matrix.shard", transit["if"])
 
     def test_diagnostic_merge_and_canonical_sonar_admission_are_separate(self):
         merge = self.jobs["merge-coverage"]

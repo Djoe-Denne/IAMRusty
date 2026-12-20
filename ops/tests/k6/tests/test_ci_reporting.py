@@ -191,6 +191,25 @@ class ReportingTests(unittest.TestCase):
             metric = project(root)
             self.assertEqual((metric["status"], metric["passed"], metric["expected"]), ("passed", EXPECTED, EXPECTED))
 
+    def test_custody_requires_the_enterprise_writers_even_when_all_named_checks_pass(self):
+        for defect in ("missing", "pending", "lost", "untyped"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shard_public_fixtures(root / "shards")
+                path = root / "shards/k6-e2e-shard-enterprise-work-123-1"
+                value = json.loads((path / "correlation.json").read_text())
+                if defect == "missing":
+                    del value["custody"]
+                elif defect == "pending":
+                    value["custody"]["prepared"] = 1
+                elif defect == "lost":
+                    value["custody"]["lost_records"] = 0
+                else:
+                    value["custody"]["unsettled"] = False
+                dump(path, "correlation.json", value)
+                r.merge_shards(root / "shards", root / "source", H, SHA)
+                self.assertNotEqual(project(root)["status"], "passed")
+
     def test_merge_requires_identical_binary_inputs_and_valid_per_shard_image_ids(self):
         for failure in ("web", "binary", "runtime", "dockerfile", "missing-inputs", "image-id", "missing-role",
                         "sdk", "duplicate-run", "duplicate-shard"):

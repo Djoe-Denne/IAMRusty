@@ -8,6 +8,27 @@ use rustycog::core::error::DomainError;
 use std::str::FromStr;
 use uuid::Uuid;
 
+#[test]
+fn organization_creation_requires_an_explicit_closed_protection_choice() {
+    use hive_application::dto::CreateOrganizationRequest;
+    use serde_json::{from_value, json};
+    let mut payload = json!({"name":"Public directory label","slug":"enterprise"});
+    assert!(from_value::<CreateOrganizationRequest>(payload.clone()).is_err());
+    for mode in ["shared", "dedicated", "enterprise"] {
+        payload["protection"] = json!({"mode":mode,"intent":Uuid::new_v4()});
+        assert!(from_value::<CreateOrganizationRequest>(payload.clone()).is_ok());
+    }
+    for invalid in [
+        json!({"mode":"other","intent":Uuid::new_v4()}),
+        json!({"mode":"shared"}),
+        json!({"mode":"enterprise","intent":Uuid::new_v4(),"endpoint":"https://example.invalid"}),
+        json!({"mode":"dedicated","intent":Uuid::new_v4(),"ready":true}),
+    ] {
+        payload["protection"] = invalid;
+        assert!(from_value::<CreateOrganizationRequest>(payload.clone()).is_err());
+    }
+}
+
 fn sample_org() -> Organization {
     Organization::new(
         "Hive Org".to_string(),

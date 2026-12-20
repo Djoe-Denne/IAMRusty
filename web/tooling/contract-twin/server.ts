@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { TwinDirectory } from "./directory.ts";
+import { TwinProtection } from "./protection.ts";
 import {
   importPublicP256Jwk,
   isRecord,
@@ -88,6 +89,7 @@ interface PendingFlow {
 
 interface TwinState {
   directory: TwinDirectory;
+  protection: TwinProtection;
   accounts: Map<string, TwinAccount>;
   projects: Map<string, ReturnType<typeof makeContractProjectResponse>>;
   registrationsByOrg: Map<
@@ -153,6 +155,7 @@ function createDefaultState(): TwinState {
 
   return {
     directory: new TwinDirectory(),
+    protection: new TwinProtection(),
     accounts,
     projects,
     registrationsByOrg,
@@ -795,6 +798,25 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     res: ServerResponse,
     pathname: string,
   ): Promise<boolean> {
+    const create = pathname === "/hive/api/organizations" && req.method === "POST";
+    const protectedId = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/protection$/.exec(pathname)?.[1];
+    if (create || protectedId) {
+      const method = req.method ?? "GET";
+      const verified = await verifyOperationProof(req, pathname, true);
+      if (!verified?.session || verified.challenge.operation !== "request" || verified.challenge.targetPath !== pathname
+        || verified.challenge.targetMethod !== method || req.url !== pathname || !["POST", "GET"].includes(method)) {
+        recordAndSend(res, { method, path: pathname, status: 403 });
+        return true;
+      }
+      const requestBody = method === "POST" ? (await readJsonBody(req)).value : undefined;
+      const actor = verified.session.accountId;
+      const result = protectedId
+        ? state.protection.dispatch(actor, protectedId, method, requestBody)
+        : state.protection.create(actor, requestBody);
+      const operationId = create ? "hive.organizations.create" : method === "GET" ? "hive.protection.status" : "hive.protection.change";
+      recordAndSend(res, { method, path: pathname, requestBody, operationId, ...result });
+      return true;
+    }
     const directory = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/directory-provisioning$/.exec(pathname);
     if (directory) {
       const method = req.method ?? "GET";

@@ -385,6 +385,11 @@ class RestorationTests(unittest.TestCase):
 
         parent.run_work_connect = Mock(side_effect=bridge)
         parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
+        def custody(owner):
+            self.assertEqual(owner, {"email": "auth-browser-logout"})
+            order.append(c.evidence.CUSTODY_CASE)
+            return c.evidence.CUSTODY_CORRELATION
+        parent.run_custody = Mock(side_effect=custody)
         def ldap(owner):
             self.assertEqual(owner, {"email": "auth-browser-logout"})
             order.append(c.evidence.LDAP_CASE)
@@ -409,6 +414,8 @@ class RestorationTests(unittest.TestCase):
         parent.run_oauth.assert_called_once()
         parent.run_work_connect.assert_called_once()
         parent.run_work_organizations.assert_called_once()
+        parent.run_custody.assert_called_once()
+        self.assertEqual(parent.publish.call_args.args[1]["custody"], c.evidence.CUSTODY_CORRELATION)
         parent.run_link_email.assert_called_once()
         self.assertEqual([call.kwargs["confirmed"] for call in parent.verify_address_record.call_args_list],
                          [False, True])
@@ -758,6 +765,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(len(flat), len(set(flat)))
             self.assertEqual(set(flat), set(catalog))
             self.assertTrue(all(bucket for bucket in assigned))
+            self.assertEqual(c.shard_cases(catalog, "enterprise-work"), [
+                "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE,
+                c.evidence.WORK_CONNECT_CASE, c.evidence.LDAP_CASE,
+            ])
+            self.assertIn("auth-browser-password-binding", c.shard_cases(catalog, "browser-account"))
 
     def test_private_hosted_cluster_only(self):
         with self.assertRaises(b.Refused):

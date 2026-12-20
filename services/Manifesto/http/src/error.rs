@@ -8,6 +8,7 @@ use serde_json::json;
 
 #[derive(Debug)]
 pub enum HttpError {
+    ProtectionUnavailable,
     BadRequest { message: String },
     Unauthorized { message: String },
     Forbidden { message: String },
@@ -20,6 +21,10 @@ pub enum HttpError {
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (status, error_message) = match self {
+            Self::ProtectionUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Protected project unavailable".into(),
+            ),
             Self::BadRequest { message } => (StatusCode::BAD_REQUEST, message),
             Self::Unauthorized { message } => (StatusCode::UNAUTHORIZED, message),
             Self::Forbidden { message } => (StatusCode::FORBIDDEN, message),
@@ -47,6 +52,7 @@ pub fn error_mapper(error: CommandError) -> HttpError {
             _ => HttpError::Unauthorized { message },
         },
         CommandError::Business { code, message } => match code.as_str() {
+            "protection_unavailable" => HttpError::ProtectionUnavailable,
             "not_found" => HttpError::NotFound { message },
             "already_exists" | "conflict" => HttpError::Conflict { message },
             "permission_denied" | "forbidden" => HttpError::Forbidden { message },

@@ -1,3 +1,4 @@
+pub mod custody_policy;
 pub mod external_provider_service;
 pub mod invitation_service;
 pub mod member_service;

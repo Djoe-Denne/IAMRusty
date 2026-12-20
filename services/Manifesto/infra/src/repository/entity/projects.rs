@@ -7,6 +7,8 @@ pub struct Model {
     pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
+    pub content_id: Option<Uuid>,
+    pub content_revision: Option<i64>,
     pub status: String,
     pub owner_type: String,
     pub owner_id: Uuid,

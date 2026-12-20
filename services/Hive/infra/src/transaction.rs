@@ -1,3 +1,5 @@
+mod creation;
+
 use async_trait::async_trait;
 use chrono::Utc;
 use hive_application::{ApplicationError, HiveOutboxUnitOfWork};
@@ -336,6 +338,7 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         &self,
         mut organization: Organization,
         issuer: String,
+        protection: hive_domain::port::custody::Selection,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<Organization, ApplicationError> {
         rustycog::permission::PrincipalRef::new(&issuer, organization.owner_user_id).map_err(
@@ -351,9 +354,25 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
             )));
         }
         organization.owner_issuer = Some(issuer.clone());
+        if protection.intent.is_nil()
+            || organization.description.is_some()
+            || organization.avatar_url.is_some()
+        {
+            return Err(ApplicationError::Domain(DomainError::invalid_input(
+                "CREATION_SCOPE",
+            )));
+        }
+        organization.settings =
+            serde_json::json!({"visibility":"Private","protection":protection.mode});
         let txn = self.begin().await?;
         let result = async {
+            if let Some(previous) =
+                creation::reserve(&txn, &organization, &issuer, protection).await?
+            {
+                return Ok(previous);
+            }
             let saved = Self::persist_new_organization(&txn, &organization, &issuer).await?;
+            creation::initialize(&txn, &saved, &issuer, protection).await?;
             self.record(&txn, event.as_ref()).await?;
             Ok(saved)
         }

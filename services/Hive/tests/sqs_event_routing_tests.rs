@@ -203,12 +203,16 @@ async fn routes_organization_created_to_sentinel_sync_queue() {
     let owner_id = Uuid::new_v4();
     let token = owner_id;
     let create_body = CreateOrganizationRequest {
+        protection: hive_domain::port::custody::Selection {
+            mode: hive_domain::port::custody::Mode::Shared,
+            intent: Uuid::new_v4(),
+        },
         name: "SQS Routed Org".to_string(),
         slug: {
             let short_id = &Uuid::new_v4().to_string()[..8];
             format!("sqs-routed-org-{short_id}")
         },
-        description: Some("Created through SQS routing test".to_string()),
+        description: None,
         avatar_url: None,
     };
 
@@ -249,13 +253,19 @@ async fn routes_organization_updated_to_sentinel_sync_queue() {
         .await
         .expect("failed to grant organization admin");
 
-    let res = client
-        .put(format!("{server_url}/api/organizations/{}", org.id))
-        .browser_as(token)
-        .json(&serde_json::json!({
-            "name": "SQS Routed Org Updated",
-            "description": "Updated through SQS routing test"
-        }))
+    let update = || {
+        client
+            .put(format!("{server_url}/api/organizations/{}", org.id))
+            .browser_as(token)
+    };
+    let refused = update()
+        .json(&serde_json::json!({"description": "private-routing-sentinel"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let res = update()
+        .json(&serde_json::json!({"name": "SQS Routed Org Updated"}))
         .send()
         .await
         .unwrap();
@@ -263,6 +273,15 @@ async fn routes_organization_updated_to_sentinel_sync_queue() {
 
     let event = wait_for_single_event(&fixture, "organization_updated").await;
     assert_aggregate_id(&event, org.id);
+    assert_eq!(
+        event_payload(&event)["organization_name"],
+        "SQS Routed Org Updated"
+    );
+    assert_eq!(
+        event_payload(&event)["updated_fields"],
+        serde_json::json!(["name"])
+    );
+    assert!(!event.to_string().contains("private-routing-sentinel"));
     assert_payload_uuid(&event, "organization_id", org.id);
     assert_payload_uuid(&event, "updated_by_user_id", owner_id);
 }

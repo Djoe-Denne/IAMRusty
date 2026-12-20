@@ -23,10 +23,14 @@ const WEB_CSP: &str = concat!(
 
 async fn require_canonical_resource_path(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if let Some(id) = path.strip_prefix("/projects/").or_else(|| {
-        path.strip_prefix("/work-connections/")
-            .filter(|tail| *tail != "test/complete")
-    }) {
+    if let Some(id) = path
+        .strip_prefix("/projects/")
+        .or_else(|| path.strip_prefix("/organizations/"))
+        .or_else(|| {
+            path.strip_prefix("/work-connections/")
+                .filter(|tail| *tail != "test/complete")
+        })
+    {
         let is_canonical = id.len() == 36
             && id.bytes().enumerate().all(|(index, byte)| match index {
                 8 | 13 | 18 | 23 => byte == b'-',
@@ -40,66 +44,35 @@ async fn require_canonical_resource_path(request: Request, next: Next) -> Respon
 }
 
 fn routes(dist: &Path) -> Router {
-    let shell = Router::new()
-        .route("/", get_service(ServeFile::new(dist.join("index.html"))))
-        .route(
-            "/status",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/status/",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/projects/{id}",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/login",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/login/complete",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/account/settings",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/work-connections",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/work-connections/{id}",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/work-connections/test/complete",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/signup",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/signup/complete",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
-        .route(
-            "/verify-email",
-            get_service(ServeFile::new(dist.join("index.html"))),
-        )
+    let index = ServeFile::new(dist.join("index.html"));
+    let mut pages = Router::new();
+    for path in [
+        "/",
+        "/status",
+        "/status/",
+        "/projects/{id}",
+        "/login",
+        "/login/complete",
+        "/account/settings",
+        "/organizations",
+        "/organizations/{id}",
+        "/work-connections",
+        "/work-connections/{id}",
+        "/work-connections/test/complete",
+        "/signup",
+        "/signup/complete",
+        "/verify-email",
+    ] {
+        pages = pages.route(path, get_service(index.clone()));
+    }
+    let shell = pages
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         ))
         .merge(
             Router::new()
-                .route(
-                    "/reset-password",
-                    get_service(ServeFile::new(dist.join("index.html"))),
-                )
+                .route("/reset-password", get_service(index))
                 .layer(SetResponseHeaderLayer::overriding(
                     header::CACHE_CONTROL,
                     HeaderValue::from_static("no-store"),
@@ -157,6 +130,21 @@ mod tests {
 
     use super::*;
 
+    fn assert_shell_policy(response: &Response, shell: bool) {
+        let headers = response.headers();
+        if shell {
+            let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+            assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
+            assert!(csp.split("; ").any(|rule| rule == "default-src 'self'"));
+            assert!(csp.split("; ").any(|rule| rule == "img-src 'self' https:"));
+            assert!(csp.split("; ").any(|rule| rule == "frame-ancestors 'none'"));
+            assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        } else {
+            assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
+            assert!(!headers.contains_key(header::REFERRER_POLICY));
+        }
+    }
+
     #[tokio::test]
     async fn only_html_routes_get_the_app_shell_and_only_assets_are_immutable() {
         let dist = tempfile::tempdir().unwrap();
@@ -172,6 +160,18 @@ mod tests {
             ("/login/complete", StatusCode::OK, Some("no-cache")),
             ("/account/settings", StatusCode::OK, Some("no-cache")),
             ("/account/settings/other", StatusCode::NOT_FOUND, None),
+            ("/organizations", StatusCode::OK, Some("no-cache")),
+            (
+                "/organizations/6f31cf47-09e7-4321-9998-f97423cb57bc",
+                StatusCode::OK,
+                Some("no-cache"),
+            ),
+            ("/organizations/invalid", StatusCode::NOT_FOUND, None),
+            (
+                "/organizations/6F31CF47-09E7-4321-9998-F97423CB57BC",
+                StatusCode::NOT_FOUND,
+                None,
+            ),
             ("/work-connections", StatusCode::OK, Some("no-cache")),
             (
                 "/work-connections/6f31cf47-09e7-4321-9998-f97423cb57bc",
@@ -231,22 +231,7 @@ mod tests {
                 cache,
                 "{path}",
             );
-            if matches!(cache, Some("no-cache" | "no-store")) {
-                let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
-                    .to_str()
-                    .unwrap();
-                assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
-                assert!(csp.split("; ").any(|rule| rule == "default-src 'self'"));
-                assert!(csp.split("; ").any(|rule| rule == "img-src 'self' https:"));
-                assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
-            } else {
-                assert!(
-                    !response
-                        .headers()
-                        .contains_key(header::CONTENT_SECURITY_POLICY)
-                );
-                assert!(!response.headers().contains_key(header::REFERRER_POLICY));
-            }
+            assert_shell_policy(&response, matches!(cache, Some("no-cache" | "no-store")));
         }
     }
 }

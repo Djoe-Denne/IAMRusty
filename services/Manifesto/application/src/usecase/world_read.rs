@@ -27,7 +27,7 @@ pub fn member_is_project_admin(member: &ProjectMember) -> bool {
 
 async fn is_org_admin(
     project: &Project,
-    user_id: Uuid,
+    subject: &Subject,
     org_permission_checker: &Arc<dyn PermissionChecker>,
 ) -> Result<bool, ApplicationError> {
     if project.owner_type != OwnerType::Organization {
@@ -35,7 +35,7 @@ async fn is_org_admin(
     }
     org_permission_checker
         .check(
-            Subject::new(user_id),
+            subject.clone(),
             Permission::Admin,
             ResourceRef::new("organization", project.owner_id),
         )
@@ -63,12 +63,12 @@ async fn active_member(
 /// Returns [`ApplicationError`] when the caller is not allowed to mutate.
 pub async fn require_project_mutation_actor(
     project: &Project,
-    user_id: Uuid,
+    subject: &Subject,
     member_service: &Arc<dyn MemberService>,
     org_permission_checker: &Arc<dyn PermissionChecker>,
 ) -> Result<(), ApplicationError> {
-    let org_admin = is_org_admin(project, user_id, org_permission_checker).await?;
-    let member = active_member(project.id, user_id, member_service).await?;
+    let org_admin = is_org_admin(project, subject, org_permission_checker).await?;
+    let member = active_member(project.id, subject.user_id, member_service).await?;
     if project.status == ProjectStatus::Suspended {
         let allowed = member.as_ref().is_some_and(member_is_project_admin) || org_admin;
         if allowed {
@@ -93,17 +93,17 @@ pub async fn require_project_mutation_actor(
 pub async fn caller_can_read_component(
     project: &Project,
     component_id: Uuid,
-    user_id: Option<Uuid>,
+    subject: Option<&Subject>,
     member_service: &Arc<dyn MemberService>,
     org_permission_checker: &Arc<dyn PermissionChecker>,
 ) -> Result<bool, ApplicationError> {
     if allows_world_read(project) {
         return Ok(true);
     }
-    let Some(uid) = user_id else {
+    let Some(subject) = subject else {
         return Ok(false);
     };
-    if let Some(member) = active_member(project.id, uid, member_service).await? {
+    if let Some(member) = active_member(project.id, subject.user_id, member_service).await? {
         if member.is_project_owner()
             || member.has_permission("component", &PermissionLevel::Read)
             || member.has_permission(&component_id.to_string(), &PermissionLevel::Read)
@@ -112,7 +112,7 @@ pub async fn caller_can_read_component(
             return Ok(true);
         }
     }
-    is_org_admin(project, uid, org_permission_checker).await
+    is_org_admin(project, subject, org_permission_checker).await
 }
 
 /// Fail-closed world-read gate used after `OpenFGA` middleware.
@@ -124,25 +124,26 @@ pub async fn caller_can_read_component(
 /// org-owned project, or an organization admin.
 pub async fn enforce_world_read_or_principal(
     project: &Project,
-    user_id: Option<Uuid>,
+    subject: Option<&Subject>,
     member_service: &Arc<dyn MemberService>,
     org_permission_checker: &Arc<dyn PermissionChecker>,
 ) -> Result<(), ApplicationError> {
     if allows_world_read(project) {
         return Ok(());
     }
-    let Some(uid) = user_id else {
+    let Some(subject) = subject else {
         return Err(permission_denied(
             "Public-read is not available for this project",
         ));
     };
+    let uid = subject.user_id;
     if project.status == ProjectStatus::Suspended {
         if let Some(member) = active_member(project.id, uid, member_service).await? {
             if member_is_project_admin(&member) {
                 return Ok(());
             }
         }
-        if is_org_admin(project, uid, org_permission_checker).await? {
+        if is_org_admin(project, subject, org_permission_checker).await? {
             return Ok(());
         }
         return Err(permission_denied(
@@ -163,7 +164,7 @@ pub async fn enforce_world_read_or_principal(
         };
         let allowed = org_permission_checker
             .check(
-                Subject::new(uid),
+                subject.clone(),
                 org_permission,
                 ResourceRef::new("organization", project.owner_id),
             )

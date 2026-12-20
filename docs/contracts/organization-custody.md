@@ -28,8 +28,9 @@ protected object is unsupported.
    archived projects and suspended projects. The
    [mapper and list filters](../../services/Manifesto/infra/src/repository/project_repository.rs)
    and [transactional writer](../../services/Manifesto/infra/src/transaction.rs)
-   currently use clear fields. Resolve the real owner from the project
-   writer. Bind the payload to that organization, project and version.
+   now retain the placeholder `Protected project`, an opaque record ID
+   and its revision. Resolve the real owner from the project writer.
+   Bind the payload to that organization, project and version.
    Refuse unsupported ownership transfers or publications before moving
    content across boundaries. Keep personal projects independent.
 3. **Events, history and asynchronous copies — producing service.** The
@@ -125,9 +126,11 @@ Select provider location and replication regions before activation. Even
 opaque references, activity timing and wrapped keys are subject to residency
 rules. Budget at least one remote operation per object read or write, plus
 metadata and readiness checks. A search over N protected objects can require
-N unwraps. Measure latency, throughput, retries, rate limits and actual
-provider or self-hosting cost separately. Never reduce these costs by
-caching an authorization or a reusable data key. Current authorization
+N unwraps. Each provider call depends on network and provider availability.
+Hive sets a two-second connect timeout and a four-second request timeout
+and disables automatic retries. These are client settings. End-to-end
+latency and metered costs remain unqualified. Never cache an authorization
+or a reusable data key to avoid the provider call. Current authorization
 applies when work is admitted; completed disclosure and already admitted
 in-memory processing cannot be undone by a subsequent refusal.
 
@@ -142,3 +145,129 @@ its remaining dependent records unrecoverable.
 storage, search, job start, rotation, interruption, restoration and denial.
 Keep simulated, native provider and deployed evidence separate. This
 inventory is the design deliverable for STORY-032.01.
+
+## Operating the implemented paths
+
+The browser entry point is **Account settings → Organisations et chiffrement**.
+Choose `shared`, `dedicated` or `enterprise` explicitly. A retry of the
+confirmed form reuses the same intent. A successful creation returns the
+effective mode; it does not authorize storage. Open the organization and
+verify the selected key. Platform modes select the corresponding operator
+profile. For enterprise mode, supply the approved reference UUID. An
+incorrect alternative cannot displace an existing binding. Reopen an
+organization using its administration UUID. Each read and action requires
+a fresh browser proof; the action also carries the generation reviewed.
+
+Hive loads `[[custody]]` entries from its service configuration. Each entry
+contains a distinct `reference`, `mode`, HTTPS `origin`, Transit `key`,
+`ca_file` and restricted `token_file`. Supply `organization` for dedicated
+and enterprise profiles only. Provision the key before verification. Limit
+the application identity to reading its own key metadata and using
+`encrypt`, `decrypt` and `rewrap` on that exact key. Keep provisioning,
+policy changes, rotation and retirement outside this identity. The
+Manifesto adapter requires the approved Hive CA and client certificate
+plus distinct files for `token_file` and `custody_token_file`. Hive pins
+the corresponding client leaf and separate credential digests. Network
+destinations, tokens and key bytes are never browser inputs.
+
+Access is checked on each use. A ready-state read makes two provider
+requests (metadata and unwrap). A new write makes four (metadata, continuity
+check, wrapping and round-trip verification). The isolated OpenBao 2.6.2
+fixture used no metered KMS. Reads, writes and scheduled work
+must stop when denied; removing the denial alone does not reopen a blocked
+organization. Restore explicitly and verify the resulting state.
+
+### Project publication and reconciliation
+
+Manifesto reserves a random record ID on its writer before sending a private
+`prepare` command to Hive. The reservation contains the organization, project,
+revision and issuer-qualified actor. Hive stores the encrypted candidate
+outside the readable inventory. A project update commits its revision check,
+opaque reference, authorization events and confirmation decision in one
+Manifesto transaction. Creation also commits the initial owner permissions.
+
+After commit, Manifesto delivers `settle` to the same authenticated peer.
+Hive moves only that candidate into the inventory. It accepts a replay of
+the exact outcome and rejects a different actor, scope, revision or decision.
+An earlier cancellation prevents a delayed preparation. Settlement records
+a past writer decision; it cannot unwrap content, grant access or restore a
+withdrawn key. Only confirmed records participate in reads, backups and rotation.
+
+A conflict cancels a reservation only if the writer still reports it as
+uncommitted. After an uncertain response a replica retries the durable
+decision without replaying the project mutation. The dispatcher claims up
+to four due receipts using `SKIP LOCKED` and contacts Hive after releasing
+the writer lock. After five minutes an uncommitted reservation can only be
+discarded. A committed receipt never expires into a discard. If confirmation
+is unavailable, the response exposes no protected text. Recheck the project
+before submitting a new mutation.
+
+For lists, current access and successful recovery precede counts, offsets and
+continuation. A search opens at most 256 admitted candidates and retains
+decrypted fields only for the requested page. A scoped provider refusal
+returns an unavailable outcome. An unscoped search omits unavailable projects.
+
+### Rotation and restoration
+
+Create a new key version with the operator identity, then verify and select
+it in Hive. Repeat `advance` for live and historical records and
+`rewrap_backup` per snapshot, in batches of at most four. The dependency
+counts include each snapshot's encrypted manifest. Test restoration again
+after a rewrap. Snapshot limits are 64 records and 32 snapshots per
+organization. The test verifies a copy in isolated memory and never
+replaces the live database. Review infrastructure backups separately before
+retiring any version. When the provider confirms destruction, the affected
+copies cannot be recovered. The writer excludes destroyed versions before
+selecting the next batch. Each chosen envelope is authenticated before
+rewrapping. A successful batch clears the snapshot verification stamp.
+The per-snapshot `remaining` and `lost` counts include the manifest.
+An administrator can still protect surviving records and copies. A complete
+restore requires the authenticated manifest, every expected record and a
+successful unwrap and integrity check for each. A partial rotation cannot
+certify a restore.
+
+The active business integration is private organization project names and
+descriptions, including historical versions, authorized in-memory search
+over at most 256 candidates and application snapshots. Generic record tests
+use synthetic messages, attachment chunks and manifests, drafts, indexes,
+embeddings, prompts and generated output. They establish the storage
+primitive's behavior only. They do not qualify independent applications,
+physical backups, third-party inference or a production job queue.
+
+### Qualification record
+
+The [hosted run on `922677ca`](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738)
+completed all 52 organization checks with the real TLS provider. The
+writer observed three policies, two versions, two independent data keys
+and nonces, two rewrapped records, two snapshots, three verified restorations
+and one refused restoration check. Manifesto stored only the reference
+and revision alongside the public placeholder. Both cleanup receipts and
+certificate restoration passed. The final GitHub revision check failed
+because `master` advanced during the campaign. These observations describe
+the tested tree, not the freshness of a later pull request.
+
+The [next run on `f09c7501`](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599)
+passed the hosted campaign and final revision check. The producer
+`50599394373`, attempt 1, supplied the binaries for merge `ad0a25c9`.
+All 52 custody controls and the same writer counts passed, along with
+the complete 17-case catalogue, SAN restoration and both cleanups.
+
+In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, deliberate
+destruction of an old version made the dependent snapshot unrecoverable;
+loss of connectivity alone left the dependency status undetermined.
+
+The [review campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50629433370)
+tested merge `3c863265` with the five artifacts from producer `50628612360`,
+attempt 1. Its 71 custody checks passed. The two writers agreed on the
+pending revision while Hive could not confirm it. The public response
+withheld project text and the inventory retained the original version.
+After the dispatcher recovered that exact record, a separate edit succeeded.
+The enterprise inventory contained three confirmed revisions and one
+discard decision, with no pending preparation or delivery.
+
+The dedicated organization retained a lost record and a lost backup copy.
+One surviving record and two backup envelopes moved to version three.
+The surviving project remained readable and complete restoration was
+refused. Withdrawal separately blocked a deferred verification until an
+explicit positive check. All three sandboxed browser receipts, SAN
+restoration, independent cleanup and the final revision check passed.

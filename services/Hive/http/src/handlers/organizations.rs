@@ -1,6 +1,7 @@
 use axum::{
     extract::{Path, Query, State},
-    response::Json,
+    http::header,
+    response::{IntoResponse, Json, Response},
 };
 use hive_application::{
     CreateOrganizationCommand, CreateOrganizationRequest, DeleteOrganizationCommand,
@@ -26,7 +27,7 @@ fn error_mapper(error: &CommandError) -> HttpError {
             message: error.to_string(),
         },
         CommandError::Business { code, message }
-            if code
+            if code == "creation_conflict" || code
                 == hive_domain::port::repository::directory_enrollment::PENDING_DELETION_RULE =>
         {
             HttpError::Conflict {
@@ -58,8 +59,8 @@ pub async fn create_organization(
     State(state): State<AppState>,
     auth_user: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateOrganizationRequest>,
-) -> Result<Json<OrganizationResponse>, HttpError> {
-    tracing::info!("Creating organization: {}", request.name);
+) -> Result<Response, HttpError> {
+    tracing::info!("Creating organization");
 
     let command = CreateOrganizationCommand::new(
         request,
@@ -74,7 +75,7 @@ pub async fn create_organization(
         .await
         .map_err(|e| error_mapper(&e))?;
 
-    Ok(Json(result))
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
 /// Get an organization by ID

@@ -1,4 +1,6 @@
 mod common;
+#[path = "transaction_readiness_tests/publication.rs"]
+mod publication;
 
 use std::sync::{Arc, Mutex};
 

@@ -17,6 +17,42 @@ pub type ProjectReadScope = std::collections::BTreeMap<Uuid, std::collections::B
 
 pub const OWNER_BATCH: usize = 64;
 
+/// An opaque write intent. Neither payloads nor credentials belong in the outbox.
+#[derive(Clone)]
+pub struct ProjectPublication {
+    pub organization: Uuid,
+    pub project: Uuid,
+    pub revision: i64,
+    pub record: Uuid,
+    pub actor: rustycog::permission::PrincipalRef,
+}
+
+impl ProjectPublication {
+    #[must_use]
+    pub const fn scope(&self) -> super::service::ProjectScope<'_> {
+        super::service::ProjectScope {
+            organization: self.organization,
+            project: self.project,
+            revision: self.revision,
+            actor: &self.actor,
+        }
+    }
+}
+
+/// Reserve before contacting Hive. Only the transaction committing the
+/// project and its events may turn a reservation into a confirmation.
+#[async_trait]
+pub trait ProjectPublicationOutbox: Send + Sync {
+    async fn reserve_publication(&self, write: &ProjectPublication) -> Result<(), DomainError>;
+    async fn discard_uncommitted(&self, record: Uuid) -> Result<bool, DomainError>;
+    async fn due_publications(&self) -> Result<Vec<(ProjectPublication, bool)>, DomainError>;
+    async fn acknowledge_publication(
+        &self,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), DomainError>;
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProjectListFilters {
     pub owner_type: Option<OwnerType>,

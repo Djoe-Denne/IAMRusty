@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use manifesto_application::{ApplicationError, OrgScopeLookup};
-use rustycog::permission::{OpenFgaPermissionChecker, RelationshipTuple};
+use rustycog::permission::{OpenFgaPermissionChecker, RelationshipTuple, Subject};
 use uuid::Uuid;
 
 /// Resolves org viewer/admin scopes from stored `OpenFGA` tuples.
@@ -18,9 +18,9 @@ impl OpenFgaOrgScopeLookup {
 
     async fn org_tuples_for_user(
         &self,
-        user_id: Uuid,
+        subject: &Subject,
     ) -> Result<Vec<RelationshipTuple>, ApplicationError> {
-        let user = format!("user:{user_id}");
+        let user = subject.to_string();
         let tuples = self
             .checker
             .read_tuples(Some(user.as_str()), None, Some("organization:"))
@@ -61,13 +61,13 @@ fn org_ids_matching(tuples: &[RelationshipTuple], predicate: fn(&str) -> bool) -
 
 #[async_trait]
 impl OrgScopeLookup for OpenFgaOrgScopeLookup {
-    async fn org_ids_where_viewer(&self, user_id: Uuid) -> Result<Vec<Uuid>, ApplicationError> {
-        let tuples = self.org_tuples_for_user(user_id).await?;
+    async fn org_ids_where_viewer(&self, subject: &Subject) -> Result<Vec<Uuid>, ApplicationError> {
+        let tuples = self.org_tuples_for_user(subject).await?;
         Ok(org_ids_matching(&tuples, is_viewer_relation))
     }
 
-    async fn org_ids_where_admin(&self, user_id: Uuid) -> Result<Vec<Uuid>, ApplicationError> {
-        let tuples = self.org_tuples_for_user(user_id).await?;
+    async fn org_ids_where_admin(&self, subject: &Subject) -> Result<Vec<Uuid>, ApplicationError> {
+        let tuples = self.org_tuples_for_user(subject).await?;
         Ok(org_ids_matching(&tuples, is_admin_relation))
     }
 }

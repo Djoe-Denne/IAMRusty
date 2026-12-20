@@ -27,12 +27,31 @@ impl ProjectMapper {
     ///
     /// Returns [`DomainError`] if a persisted enum field is not a recognized value.
     pub fn to_domain(model: projects::Model) -> Result<Project, DomainError> {
+        let owner_type = OwnerType::from_str(&model.owner_type)?;
+        let protected = match (owner_type, model.content_id, model.content_revision) {
+            (OwnerType::Personal, None, None) => None,
+            (OwnerType::Organization, Some(record), Some(revision))
+                if !record.is_nil()
+                    && (0..=model.revision).contains(&revision)
+                    && model.name == manifesto_domain::entity::project::PROTECTED_LABEL
+                    && model.description.is_none()
+                    && model.visibility != "public" =>
+            {
+                Some(manifesto_domain::entity::project::ProtectedContent { record, revision })
+            }
+            _ => {
+                return Err(DomainError::internal_error(
+                    "Inconsistent project protection",
+                ))
+            }
+        };
         Ok(Project {
             id: model.id,
             name: model.name,
             description: model.description,
             status: ProjectStatus::from_str(&model.status)?,
-            owner_type: OwnerType::from_str(&model.owner_type)?,
+            protected,
+            owner_type,
             owner_id: model.owner_id,
             created_by: model.created_by,
             visibility: Visibility::from_str(&model.visibility)?,
@@ -51,6 +70,8 @@ impl ProjectMapper {
             id: ActiveValue::Set(project.id),
             name: ActiveValue::Set(project.name.clone()),
             description: ActiveValue::Set(project.description.clone()),
+            content_id: ActiveValue::Set(project.protected.map(|p| p.record)),
+            content_revision: ActiveValue::Set(project.protected.map(|p| p.revision)),
             status: ActiveValue::Set(project.status.as_str().to_string()),
             owner_type: ActiveValue::Set(project.owner_type.as_str().to_string()),
             owner_id: ActiveValue::Set(project.owner_id),
@@ -311,14 +332,29 @@ impl ProjectWriteRepositoryImpl {
     where
         C: ConnectionTrait,
     {
-        let exists = Projects::find_by_id(project.id)
+        let existing = Projects::find_by_id(project.id)
             .one(db)
             .await
-            .map_err(|e| DomainError::internal_error(&e.to_string()))?
-            .is_some();
+            .map_err(|_| DomainError::internal_error("Project writer unavailable"))?;
+        if project.owner_type == OwnerType::Organization
+            && (project.protected.is_none()
+                || project.name != manifesto_domain::entity::project::PROTECTED_LABEL
+                || project.description.is_some()
+                || project.visibility == Visibility::Public)
+            || project.owner_type == OwnerType::Personal && project.protected.is_some()
+            || existing.as_ref().is_some_and(|row| {
+                row.owner_type != project.owner_type.as_str()
+                    || project.owner_type == OwnerType::Organization
+                        && row.owner_id != project.owner_id
+            })
+        {
+            return Err(DomainError::invalid_input(
+                "Invalid project protection boundary",
+            ));
+        }
 
         let active_model = ProjectMapper::to_active_model(project);
-        if exists {
+        if existing.is_some() {
             let result = active_model
                 .update(db)
                 .await

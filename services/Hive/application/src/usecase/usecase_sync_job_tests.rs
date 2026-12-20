@@ -542,6 +542,7 @@ impl HiveOutboxUnitOfWork for Probe {
         &self,
         _: Organization,
         _: String,
+        _: hive_domain::port::custody::Selection,
         _: Box<dyn DomainEvent + 'static>,
     ) -> Result<Organization, ApplicationError> {
         panic!("unexpected organization creation");

@@ -1,6 +1,35 @@
 use async_trait::async_trait;
 use rustycog::core::error::DomainError;
+use rustycog::permission::PrincipalRef;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Taken from the authorized project, never a caller-provided decryption scope.
+#[derive(Clone, Copy, Serialize)]
+pub struct ProjectScope<'a> {
+    pub organization: Uuid,
+    pub project: Uuid,
+    pub revision: i64,
+    pub actor: &'a PrincipalRef,
+}
+
+/// Workload-only protection service. The owning service authorizes each operation.
+#[async_trait]
+pub trait ProjectCustody: Send + Sync {
+    async fn prepare(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        payload: &str,
+    ) -> Result<(), DomainError>;
+    async fn settle(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), DomainError>;
+    async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError>;
+}
 
 /// Fresh Hive decision for an authenticated action. Independent grants still
 /// require the existing project and `OpenFGA` checks.

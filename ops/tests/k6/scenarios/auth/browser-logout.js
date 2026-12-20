@@ -12,7 +12,7 @@ function resources(name) {
   return [
     {
       service: 'hive', method: 'POST', path: '/hive/api/organizations',
-      body: { name, slug: name }, status: 200,
+      body: { name, slug: name, protection: { mode: 'shared', intent: crypto.randomUUID() } }, status: 200,
       belongsToAccount: (body) => body?.slug === name && body.owner_user_id === account.id,
     },
     {

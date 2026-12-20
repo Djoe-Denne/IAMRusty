@@ -260,23 +260,6 @@ impl OrganizationUseCaseImpl {
         }
     }
 
-    /// Publish organization created event
-    async fn publish_organization_created_event(
-        &self,
-        organization: &Organization,
-    ) -> Result<(), ApplicationError> {
-        let mut event = OrganizationCreatedEvent::new(
-            organization.id,
-            organization.name.clone(),
-            organization.slug.clone(),
-            organization.owner_user_id,
-            organization.created_at,
-        );
-        event.owner_issuer = organization.owner_issuer.clone();
-        self.record_or_publish_event(HiveDomainEvent::OrganizationCreated(event).into())
-            .await
-    }
-
     fn organization_updated_event(
         organization: &Organization,
         request: &UpdateOrganizationRequest,
@@ -346,46 +329,46 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
         user_id: Uuid,
         issuer: &str,
     ) -> Result<OrganizationResponse, ApplicationError> {
-        // Create the organization
-        let mut organization = Organization::new(
-            request.name.clone(),
-            request.slug.clone(),
-            request.description.clone(),
-            user_id,
-        )
-        .map_err(ApplicationError::Domain)?;
+        if request.protection.intent.is_nil()
+            || request.description.is_some()
+            || request.avatar_url.is_some()
+        {
+            return Err(ApplicationError::Domain(DomainError::invalid_input(
+                "CREATION_SCOPE",
+            )));
+        }
+        let outbox = self.outbox_unit_of_work.as_ref().ok_or_else(|| {
+            ApplicationError::internal_error(
+                "Protected organization creation requires a writer transaction",
+            )
+        })?;
+        let mut organization =
+            Organization::new(request.name.clone(), request.slug.clone(), None, user_id)
+                .map_err(ApplicationError::Domain)?;
         rustycog::permission::PrincipalRef::new(issuer, user_id).map_err(|_| {
             ApplicationError::Domain(DomainError::invalid_input("PRINCIPAL_INVALID"))
         })?;
         organization.owner_issuer = Some(issuer.to_owned());
+        let mut event = OrganizationCreatedEvent::new(
+            organization.id,
+            organization.name.clone(),
+            organization.slug.clone(),
+            organization.owner_user_id,
+            organization.created_at,
+        );
+        event.owner_issuer.clone_from(&organization.owner_issuer);
+        let saved_org = outbox
+            .create_organization(
+                organization,
+                issuer.to_string(),
+                request.protection,
+                HiveDomainEvent::OrganizationCreated(event).into(),
+            )
+            .await?;
 
-        let saved_org = if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
-            let mut event = OrganizationCreatedEvent::new(
-                organization.id,
-                organization.name.clone(),
-                organization.slug.clone(),
-                organization.owner_user_id,
-                organization.created_at,
-            );
-            event.owner_issuer.clone_from(&organization.owner_issuer);
-            outbox_unit_of_work
-                .create_organization(
-                    organization,
-                    issuer.to_string(),
-                    HiveDomainEvent::OrganizationCreated(event).into(),
-                )
-                .await?
-        } else {
-            let saved_org = self
-                .organization_service
-                .create_organization(&organization, issuer)
-                .await
-                .map_err(ApplicationError::Domain)?;
-            self.publish_organization_created_event(&saved_org).await?;
-            saved_org
-        };
-
-        Ok(Self::organization_to_response(&saved_org))
+        let mut response = Self::organization_to_response(&saved_org);
+        response.is_owner = Some(true);
+        Ok(response)
     }
 
     async fn get_organization(
@@ -412,6 +395,14 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
         rustycog::permission::PrincipalRef::new(issuer, user_id).map_err(|_| {
             ApplicationError::Domain(DomainError::invalid_input("PRINCIPAL_INVALID"))
         })?;
+        if request.description.is_some()
+            || request.avatar_url.is_some()
+            || request.settings.is_some()
+        {
+            return Err(ApplicationError::Domain(DomainError::invalid_input(
+                "PROTECTED_FIELDS",
+            )));
+        }
         let updated_organization = if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
             let mut organization = self
                 .organization_service
@@ -421,15 +412,6 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
             if let Some(new_name) = request.name.clone() {
                 organization.update_name(new_name)?;
             }
-            if let Some(new_description) = request.description.clone() {
-                organization.update_description(Some(new_description));
-            }
-            if let Some(new_avatar_url) = request.avatar_url.clone() {
-                organization.update_avatar_url(Some(new_avatar_url));
-            }
-            if let Some(new_settings) = request.settings.clone() {
-                organization.update_settings(new_settings);
-            }
             let event = Self::organization_updated_event(&organization, request, user_id, issuer);
             outbox_unit_of_work
                 .update_organization(organization, event.into())
@@ -437,13 +419,7 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
         } else {
             let updated_organization = self
                 .organization_service
-                .update_organization(
-                    organization_id,
-                    request.name.clone(),
-                    request.description.clone(),
-                    request.avatar_url.clone(),
-                    request.settings.clone(),
-                )
+                .update_organization(organization_id, request.name.clone(), None, None, None)
                 .await
                 .map_err(ApplicationError::Domain)?;
             self.publish_organization_updated_event(

@@ -57,6 +57,15 @@ impl Command for CreateOrganizationCommand {
     }
 
     fn validate(&self) -> Result<(), CommandError> {
+        if self.request.protection.intent.is_nil()
+            || self.request.description.is_some()
+            || self.request.avatar_url.is_some()
+        {
+            return Err(CommandError::validation(
+                "creation_scope",
+                "Supply a fresh protection intent and public directory fields only",
+            ));
+        }
         if self.request.name.trim().is_empty() {
             return Err(CommandError::validation(
                 "empty_name",
@@ -96,7 +105,18 @@ impl CommandHandler<CreateOrganizationCommand> for CreateOrganizationCommandHand
         self.organization_usecase
             .create_organization(&command.request, command.user_id, &command.issuer)
             .await
-            .map_err(|e| CommandError::business("create_failed", e.to_string()))
+            .map_err(|error| match error {
+                ApplicationError::Domain(DomainError::BusinessRuleViolation { rule })
+                    if rule == "CREATION_INTENT_CONFLICT" =>
+                {
+                    CommandError::business("creation_conflict", "Creation intent already used")
+                }
+                ApplicationError::Internal { .. } => CommandError::infrastructure(
+                    "creation_unavailable",
+                    "Creation writer unavailable",
+                ),
+                _ => CommandError::business("create_failed", "Organization creation refused"),
+            })
     }
 }
 
@@ -210,6 +230,15 @@ impl Command for UpdateOrganizationCommand {
     }
 
     fn validate(&self) -> Result<(), CommandError> {
+        if self.request.description.is_some()
+            || self.request.avatar_url.is_some()
+            || self.request.settings.is_some()
+        {
+            return Err(CommandError::validation(
+                "protected_fields",
+                "Only the public organization label can be updated here",
+            ));
+        }
         if let Some(ref name) = self.request.name {
             if name.trim().is_empty() {
                 return Err(CommandError::validation(

@@ -188,7 +188,7 @@ async fn lock_organization(
     .map_err(unavailable)
 }
 
-async fn lock_grant(
+pub async fn lock_grant(
     tx: &DatabaseTransaction,
     organization: Uuid,
     actor: &PrincipalRef,

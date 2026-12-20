@@ -30,7 +30,8 @@ foreach ($name in $names) {
         catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Cross-suite Manifesto selection accepted' } }
     }
 }
-$hiveBinaries = @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests')
+$hiveBinaries = @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
+                  'organization_custody', 'sqs_event_routing_tests')
 foreach ($name in $hiveBinaries) {
     if ((Resolve-ItTestBinary -Suites @('hive') -Binary $name) -cne $name) { throw 'Valid exact Hive selection rejected' }
     foreach ($badName in @($name.ToUpperInvariant(), (' ' + $name), ($name + ' '), ('tests/' + $name + '.rs'), ($name + '; anything'))) {
@@ -38,6 +39,9 @@ foreach ($name in $hiveBinaries) {
         catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Non-exact Hive binary accepted' } }
     }
     foreach ($badSuites in @(@('iam'), @('manifesto'), @('Hive'), @('hive','hive'), @('hive','manifesto'))) {
+        # Both packages own a target with this exact name. The package check below
+        # exercises each invocation, and mixed selections must still fail.
+        if ($name -ceq 'sqs_event_routing_tests' -and ($badSuites -join ',') -ceq 'iam') { continue }
         try { $null = Resolve-ItTestBinary -Suites $badSuites -Binary $name; throw 'unexpected-accept' }
         catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Cross-suite Hive selection accepted' } }
     }
@@ -89,6 +93,7 @@ $iamBinaries = @(
 foreach ($name in $iamBinaries) {
     if ((Resolve-ItTestBinary -Suites @('iam') -Binary $name) -cne $name) { throw 'Valid exact IAM selection rejected' }
     foreach ($suiteName in @('manifesto', 'hive', 'telegraph', 'lazaret', 'IAM')) {
+        if ($name -ceq 'sqs_event_routing_tests' -and $suiteName -ceq 'hive') { continue }
         try { $null = Resolve-ItTestBinary -Suites @($suiteName) -Binary $name; throw 'unexpected-accept' }
         catch { if ($_.Exception.Message -eq 'unexpected-accept') { throw 'Cross-suite IAM selection accepted' } }
     }
@@ -156,7 +161,10 @@ foreach ($selected in @('manifesto', 'iam', 'hive', 'lazaret', 'telegraph')) {
     foreach ($testBinary in $selections) {
         $script:seen = @()
         . ([scriptblock]::Create($branch.Extent.Text))
-        $expected = if ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }
+        $expected = if ($testBinary -ceq 'organization_custody') {
+                        @('test','--locked','-p','hive-service','--test','organization_custody','--','--include-ignored','--nocapture')
+                    }
+                    elseif ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }
                     else { @('test','-p',$packages[$selected],'--tests') }
         if (($script:seen -join '|') -cne ($expected -join '|')) { throw 'Actual Cargo arguments do not match the closed selection' }
     }

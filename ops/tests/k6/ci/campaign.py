@@ -72,6 +72,7 @@ BROWSER_ACCOUNT_SHARD_CASES = frozenset((
 ENTERPRISE_WORK_SHARD_CASES = frozenset((
     "auth-browser-logout",
     WORK_ORGANIZATIONS,
+    evidence.CUSTODY_CASE,
     evidence.WORK_CONNECT_CASE,
     evidence.LDAP_CASE,
 ))
@@ -749,7 +750,7 @@ class Campaign:
             marker.write("attempted")
         try:
             if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE,
-                                                          WORK_ORGANIZATIONS, *PROFILE_CASES):
+                                                          WORK_ORGANIZATIONS, evidence.CUSTODY_CASE, *PROFILE_CASES):
                 require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 fixture = output / "private/browser-account.json"
                 write_json(fixture, browser_account)
@@ -804,7 +805,10 @@ class Campaign:
                 "sandbox": child.sandbox if is_browser else None, "renderer_observed": child.renderer_observed if is_browser else None}
             if case not in self.state["completed_cases"]:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
-                                if child.cleanup is True else {"summary_status": "not_collected"})
+                               if child.cleanup is True else {"summary_status": "not_collected"})
+                if case == evidence.CUSTODY_CASE and child.cleanup is True:
+                    from custody_lab import failure_observation
+                    process["custody_observation"] = failure_observation(self)
                 if record["lifecycle"] == "san" and child.cleanup is True:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:
@@ -1094,6 +1098,10 @@ class Campaign:
                 require(browser_accounts is not None and "auth-browser-logout" in self.state["completed_cases"],
                         "E2E_BROWSER_FIXTURE_MISSING")
                 self.run_work_organizations(browser_accounts)
+            elif case == evidence.CUSTODY_CASE:
+                require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"],
+                        "E2E_CUSTODY_ORDER")
+                correlation["custody"] = self.run_custody(browser_accounts["auth-browser-logout"])
             elif record["lifecycle"] == "standard":
                 self.scenario(case)
             elif case == "auth-envoy-san-good":
@@ -1130,16 +1138,18 @@ class Campaign:
 
     def require_projection(self, organization, event_type="organization_created"):
         database = self.state["values"]["database"]
-        require(event_type in ("organization_created", "member_joined"), "E2E_WORK_EVENT_TYPE")
+        require(event_type in ("organization_created", "member_joined", "project_created"), "E2E_WORK_EVENT_TYPE")
+        require(str(uuid.UUID(organization)) == organization, "E2E_PROJECTION_AGGREGATE")
+        writer = database + ("_manifesto" if event_type == "project_created" else "_hive")
         # A browser phase may observe the event while the campaign owns its
         # publication stage. Do not write to the parent's state from that thread.
         observe = partial(self.sql, record_stage=False)
         event = observe("SELECT event_id::text FROM rustycog_outbox_events "
-                        f"WHERE aggregate_id='{organization}' AND event_type='{event_type}'", database + "_hive")
+                        f"WHERE aggregate_id='{organization}' AND event_type='{event_type}'", writer)
         require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", event),
                 "E2E_WORK_OWNER_EVENT")
         wait_for(lambda: observe(f"SELECT status FROM rustycog_outbox_events WHERE event_id='{event}'",
-                                  database + "_hive") == "published", "E2E_WORK_OUTBOX_NOT_PUBLISHED", 30)
+                                  writer) == "published", "E2E_WORK_OUTBOX_NOT_PUBLISHED", 30)
 
         def applied():
             state = observe("SELECT CASE WHEN last_error='OPENFGA_WRITE_FAILED' AND status='failed' "
@@ -1163,6 +1173,10 @@ class Campaign:
         require(len({first, second, archive}) == 3, "E2E_WORK_ORGANIZATION_ISOLATION")
         self.work_tenants = (first, second, archive)
         self.archive_admin = other
+
+    def run_custody(self, owner):
+        from custody_lab import run
+        return run(self, owner, evidence.CUSTODY_CASE, evidence.CUSTODY_CORRELATION)
 
     def run_work_connect(self):
         """Qualify the bridge and its peers independently of IAM account issuance."""

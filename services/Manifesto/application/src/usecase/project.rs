@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+mod protection;
 use chrono::Utc;
 use manifesto_configuration::BusinessConfig;
 use std::str::FromStr;
@@ -19,7 +20,9 @@ use manifesto_events::{
 };
 use rustycog::core::error::DomainError;
 use rustycog::events::{DomainEvent, EventPublisher};
-use rustycog::permission::{Permission, PermissionChecker, PrincipalRef, ResourceRef, Subject};
+use rustycog::permission::{
+    Permission, PermissionChecker, PrincipalPolicy, PrincipalRef, ResourceRef, Subject,
+};
 
 use crate::{
     dto::{
@@ -252,8 +255,11 @@ pub trait ProjectUseCase: Send + Sync {
     /// # Errors
     ///
     /// Returns [`ApplicationError`] if the delete is forbidden or persistence fails.
-    async fn delete_project(&self, project_id: Uuid, user_id: Uuid)
-        -> Result<(), ApplicationError>;
+    async fn delete_project(
+        &self,
+        project_id: Uuid,
+        actor: &PrincipalRef,
+    ) -> Result<(), ApplicationError>;
 
     /// List projects matching the given filters.
     ///
@@ -278,7 +284,7 @@ pub trait ProjectUseCase: Send + Sync {
     async fn publish_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError>;
 
     /// Archive a project.
@@ -289,7 +295,7 @@ pub trait ProjectUseCase: Send + Sync {
     async fn archive_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError>;
 
     /// Suspend an active project.
@@ -300,7 +306,7 @@ pub trait ProjectUseCase: Send + Sync {
     async fn suspend_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError>;
 
     /// Resume a suspended project.
@@ -311,8 +317,25 @@ pub trait ProjectUseCase: Send + Sync {
     async fn resume_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError>;
+}
+
+/// Project memberships, permissions and organization lists share the
+/// HTTP verifier's exact issuer policy.
+pub struct ProjectAccess {
+    pub policy: Arc<PrincipalPolicy>,
+    pub checker: Arc<dyn PermissionChecker>,
+}
+
+impl ProjectAccess {
+    fn subject(&self, actor: &PrincipalRef) -> Result<Subject, ApplicationError> {
+        // Local memberships and owner columns have platform UUID semantics.
+        // Reject an incompatible authority before either lookup or projection.
+        let denied = |_| ProjectUseCaseImpl::permission_denied("Platform membership required");
+        self.policy.platform_user_id(actor).map_err(denied)?;
+        Subject::from_principal(actor.clone(), &self.policy).map_err(denied)
+    }
 }
 
 /// Default [`ProjectUseCase`] implementation.
@@ -324,9 +347,11 @@ pub struct ProjectUseCaseImpl {
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     business_config: BusinessConfig,
     project_authorization_uow: Option<Arc<dyn ProjectAuthorizationUnitOfWork>>,
-    org_permission_checker: Arc<dyn PermissionChecker>,
+    access: ProjectAccess,
     org_scope: Arc<dyn OrgScopeLookup>,
     directory: Option<Arc<dyn OrganizationDirectory>>,
+    custody: Option<Arc<dyn manifesto_domain::ProjectCustody>>,
+    publications: Option<super::ProjectPublications>,
 }
 
 impl ProjectUseCaseImpl {
@@ -338,7 +363,7 @@ impl ProjectUseCaseImpl {
         permission_service: Arc<dyn PermissionService>,
         event_publisher: Arc<dyn EventPublisher<DomainError>>,
         business_config: BusinessConfig,
-        org_permission_checker: Arc<dyn PermissionChecker>,
+        access: ProjectAccess,
     ) -> Self {
         Self {
             project_service,
@@ -348,9 +373,11 @@ impl ProjectUseCaseImpl {
             event_publisher,
             business_config,
             project_authorization_uow: None,
-            org_permission_checker,
+            access,
             org_scope: Arc::new(NoopOrgScopeLookup),
             directory: None,
+            custody: None,
+            publications: None,
         }
     }
 
@@ -425,6 +452,7 @@ impl ProjectUseCaseImpl {
         project: &Project,
         actor: Option<&PrincipalRef>,
     ) -> Result<(), ApplicationError> {
+        let subject = actor.map(|p| self.access.subject(p)).transpose()?;
         match self.decision(project, actor, Permission::Read).await? {
             DirectoryVerdict::Denied => {
                 Err(Self::permission_denied("Organization access withdrawn"))
@@ -433,9 +461,9 @@ impl ProjectUseCaseImpl {
             DirectoryVerdict::Independent => {
                 enforce_world_read_or_principal(
                     project,
-                    actor.map(|p| p.subject),
+                    subject.as_ref(),
                     &self.member_service,
-                    &self.org_permission_checker,
+                    &self.access.checker,
                 )
                 .await
             }
@@ -574,6 +602,7 @@ impl ProjectUseCaseImpl {
         project: &Project,
         actor: &PrincipalRef,
     ) -> Result<(), ApplicationError> {
+        let subject = self.access.subject(actor)?;
         match self
             .decision(project, Some(actor), Permission::Write)
             .await?
@@ -585,9 +614,9 @@ impl ProjectUseCaseImpl {
             DirectoryVerdict::Independent => {
                 require_project_mutation_actor(
                     project,
-                    actor.subject,
+                    &subject,
                     &self.member_service,
-                    &self.org_permission_checker,
+                    &self.access.checker,
                 )
                 .await
             }
@@ -599,6 +628,7 @@ impl ProjectUseCaseImpl {
         actor: &PrincipalRef,
         request: &CreateProjectRequest,
     ) -> Result<(OwnerType, Uuid), ApplicationError> {
+        let subject = self.access.subject(actor)?;
         let kind = OwnerType::from_str(&request.owner_type)?;
         if kind == OwnerType::Personal {
             return Ok((kind, actor.subject));
@@ -606,7 +636,7 @@ impl ProjectUseCaseImpl {
         let owner = request.owner_id.ok_or_else(|| {
             ApplicationError::Validation("owner_id required for organization projects".into())
         })?;
-        if !self.organization_write(actor, owner).await? {
+        if !self.organization_write(actor, subject, owner).await? {
             return Err(Self::permission_denied(
                 "Not a writer on the target organization",
             ));
@@ -617,6 +647,7 @@ impl ProjectUseCaseImpl {
     async fn organization_write(
         &self,
         actor: &PrincipalRef,
+        subject: Subject,
         org: Uuid,
     ) -> Result<bool, ApplicationError> {
         if let Some(directory) = &self.directory {
@@ -629,9 +660,10 @@ impl ProjectUseCaseImpl {
                 DirectoryVerdict::Independent => (),
             }
         }
-        self.org_permission_checker
+        self.access
+            .checker
             .check(
-                Subject::new(actor.subject),
+                subject,
                 Permission::Write,
                 ResourceRef::new("organization", org),
             )
@@ -641,13 +673,14 @@ impl ProjectUseCaseImpl {
 
     async fn require_admin_on_project(
         &self,
-        user_id: Uuid,
+        actor: &PrincipalRef,
         project_id: Uuid,
     ) -> Result<(), ApplicationError> {
         let allowed = self
-            .org_permission_checker
+            .access
+            .checker
             .check(
-                Subject::new(user_id),
+                self.access.subject(actor)?,
                 Permission::Admin,
                 ResourceRef::new("project", project_id),
             )
@@ -687,7 +720,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         self.enforce_project_quota(owner_type, owner_id).await?;
 
         // Build project using domain entity builder
-        let project = Project::builder()
+        let mut project = Project::builder()
             .name(request.name.clone())
             .description(request.description.clone())
             .owner_type(owner_type)
@@ -696,6 +729,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             .visibility(visibility)
             .build()
             .map_err(ApplicationError::from)?;
+        let content = self.protect(&mut project, actor).await?;
 
         let mut owner_member =
             ProjectMember::new(project.id, user_id, MemberSource::Direct, Some(user_id));
@@ -713,15 +747,15 @@ impl ProjectUseCase for ProjectUseCaseImpl {
 
         let created_project =
             if let Some(project_authorization_uow) = &self.project_authorization_uow {
-                let (created_project, _owner_member) = project_authorization_uow
+                project_authorization_uow
                     .create_project_with_owner_permissions(
                         project,
                         owner_member,
                         &["project", "component", "member"],
                         project_created_event.into(),
                     )
-                    .await?;
-                created_project
+                    .await
+                    .map(|(saved, _)| saved)
             } else {
                 // Create project through service
                 let created_project = self.project_service.create_project(project).await?;
@@ -747,10 +781,10 @@ impl ProjectUseCase for ProjectUseCaseImpl {
                 let domain_ev: Box<dyn DomainEvent> = project_created_event.into();
                 self.event_publisher.publish(domain_ev.as_ref()).await?;
 
-                created_project
+                Ok(created_project)
             };
 
-        Ok(Self::project_to_response(&created_project))
+        self.finish_protected_write(created_project, content).await
     }
 
     async fn get_project(
@@ -759,8 +793,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         actor: Option<&PrincipalRef>,
     ) -> Result<ProjectResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
-        self.read_project(&project, actor).await?;
-        Ok(Self::project_to_response(&project))
+        self.readable(&project, actor).await
     }
 
     async fn get_project_detail(
@@ -769,8 +802,8 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         actor: Option<&PrincipalRef>,
     ) -> Result<ProjectDetailResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
-        self.read_project(&project, actor).await?;
-        let user_id = actor.map(|p| p.subject);
+        let response = self.readable(&project, actor).await?;
+        let subject = actor.map(|p| self.access.subject(p)).transpose()?;
 
         // Get components from component service
         let domain_components = self.component_service.list_components(&project_id).await?;
@@ -779,9 +812,9 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             if caller_can_read_component(
                 &project,
                 c.id,
-                user_id,
+                subject.as_ref(),
                 &self.member_service,
-                &self.org_permission_checker,
+                &self.access.checker,
             )
             .await?
             {
@@ -804,7 +837,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             .await?;
 
         Ok(ProjectDetailResponse {
-            project: Self::project_to_response(&project),
+            project: response,
             components,
             member_count,
         })
@@ -818,7 +851,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
     ) -> Result<ProjectResponse, ApplicationError> {
         let user_id = actor.subject;
         let mut project = self.project_service.get_project(&project_id).await?;
-        self.require_edit(&project, actor).await?;
+        self.for_edit(&mut project, actor).await?;
         let old_visibility = project.visibility;
 
         let visibility = request
@@ -832,7 +865,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             if old_visibility != new_visibility
                 && Self::visibility_involves_public(old_visibility, new_visibility)
             {
-                self.require_admin_on_project(user_id, project_id).await?;
+                self.require_admin_on_project(actor, project_id).await?;
             }
         }
 
@@ -860,6 +893,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             )
             .map_err(ApplicationError::from)?;
 
+        let content = self.protect(&mut project, actor).await?;
         let mut authz_events: Vec<Box<dyn DomainEvent>> = Vec::new();
         if let Some(new_visibility) = visibility {
             if old_visibility != new_visibility {
@@ -892,24 +926,18 @@ impl ProjectUseCase for ProjectUseCaseImpl {
 
         let updated_project = self
             .persist_project_with_authz_events(project, authz_events)
-            .await?;
-
-        Ok(Self::project_to_response(&updated_project))
+            .await;
+        self.finish_protected_write(updated_project, content).await
     }
 
     async fn delete_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<(), ApplicationError> {
+        let user_id = actor.subject;
         let project = self.project_service.get_project(&project_id).await?;
-        require_project_mutation_actor(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        drop(self.lifecycle_text(&project, actor).await?);
         let members = self
             .member_service
             .list_members(&project_id, None, true, 0, 10_000)
@@ -947,14 +975,14 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         actor: Option<&PrincipalRef>,
         pagination: &PaginationRequest,
     ) -> Result<ProjectListResponse, ApplicationError> {
-        let user_id = actor.map(|p| p.subject);
+        let subject = actor.map(|p| self.access.subject(p)).transpose()?;
         let page = pagination.page();
         let page_size = self.configured_page_size(pagination).max(1);
 
-        let (org_viewer_ids, org_admin_ids) = if let Some(uid) = user_id {
+        let (org_viewer_ids, org_admin_ids) = if let Some(ref subject) = subject {
             let (viewer, admin) = tokio::try_join!(
-                self.org_scope.org_ids_where_viewer(uid),
-                self.org_scope.org_ids_where_admin(uid),
+                self.org_scope.org_ids_where_viewer(subject),
+                self.org_scope.org_ids_where_admin(subject),
             )?;
             (viewer, admin)
         } else {
@@ -965,8 +993,8 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             owner_type,
             owner_id,
             status,
-            search,
-            viewer_user_id: user_id,
+            search: None,
+            viewer_user_id: subject.map(|s| s.user_id),
             org_viewer_ids,
             org_admin_ids,
             directory: None,
@@ -974,37 +1002,25 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             page_size,
         };
 
+        let term = search.as_deref().filter(|value| !value.is_empty());
+        if term.is_some_and(|s| s.len() > 255) {
+            return Err(ApplicationError::Validation(
+                "Search term is too long".into(),
+            ));
+        }
         self.scope_listing(&mut filters, actor).await?;
-        let projects = self.project_service.list_projects(filters.clone()).await?;
-        let total_count = self.project_service.count_projects(filters).await?;
-        let data = projects.iter().map(Self::project_to_response).collect();
-        let consumed = (u64::from(page) + 1) * u64::from(page_size);
-        let has_more = page < u32::MAX && consumed < u64::try_from(total_count).unwrap_or(0);
-        let next_cursor = has_more.then(|| (page + 1).to_string());
-        let pagination_response = PaginationResponse::new(next_cursor, has_more, Some(total_count));
-
-        Ok(ProjectListResponse {
-            data,
-            pagination: pagination_response,
-        })
+        self.authorized_page(filters, actor, term).await
     }
 
     async fn publish_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
-        // Validate can publish (checks for active components)
-        self.project_service.validate_publish(&project_id).await?;
-
+        let user_id = actor.subject;
         let mut project = self.project_service.get_project(&project_id).await?;
-        require_project_mutation_actor(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        let content = self.lifecycle_text(&project, actor).await?;
+        self.project_service.validate_publish(&project_id).await?;
         Self::reject_already_in_status(&project, ProjectStatus::Active)?;
 
         project
@@ -1021,22 +1037,17 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             .persist_project_with_authz_events(project, vec![event.into()])
             .await?;
 
-        Ok(Self::project_to_response(&published_project))
+        Ok(Self::response(&published_project, content))
     }
 
     async fn archive_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
+        let user_id = actor.subject;
         let mut project = self.project_service.get_project(&project_id).await?;
-        require_project_mutation_actor(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        let content = self.lifecycle_text(&project, actor).await?;
         Self::reject_already_in_status(&project, ProjectStatus::Archived)?;
 
         project
@@ -1058,22 +1069,17 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             .persist_project_with_authz_events(project, vec![event.into()])
             .await?;
 
-        Ok(Self::project_to_response(&archived_project))
+        Ok(Self::response(&archived_project, content))
     }
 
     async fn suspend_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
+        let user_id = actor.subject;
         let mut project = self.project_service.get_project(&project_id).await?;
-        require_project_mutation_actor(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        let content = self.lifecycle_text(&project, actor).await?;
         Self::reject_already_in_status(&project, ProjectStatus::Suspended)?;
         project
             .transition_status(ProjectStatus::Suspended)
@@ -1093,22 +1099,17 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         let suspended = self
             .persist_project_with_authz_events(project, vec![event.into()])
             .await?;
-        Ok(Self::project_to_response(&suspended))
+        Ok(Self::response(&suspended, content))
     }
 
     async fn resume_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
+        let user_id = actor.subject;
         let mut project = self.project_service.get_project(&project_id).await?;
-        require_project_mutation_actor(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        let content = self.lifecycle_text(&project, actor).await?;
         Self::reject_already_in_status(&project, ProjectStatus::Active)?;
         project
             .transition_status(ProjectStatus::Active)
@@ -1128,6 +1129,6 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         let resumed = self
             .persist_project_with_authz_events(project, vec![event.into()])
             .await?;
-        Ok(Self::project_to_response(&resumed))
+        Ok(Self::response(&resumed, content))
     }
 }

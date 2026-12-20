@@ -18,6 +18,8 @@ rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["ful
 
 # Utilities
 serde = { workspace = true }
+serde_json.workspace = true
+zeroize = "=1.8.2"
 uuid = { workspace = true }
 chrono = { workspace = true }
 validator = { workspace = true }

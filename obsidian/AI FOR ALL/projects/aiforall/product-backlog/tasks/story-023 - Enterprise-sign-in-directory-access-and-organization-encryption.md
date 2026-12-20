@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T08:30:00Z'
+updated_date: '2026-12-20T08:40:20Z'
 labels:
   - enterprise
   - epic
@@ -76,4 +76,8 @@ PR #153 merged as 4188f1ff. Tree 20ec16f94a10689a2dfbedac80441d5f1e443f36 is ide
 The [directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) executed the exact 4efd136c candidate on 37a5ea7f as 65d896b0: 16 cases, 470 checks and 457 requests, writer correlation, SAN restoration and both cleanups passed. The separate freshness job failed when #153 merged. These are historical observations; a fresh campaign must validate the current PR merge.
 
 The [fresh directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) passed both jobs (16 cases, 470 checks, 457 requests) using producer 50598763468. The merged federation result also passed its independent [master push CI and full k6 run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50597131122) on 4188f1ff. No Microsoft or visual acceptance is inferred.
+
+The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) accepted all 17 cases, 524 checks and 563 requests on c64cb746 (922677ca with base 37a5ea7f). It confirmed the directory and custody writer effects, including two interrupted SAML flows and no outstanding payloads. Both cleanups and SAN restoration passed. The separate final revision check failed when #153 advanced master. Repeat against the new merge; this result does not qualify Microsoft, hardware custody, separate AI or messaging services.
+
+The [updated custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) passed both jobs on ad0a25c9 (f09c7501 with base 4188f1ff; CI producer 50599394373 attempt 1). Confirmed 17/17 cases, 524/524 named checks, 563 requests, 52 custody controls, the three browser sandbox observations, exact directory and custody writer effects, certificate restoration and independent cleanup. Prior failed attempts remain recorded separately.
 <!-- SECTION:NOTES:END -->

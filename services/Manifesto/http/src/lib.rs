@@ -42,8 +42,17 @@ pub fn create_router(
     let builder = attach_member_routes(builder);
     attach_permission_routes(builder)
         .into_router()
+        .layer(axum::middleware::map_response(private_response))
         .merge(binding_snapshot_routes(state.clone(), grant_snapshot_auth))
         .merge(runtime_control_routes(state, runtime_origin_auth))
+}
+
+async fn private_response(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 fn runtime_control_routes(

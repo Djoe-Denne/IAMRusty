@@ -732,6 +732,20 @@ export async function browserDirectoryRequest(keyId: string, organization: strin
   return hiveRequest(keyId, path, signal, body, 50_000, 6 * 1024 * 1024);
 }
 
+/** Only public organization creation and the bounded administration report. */
+export async function browserProtectionRequest(
+  keyId: string, organization: string | null, signal: AbortSignal, body?: unknown,
+) {
+  const root = "/hive/api/organizations";
+  if (organization === null) {
+    if (body === undefined) return invalidResponse();
+    return hiveRequest(keyId, root, signal, body, 15_000, 16_384);
+  }
+  if (!uuid.test(organization) || organization !== organization.toLowerCase()
+      || organization === "00000000-0000-0000-0000-000000000000") return invalidResponse();
+  return hiveRequest(keyId, `${root}/${organization}/protection`, signal, body, 45_000, 128 * 1024);
+}
+
 async function hiveRequest(
   keyId: string, path: string, signal: AbortSignal, body: unknown, timeoutMs: number, limit: number,
   change?: { id: string; version: number },

@@ -1,4 +1,5 @@
 mod enrollment;
+pub(crate) use enrollment::lock_grant;
 
 use super::organization_repository::{OrganizationMapper, OrganizationWriteRepositoryImpl};
 use async_trait::async_trait;

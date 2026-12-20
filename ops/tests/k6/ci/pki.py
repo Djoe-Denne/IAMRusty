@@ -43,6 +43,7 @@ def identities(run_id, *, companion_mesh=False):
             names[role] = ["DNS:" + name + "-" + role + suffix]
         names["directory"] = ["DNS:" + name + "-directory" + suffix]
         names["scim"] = ["IP:127.0.0.1"]
+        names["transit"] = ["DNS:" + name + "-transit" + suffix, "IP:127.0.0.1"]
     return names
 
 

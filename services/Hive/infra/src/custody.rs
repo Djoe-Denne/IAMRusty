@@ -1,0 +1,287 @@
+//! Organization custody on the Hive writer. All network operations happen
+//! outside transactions. Generation checks fence release and publication.
+mod envelope;
+mod inventory;
+mod maintenance;
+mod publication;
+#[cfg(test)]
+mod tests;
+mod transit;
+mod writer;
+
+use async_trait::async_trait;
+use envelope::{Binding, Record};
+use hive_configuration::custody::TransitProfile;
+use hive_domain::port::custody::{Action, Custody, Fault, Mode, Phase, Purpose, Report, Scope};
+use hive_domain::service::custody_policy::{ActiveKey, Policy as KeyPolicy, Work};
+use maintenance::Change;
+use rustycog::permission::PrincipalRef;
+use sea_orm::DatabaseConnection;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use transit::{Metadata, Registry, Transit};
+use uuid::Uuid;
+use writer::storage;
+use zeroize::Zeroizing;
+
+/// State persisted in the custody table, inaccessible to organization updates.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    mode: Mode,
+    phase: Phase,
+    active: Option<Binding>,
+    #[serde(default)]
+    minimum_available: i32,
+}
+
+struct Current {
+    organization: Uuid,
+    generation: i64,
+    policy: Policy,
+}
+
+/// One composition-root capability. No authorization or unwrapped key cache.
+pub struct ProtectedStore {
+    db: Arc<DatabaseConnection>,
+    registry: Registry,
+}
+
+impl ProtectedStore {
+    /// # Errors
+    /// Rejects ambiguous key assignments and malformed operator configuration.
+    pub fn new(db: Arc<DatabaseConnection>, profiles: &[TransitProfile]) -> Result<Self, Fault> {
+        Ok(Self {
+            db,
+            registry: Registry::new(profiles)?,
+        })
+    }
+
+    fn provider(&self, state: &Current, candidate: Option<Uuid>) -> Result<&Transit, Fault> {
+        let active = state.policy.active.as_ref();
+        let reference = candidate.or_else(|| active.map(|key| key.reference));
+        let provider = self
+            .registry
+            .select(state.organization, state.policy.mode, reference)?;
+        if active.is_some_and(|key| {
+            key.reference != provider.reference || key.fingerprint != provider.fingerprint
+        }) {
+            return Err(Fault::Ineligible);
+        }
+        Ok(provider)
+    }
+
+    async fn prepare(&self, state: &mut Current, work: Work) -> Result<Change, Fault> {
+        let candidate = match work {
+            Work::Withdraw => return Ok(Change::None),
+            Work::Verify { reference } => reference,
+            _ => None,
+        };
+        let provider = self.provider(state, candidate)?;
+        let meta = provider.metadata().await?;
+        state.observe(&meta)?;
+        if let Some(binding) = state.policy.active.as_ref() {
+            meta.require(binding.version, false)?;
+            binding.continuity(state.organization, provider).await?;
+        }
+        if !matches!(work, Work::Verify { .. } | Work::Rotate { .. }) {
+            return self.maintenance(state, work, provider, &meta).await;
+        }
+        let version = state
+            .key_policy()
+            .verification_version(work, meta.latest_version)?;
+        meta.require(version, true)?;
+        let binding = Binding::verify(state.organization, provider, version).await?;
+        state.policy.active = Some(binding);
+        Ok(Change::None)
+    }
+
+    async fn data_provider(&self, state: &mut Current) -> Result<(&Transit, Metadata), Fault> {
+        let provider = self.provider(state, None)?;
+        let meta = provider.metadata().await?;
+        state.observe(&meta)?;
+        Ok((provider, meta))
+    }
+
+    async fn fail_use(
+        &self,
+        state: &mut Current,
+        operation: &str,
+        error: Fault,
+    ) -> Result<(), Fault> {
+        let Some(phase) = state.key_policy().failure(error) else {
+            return Ok(());
+        };
+        let tx = self.fence(state, None).await?;
+        state.policy.phase = phase;
+        state
+            .persist(&tx, None, operation, error.label(), false)
+            .await?;
+        tx.commit().await.map_err(storage)
+    }
+
+    async fn write(
+        &self,
+        state: &mut Current,
+        scope: Scope,
+        clear: &[u8],
+        id: Uuid,
+        project_actor: Option<&PrincipalRef>,
+    ) -> Result<(), Fault> {
+        let (provider, meta) = self.data_provider(state).await?;
+        let key = state.active()?;
+        meta.require(key.version, true)?;
+        key.continuity(scope.organization, provider).await?;
+        let record = Record::seal_record(scope, id, clear, provider, key).await?;
+        let tx = self.fence(state, None).await?;
+        if let Some(actor) = project_actor {
+            publication::reserve(&tx, scope, actor, id).await?;
+        }
+        record.insert(&tx).await?;
+        tx.commit().await.map_err(storage)
+    }
+
+    async fn read(
+        &self,
+        state: &mut Current,
+        record: &Record,
+    ) -> Result<Zeroizing<Vec<u8>>, Fault> {
+        let (provider, meta) = self.data_provider(state).await?;
+        let key = state.active()?;
+        if record.reference != key.reference || record.version > key.version {
+            return Err(Fault::Integrity);
+        }
+        meta.require(record.version, false)?;
+        let clear = record.open(provider).await?;
+        let tx = self.fence(state, None).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(clear)
+    }
+}
+
+impl Current {
+    fn key_policy(&self) -> KeyPolicy {
+        KeyPolicy {
+            phase: self.policy.phase,
+            key: self.policy.active.as_ref().map(|key| ActiveKey {
+                reference: key.reference,
+                version: key.version,
+            }),
+            minimum_available: self.policy.minimum_available,
+        }
+    }
+
+    fn active(&self) -> Result<&Binding, Fault> {
+        if self.policy.phase != Phase::Ready {
+            return Err(Fault::Denied);
+        }
+        self.policy.active.as_ref().ok_or(Fault::Integrity)
+    }
+
+    fn observe(&mut self, metadata: &Metadata) -> Result<(), Fault> {
+        self.policy.minimum_available =
+            self.key_policy().observe(metadata.min_available_version)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Custody for ProtectedStore {
+    async fn administer(
+        &self,
+        org: Uuid,
+        actor: &PrincipalRef,
+        action: Action,
+    ) -> Result<Report, Fault> {
+        actor.validate().map_err(|_| Fault::Denied)?;
+        let mut state = self.current(org).await?;
+        if action == Action::Report {
+            return self.report(&state, actor).await;
+        }
+        self.fence(&state, Some(actor))
+            .await?
+            .commit()
+            .await
+            .map_err(storage)?;
+        let work = state.key_policy().plan(action, state.generation)?;
+        let result = self.prepare(&mut state, work).await;
+        let tx = self.fence(&state, Some(actor)).await?;
+        let outcome = state
+            .key_policy()
+            .complete(work, result.as_ref().err().copied());
+        if let Ok(change) = result {
+            change.commit(&tx, org).await?;
+        }
+        state.policy.phase = outcome.phase;
+        state
+            .persist(
+                &tx,
+                Some(actor),
+                action.label(),
+                outcome.reason,
+                outcome.verified,
+            )
+            .await?;
+        tx.commit().await.map_err(storage)?;
+        state.generation = state.generation.checked_add(1).ok_or(Fault::Storage)?;
+        self.report(&state, actor).await
+    }
+
+    async fn store(&self, scope: Scope, clear: &[u8]) -> Result<Uuid, Fault> {
+        if !scope.valid() || matches!(scope.purpose, Purpose::BackupManifest | Purpose::Project) {
+            return Err(Fault::Denied);
+        }
+        let mut state = self.current(scope.organization).await?;
+        state.active()?;
+        let id = Uuid::new_v4();
+        let result = self.write(&mut state, scope, clear, id, None).await;
+        if let Err(error) = result {
+            self.fail_use(&mut state, "write", error).await?;
+        }
+        result.map(|()| id)
+    }
+
+    async fn prepare_project(
+        &self,
+        scope: Scope,
+        actor: &PrincipalRef,
+        record: Uuid,
+        clear: &[u8],
+    ) -> Result<(), Fault> {
+        publication::validate(scope, actor, record)?;
+        let mut state = self.current(scope.organization).await?;
+        state.active()?;
+        let result = self
+            .write(&mut state, scope, clear, record, Some(actor))
+            .await;
+        if let Err(error) = result {
+            self.fail_use(&mut state, "write", error).await?;
+        }
+        result
+    }
+
+    async fn settle_project(
+        &self,
+        scope: Scope,
+        actor: &PrincipalRef,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), Fault> {
+        publication::validate(scope, actor, record)?;
+        publication::settle(&self.db, scope, actor, record, committed).await
+    }
+
+    async fn recover(&self, scope: Scope, id: Uuid) -> Result<Zeroizing<Vec<u8>>, Fault> {
+        if !scope.valid() || id.is_nil() || scope.purpose == Purpose::BackupManifest {
+            return Err(Fault::Denied);
+        }
+        let mut state = self.current(scope.organization).await?;
+        state.active()?;
+        let record = self.find(scope, id).await?;
+        let result = self.read(&mut state, &record).await;
+        if let Err(error) = result {
+            self.fail_use(&mut state, "read", error).await?;
+        }
+        result
+    }
+}

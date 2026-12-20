@@ -108,6 +108,7 @@ function AccountSettingsRoute() {
           <WorkLinkSettings bindingKeyId={state.account.bindingKeyId}
             onLinked={() => { setRevision(previous => previous + 1); }} />
           <Button component={Link} to="/work-connections">Administrer les connexions professionnelles</Button>
+          <Button component={Link} to="/organizations">Organisations et chiffrement</Button>
           <PasswordChangeSettings showError={passwordChangeError}
             onChangePassword={(current, next, signal) =>
               browserChangePassword(state.account.bindingKeyId, current, next, signal)}
@@ -173,6 +174,14 @@ export const router = createBrowserRouter([
     lazy: async () => {
       const { PasswordRecoveryPage } = await import("../features/sign-in/PasswordRecoveryPage");
       return { Component: PasswordRecoveryPage };
+    },
+    HydrateFallback: LoginRouteFallback,
+  },
+  {
+    path: "/organizations/:organizationId?",
+    lazy: async () => {
+      const { ProtectionRoute } = await import("./ProtectionRoute");
+      return { Component: ProtectionRoute };
     },
     HydrateFallback: LoginRouteFallback,
   },

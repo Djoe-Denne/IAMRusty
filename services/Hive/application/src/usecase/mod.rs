@@ -21,6 +21,7 @@ pub trait HiveOutboxUnitOfWork: Send + Sync {
         &self,
         organization: Organization,
         issuer: String,
+        protection: hive_domain::port::custody::Selection,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<Organization, ApplicationError>;
 

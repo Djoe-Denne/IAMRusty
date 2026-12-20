@@ -16,7 +16,7 @@ use manifesto_events::{
 };
 use rustycog::core::error::DomainError;
 use rustycog::events::{DomainEvent, EventPublisher};
-use rustycog::permission::PermissionChecker;
+use rustycog::permission::{PermissionChecker, Subject};
 
 use crate::{
     dto::{
@@ -281,7 +281,7 @@ impl ComponentUseCase for ComponentUseCaseImpl {
         let project = self.project_service.get_project(&project_id).await?;
         require_project_mutation_actor(
             &project,
-            user_id,
+            &Subject::new(user_id),
             &self.member_service,
             &self.org_permission_checker,
         )
@@ -364,9 +364,10 @@ impl ComponentUseCase for ComponentUseCaseImpl {
         user_id: Option<Uuid>,
     ) -> Result<ComponentResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
+        let subject = user_id.map(Subject::new);
         enforce_world_read_or_principal(
             &project,
-            user_id,
+            subject.as_ref(),
             &self.member_service,
             &self.org_permission_checker,
         )
@@ -382,7 +383,7 @@ impl ComponentUseCase for ComponentUseCaseImpl {
         if !caller_can_read_component(
             &project,
             component_id,
-            user_id,
+            subject.as_ref(),
             &self.member_service,
             &self.org_permission_checker,
         )
@@ -402,9 +403,10 @@ impl ComponentUseCase for ComponentUseCaseImpl {
         user_id: Option<Uuid>,
     ) -> Result<ComponentListResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
+        let subject = user_id.map(Subject::new);
         enforce_world_read_or_principal(
             &project,
-            user_id,
+            subject.as_ref(),
             &self.member_service,
             &self.org_permission_checker,
         )
@@ -416,7 +418,7 @@ impl ComponentUseCase for ComponentUseCaseImpl {
             if caller_can_read_component(
                 &project,
                 component.id,
-                user_id,
+                subject.as_ref(),
                 &self.member_service,
                 &self.org_permission_checker,
             )
@@ -439,7 +441,7 @@ impl ComponentUseCase for ComponentUseCaseImpl {
         let project = self.project_service.get_project(&project_id).await?;
         require_project_mutation_actor(
             &project,
-            user_id,
+            &Subject::new(user_id),
             &self.member_service,
             &self.org_permission_checker,
         )
@@ -499,7 +501,7 @@ impl ComponentUseCase for ComponentUseCaseImpl {
         let project = self.project_service.get_project(&project_id).await?;
         require_project_mutation_actor(
             &project,
-            user_id,
+            &Subject::new(user_id),
             &self.member_service,
             &self.org_permission_checker,
         )

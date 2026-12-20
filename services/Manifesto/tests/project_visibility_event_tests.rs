@@ -20,6 +20,8 @@ use rustycog::permission::{
     InMemoryPermissionChecker, Permission as FgaPermission, ResourceRef, Subject,
 };
 use uuid::Uuid;
+#[path = "fixtures/custody.rs"]
+mod custody;
 
 fn unused<T>(name: &'static str) -> Result<T, DomainError> {
     Err(DomainError::internal_error(name))
@@ -41,12 +43,16 @@ fn build_project(visibility: Visibility) -> Project {
 #[derive(Clone)]
 struct MemoryProjectService {
     project: Arc<Mutex<Project>>,
+    candidates: Vec<Project>,
+    publication_checks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl MemoryProjectService {
     fn new(project: Project) -> Self {
         Self {
             project: Arc::new(Mutex::new(project)),
+            candidates: Vec::new(),
+            publication_checks: Arc::default(),
         }
     }
 }
@@ -97,6 +103,15 @@ impl ProjectService for MemoryProjectService {
         &self,
         filters: ProjectListFilters,
     ) -> Result<Vec<Project>, DomainError> {
+        if !self.candidates.is_empty() {
+            return Ok(self
+                .candidates
+                .iter()
+                .skip((filters.page * filters.page_size) as usize)
+                .take(filters.page_size as usize)
+                .cloned()
+                .collect());
+        }
         let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
         let admitted = filters
             .directory
@@ -113,6 +128,9 @@ impl ProjectService for MemoryProjectService {
     }
 
     async fn count_projects(&self, mut filters: ProjectListFilters) -> Result<i64, DomainError> {
+        if !self.candidates.is_empty() {
+            return Ok(i64::try_from(self.candidates.len()).unwrap());
+        }
         filters.page = 0;
         Ok(i64::from(!self.list_projects(filters).await?.is_empty()))
     }
@@ -126,9 +144,14 @@ impl ProjectService for MemoryProjectService {
     }
 
     async fn validate_publish(&self, _project_id: &Uuid) -> Result<(), DomainError> {
+        self.publication_checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }
+
+#[path = "project_visibility_event_tests/listing.rs"]
+mod listing;
 
 struct UnusedComponentService;
 
@@ -405,6 +428,11 @@ fn usecase(project: &Project, publisher: Arc<RecordingEventPublisher>) -> Projec
     )
 }
 
+fn platform_policy() -> rustycog::permission::PrincipalPolicy {
+    rustycog::permission::PrincipalPolicy::new("https://platform.example/iam", false)
+        .expect("fixture authority")
+}
+
 fn usecase_with_checker(
     project: &Project,
     publisher: Arc<RecordingEventPublisher>,
@@ -417,13 +445,39 @@ fn usecase_with_checker(
         Arc::new(UnusedPermissionService),
         publisher,
         BusinessConfig::default(),
-        checker,
+        manifesto_application::ProjectAccess {
+            checker,
+            policy: Arc::new(platform_policy()),
+        },
     )
 }
 
 fn account(user_id: Uuid) -> rustycog::permission::PrincipalRef {
     rustycog::permission::PrincipalRef::new("https://platform.example/iam", user_id)
         .expect("fixture account")
+}
+
+#[tokio::test]
+async fn local_owner_membership_requires_the_configured_platform_authority() {
+    let project = build_project(Visibility::Private);
+    let owner = account(project.created_by);
+    let other =
+        rustycog::permission::PrincipalRef::new("https://separate.example/iam", owner.subject)
+            .expect("separate authority");
+    let events = Arc::new(RecordingEventPublisher::default());
+    let service = usecase(&project, events.clone());
+    assert!(service.get_project(project.id, Some(&owner)).await.is_ok());
+    assert!(service.get_project(project.id, Some(&other)).await.is_err());
+    let update = UpdateProjectRequest {
+        name: Some("Other title".into()),
+        description: FieldUpdate::Unchanged,
+        visibility: None,
+    };
+    assert!(service
+        .update_project(project.id, &update, &other)
+        .await
+        .is_err());
+    assert_eq!(events.event_types(), [] as [String; 0]);
 }
 
 struct ProjectGate {
@@ -481,6 +535,12 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
     let mut project = build_project(Visibility::Private);
     project.owner_type = OwnerType::Organization;
     project.owner_id = Uuid::new_v4();
+    let records = Arc::new(custody::Records::default());
+    project.protected = Some(manifesto_domain::entity::project::ProtectedContent {
+        record: records.seed(project.owner_id, project.id, &project.name),
+        revision: 0,
+    });
+    project.name = manifesto_domain::entity::project::PROTECTED_LABEL.to_owned();
     let reader = account(Uuid::new_v4());
     let owner = account(project.created_by);
     let gate = Arc::new(ProjectGate {
@@ -490,7 +550,9 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
         blocked: owner.subject,
     });
     let publisher = Arc::new(RecordingEventPublisher::default());
-    let usecase = usecase(&project, publisher.clone()).with_directory(Some(gate));
+    let usecase = usecase(&project, publisher.clone())
+        .with_directory(Some(gate))
+        .with_custody(Some(records.clone()));
     let foreign =
         rustycog::permission::PrincipalRef::new("https://other.example/iam", reader.subject)
             .expect("foreign authority");
@@ -500,7 +562,16 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
         .await
         .is_err());
     assert!(usecase.get_project(project.id, Some(&owner)).await.is_err());
-    for (actor, total) in [(&reader, 1_i64), (&owner, 0), (&foreign, 0)] {
+    assert_eq!(records.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let first = manifesto_application::PaginationRequest {
+        limit: Some(1),
+        cursor: None,
+    };
+    assert!(usecase
+        .list_projects(None, None, None, None, Some(&foreign), &first)
+        .await
+        .is_err());
+    for (actor, total) in [(&reader, 1_i64), (&owner, 0)] {
         let page = manifesto_application::PaginationRequest {
             limit: Some(1),
             cursor: None,
@@ -514,6 +585,7 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
         assert!(!listed.pagination.has_more);
         assert!(listed.pagination.next_cursor.is_none());
     }
+    assert_eq!(records.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     let request = UpdateProjectRequest {
         name: Some("Denied".into()),
         description: FieldUpdate::Unchanged,
@@ -531,7 +603,7 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
 fn admin_checker(user_id: Uuid, project_id: Uuid) -> Arc<InMemoryPermissionChecker> {
     let checker = Arc::new(InMemoryPermissionChecker::default());
     checker.allow(
-        Subject::new(user_id),
+        Subject::from_principal(account(user_id), &platform_policy()).expect("platform subject"),
         FgaPermission::Admin,
         ResourceRef::new("project", project_id),
     );
@@ -597,7 +669,7 @@ async fn publish_project_does_not_emit_visibility_changed() {
     let usecase = usecase(&project, publisher.clone());
 
     usecase
-        .publish_project(project.id, project.created_by)
+        .publish_project(project.id, &account(project.created_by))
         .await
         .expect("publish should succeed");
 

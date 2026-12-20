@@ -31,6 +31,10 @@ GROUPS = {
     "shared": ("crates", 1),
 }
 FEATURES = {"shared": ["apparatus-contracts/test-harness", "idp-connect-contract/server"]}
+TRANSIT_TARGETS = {
+    "hive": ("hive-service", "organization_custody"),
+    "iam": ("iam-service", "auth_password_authority"),
+}
 SHA = re.compile(r"[a-f0-9]{40}")
 INVENTORY_PATH = ROOT / ".github/ci/inventory.json"
 INVENTORY = json.loads(INVENTORY_PATH.read_text(encoding="utf-8"))
@@ -374,11 +378,18 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
     for pkg_name, target_name in all_targets:
         defined_by_pkg.setdefault(pkg_name, set()).add(target_name)
     selected = test_partition(all_targets, group, shard)
-    selected_set = set(selected)
+    # LPT can move the provider test between shards. Keep its opt-in flags
+    # local to the exact package/target pair, including for name collisions.
+    transit = TRANSIT_TARGETS.get(group)
+    selected_set = set(selected) - {transit}
+    isolated = []
     batches = []
     for package in packages:
         pkg_name = package["name"]
-        names = [name for pkg, name in selected if pkg == pkg_name]
+        if transit in selected and transit[0] == pkg_name:
+            isolated.append([*common, "--package", pkg_name, *coverage_features(group, [package]),
+                             "--test", transit[1], "--", "--include-ignored"])
+        names = [name for pkg, name in selected if pkg == pkg_name and (pkg, name) in selected_set]
         if not names:
             continue
         feat = tuple(coverage_features(group, [package]))
@@ -406,7 +417,7 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
                 "ordered_names": list(names),
                 "names": set(names),
             })
-    return [
+    return isolated + [
         [
             *common,
             *[arg for p in batch["pkgs"] for arg in ("--package", p)],
@@ -493,8 +504,12 @@ def matrix_for(data, group, root=ROOT):
         rows.append({"lane": "unit", "shard": 0})
     targets = test_targets(data, group, root)
     for index in range(GROUPS[group][1]):
-        if test_partition(targets, group, index):
-            rows.append({"lane": "tests", "shard": index})
+        selected = test_partition(targets, group, index)
+        if selected:
+            row = {"lane": "tests", "shard": index}
+            if TRANSIT_TARGETS.get(group) in selected:
+                row["transit"] = True
+            rows.append(row)
     return {"include": rows}
 
 

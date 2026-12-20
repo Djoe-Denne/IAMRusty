@@ -1,3 +1,4 @@
+pub mod custody;
 pub mod directory;
 pub mod repository;
 pub mod service;

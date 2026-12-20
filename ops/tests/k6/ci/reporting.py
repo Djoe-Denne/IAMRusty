@@ -37,6 +37,9 @@ CASE_STORIES = {
     "auth-browser-logout": ("Account & Authentication", ("STORY-011",)),
     "work-connect-browser": ("Enterprise Identity & Directory", ("STORY-024.01",)),
     "auth-work-organizations": ("Enterprise Identity & Directory", ("STORY-024.02",)),
+    "auth-organization-custody": ("Organization data protection", (
+        "STORY-032", "STORY-032.02", "STORY-032.03", "STORY-033", "STORY-033.01",
+        "STORY-034", "STORY-034.01", "STORY-035", "STORY-035.01")),
     "auth-work-ldap": ("Enterprise Identity & Directory", (
         "STORY-024", "STORY-025", "STORY-025.01", "STORY-026", "STORY-026.01",
         "STORY-027", "STORY-027.01", "STORY-029", "STORY-029.02", "STORY-029.03",
@@ -45,6 +48,7 @@ CASE_STORIES = {
 CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
                      browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,
                      browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
+                     custody=evidence.CUSTODY_CORRELATION,
                      link_email=evidence.LINK_EMAIL_CORRELATION,
                      work_connect=evidence.WORK_CONNECT_CORRELATION, ldap=evidence.LDAP_CORRELATION)
 K6_THRESHOLDS_FAILED = 99
@@ -216,6 +220,7 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
     correlation_ok = (correlation == CORRELATION
                       and all(evidence.integer(value) for value in correlation["work_connect"].values())
                       and all(evidence.integer(value) for value in correlation["ldap"].values())
+                      and all(evidence.integer(value) for value in correlation["custody"].values())
                       and all(evidence.integer(value) for value in correlation["browser_logout"].values())
                       and all(evidence.integer(value) for value in correlation["link_email"].values()))
     all_cases_accepted = source_ok and len(accepted) == len(evidence.CASES)
@@ -539,7 +544,7 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
         elif shard_name == "enterprise-work":
-            for key in ("browser_logout", "work_connect", "ldap"):
+            for key in ("browser_logout", "work_connect", "ldap", "custody"):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
 

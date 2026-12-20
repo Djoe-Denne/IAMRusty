@@ -1,9 +1,10 @@
 ---
 id: STORY-032.03
 title: Protect stored content and derived data under the selected mode
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
+updated_date: '2026-12-20T13:32:44Z'
 labels:
   - enterprise
   - technical
@@ -36,3 +37,13 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 - [ ] #1 E1 - Verify storage and authorized recovery for every covered category, including indexes, embeddings, generated results and backups. Demonstrate separation from personal accounts and other organizations.
 - [ ] #2 E2 - Verify protected searches and AI processing respect the selected mode. No unsupported storage or processing path may be advertised as protected or silently accept plaintext persistence.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required (E1-E2). The Manifesto writer, protected project reads and bounded search require the real Hive custody command, Transit, and current organization access. Unimplemented content surfaces must remain closed.
+
+At [c64cb746](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) the actual Manifesto project writer retained one opaque reference and the Hive writer reported distinct keys and nonces for current and historical data. Authorized project search, denial and two application snapshots were exercised. Native tests used synthetic records for the other categories. Those records do not exercise separate messaging, attachment, vector or inference services. Keep the cross-application examples open.
+
+The [hosted custody run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50629433370) on merge `3c863265` passed all 71 `auth-organization-custody` checks. A temporary fault blocked one Hive confirmation. The new reference remained unreadable and the preparation stayed out of the inventory. The dispatcher reconciled the same committed revision without a second edit. This verifies project text only. Other product data categories still need independent evidence.
+<!-- SECTION:NOTES:END -->
