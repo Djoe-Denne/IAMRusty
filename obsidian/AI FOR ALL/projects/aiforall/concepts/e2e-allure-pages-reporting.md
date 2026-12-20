@@ -10,7 +10,7 @@ sources:
 summary: >-
   CI trusted push/master, bundles du même run et Allure public : 34 checks plus contrat parent, zéro raw/timing inventé ; succès E2E distinct de la CI globale et du LCOV Sonar.
 created: 2026-11-13
-updated: 2026-11-13
+updated: 2026-12-20
 ---
 
 # Reporting fonctionnel, pas couverture de code
@@ -73,3 +73,7 @@ métriques ; aucun custom measure E2E fictif ni couverture 90 % revendiquée.
 Contexte : [[projects/aiforall/references/session-ci-k6-reporting-20261113]],
 [[projects/aiforall/concepts/k6-functional-linux]] et
 [[projects/aiforall/concepts/functional-catalogue-and-test-evidence]].
+
+## Three-Shard Kind Matrix and Non-Mutating Receipt Merge (2026-12-20)
+
+Since PR #157 ([[projects/aiforall/references/ci-acceleration-p1-p6-20261220]]), `k6-e2e.yml` splits `jobs.e2e` across three parallel isolated Kind VMs (`transport-oauth`, `browser-account`, `enterprise-work`), each uploading only its allowlisted `public/` files as `k6-e2e-shard-<shard>-<run>-<attempt>`. Downstream `jobs.report` runs `reporting.py merge-shards` before `reporting.py project`: it verifies identical `(harness_sha, target_sha, sdk_sha, packaging_sha, images, tools)` and `cleanup.json == PASS` across all three shards, preserves each shard's original 128-bit `run_id` inside raw `cases/<case>.json` and `browser.json` witnesses without mutation, and records `case_run_ids: {case: shard_run_id}` in `report.json` so `project` validates every check summary and Chromium sandbox witness against its originating shard. See [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]].

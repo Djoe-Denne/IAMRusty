@@ -274,4 +274,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(any("campaign.py run" in step.get("run", "") for step in steps))
         self.assertTrue(any("campaign.py clean" in step.get("run", "") and "always()" in step["if"]
                             for step in steps))
-        self.assertEqual(reused["jobs"]["verify-pr-current"]["needs"], "e2e")
+        report_steps = reused["jobs"]["report"]["steps"]
+        r_checkout = next(index for index, step in enumerate(report_steps)
+                          if step.get("with", {}).get("path") == ".k6-pr-source")
+        r_verify = next(index for index, step in enumerate(report_steps)
+                        if "pr_qualification.py verify-tree" in step.get("run", ""))
+        self.assertLess(r_checkout, r_verify)
+        for step in report_steps[r_checkout:]:
+            self.assertNotIn("GH_TOKEN", step.get("env", {}))
+            self.assertNotIn("cargo ", step.get("run", ""))
+        self.assertEqual(reused["jobs"]["verify-pr-current"]["needs"], ["e2e", "report"])

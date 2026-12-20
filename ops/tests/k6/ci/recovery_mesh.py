@@ -229,6 +229,7 @@ max_retries = 0
     for service, config_files in application_files.items():
         campaign.secret(name + "-" + service, config_files)
     root = campaign.root / "private/pki"
+    deployments = []
     for service in COMPANIONS:
         role = "mesh-" + service
         prefix = service.upper()
@@ -288,4 +289,6 @@ max_retries = 0
                                  secret_volume("config", config_name, config_keys)]},
             }},
         })
+        deployments.append(deployment)
+    for deployment in deployments:
         campaign.rollout(deployment)

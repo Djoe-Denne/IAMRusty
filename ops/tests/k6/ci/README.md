@@ -434,12 +434,19 @@ Only `push/master` calls the E2E automatically after the builds. Coverage and
 Sonar remain independent of this campaign. The PR comment is separate and
 opt-in; forks are not admitted.
 
-The automatic campaign acquires all four non-instrumented bundles from the
-**same CI run, attempt, and SHA**, including `recovery` from **Build (Monolith)**.
-It applies the same API, digest, and ELF checks as the manual mode, packages the
-images without Cargo, and verifies that the probe resources are cleaned up
-before starting the campaign. The manual saved-images mode remains available
-separately. Neither mode falls back to `latest`, a cache, or a rebuild.
+The automatic and PR-comment campaigns acquire all non-instrumented bundles in
+parallel (`artifacts.py:save_bundles` via `ThreadPoolExecutor`) from the **same
+CI run, attempt, and SHA**, including `recovery` from **Build (Monolith)** and
+`web` from **Web (build and Envoy smoke)**. Each archive's GitHub API `sha256:`
+digest is verified before unzipping, followed by closed `aiforall.k6-binaries/v2`
+manifest and ELF checks. `package.py` builds the four role container images
+(`iam`, `oauth`, `ext-authz`, `recovery`) and runs network-isolated `ldd -v`
+ABI probes in parallel, streams `images.tar.gz` through `gzip -1 -n`, and
+verifies probe cleanup before image admission. `campaign.py` loads all four
+images into Kind in a single batched `kind load docker-image` invocation and
+creates all companion Deployments before waiting on `kubectl rollout status`.
+The manual saved-images mode remains available separately. Neither mode falls
+back to `latest`, a cache, or a Cargo rebuild.
 
 The `recovery` bundle also carries the standalone `work-connect-service`
 and `sentinel-sync` binaries for enterprise sign-in and authorization
@@ -460,13 +467,54 @@ reservations are the signed SAML response and assertion IDs. No unconsumed
 authorization code or pending browser proof should remain. A successful
 bridge test does not qualify the IAM enterprise sign-in journey.
 
-The public report artifact `k6-e2e-report-<run>-<attempt>` contains the
-Allure site, status and badge JSON, and sanitized results. The GitHub job
-summary and [Pages](https://djoe-denne.github.io/IAMRusty/) use the named
-checks in the [catalogue](../scenarios/catalog.json). Allure also reports
-the independent parent verdict for counters, sandbox, restoration and
-cleanup. Missing checks are unproven. A failed parent verdict fails the
-campaign even if every scenario passed.
+### Parallel 3-shard Kind matrix and non-mutating shard aggregation
+
+`k6-e2e.yml` shards `jobs.e2e` across three parallel disposable Ubuntu/Kind VMs
+(`strategy.matrix.shard`, `fail-fast: false`), partitioning `catalog.json` via
+`campaign.py:shard_cases`:
+
+- `transport-oauth`: `iam-health`, `iam-mtls-san`, `auth-oauth-browser`, and
+  `auth-browser-signup-setup` (publishes the `auth-browser-signup-setup` case
+  receipt and SAN restoration proof).
+- `browser-account`: seeds its own run-scoped signup accounts locally via
+  `seed_browser_accounts_fixture` (`publish_case=False`), then runs
+  `auth-provider-link-email`, `auth-profile-email-request`,
+  `auth-profile-email-confirm`, `auth-browser-password-binding`,
+  `auth-password-recovery-cutoff`, and `auth-browser-totp`.
+- `enterprise-work`: seeds its own run-scoped signup accounts
+  (`publish_case=False`), runs the standalone `work-connect-browser` Chromium
+  pilot, then `auth-browser-logout`, `auth-work-organizations`, and
+  `auth-work-ldap`.
+
+Each shard runs independent `always()` cleanup and uploads only the 12
+allowlisted sanitized files under `campaign/public/` as
+`k6-e2e-shard-<shard>-<run>-<attempt>`, plus
+`k6-packaging-evidence-<shard>-<run>-<attempt>`.
+
+A read-only downstream `jobs.report` job (which also runs `pr_qualification.py
+verify-tree` before reading `.k6-pr-source` on PR runs) downloads all three
+shard artifacts with `digest-mismatch: error` and invokes `reporting.py
+merge-shards`:
+
+- Verifies that all three closed shards are present, carry valid 32-hex
+  `run_id`s and `selection.json` receipts, attest identical
+  `(harness_sha, target_sha, sdk_sha, packaging_sha, images, tools)` in
+  `provenance.json`, passed `cleanup.json` (`owned_running == 0`), passed SAN
+  restoration on `transport-oauth`, and produced every catalogue `cases/*.json`
+  file.
+- Preserves cryptographic run-binding **without mutating raw case or browser
+  receipts**: `cases/<case>.json` and `browser.json` retain each shard's
+  original `run_id`, while the merged `report.json` records
+  `case_run_ids: {case: shard_run_id}` so `reporting.py project` validates every
+  k6 summary and Chromium sandbox witness (`auth-oauth-browser`, `work_connect`,
+  `ldap`) against its originating shard's `run_id`.
+- Uploads the unified `k6-e2e-<run>-<attempt>` campaign artifact, projects
+  `k6-e2e-report-<run>-<attempt>` (Allure site, `status.json`, `badge.json`,
+  and sanitized results, even when a shard failed so diagnostic reports remain
+  inspectable), and enforces `exit 1` when `needs.e2e.result != 'success'`
+  before `verify-pr-current` or `e2e-pages-stage` can proceed. For a complete
+  overview of all CI artifact families, see
+  [CI Test Orchestration Framework and Attested Artifact Pipeline](../../../../docs/guides/ci-test-framework-and-artifacts.md).
 
 On a scenario failure, the `Project sanitized public metrics and Allure results`
 step prints the scenario and k6 exit code, including when no summary was written.

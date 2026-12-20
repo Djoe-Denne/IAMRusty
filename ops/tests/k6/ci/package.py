@@ -1,5 +1,7 @@
 """Package verified CI debug binaries using existing Dockerfiles, without Cargo."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import gzip
 import json
@@ -9,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import zipfile
 
 from artifacts import qualification_roles
@@ -137,28 +140,35 @@ def prepare(acquired, source, context, harness=ROOT, environment=None):
 class Packager:
     def __init__(self, output):
         self.output = Path(output)
+        self._lock = threading.Lock()
         self.known_images = set(command(["docker", "image", "ls", "--no-trunc", "--quiet"]).splitlines())
         self.owned_containers = set()
         self.removed = []
         self.registry = ROOT / ".tmp" / ("docker-resources-" + datetime.now(timezone.utc).strftime("%Y%m%d") + ".log")
         self.registry.parent.mkdir(exist_ok=True)
 
+    def _guard(self):
+        return getattr(self, "_lock", None) or nullcontext()
+
     def record(self, event, kind, identity, safe, **facts):
         require(re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", identity), "DOCKER_RECEIPT_ID")
         record = dict(timestamp=datetime.now(timezone.utc).isoformat(), event=event, kind=kind, id=identity,
                       safe_to_delete=safe, owner="k6-ci-packaging", run_id=os.environ["GITHUB_RUN_ID"],
                       run_attempt=os.environ["GITHUB_RUN_ATTEMPT"], **facts)
-        with self.registry.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record, sort_keys=True) + "\n")
+        with self._guard():
+            with self.registry.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, sort_keys=True) + "\n")
 
     def observe_images(self):
-        current = set(command(["docker", "image", "ls", "--no-trunc", "--quiet"]).splitlines())
-        for identity in sorted(current - self.known_images):
+        with self._guard():
+            current = set(command(["docker", "image", "ls", "--no-trunc", "--quiet"]).splitlines())
+            new_ids = sorted(current - self.known_images)
+            self.known_images = current
+        for identity in new_ids:
             self.record("created", "image", identity, "no", reason="active_delivery_or_runtime_base")
-        self.known_images = current
 
     def build(self, context, dockerfile, tag, args):
-        iid = self.output / (tag.rsplit(":", 1)[-1] + ".iid")
+        iid = self.output / (tag.rsplit(":", 1)[-1] + "-" + tag.split("/", 1)[-1].split(":", 1)[0] + ".iid")
         argv = ["docker", "build", "--platform", "linux/amd64", "--iidfile", str(iid), "--tag", tag,
                 "--file", str(Path(context) / dockerfile)]
         for name, value in args.items():
@@ -182,7 +192,8 @@ class Packager:
                             "--entrypoint", "/bin/sh", image,
                             "-ec", 'for binary do ldd -v "$binary"; done', "abi-check", *paths])
         self.record("created", "container", identity, "no", purpose="networkless_ELF_resolution")
-        self.owned_containers.add(identity)
+        with self._guard():
+            self.owned_containers.add(identity)
         try:
             output = command(["docker", "start", "--attach", identity])
             require(not re.search(r"not found|undefined symbol", output, flags=re.I), "RUNTIME_ABI_UNRESOLVED")
@@ -193,7 +204,8 @@ class Packager:
             self.retire(identity)
 
     def retire(self, identity):
-        require(identity in self.owned_containers, "FOREIGN_CONTAINER")
+        with self._guard():
+            require(identity in self.owned_containers, "FOREIGN_CONTAINER")
         state = strict_json(command(["docker", "inspect", "--format", "{{json .State}}", identity]))
         if state["Running"]:
             command(["docker", "stop", "--time", "10", identity])
@@ -204,8 +216,9 @@ class Packager:
         self.record("reclassified", "container", identity, "yes", reason="owned_stateless_probe_stopped")
         command(["docker", "rm", identity])
         self.record("removed", "container", identity, "yes")
-        self.owned_containers.remove(identity)
-        self.removed.append(identity)
+        with self._guard():
+            self.owned_containers.remove(identity)
+            self.removed.append(identity)
 
 
 def hashlib_text(text):
@@ -214,17 +227,26 @@ def hashlib_text(text):
 
 
 def save_images(tags, path):
+    gzip_bin = shutil.which("gzip")
     with path.open("xb") as target:
         process = subprocess.Popen(["docker", "image", "save", *tags], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        compressor = None
         try:
-            with gzip.GzipFile(fileobj=target, mode="wb", compresslevel=1, mtime=0) as compressed:
-                shutil.copyfileobj(process.stdout, compressed, 1024 * 1024)
-            require(process.wait(timeout=60) == 0, "IMAGE_EXPORT_FAILED")
+            if gzip_bin:
+                compressor = subprocess.Popen([gzip_bin, "-1", "-n"], stdin=process.stdout, stdout=target, stderr=subprocess.DEVNULL)
+                process.stdout.close()
+                require(compressor.wait(timeout=120) == 0 and process.wait(timeout=120) == 0, "IMAGE_EXPORT_FAILED")
+            else:
+                with gzip.GzipFile(fileobj=target, mode="wb", compresslevel=1, mtime=0) as compressed:
+                    shutil.copyfileobj(process.stdout, compressed, 1024 * 1024)
+                require(process.wait(timeout=120) == 0, "IMAGE_EXPORT_FAILED")
         finally:
-            process.stdout.close()
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=10)
+            if not process.stdout.closed:
+                process.stdout.close()
+            for child in (compressor, process):
+                if child is not None and child.poll() is None:
+                    child.terminate()
+                    child.wait(timeout=10)
 
 
 def package(acquired, source, output):
@@ -241,14 +263,25 @@ def package(acquired, source, output):
     try:
         artifact_image = "local/k6-artifacts:" + suffix
         packager.build(context, "Dockerfile.artifacts", artifact_image, {"RUNTIME_IMAGE": lock["runtime"]})
-        tags = []
-        for role, record in provenance["roles"].items():
+
+        def build_and_verify(role, record):
             tag = "local/k6-" + role + ":" + suffix
             identity = packager.build(context, record["dockerfile"], tag,
-                                     {"BUILD_IMAGE": artifact_image, "RUNTIME_IMAGE": lock["runtime"],
-                                      "RUNTIME_OPENSSL_PACKAGE": lock["openssl_package"],
-                                      "SOURCE_REVISION": provenance["target_sha"], "SDK_REVISION": provenance["sdk_sha"]})
-            record.update(image_id=identity, tag=tag, abi=packager.abi(tag, runtime_paths(role)))
+                                      {"BUILD_IMAGE": artifact_image, "RUNTIME_IMAGE": lock["runtime"],
+                                       "RUNTIME_OPENSSL_PACKAGE": lock["openssl_package"],
+                                       "SOURCE_REVISION": provenance["target_sha"], "SDK_REVISION": provenance["sdk_sha"]})
+            abi_receipt = packager.abi(tag, runtime_paths(role))
+            return role, tag, identity, abi_receipt
+
+        tags = []
+        with ThreadPoolExecutor(max_workers=max(1, len(provenance["roles"]))) as pool:
+            futures = [pool.submit(build_and_verify, role, record)
+                       for role, record in provenance["roles"].items()]
+            results = {role: (tag, identity, abi_receipt)
+                       for role, tag, identity, abi_receipt in (f.result() for f in futures)}
+        for role, record in provenance["roles"].items():
+            tag, identity, abi_receipt = results[role]
+            record.update(image_id=identity, tag=tag, abi=abi_receipt)
             tags.append(tag)
         archive = output / "images.tar.gz"
         save_images(tags, archive)

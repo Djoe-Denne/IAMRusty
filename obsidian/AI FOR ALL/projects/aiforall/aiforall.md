@@ -4,6 +4,8 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
+  - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
@@ -42,7 +44,7 @@ provenance:
   inferred: 0.07
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # oodhive
@@ -51,6 +53,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Key Ideas
 
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI test orchestration framework and attested artifact custody]] explains why oodhive avoids `actions/cache` `target/` sharing and `cargo-nextest`, how four immutable artifact families verify API `sha256:` digests before unzipping, and how [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|PR #157 (P1–P6)]] cut full 46-job CI + Sonar from ~28m to 17m28s (IAM max shard 14m36s → 6m33s).
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI flakiness and Sonar remediation (PR #149)]] documents why `auth-work-ldap`, `auth-oauth-browser`, Telegraph LocalStack SQS, and Web LCOV admission flaked or failed, and how they were fixed.
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] separates directory identity from account association and access. WorkConnect handles the protocol, IAM owns the session and Hive checks effective authority with OpenFGA.
 - The workspace is a [[concepts/event-driven-microservice-platform]] with shared local infrastructure (Postgres, LocalStack, OpenFGA).

@@ -33,8 +33,10 @@ class ServiceScopeTests(unittest.TestCase):
             ["services/Telegraph/telegraph-domain/src/lib.rs"], self.data, self.root
         )
         self.assertEqual(set(plan["build"]), {"telegraph", "monolith"})
-        self.assertIn("hive", plan["integration"])
-        self.assertIn("Conservative runtime dependency on telegraph", plan["integration"]["sentinel-sync"])
+        self.assertEqual(set(plan["integration"]), {"telegraph", "hive"})
+        self.assertNotIn("sentinel-sync", plan["integration"])
+        self.assertIn("Conservative runtime dependency on telegraph",
+                      plan["runtime_advisory"]["sentinel-sync"])
 
     def test_fixture_rust_change_only_selects_own_integration_lane(self):
         plan = scope.shadow_plan(
@@ -52,7 +54,7 @@ class ServiceScopeTests(unittest.TestCase):
 
     def test_docs_only_keep_build_and_integration_lists_empty(self):
         plan = scope.shadow_plan(["docs/guide.md"], self.data, self.root)
-        self.assertEqual(plan, {"full": False, "build": {}, "integration": {}})
+        self.assertEqual(plan, {"full": False, "web": False, "build": {}, "integration": {}})
 
     def test_changes_in_two_owners_are_unioned(self):
         plan = scope.shadow_plan(
@@ -61,23 +63,48 @@ class ServiceScopeTests(unittest.TestCase):
         )
         self.assertEqual(set(plan["build"]), {"telegraph", "hive"})
 
-    def test_execution_scope_enables_only_verified_regular_rust_changes(self):
+    def test_execution_scope_enables_verified_hybrid_changes_and_prunes_non_producer_builds(self):
         source = "services/Telegraph/telegraph-service/src/lib.rs"
+        iam_source = "services/IAMRusty/iam-service/src/lib.rs"
+        iam_sql = "services/IAMRusty/iam-migration/src/m20261220_init.sql"
         fixture = "services/Telegraph/telegraph-service/tests/fixtures/data.rs"
         with patch.object(scope, "git", return_value=b"100644 blob sha\tfile\0"):
             plan = scope.service_scope([fixture], "base", "merge", self.data, self.root)
             self.assertEqual(plan["mode"], "services")
+            self.assertFalse(plan["web"])
             self.assertFalse(any(plan["build"].values()))
             self.assertEqual(plan["coverage"], ["telegraph"])
-            plan = scope.service_scope([source], "base", "merge", self.data, self.root)
-            self.assertEqual({k for k, v in plan["build"].items() if v}, {"telegraph"})
+
+            # Telegraph is not a standalone k6 bundle producer (monolith builds it when needed).
+            plan = scope.service_scope([source, "docs/guides/notes.md"], "base", "merge", self.data, self.root)
+            self.assertEqual(plan["mode"], "services")
+            self.assertEqual({k for k, v in plan["build"].items() if v}, set())
+            self.assertEqual(plan["coverage"], ["telegraph"])
+
+            # IAMRusty + SQL migration + Web source stays selective and enables Web smoke + build-iam only.
+            plan = scope.service_scope(
+                [iam_source, iam_sql, "web/src/main.tsx"], "base", "merge", self.data, self.root
+            )
+            self.assertEqual(plan["mode"], "services")
+            self.assertTrue(plan["web"])
+            self.assertEqual({k for k, v in plan["build"].items() if v}, {"iam"})
+            self.assertEqual(plan["coverage"], ["iam"])
+
+            # Web-only PR runs Web smoke + lightweight readiness anchor instead of all 9 Rust services.
+            plan = scope.service_scope(["web/src/main.tsx"], "base", "merge", self.data, self.root)
+            self.assertEqual(plan["mode"], "services")
+            self.assertTrue(plan["web"])
+            self.assertFalse(any(plan["build"].values()))
+            self.assertEqual(plan["coverage"], ["readiness"])
+
             for paths in (None, [source, "Cargo.lock"], ["crates/readiness/src/lib.rs"],
-                           [source, "docs/guides/notes.md"], ["web/src/main.tsx"],
-                           ["runtime/web/src/main.rs"], ["unclassified.rs"]):
+                          ["web/package-lock.json"], [source, "AGENTS.md"],
+                          ["runtime/web/src/main.rs"], ["unclassified.rs"]):
                 with self.subTest(paths=paths):
-                    self.assertTrue(scope.service_scope(
-                        paths, "base", "merge", self.data, self.root
-                    )["full"])
+                    full_plan = scope.service_scope(paths, "base", "merge", self.data, self.root)
+                    self.assertTrue(full_plan["full"])
+                    self.assertEqual({k for k, v in full_plan["build"].items() if v},
+                                     set(scope.K6_PRODUCER_BUILDS))
         with patch.object(scope, "git", side_effect=[b"100644 blob sha\tfile\0", b"120000 blob "]):
             self.assertTrue(scope.service_scope([source], "base", "merge", self.data, self.root)["full"])
 

@@ -30,6 +30,8 @@ Documentation d’implémentation et de parcours métier pour ce workspace. Le v
 - [guides/jwt-consommateur.md](guides/jwt-consommateur.md) — recette `[auth.jwt]` + tests
 - [guides/permissions.md](guides/permissions.md) — UUID profond vs `with_permission_on_param`
 - [guides/tests-integration.md](guides/tests-integration.md) — harness, OpenFGA réel, fixtures
+- [guides/ci-test-framework-and-artifacts.md](guides/ci-test-framework-and-artifacts.md) — custom CI/k6 test orchestration framework, LPT sharding, 3-shard Kind E2E, and attested artifact retrieval/verification
+- [guides/ci-cache-and-service-lanes.md](guides/ci-cache-and-service-lanes.md) — `sccache` GHA v2 protocol, `.github/ci/inventory.json` service registration, and selective PR scopes
 - [guides/livrables-durables-et-worktrees.md](guides/livrables-durables-et-worktrees.md) — publier les livrables réutilisables des worktrees, sans les données temporaires
 
 ## Campagnes et limites de preuve
