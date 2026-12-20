@@ -5,9 +5,12 @@ use super::{
     envelope::{Binding, Record},
     transit::{Metadata, Transit},
     writer::{field, sql, storage},
-    ProtectedStore,
+    Current, ProtectedStore,
 };
-use hive_domain::port::custody::{Action, Fault, Purpose, Scope};
+use hive_domain::{
+    port::custody::{Fault, Purpose, Scope},
+    service::custody_policy::Work,
+};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -65,7 +68,7 @@ async fn replacements(
 ) -> Result<Change, Fault> {
     meta.require(version, true)?;
     let mut replacements = Vec::new();
-    for item in records.iter().filter(|r| r.version < version).take(BATCH) {
+    for item in records {
         meta.require(item.version, false)?;
         let wrapped = item.rewrap(provider, version).await?;
         replacements.push(Replacement {
@@ -98,8 +101,8 @@ impl ProtectedStore {
             return Err(Fault::Limit);
         }
         let records = rows
-            .iter()
-            .map(Record::from_row)
+            .into_iter()
+            .map(|row| Record::from_row(&row))
             .collect::<Result<Vec<_>, _>>()?;
         verify(&records, provider, meta).await?;
         meta.require(key.version, true)?;
@@ -123,7 +126,7 @@ impl ProtectedStore {
         snapshot: Uuid,
         provider: &Transit,
         meta: &Metadata,
-    ) -> Result<Vec<Record>, Fault> {
+    ) -> Result<(), Fault> {
         let rows = self
             .db
             .query_all_raw(sql(
@@ -140,8 +143,8 @@ impl ProtectedStore {
             return Err(Fault::Integrity);
         }
         let mut records = rows
-            .iter()
-            .map(Record::from_row)
+            .into_iter()
+            .map(|row| Record::from_row(&row))
             .collect::<Result<Vec<_>, _>>()?;
         let position = records
             .iter()
@@ -161,43 +164,83 @@ impl ProtectedStore {
         if expected.as_slice() != manifest_digest(&records) {
             return Err(Fault::Integrity);
         }
-        verify(&records, provider, meta).await?;
-        records.push(manifest);
-        Ok(records)
+        drop(expected);
+        verify(&records, provider, meta).await
+    }
+
+    // Rotation authenticates only the selected envelopes. It never certifies
+    // restoration: a full manifest and payload check remains a separate action.
+    async fn rotation_batch(
+        &self,
+        state: &Current,
+        snapshot: Option<Uuid>,
+    ) -> Result<Vec<Record>, Fault> {
+        let org = state.organization;
+        let versions = state.key_policy().rotation_window()?;
+        let params = [
+            org.into(),
+            versions.start.into(),
+            versions.end.into(),
+            i64::try_from(BATCH).map_err(storage)?.into(),
+        ];
+        let statement = if let Some(id) = snapshot {
+            let summary = self
+                .db
+                .query_one_raw(sql(
+                    "SELECT s.record_count, count(c.record_id) AS copies,
+                        count(*) FILTER (WHERE c.purpose='backup_manifest' AND c.object_id=$2
+                                         AND c.revision=0) AS manifests
+                 FROM hive_protected_snapshots s
+                 LEFT JOIN hive_protected_copies c USING (organization_id, snapshot_id)
+                 WHERE s.organization_id=$1 AND s.snapshot_id=$2 GROUP BY s.record_count",
+                    [org.into(), id.into()],
+                ))
+                .await
+                .map_err(storage)?
+                .ok_or(Fault::Conflict)?;
+            let expected: i64 = field(&summary, "record_count")?;
+            if !(1..=64).contains(&expected)
+                || field::<i64>(&summary, "copies")? != expected + 1
+                || field::<i64>(&summary, "manifests")? != 1
+            {
+                return Err(Fault::Integrity);
+            }
+            Statement::from_sql_and_values(DbBackend::Postgres,
+                "SELECT * FROM hive_protected_copies WHERE organization_id=$1 AND snapshot_id=$5
+                   AND key_version >= $2 AND key_version < $3 ORDER BY key_version,record_id LIMIT $4",
+                params.into_iter().chain([id.into()]))
+        } else {
+            sql("SELECT * FROM hive_protected_records WHERE organization_id=$1
+                   AND key_version >= $2 AND key_version < $3 ORDER BY key_version,record_id LIMIT $4",
+                params)
+        };
+        self.db
+            .query_all_raw(statement)
+            .await
+            .map_err(storage)?
+            .into_iter()
+            .map(|row| Record::from_row(&row))
+            .collect()
     }
 
     pub(super) async fn maintenance(
         &self,
-        org: Uuid,
-        action: Action,
-        key: &Binding,
+        state: &Current,
+        work: Work,
         provider: &Transit,
         meta: &Metadata,
     ) -> Result<Change, Fault> {
-        match action {
-            Action::Advance { .. } => {
-                let rows = self.db.query_all_raw(sql(
-                    "SELECT * FROM hive_protected_records WHERE organization_id=$1 AND key_version<$2
-                     ORDER BY key_version,record_id LIMIT $3",
-                    [org.into(),key.version.into(),i64::try_from(BATCH).map_err(storage)?.into()],
-                )).await.map_err(storage)?;
-                let records = rows
-                    .iter()
-                    .map(Record::from_row)
-                    .collect::<Result<Vec<_>, _>>()?;
-                verify(&records, provider, meta).await?;
-                replacements(&records, None, provider, meta, key.version).await
+        let org = state.organization;
+        let key = state.active()?;
+        match work {
+            Work::Rewrap { snapshot } => {
+                let records = self.rotation_batch(state, snapshot).await?;
+                replacements(&records, snapshot, provider, meta, key.version).await
             }
-            Action::Backup { snapshot, .. } => {
-                self.capture(org, snapshot, key, provider, meta).await
-            }
-            Action::CheckBackup { snapshot, .. } => {
+            Work::Capture(snapshot) => self.capture(org, snapshot, key, provider, meta).await,
+            Work::Check(snapshot) => {
                 self.restore(org, snapshot, provider, meta).await?;
                 Ok(Change::Check(snapshot))
-            }
-            Action::RewrapBackup { snapshot, .. } => {
-                let records = self.restore(org, snapshot, provider, meta).await?;
-                replacements(&records, Some(snapshot), provider, meta, key.version).await
             }
             _ => Err(Fault::Conflict),
         }

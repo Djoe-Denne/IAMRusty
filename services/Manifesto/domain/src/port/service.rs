@@ -16,7 +16,18 @@ pub struct ProjectScope<'a> {
 /// Workload-only protection service. The owning service authorizes each operation.
 #[async_trait]
 pub trait ProjectCustody: Send + Sync {
-    async fn store(&self, scope: ProjectScope<'_>, payload: &str) -> Result<Uuid, DomainError>;
+    async fn prepare(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        payload: &str,
+    ) -> Result<(), DomainError>;
+    async fn settle(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), DomainError>;
     async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError>;
 }
 

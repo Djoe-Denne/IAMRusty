@@ -765,6 +765,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(len(flat), len(set(flat)))
             self.assertEqual(set(flat), set(catalog))
             self.assertTrue(all(bucket for bucket in assigned))
+            self.assertEqual(c.shard_cases(catalog, "enterprise-work"), [
+                "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE,
+                c.evidence.WORK_CONNECT_CASE, c.evidence.LDAP_CASE,
+            ])
+            self.assertIn("auth-browser-password-binding", c.shard_cases(catalog, "browser-account"))
 
     def test_private_hosted_cluster_only(self):
         with self.assertRaises(b.Refused):

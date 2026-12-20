@@ -15,7 +15,7 @@ const created = {
   user_role: null, is_owner: true, created_at: at, updated_at: at,
 };
 const dependency = { version: 1, live: 5, historical: 1, backups: 7, destroyed: false };
-const snapshot = { id, created_at: at, records: 6, verified_at: null };
+const snapshot = { id, created_at: at, records: 6, verified_at: null, remaining: 0, lost: 0 };
 const observed = { at, operation: "backup", outcome: "passed", reference, version: 1 };
 const active = {
   organization, mode: "enterprise", generation: 3, phase: "ready", reference, version: 1, verified_at: at,
@@ -60,12 +60,18 @@ describe("organization and protection receipts", () => {
       { ...active, dependencies: [{ ...dependency, destroyed: 1 }] },
       { ...active, snapshots: [snapshot, snapshot] }, { ...active, snapshots: [{ ...snapshot, records: 65 }] },
       { ...active, snapshots: [{ ...snapshot, verified_at: "never" }] }, { ...active, snapshots: null },
+      { ...active, snapshots: [{ ...snapshot, remaining: 1 }] },
+      { ...active, snapshots: [{ ...snapshot, remaining: 8 }] },
+      { ...active, snapshots: [{ ...snapshot, lost: 1 }] },
+      { ...active, snapshots: [{ ...snapshot, lost: -1 }] },
+      { ...active, snapshots: [{ ...snapshot, lost: 7, verified_at: at }], dependencies: [{ ...dependency, destroyed: true }] },
     ]) expect(() => protectionReport(bad, organization)).toThrow();
   });
 
   it("binds a mutation to the reviewed generation and the exact operation, key and snapshot", () => {
     const previous = protectionReport(active, organization);
-    const next = { ...active, generation: 4, history: [{ ...observed, operation: "rotate", version: 2 }], version: 2 };
+    const next = { ...active, generation: 4, snapshots: [{ ...snapshot, remaining: 7 }],
+      history: [{ ...observed, operation: "rotate", version: 2 }], version: 2 };
     const rotate: Change = { action: "rotate", version: 2 };
     expect(receipt(next, previous, rotate).version).toBe(2);
     for (const bad of [

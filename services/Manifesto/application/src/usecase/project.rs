@@ -351,6 +351,7 @@ pub struct ProjectUseCaseImpl {
     org_scope: Arc<dyn OrgScopeLookup>,
     directory: Option<Arc<dyn OrganizationDirectory>>,
     custody: Option<Arc<dyn manifesto_domain::ProjectCustody>>,
+    publications: Option<super::ProjectPublications>,
 }
 
 impl ProjectUseCaseImpl {
@@ -376,6 +377,7 @@ impl ProjectUseCaseImpl {
             org_scope: Arc::new(NoopOrgScopeLookup),
             directory: None,
             custody: None,
+            publications: None,
         }
     }
 
@@ -745,15 +747,15 @@ impl ProjectUseCase for ProjectUseCaseImpl {
 
         let created_project =
             if let Some(project_authorization_uow) = &self.project_authorization_uow {
-                let (created_project, _owner_member) = project_authorization_uow
+                project_authorization_uow
                     .create_project_with_owner_permissions(
                         project,
                         owner_member,
                         &["project", "component", "member"],
                         project_created_event.into(),
                     )
-                    .await?;
-                created_project
+                    .await
+                    .map(|(saved, _)| saved)
             } else {
                 // Create project through service
                 let created_project = self.project_service.create_project(project).await?;
@@ -779,10 +781,10 @@ impl ProjectUseCase for ProjectUseCaseImpl {
                 let domain_ev: Box<dyn DomainEvent> = project_created_event.into();
                 self.event_publisher.publish(domain_ev.as_ref()).await?;
 
-                created_project
+                Ok(created_project)
             };
 
-        Ok(Self::response(&created_project, content))
+        self.finish_protected_write(created_project, content).await
     }
 
     async fn get_project(
@@ -924,9 +926,8 @@ impl ProjectUseCase for ProjectUseCaseImpl {
 
         let updated_project = self
             .persist_project_with_authz_events(project, authz_events)
-            .await?;
-
-        Ok(Self::response(&updated_project, content))
+            .await;
+        self.finish_protected_write(updated_project, content).await
     }
 
     async fn delete_project(
@@ -1001,26 +1002,14 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             page_size,
         };
 
-        self.scope_listing(&mut filters, actor).await?;
-        if let Some(term) = search.as_deref().filter(|s| !s.is_empty()) {
-            return self.search_authorized(filters, actor, term).await;
+        let term = search.as_deref().filter(|value| !value.is_empty());
+        if term.is_some_and(|s| s.len() > 255) {
+            return Err(ApplicationError::Validation(
+                "Search term is too long".into(),
+            ));
         }
-        let projects = self.project_service.list_projects(filters.clone()).await?;
-        let total_count = self.project_service.count_projects(filters).await?;
-        let data = self
-            .visible_page(&projects, actor, owner_id.is_some())
-            .await?;
-        let consumed = (u64::from(page) + 1) * u64::from(page_size);
-        let visible = (projects.len() == data.len()).then_some(total_count);
-        let has_more =
-            page < u32::MAX && consumed < u64::try_from(visible.unwrap_or(0)).unwrap_or(0);
-        let next_cursor = has_more.then(|| (page + 1).to_string());
-        let pagination_response = PaginationResponse::new(next_cursor, has_more, visible);
-
-        Ok(ProjectListResponse {
-            data,
-            pagination: pagination_response,
-        })
+        self.scope_listing(&mut filters, actor).await?;
+        self.authorized_page(filters, actor, term).await
     }
 
     async fn publish_project(
@@ -1029,11 +1018,9 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
         let user_id = actor.subject;
-        // Validate can publish (checks for active components)
-        self.project_service.validate_publish(&project_id).await?;
-
         let mut project = self.project_service.get_project(&project_id).await?;
         let content = self.lifecycle_text(&project, actor).await?;
+        self.project_service.validate_publish(&project_id).await?;
         Self::reject_already_in_status(&project, ProjectStatus::Active)?;
 
         project

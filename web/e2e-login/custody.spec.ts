@@ -30,6 +30,49 @@ async function review(page: Page, profile: string, step: string) {
   }
 }
 
+async function partialLoss(page: Page, profile: string) {
+  const organization = new URL(page.url()).pathname.split("/").at(-1);
+  const at = "2026-12-19T13:00:00Z";
+  const snapshot = "42d3c9b5-ca7b-460c-9e48-a7e93de6fecb";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const operations: unknown[] = [];
+  // The provider and writer are simulated. The browser uses its normal binding.
+  await page.route("**/hive/api/organizations/*/protection", async route => {
+    if (route.request().method() === "POST") operations.push(route.request().postDataJSON());
+    const recordsMoved = operations.length >= 1;
+    const copiesMoved = operations.length >= 2;
+    const operation = copiesMoved ? "rewrap_backup" : recordsMoved ? "advance" : "rotate";
+    await route.fulfill({ status: 200, headers: { "cache-control": "no-store" }, json: {
+      organization, mode: "dedicated", phase: "ready", generation: 7 + operations.length, reference, version: 3,
+      verified_at: at, last_outcome: "passed",
+      dependencies: [
+        { version: 1, live: 0, historical: 1, backups: 1, destroyed: true },
+        { version: 2, live: recordsMoved ? 0 : 2, historical: 0, backups: copiesMoved ? 0 : 3, destroyed: false },
+        { version: 3, live: recordsMoved ? 2 : 0, historical: 0, backups: copiesMoved ? 5 : 2, destroyed: false },
+      ],
+      snapshots: [
+        { id: snapshot, records: 3, created_at: at, verified_at: null, remaining: copiesMoved ? 0 : 3, lost: 1 },
+        { id: other, records: 1, created_at: "2026-12-18T10:00:00Z", verified_at: at, remaining: 0, lost: 0 },
+      ],
+      history: [{ at, operation, outcome: "passed", reference, version: 3 }],
+    } });
+  }, { times: 3 });
+  await button("Actualiser").click();
+  await expect(page.getByText(/Restauration complète impossible/)).toBeVisible();
+  await expect(button("Créer une sauvegarde")).toBeDisabled();
+  await expect(button("Vérifier la restauration")).toHaveCount(1);
+  await expect(button("Poursuivre la rotation de cette sauvegarde")).toHaveCount(1);
+  await review(page, profile, "partial-loss");
+  await button("Poursuivre la rotation").press("Enter");
+  await expect(button("Poursuivre la rotation")).toHaveCount(0);
+  await button("Poursuivre la rotation de cette sauvegarde").press("Enter");
+  await expect(button("Poursuivre la rotation de cette sauvegarde")).toHaveCount(0);
+  await expect(page.getByText(/Restauration complète impossible/)).toBeVisible();
+  await expect(page.getByText(/Version détruite\. Ces données/)).toBeVisible();
+  expect(operations).toEqual([{ action: "advance", generation: 7 }, { action: "rewrap_backup", snapshot, generation: 8 }]);
+  await review(page, profile, "survivors-protected");
+}
+
 for (const profile of profiles) {
   test(`Protection : ${profile.name} — création, retrait et rétablissement`, {
     tag: ["@STORY-032", "@STORY-033", "@STORY-034", "@STORY-035"],
@@ -182,6 +225,7 @@ for (const profile of profiles) {
     expect(attempts).toHaveLength(3);
     expect(attempts[1]).toBe(attempts[0]);
     expect(attempts[2]).not.toBe(attempts[0]);
+    await partialLoss(page, profile.id);
     for (const [phase, outcome, heading] of [
       ["unavailable", "provider_unavailable", "Clé indisponible"],
       ["lost", "version_destroyed", "Version de clé détruite"],

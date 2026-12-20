@@ -153,6 +153,104 @@ struct TestScope {
 }
 
 impl TestScope {
+    async fn write(&self, scope: Scope) -> Result<Uuid, Fault> {
+        if scope.purpose != Purpose::Project {
+            return self.store.store(scope, PRIVATE).await;
+        }
+        let id = Uuid::new_v4();
+        self.store
+            .prepare_project(scope, &self.actor, id, PRIVATE)
+            .await?;
+        self.store
+            .settle_project(scope, &self.actor, id, true)
+            .await?;
+        Ok(id)
+    }
+
+    async fn check_publication(&self) {
+        let scope = project(self.org);
+        let store = &self.store;
+        let actor = &self.actor;
+        let [cancelled, winner, loser] = std::array::from_fn(|_| Uuid::new_v4());
+        assert!(matches!(
+            store.store(scope, PRIVATE).await,
+            Err(Fault::Denied)
+        ));
+        store
+            .settle_project(scope, actor, cancelled, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .prepare_project(scope, actor, cancelled, PRIVATE)
+                .await,
+            Err(Fault::Conflict)
+        );
+        for id in [winner, loser] {
+            store
+                .prepare_project(scope, actor, id, PRIVATE)
+                .await
+                .unwrap();
+            assert!(matches!(store.recover(scope, id).await, Err(Fault::Denied)));
+        }
+        let report = self.run(Action::Report).await;
+        assert!(report.dependencies.is_empty());
+        let foreign = PrincipalRef::new("https://other.invalid/iam", actor.subject).unwrap();
+        assert_eq!(
+            store.settle_project(scope, &foreign, winner, true).await,
+            Err(Fault::Conflict)
+        );
+        let changed = Scope {
+            revision: 1,
+            ..scope
+        };
+        assert_eq!(
+            store.settle_project(changed, actor, winner, true).await,
+            Err(Fault::Conflict)
+        );
+        for _ in 0..2 {
+            store
+                .settle_project(scope, actor, winner, true)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store.settle_project(scope, actor, winner, false).await,
+            Err(Fault::Conflict)
+        );
+        assert_eq!(
+            store.settle_project(scope, actor, loser, true).await,
+            Err(Fault::Conflict)
+        );
+        let snapshot = Uuid::new_v4();
+        let captured = self
+            .apply(|generation| Action::Backup {
+                generation,
+                snapshot,
+            })
+            .await;
+        assert_eq!(captured.snapshots[0].records, 1);
+        assert_eq!(captured.dependencies[0].live, 1);
+        assert_eq!(captured.dependencies[0].historical, 0);
+        for _ in 0..2 {
+            store
+                .settle_project(scope, actor, loser, false)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store.settle_project(scope, actor, loser, true).await,
+            Err(Fault::Conflict)
+        );
+        assert!(matches!(
+            store.recover(scope, loser).await,
+            Err(Fault::Denied)
+        ));
+        assert!(
+            matches!(store.recover(scope, winner).await, Ok(data) if data.as_slice() == PRIVATE)
+        );
+    }
+
     async fn run(&self, action: Action) -> Report {
         self.store
             .administer(self.org, &self.actor, action)
@@ -191,7 +289,7 @@ impl TestScope {
                 revision: i64::try_from(i).unwrap(),
                 ..first
             };
-            let id = self.store.store(scope, PRIVATE).await.unwrap();
+            let id = self.write(scope).await.unwrap();
             assert!(
                 matches!(self.store.recover(scope, id).await, Ok(data) if data.as_slice() == PRIVATE)
             );
@@ -217,10 +315,7 @@ impl TestScope {
                 self.store.recover(scope, id).await,
                 Err(Fault::Denied)
             ));
-            assert!(matches!(
-                self.store.store(scope, PRIVATE).await,
-                Err(Fault::Denied)
-            ));
+            assert!(matches!(self.write(scope).await, Err(Fault::Denied)));
         }
         authority.apply("refuse:enterprise");
         let state = self.run(Action::Report).await;
@@ -250,6 +345,87 @@ impl TestScope {
         );
     }
 
+    async fn rotate_survivors(&self, authority: &mut transit::Authority) {
+        let mut oldest = Vec::new();
+        let mut surviving = Vec::new();
+        for batch in [&mut oldest, &mut surviving] {
+            for _ in 0..5 {
+                let scope = project(self.org);
+                let record = self.write(scope).await.unwrap();
+                batch.push((scope, record));
+            }
+            if self.run(Action::Report).await.version == Some(1) {
+                authority.apply("rotate:shared");
+                self.apply(|generation| Action::Rotate {
+                    generation,
+                    version: 2,
+                })
+                .await;
+            }
+        }
+        let snapshot = Uuid::new_v4();
+        self.apply(|generation| Action::Backup {
+            generation,
+            snapshot,
+        })
+        .await;
+        authority.apply("rotate:shared");
+        self.apply(|generation| Action::Rotate {
+            generation,
+            version: 3,
+        })
+        .await;
+        authority.apply("trim-first:shared");
+        let first = self
+            .apply(|generation| Action::Advance { generation })
+            .await;
+        assert_eq!(first.phase, Phase::Ready);
+        assert!(first
+            .dependencies
+            .iter()
+            .any(|d| d.version == 1 && d.destroyed && d.live == 5 && d.backups == 5));
+        assert!(first
+            .dependencies
+            .iter()
+            .any(|d| d.version == 2 && d.live == 1));
+        assert!(first
+            .dependencies
+            .iter()
+            .any(|d| d.version == 3 && d.live == 4));
+        self.apply(|generation| Action::Advance { generation })
+            .await;
+        for remaining in [2, 0] {
+            let report = self
+                .apply(|generation| Action::RewrapBackup {
+                    generation,
+                    snapshot,
+                })
+                .await;
+            assert_eq!(report.snapshots[0].remaining, remaining);
+            assert_eq!(report.snapshots[0].lost, 5);
+            assert!(report.snapshots[0].verified_at.is_none());
+        }
+        let current = self.run(Action::Report).await;
+        let checked = self
+            .run(Action::CheckBackup {
+                generation: current.generation,
+                snapshot,
+            })
+            .await;
+        assert_eq!(checked.last_outcome, "version_destroyed");
+        assert_eq!(checked.phase, Phase::Ready);
+        assert!(checked.snapshots[0].verified_at.is_none());
+        for (scope, id) in surviving {
+            assert!(
+                matches!(self.store.recover(scope, id).await, Ok(data) if data.as_slice() == PRIVATE)
+            );
+        }
+        assert!(matches!(
+            self.store.recover(oldest[0].0, oldest[0].1).await,
+            Err(Fault::Lost)
+        ));
+    }
+
     async fn rotation(&self, records: &[(Scope, Uuid)], authority: &mut transit::Authority) {
         let before = Uuid::new_v4();
         let after = Uuid::new_v4();
@@ -262,7 +438,7 @@ impl TestScope {
         let stale = self.run(Action::Report).await;
         let scope = project(self.org);
         let (write, change) = tokio::join!(
-            self.store.store(scope, PRIVATE),
+            self.write(scope),
             self.run(Action::Rotate {
                 generation: stale.generation,
                 version: 2
@@ -270,7 +446,11 @@ impl TestScope {
         );
         assert_eq!(change.version, Some(2));
         assert!(write.is_ok() || matches!(write, Err(Fault::Conflict)));
-        let latest = self.store.store(scope, PRIVATE).await.unwrap();
+        let scope = Scope {
+            revision: 1,
+            ..scope
+        };
+        let latest = self.write(scope).await.unwrap();
         let switched = self.run(Action::Report).await;
         assert!(switched
             .dependencies
@@ -372,7 +552,7 @@ async fn unavailable_after_warm_read(
     authority: transit::Authority,
 ) {
     let scope = project(dedicated);
-    let record = test.store.store(scope, PRIVATE).await.unwrap();
+    let record = test.write(scope).await.unwrap();
     assert!(
         matches!(test.store.recover(scope, record).await, Ok(data) if data.as_slice() == PRIVATE)
     );
@@ -387,10 +567,7 @@ async fn unavailable_after_warm_read(
     drop(authority);
     release.send(()).unwrap();
     assert!(matches!(work.await.unwrap(), Err(Fault::Unavailable)));
-    assert!(matches!(
-        test.store.store(scope, PRIVATE).await,
-        Err(Fault::Denied)
-    ));
+    assert!(matches!(test.write(scope).await, Err(Fault::Denied)));
     let recovery = TestScope {
         store: test.store.clone(),
         actor: test.actor.clone(),
@@ -457,7 +634,7 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
         let store = Arc::new(ProtectedStore::new(db.clone(), &profiles).unwrap());
         let organization = project(org);
         assert!(matches!(
-            store.store(organization, PRIVATE).await,
+            store.prepare_project(organization, &actor, Uuid::new_v4(), PRIVATE).await,
             Err(Fault::Denied)
         ));
         fga.allow(
@@ -488,6 +665,7 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
             assert_eq!(state.phase, Phase::Ready);
         }
         let test = TestScope { store, actor, org };
+        TestScope { store: test.store.clone(), actor: test.actor.clone(), org: dedicated }.check_publication().await;
         let records = test.populate().await;
         let (scope, id) = records[0];
         assert!(test
@@ -503,12 +681,14 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
             .is_err());
         test.withdraw(&records, &mut authority).await;
         test.rotation(&records, &mut authority).await;
+        let mixed = TestScope { store: test.store.clone(), actor: test.actor.clone(), org: shared };
+        mixed.rotate_survivors(&mut authority).await;
         check_storage(&db, scope).await;
         authority.apply("refuse:enterprise");
-        assert!(test.store.store(scope, PRIVATE).await.is_err());
+        assert!(test.write(scope).await.is_err());
         for id in [shared, dedicated] {
             let other = project(id);
-            let record = test.store.store(other, PRIVATE).await.unwrap();
+            let record = test.write(other).await.unwrap();
             assert!(matches!(test.store.recover(other, record).await, Ok(data) if data.as_slice() == PRIVATE));
         }
         unavailable_after_warm_read(&test, dedicated, authority).await;

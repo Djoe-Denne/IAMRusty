@@ -3,6 +3,7 @@ pub mod entity;
 pub mod member_repository;
 pub mod permission_repository;
 pub mod project_member_role_permission_repository;
+pub mod project_publication;
 pub mod project_repository;
 pub mod resource_repository;
 pub mod role_permission_repository;

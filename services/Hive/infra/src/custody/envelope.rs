@@ -112,10 +112,19 @@ impl Record {
         provider: &Transit,
         binding: &Binding,
     ) -> Result<Self, Fault> {
+        Self::seal_record(scope, Uuid::new_v4(), clear, provider, binding).await
+    }
+
+    pub async fn seal_record(
+        scope: Scope,
+        id: Uuid,
+        clear: &[u8],
+        provider: &Transit,
+        binding: &Binding,
+    ) -> Result<Self, Fault> {
         if !(1..=65536).contains(&clear.len()) {
             return Err(Fault::Limit);
         }
-        let id = Uuid::new_v4();
         let associated = aad(scope, id, binding.reference)?;
         let context = STANDARD.encode(associated);
         let key = generate()?;
@@ -149,9 +158,17 @@ impl Record {
         let key = provider
             .unwrap(&self.wrapped, &context, self.version)
             .await?;
+        self.authenticate(&key, associated)
+    }
+
+    fn authenticate(
+        &self,
+        key: &DataKey,
+        associated: [u8; 32],
+    ) -> Result<Zeroizing<Vec<u8>>, Fault> {
         let nonce = Nonce::try_assume_unique_for_key(&self.nonce).map_err(|_| Fault::Integrity)?;
         let mut clear = Zeroizing::new(self.ciphertext.clone());
-        let size = cipher(&key)?
+        let size = cipher(key)?
             .open_in_place(nonce, Aad::from(associated), &mut clear)
             .map_err(|_| Fault::Integrity)?
             .len();
@@ -163,10 +180,12 @@ impl Record {
         if self.reference != provider.reference || self.version >= version {
             return Err(Fault::Conflict);
         }
-        let context = STANDARD.encode(aad(self.scope, self.id, self.reference)?);
+        let associated = aad(self.scope, self.id, self.reference)?;
+        let context = STANDARD.encode(associated);
         let old = provider
             .unwrap(&self.wrapped, &context, self.version)
             .await?;
+        drop(self.authenticate(&old, associated)?);
         let wrapped = provider.rewrap(&self.wrapped, &context, version).await?;
         let new = provider.unwrap(&wrapped, &context, version).await?;
         if !bool::from(old.ct_eq(&*new)) {

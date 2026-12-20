@@ -312,16 +312,23 @@ fn content_reply(input: &Value, id: Uuid) -> Response {
     let recovered = json!({"result":"recovered", "payload":"synthetic-content"});
     let operation = &input["operation"];
     match (input["revision"].as_i64(), operation["action"].as_str()) {
-        (Some(1), Some("store")) if operation["payload"] == "synthetic-content" => {
-            (protected, Json(json!({"result":"stored","record":id}))).into_response()
+        (Some(1), Some("prepare"))
+            if operation["payload"] == "synthetic-content" && operation["record"] == json!(id) =>
+        {
+            (protected, Json(json!({"result":"prepared","record":id}))).into_response()
         }
+        (Some(1), Some("settle")) if operation["record"] == json!(id) => (
+            protected,
+            Json(json!({"result":"settled","record":id,"committed":true})),
+        )
+            .into_response(),
         (Some(1), Some("recover")) if operation["record"] == json!(id) => {
             (protected, Json(recovered)).into_response()
         }
         (Some(2), _) => Json(recovered).into_response(),
         (Some(3), _) => (
             protected,
-            Json(json!({"result":"stored","record":Uuid::nil()})),
+            Json(json!({"result":"prepared","record":Uuid::nil()})),
         )
             .into_response(),
         (Some(4), _) => (
@@ -394,17 +401,21 @@ async fn project_custody_transports_the_exact_principal_and_only_admits_scoped_p
         revision,
         actor: &actor,
     };
-    assert_eq!(
-        client.store(scope(1), "synthetic-content").await.unwrap(),
-        id
-    );
+    client
+        .prepare(scope(1), id, "synthetic-content")
+        .await
+        .unwrap();
+    client.settle(scope(1), id, true).await.unwrap();
+    assert!(client.settle(scope(1), id, false).await.is_err());
+    assert!(client.settle(scope(1), Uuid::new_v4(), true).await.is_err());
     assert!(matches!(client.recover(scope(1), id).await, Ok(data) if data=="synthetic-content"));
     for revision in 2..=6 {
         assert!(client.recover(scope(revision), id).await.is_err());
         assert!(client
-            .store(scope(revision), "synthetic-content")
+            .prepare(scope(revision), id, "synthetic-content")
             .await
             .is_err());
+        assert!(client.settle(scope(revision), id, true).await.is_err());
     }
     let now = Instant::now();
     server.request_shutdown(

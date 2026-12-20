@@ -43,12 +43,16 @@ fn build_project(visibility: Visibility) -> Project {
 #[derive(Clone)]
 struct MemoryProjectService {
     project: Arc<Mutex<Project>>,
+    candidates: Vec<Project>,
+    publication_checks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl MemoryProjectService {
     fn new(project: Project) -> Self {
         Self {
             project: Arc::new(Mutex::new(project)),
+            candidates: Vec::new(),
+            publication_checks: Arc::default(),
         }
     }
 }
@@ -99,6 +103,15 @@ impl ProjectService for MemoryProjectService {
         &self,
         filters: ProjectListFilters,
     ) -> Result<Vec<Project>, DomainError> {
+        if !self.candidates.is_empty() {
+            return Ok(self
+                .candidates
+                .iter()
+                .skip((filters.page * filters.page_size) as usize)
+                .take(filters.page_size as usize)
+                .cloned()
+                .collect());
+        }
         let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
         let admitted = filters
             .directory
@@ -115,6 +128,9 @@ impl ProjectService for MemoryProjectService {
     }
 
     async fn count_projects(&self, mut filters: ProjectListFilters) -> Result<i64, DomainError> {
+        if !self.candidates.is_empty() {
+            return Ok(i64::try_from(self.candidates.len()).unwrap());
+        }
         filters.page = 0;
         Ok(i64::from(!self.list_projects(filters).await?.is_empty()))
     }
@@ -128,9 +144,14 @@ impl ProjectService for MemoryProjectService {
     }
 
     async fn validate_publish(&self, _project_id: &Uuid) -> Result<(), DomainError> {
+        self.publication_checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }
+
+#[path = "project_visibility_event_tests/listing.rs"]
+mod listing;
 
 struct UnusedComponentService;
 

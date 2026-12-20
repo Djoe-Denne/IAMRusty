@@ -64,6 +64,7 @@ type ApplicationUseCases = (
     Option<Arc<ApparatusEventConsumer>>,
     ComponentStatus,
     Option<Arc<dyn manifesto_application::BindingGrantSnapshotReader>>,
+    Option<manifesto_application::ProjectPublications>,
 );
 
 type DomainServices = (
@@ -118,6 +119,7 @@ pub struct Application {
     pub grant_snapshot_extractor: Arc<UserIdExtractor>,
     binding_grant_snapshots: Option<Arc<dyn manifesto_application::BindingGrantSnapshotReader>>,
     runtime_maintenance: crate::runtime_maintenance::RuntimeMaintenanceRunner,
+    publications: Option<crate::custody_delivery::Dispatcher>,
 }
 
 impl Application {
@@ -179,10 +181,8 @@ impl Application {
         let peers = organization_clients(&config, overrides).await?;
         let directory = peers.directory.clone();
 
-        // Setup database connection
-        let db = setup_database(&config).await?;
+        let db = setup_database(&config, directory.is_some()).await?;
         let db_write = db.get_write_connection();
-        manifesto_infra::directory::bind_directory_mode(&db_write, directory.is_some()).await?;
         // Refuse false-config/persistent-fence rollback BEFORE any legacy tick
         // or consumer is started, not after a background task has escaped.
         let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
@@ -208,7 +208,6 @@ impl Application {
 
         let permission_checker = setup_permission_checker(&config)?;
 
-        // Setup use cases
         let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
             db.clone(),
             event_publisher.clone(),
@@ -221,6 +220,7 @@ impl Application {
             apparatus_event_consumer,
             consumer_status,
             binding_grant_snapshots,
+            publications,
         ) = setup_application(
             db,
             &config,
@@ -266,6 +266,7 @@ impl Application {
             grant_snapshot_extractor,
             binding_grant_snapshots,
             runtime_maintenance,
+            publications: publications.map(crate::custody_delivery::Dispatcher::new),
         })
     }
 
@@ -422,6 +423,9 @@ impl Application {
     #[must_use]
     pub fn start_background_tasks(&self) -> Vec<tokio::task::JoinHandle<anyhow::Result<()>>> {
         let mut tasks = Vec::new();
+        if let Some(dispatcher) = &self.publications {
+            tasks.push(dispatcher.start());
+        }
 
         if let Some(consumer) = self.apparatus_event_consumer.clone() {
             tasks.push(tokio::spawn(async move {
@@ -444,6 +448,9 @@ impl Application {
     }
 
     pub async fn stop_background_tasks(&self) {
+        if let Some(dispatcher) = &self.publications {
+            dispatcher.stop();
+        }
         self.apparatus_runtime.abort();
         if let Err(e) = self.outbox_dispatcher.stop().await {
             tracing::error!("Failed to stop Manifesto outbox dispatcher: {}", e);
@@ -678,10 +685,12 @@ mod grant_snapshot_service_policy_tests;
 mod runtime_supervision_tests;
 
 /// Setup database connection
-async fn setup_database(config: &AppConfig) -> Result<DbConnectionPool, Error> {
+async fn setup_database(config: &AppConfig, uses_hive: bool) -> Result<DbConnectionPool, Error> {
     tracing::info!("Connecting to database");
 
     let db_pool = DbConnectionPool::new(&config.database).await?;
+    manifesto_infra::directory::bind_directory_mode(&db_pool.get_write_connection(), uses_hive)
+        .await?;
     tracing::info!(
         "Database connection pool initialized with {} read replicas",
         if config.database.read_replicas.is_empty() {
@@ -703,6 +712,12 @@ async fn setup_application(
     peers: ManifestoOutboundOverrides,
 ) -> Result<ApplicationUseCases, Error> {
     let ManifestoOutboundOverrides { directory, custody } = peers;
+    let publications = custody.map(|peer| {
+        let queue = manifesto_infra::repository::project_publication::ProjectPublicationWriter(
+            db.get_write_connection(),
+        );
+        manifesto_application::ProjectPublications::new(Arc::new(queue), peer)
+    });
     let (project_service, component_service, member_service, permission_service) =
         setup_domain(&db, config)?;
     let apparatus_binding_source = Arc::new(SqlApparatusBindingSourceLookup::new(
@@ -733,7 +748,7 @@ async fn setup_application(
         )
         .with_project_authorization_uow(project_authorization_uow.clone())
         .with_directory(directory.clone())
-        .with_custody(custody)
+        .with_publications(publications.clone())
         .with_org_scope(org_scope),
     );
 
@@ -764,27 +779,8 @@ async fn setup_application(
         .with_authorization_uow(project_authorization_uow),
     );
 
-    let (apparatus_event_consumer, consumer_status) = {
-        let component_status_processor = Arc::new(ComponentStatusProcessor::new(
-            component_service.clone(),
-            apparatus_binding_source,
-        ));
-        let consumer = ApparatusEventConsumer::new(&config.queue, component_status_processor)
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("Failed to create apparatus event consumer: {error}")
-            })?;
-
-        let consumer_status = consumer.transport_status().clone();
-        if consumer.is_noop() {
-            tracing::info!(
-                "Apparatus event consumer is disabled or unavailable; Manifesto will run without a background queue consumer"
-            );
-            (None, consumer_status)
-        } else {
-            (Some(Arc::new(consumer)), consumer_status)
-        }
-    };
+    let (apparatus_event_consumer, consumer_status) =
+        setup_consumer(config, component_service, apparatus_binding_source).await?;
 
     Ok((
         project_usecase,
@@ -793,7 +789,26 @@ async fn setup_application(
         apparatus_event_consumer,
         consumer_status,
         Some(binding_grant_reader),
+        publications,
     ))
+}
+
+async fn setup_consumer(
+    config: &AppConfig,
+    components: Arc<dyn manifesto_domain::service::ComponentService>,
+    bindings: Arc<SqlApparatusBindingSourceLookup>,
+) -> Result<(Option<Arc<ApparatusEventConsumer>>, ComponentStatus), Error> {
+    let processor = Arc::new(ComponentStatusProcessor::new(components, bindings));
+    let consumer = ApparatusEventConsumer::new(&config.queue, processor)
+        .await
+        .map_err(|error| anyhow::anyhow!("Failed to create apparatus event consumer: {error}"))?;
+    let status = consumer.transport_status().clone();
+    if consumer.is_noop() {
+        tracing::info!("Manifesto will run without a background apparatus queue consumer");
+        Ok((None, status))
+    } else {
+        Ok((Some(Arc::new(consumer)), status))
+    }
 }
 
 fn setup_domain(db: &DbConnectionPool, config: &AppConfig) -> Result<DomainServices, Error> {

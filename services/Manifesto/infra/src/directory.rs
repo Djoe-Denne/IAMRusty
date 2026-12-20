@@ -297,7 +297,8 @@ pub struct HttpProjectCustody {
 #[derive(serde::Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Operation<'a> {
-    Store { payload: &'a str },
+    Prepare { record: Uuid, payload: &'a str },
+    Settle { record: Uuid, committed: bool },
     Recover { record: Uuid },
 }
 
@@ -311,7 +312,8 @@ struct Request<'a> {
 #[derive(serde::Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
-    Stored { record: Uuid },
+    Prepared { record: Uuid },
+    Settled { record: Uuid, committed: bool },
     Recovered { payload: String },
 }
 
@@ -351,16 +353,41 @@ impl HttpProjectCustody {
 
 #[async_trait]
 impl ProjectCustody for HttpProjectCustody {
-    async fn store(&self, scope: ProjectScope<'_>, payload: &str) -> Result<Uuid, DomainError> {
-        match self.execute(scope, Operation::Store { payload }).await? {
-            Reply::Stored { record } if !record.is_nil() => Ok(record),
+    async fn prepare(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        payload: &str,
+    ) -> Result<(), DomainError> {
+        match self
+            .execute(scope, Operation::Prepare { record, payload })
+            .await?
+        {
+            Reply::Prepared { record: id } if !record.is_nil() && id == record => Ok(()),
+            _ => Err(unavailable(())),
+        }
+    }
+    async fn settle(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), DomainError> {
+        match self
+            .execute(scope, Operation::Settle { record, committed })
+            .await?
+        {
+            Reply::Settled {
+                record: id,
+                committed: decision,
+            } if !record.is_nil() && id == record && decision == committed => Ok(()),
             _ => Err(unavailable(())),
         }
     }
     async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError> {
         match self.execute(scope, Operation::Recover { record }).await? {
             Reply::Recovered { payload } => Ok(payload),
-            Reply::Stored { .. } => Err(unavailable(())),
+            _ => Err(unavailable(())),
         }
     }
 }

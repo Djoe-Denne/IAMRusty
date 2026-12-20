@@ -96,16 +96,38 @@ impl ProjectProtection {
 
 #[async_trait]
 impl manifesto_setup::ProjectCustody for ProjectProtection {
-    async fn store(
+    async fn prepare(
         &self,
         scope: manifesto_setup::ProjectScope<'_>,
+        record: uuid::Uuid,
         payload: &str,
-    ) -> Result<uuid::Uuid, rustycog::core::error::DomainError> {
-        let action = hive_setup::ProjectOperation::Store {
+    ) -> Result<(), rustycog::core::error::DomainError> {
+        let action = hive_setup::ProjectOperation::Prepare {
+            record,
             payload: payload.to_owned(),
         };
         match self.execute(scope, action).await? {
-            hive_setup::ProjectResult::Stored { record } if !record.is_nil() => Ok(record),
+            hive_setup::ProjectResult::Prepared { record: id }
+                if !record.is_nil() && id == record =>
+            {
+                Ok(())
+            }
+            _ => Err(unavailable_content()),
+        }
+    }
+
+    async fn settle(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        record: uuid::Uuid,
+        committed: bool,
+    ) -> Result<(), rustycog::core::error::DomainError> {
+        let action = hive_setup::ProjectOperation::Settle { record, committed };
+        match self.execute(scope, action).await? {
+            hive_setup::ProjectResult::Settled {
+                record: id,
+                committed: decision,
+            } if !record.is_nil() && id == record && decision == committed => Ok(()),
             _ => Err(unavailable_content()),
         }
     }
@@ -120,7 +142,7 @@ impl manifesto_setup::ProjectCustody for ProjectProtection {
             .await?
         {
             hive_setup::ProjectResult::Recovered { payload } => Ok(payload),
-            hive_setup::ProjectResult::Stored { .. } => Err(unavailable_content()),
+            _ => Err(unavailable_content()),
         }
     }
 }

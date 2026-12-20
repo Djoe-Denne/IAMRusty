@@ -1,26 +1,21 @@
 # Enterprise access and custody delivery
 
-Baseline: `17a686b8f0bf778bbad2ea08c54c3ed41d2e8b33`. This comparison uses
-the published stories at that revision. The intended behavior is unchanged.
-An observation about code or a previous run is separate from acceptance on
-the candidate revision.
+Baseline: `17a686b8f0bf778bbad2ea08c54c3ed41d2e8b33`. This record separates
+the current behavior, the revisions that supplied evidence and the remaining
+acceptance conditions.
 
 ## Sign-in
 
-- **024 E1 differs, E2–3 match the existing directory slice.** IAM's
-  `WorkConnectionCatalogue` only offers directory slots. Reuse its writer,
-  exact callbacks, reference, separate test intent, activation and suspension.
-  Preserve the previous working revision until activation.
-- **025 E1–2 match the OpenLDAP slice, E3 unverified** across alternate
-  login after withdrawal. The deployed `auth-work-ldap` case on the baseline
-  does not qualify Microsoft AD DS. Keep the two independent controls in
-  [WorkConnect](work-connect.md).
-- **026 and 027 E1–3 differ.** Both registrations exist. The SAML bridge
-  already validates correlated signed responses and persistent NameID;
-  OAuthConnect validates OIDC discovery, PKCE, nonce, issuer, audience and
-  subject. Neither protocol can complete an IAM organization test. Reuse
-  these clients and a single purpose-bound flow. Keep ADR 0413's exact v2
-  DTOs and request authentication. Both peers bind the connector key
+- **024 E1–3:** organization administrators test a directory, SAML or OIDC
+  registration through a separate IAM test intent. Failed tests preserve the
+  working revision. The gateway exposes activation, suspension and selection.
+- **025 E1–3:** OpenLDAP covers stable identity, explicit linking, refusal,
+  local factors and alternate sign-in after withdrawal. Microsoft AD DS
+  remains unqualified. See the [provider boundary](work-connect.md).
+- **026 and 027 E1–3:** WorkConnect validates correlated signed SAML
+  responses and persistent NameID. OAuthConnect validates OIDC discovery,
+  PKCE, nonce, issuer, audience and subject. The IAM organization test
+  uses ADR 0413's exact v2 DTOs and request authentication. Both peers bind the connector key
   to the canonical slug, exact issuer and client ID before dispatch
   (HKDF-SHA-512, salt `oodhive/idp-connect/work-oidc/v1`, each field prefixed
   by its eight-byte big-endian byte length, 32 output bytes). The dedicated
@@ -43,14 +38,15 @@ and protected actions. Keep the standalone bridge pilot separate.
 
 ## Provisioning and access
 
-- **029 E1–3 partial, E4 unverified.** Reuse the ordered WorkConnect
-  publisher and its receipts, [snapshot evidence](controlled-directory-provisioning.md)
-  and [ADR 0420](../adr/0420-enterprise-provisioning-authority.md). Add
-  conditional SCIM writes to the same authority and withdrawal rules.
-- **030 E1–3 and 031 E1–4 unverified.** Require IAM's issuer-qualified
-  association, exact organization administration, explicit preview and
-  confirmation, independent support for grants and a current deny decision
-  before using any projection. A receipt is not a completed withdrawal.
+- **029 E1–4:** [conditional SCIM writes](scim.md) and read-only
+  [snapshots](controlled-directory-provisioning.md) use the same WorkConnect
+  journal. Interruption preserves the prior complete population. The
+  OpenLDAP and SCIM evidence does not establish Microsoft AD DS behavior.
+  See [ADR 0420](../adr/0420-enterprise-provisioning-authority.md).
+- **030 E1–3 and 031 E1–4:** current decisions honor overlapping rules and
+  independent manual grants. A confirmed withdrawal blocks both sources of
+  access. Recovery requires a fresh observation, a matching live IAM link
+  and explicit approval. Human review of the administration screens remains open.
 
 **Backend k6 E2E: required** for all examples of 029–031. Observe actual
 authorization after directory and SCIM changes, including pre-existing
@@ -83,14 +79,37 @@ outcome when the authority was unavailable, then observed a fresh effective
 withdrawal when service returned. The [master push](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50597131122)
 also independently verified the merged federation tree.
 
+The [directory review campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50624526116)
+on merge `45526734` passed 16 cases, 478 checks and 459 HTTP requests.
+It covered a rejected intermediate SCIM rename, unchanged ETag, mapped-only
+discovery, overlapping support, withdrawal of project counts and continuation,
+and recovery. The three shard receipts agree on the five producer artifacts.
+The subsequent LDAP change addresses Clippy and needs its own qualification.
+
 ## Organization keys
 
-**032 E1–4, 033 E1–3, 034 E1–3 and 035 E1–4 unverified.** Inventory the
-real writers and recovery paths before enabling a mode. Require explicit
-selection and verified readiness, current authorization per operation, and
-separate switch, rewrap and retirement evidence. Include backups and queued
-jobs. **Backend k6 E2E: required** for all four stories through the actual
-creation, access and recovery paths, with an isolated provider.
+The [custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50603934317)
+on `29a152f0` passed 17 scenarios and 524 checks, including 52 organization
+checks. See the [custody contract](organization-custody.md) for the provider,
+writer and recovery boundaries. These results belong to that revision.
+
+- **032:** the creation API records one immutable choice and requires a
+  successful key test before use. Manifesto stores only references for
+  private organization project text. Synthetic records exercise the storage
+  primitive for other categories. Independent messaging, attachments, vector
+  and AI processing and physical backups remain unverified.
+- **033:** the isolated provider exercises organization-scoped references,
+  refusal and preservation of the active binding. A failed alternative
+  selection cannot displace the current key.
+- **034:** the writer distinguishes preparation from committed versions,
+  rewraps recoverable dependencies in batches of four and retains explicit
+  loss. The new conflict and mixed-version cases require fresh evidence.
+- **035:** current checks gate protected reads, writes, search, deferred
+  verification and isolated restoration. The tests do not qualify a separate
+  inference service or production queue.
+
+**Backend k6 E2E: required** on the updated candidate with an isolated provider.
+Visual acceptance of the creation and administration screens remains open.
 
 ## Final cryptography work
 

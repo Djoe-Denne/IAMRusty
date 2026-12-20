@@ -180,14 +180,32 @@ impl Record {
     }
 
     pub async fn insert(self, tx: &DatabaseTransaction) -> Result<(), Fault> {
-        tx.execute_raw(sql(
+        let statement = if self.scope.purpose == hive_domain::port::custody::Purpose::Project {
+            "INSERT INTO hive_project_preparations
+             (organization_id,record_id,object_id,purpose,revision,reference,key_version,wrapped,nonce,ciphertext)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+        } else {
             "INSERT INTO hive_protected_records
              (organization_id,record_id,object_id,purpose,revision,reference,key_version,wrapped,nonce,ciphertext)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-            [self.scope.organization.into(),self.id.into(),self.scope.object.into(),purpose(self.scope)?,
-             self.scope.revision.into(),self.reference.into(),self.version.into(),
-             self.wrapped.into(),self.nonce.into(),self.ciphertext.into()],
-        )).await.map_err(storage)?;
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
+        };
+        tx.execute_raw(sql(
+            statement,
+            [
+                self.scope.organization.into(),
+                self.id.into(),
+                self.scope.object.into(),
+                purpose(self.scope)?,
+                self.scope.revision.into(),
+                self.reference.into(),
+                self.version.into(),
+                self.wrapped.into(),
+                self.nonce.into(),
+                self.ciphertext.into(),
+            ],
+        ))
+        .await
+        .map_err(storage)?;
         Ok(())
     }
 }

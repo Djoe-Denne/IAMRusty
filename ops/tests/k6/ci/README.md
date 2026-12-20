@@ -173,6 +173,22 @@ must record the refused operation, preserve the prior verification time and
 require explicit restoration. This models deferred submission by a client;
 the native test also defers a task inside the process. A failed campaign
 may report the last committed mode, operation and outcome from a closed list.
+The parent temporarily blocks confirmation of the second enterprise
+revision with a check constraint on the disposable Hive writer. It first
+verifies the original publication. While the constraint is active, the
+browser must receive no private text and the inventory must show only the
+original version. The parent matches the committed Manifesto receipt to
+the exact pending Hive preparation. It removes the constraint even on
+error. The running dispatcher must finish publication without another
+project mutation. A subsequent edit must succeed normally. The parent checks
+three confirmed enterprise revisions, the failed setup's discard receipt
+and no pending preparations or deliveries.
+In the dedicated organization the isolated operator creates versions two
+and three. It verifies the active writer version and both prior dependencies
+before retiring version one on this disposable key. The scenario requires
+version two's surviving record and backup copies to move to version three,
+preserves the permanent loss in the report, and refuses a complete restore.
+The case declares 71 checks and 135 HTTP requests.
 Never publish project text or provider material.
 This scenario covers application snapshots and project metadata; physical
 backup recovery and independent messaging or AI systems require separate
@@ -519,9 +535,9 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   `auth-profile-email-confirm`, `auth-browser-password-binding`,
   `auth-browser-recovery-cutoff`, and `auth-browser-totp`.
 - `enterprise-work`: seeds its own run-scoped signup accounts
-  (`publish_case=False`), runs the standalone `work-connect-browser` Chromium
-  pilot, then `auth-browser-logout`, `auth-work-organizations`, and
-  `auth-work-ldap`.
+  (`publish_case=False`), runs `auth-browser-logout`, `auth-work-organizations`,
+  `auth-organization-custody`, the standalone `work-connect-browser` Chromium
+  pilot and `auth-work-ldap`.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as

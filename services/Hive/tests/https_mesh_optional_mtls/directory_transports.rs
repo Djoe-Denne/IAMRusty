@@ -177,7 +177,7 @@ impl CommandHandler<ResolveDirectoryAccess> for Decisions {
 #[async_trait]
 impl CommandHandler<ProjectCommand> for Decisions {
     async fn handle(&self, _: ProjectCommand) -> Result<ProjectResult, CommandError> {
-        Ok(ProjectResult::Stored {
+        Ok(ProjectResult::Prepared {
             record: Uuid::from_u128(17),
         })
     }
@@ -352,7 +352,7 @@ async fn project_content_has_an_independent_workload_credential_and_a_private_re
     let body = json!({
         "actor": PrincipalRef::new("https://platform.example/iam", Uuid::new_v4()).unwrap(),
         "organization": Uuid::new_v4(), "project": Uuid::new_v4(), "revision": 0,
-        "operation": {"action":"store", "payload":"synthetic-private-content"}
+        "operation": {"action":"prepare", "record":Uuid::from_u128(17),"payload":"synthetic-private-content"}
     });
     for refused in [
         project_client(&pki, false)
@@ -377,7 +377,7 @@ async fn project_content_has_an_independent_workload_credential_and_a_private_re
     for invalid in [
         valid().query(&[("extra", "true")]).json(&body),
         valid().body(body.to_string()),
-        valid().json(&json!({"action":"store"})),
+        valid().json(&json!({"action":"prepare"})),
         valid().json(&"x".repeat(16384)),
     ] {
         assert_eq!(
@@ -390,7 +390,7 @@ async fn project_content_has_an_independent_workload_credential_and_a_private_re
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(
         response.json::<Value>().await.unwrap(),
-        json!({"result":"stored","record":Uuid::from_u128(17)})
+        json!({"result":"prepared","record":Uuid::from_u128(17)})
     );
     handle.abort();
     let _ = handle.await;

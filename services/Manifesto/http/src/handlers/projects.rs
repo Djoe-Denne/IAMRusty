@@ -60,7 +60,7 @@ pub async fn create_project(
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
@@ -143,7 +143,7 @@ pub async fn update_project(
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
