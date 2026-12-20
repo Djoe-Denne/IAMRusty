@@ -4,7 +4,7 @@ title: Enforce immediate KMS withdrawal and verified restoration
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T03:21:11Z'
+updated_date: '2026-12-20T07:57:43Z'
 labels:
   - enterprise
   - technical
@@ -34,13 +34,15 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Prove that refusal, revocation or loss of the KMS stops each new protected use, including a queued job starting after withdrawal. Cached data or key material cannot substitute for current authorization.
-- [ ] #2 E2 - Verify recovery-only administration, independent organization availability, explicit positive revalidation and redacted audit evidence. Measure per-operation cost and latency without introducing a grace period.
-- [ ] #3 E3 - Document the boundary for work already admitted and information already disclosed. A provider whose guarantees cannot meet the cutoff remains unqualified.
+- [x] #1 E1 - Prove that refusal, revocation or loss of the KMS stops each new protected use, including a queued job starting after withdrawal. Cached data or key material cannot substitute for current authorization.
+- [x] #2 E2 - Verify recovery-only administration, independent organization availability, explicit positive revalidation and redacted audit evidence. Measure per-operation cost and latency without introducing a grace period.
+- [x] #3 E3 - Document the boundary for work already admitted and information already disclosed. A provider whose guarantees cannot meet the cutoff remains unqualified.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Backend k6 E2E: required (E1-E3). Exercise current provider refusal, queued use, recovery-only availability, tenant isolation, and explicit verification with cost and timing evidence.
+
+The [deployed custody case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) denied new project operations and a deferred backup check after withdrawal. It observed refusal after positive use, recovery-only administration, independent organization and personal availability, no automatic reopening, positive revalidation and a redacted audit. Native OpenBao also stopped after a warm read. The published boundary covers each new admission and cannot recall previously delivered plaintext. The latency, per-operation request cost and limits are in docs/contracts/organization-custody.md. This covers the actual application paths and the storage primitive; there is no separate AI service or production scheduler qualification.
 <!-- SECTION:NOTES:END -->

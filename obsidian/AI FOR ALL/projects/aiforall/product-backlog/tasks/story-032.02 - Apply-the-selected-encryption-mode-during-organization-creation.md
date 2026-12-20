@@ -4,7 +4,7 @@ title: Apply the selected encryption mode during organization creation
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:54Z'
-updated_date: '2026-12-20T03:18:45Z'
+updated_date: '2026-12-20T07:57:40Z'
 labels:
   - enterprise
   - technical
@@ -32,12 +32,14 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Verify the three choices through the creation API and UI. Record who controls the key and show the actual effective state, including incomplete external setup.
-- [ ] #2 E2 - Prove failed setup and repeated submission cannot admit unprotected writes, silently change mode or create duplicate organizations. Specify the readiness condition for the first protected write in each mode.
+- [x] #1 E1 - Verify the three choices through the creation API and UI. Record who controls the key and show the actual effective state, including incomplete external setup.
+- [x] #2 E2 - Prove failed setup and repeated submission cannot admit unprotected writes, silently change mode or create duplicate organizations. Specify the readiness condition for the first protected write in each mode.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Backend k6 E2E: required (E1-E2). The deployed gateway, owner creation transaction, replay check, and current protection status need the browser-bound entry point.
+
+The [deployed custody case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) verified all three explicit modes, setup-required state, blocked first project and a positively checked key before use. Native organization_custody (it-7982c202b1cf4173b0e3b8127741e6f1) concurrently submitted the same creation intent. The browser automation exercised all choices and retry with synthetic material. The human visual review and a fresh merged-base qualification remain open.
 <!-- SECTION:NOTES:END -->
