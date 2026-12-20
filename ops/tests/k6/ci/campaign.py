@@ -421,6 +421,9 @@ class Campaign:
         for item in self.render(ROOT / "ops/deploy/charts/kind-minimal", values):
             if session_replica is not None:
                 session_replica.postgres_options(item)
+                if self.state.get("shard") == "enterprise-custody":
+                    from custody_backup import configure
+                    configure(item)
             self.create(item)
 
     def rollout(self, name):
@@ -1748,6 +1751,8 @@ def main():
     parser.add_argument("--image-directory", type=Path)
     parser.add_argument("--shard", choices=SHARDS)
     args = parser.parse_args()
+    if args.action == "run" and args.shard is None:
+        parser.error("run requires --shard; AD and LDAP each need their own disposable cluster")
     os.umask(0o077)
     campaign = None
     try:

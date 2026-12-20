@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T15:21:46Z'
+updated_date: '2026-12-20T21:48:22Z'
 labels:
   - enterprise
   - epic
@@ -82,4 +82,6 @@ The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/5059
 The [updated custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) passed both jobs on ad0a25c9 (f09c7501 with base 4188f1ff; CI producer 50599394373 attempt 1). Confirmed 17/17 cases, 524/524 named checks, 563 requests, 52 custody controls, the three browser sandbox observations, exact directory and custody writer effects, certificate restoration and independent cleanup. Prior failed attempts remain recorded separately.
 
 2026-12-20: The owner approved both Chromium galleries: eight directory states and twenty organization protection states, across three appearances at 360 and 1280 pixels. The accounts, directories and provider responses in these previews were synthetic. This supersedes earlier pending visual review notes. The [combined functional run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50640209605) separately passed 557 checks on merge 8bbbcea2. Microsoft AD DS, managed Windows sign-in and independent data services remain outstanding.
+
+PR #162: Backend k6 E2E: required. One coordinated PR covers the five remaining business stories and four technical tasks. Initial CI 50680019364 failed the first Linux AD sign-in test. Hosted execution 50681436171 verified the five earlier shards (557 checks) and cleanup, but the new AD shard failed at startup. The profile now uses an explicit people OU and leaves socket closure to the client. A separate Microsoft domain controller and managed Windows device remain prerequisites for full acceptance.
 <!-- SECTION:NOTES:END -->

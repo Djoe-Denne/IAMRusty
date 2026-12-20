@@ -5834,6 +5834,7 @@ dependencies = [
  "anyhow",
  "apparatus-contracts",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "manifesto-configuration",
  "manifesto-domain",

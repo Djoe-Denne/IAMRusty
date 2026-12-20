@@ -21,6 +21,111 @@
     "SafePositiveInt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "SafeCasExpectedVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740990 },
     "SafeNonNegativeInt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "MaterialReference": {
+      "type": "object", "additionalProperties": false, "required": ["record", "revision"],
+      "properties": {
+        "record": { "$ref": "#/definitions/NonNilUuid" },
+        "revision": { "$ref": "#/definitions/SafeNonNegativeInt" }
+      }
+    },
+    "MaterialAttachment": {
+      "type": "object", "additionalProperties": false, "required": ["name", "data"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxUtf8Bytes": 96 },
+        "data": { "type": "string", "minLength": 4, "maxLength": 4096 }
+      }
+    },
+    "MaterialText": { "type": "string", "minLength": 1, "maxUtf8Bytes": 1024 },
+    "MaterialAction": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "text"],
+          "properties": { "action": { "const": "save_draft" }, "text": { "$ref": "#/definitions/MaterialText" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "text"],
+          "properties": {
+            "action": { "const": "post_message" },
+            "text": { "$ref": "#/definitions/MaterialText" },
+            "attachment": { "oneOf": [{ "$ref": "#/definitions/MaterialAttachment" }, { "type": "null" }] }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "reference"],
+          "properties": {
+            "action": { "enum": ["read_message", "read_draft", "run_summary", "read_summary"] },
+            "reference": { "$ref": "#/definitions/MaterialReference" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "reference", "query"],
+          "properties": {
+            "action": { "const": "search" }, "reference": { "$ref": "#/definitions/MaterialReference" },
+            "query": { "type": "string", "minLength": 1, "maxUtf8Bytes": 256 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "reference", "question"],
+          "properties": {
+            "action": { "const": "prepare_summary" }, "reference": { "$ref": "#/definitions/MaterialReference" },
+            "question": { "type": "string", "minLength": 1, "maxUtf8Bytes": 256 }
+          }
+        }
+      ]
+    },
+    "MaterialOutcome": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "reference"],
+          "properties": { "result": { "const": "saved" }, "reference": { "$ref": "#/definitions/MaterialReference" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "text", "attachment"],
+          "properties": {
+            "result": { "const": "message" }, "text": { "$ref": "#/definitions/MaterialText" },
+            "attachment": { "oneOf": [{ "$ref": "#/definitions/MaterialAttachment" }, { "type": "null" }] }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "text"],
+          "properties": { "result": { "enum": ["draft", "summary"] }, "text": { "$ref": "#/definitions/MaterialText" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "matched"],
+          "properties": { "result": { "const": "search" }, "matched": { "type": "boolean" } }
+        }
+      ]
+    },
+    "WorkEntry": {
+      "type": "object", "additionalProperties": false, "required": ["entry"],
+      "properties": { "entry": { "$ref": "#/definitions/Base64Url43" } }
+    },
+    "WorkChoices": {
+      "type": "object", "additionalProperties": false, "required": ["connections"],
+      "properties": {
+        "connections": {
+          "type": "array", "items": {
+            "type": "object", "additionalProperties": false, "required": ["connection_id", "label", "signup_available"],
+            "properties": {
+              "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+              "label": { "$ref": "#/definitions/ConnectionLabel" }, "signup_available": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "WorkLoginRequest": {
+      "type": "object", "additionalProperties": false, "required": ["connection_id", "entry", "return_to"],
+      "properties": {
+        "connection_id": { "$ref": "#/definitions/NonNilUuid" },
+        "entry": { "$ref": "#/definitions/Base64Url43" },
+        "return_to": { "$ref": "#/definitions/ReturnRoute" }
+      }
+    },
+    "WorkRedirect": {
+      "type": "object", "additionalProperties": false, "required": ["authorization_url"],
+      "properties": { "authorization_url": { "$ref": "#/definitions/HttpsUrl" } }
+    },
     "ProtectionMode": { "enum": ["shared", "dedicated", "enterprise"] },
     "OrganizationName": { "type": "string", "format": "trimmed-noncontrol", "minLength": 1, "maxLength": 255, "maxUtf8Bytes": 255 },
     "OrganizationSlug": { "type": "string", "format": "trimmed-noncontrol", "minLength": 1, "maxLength": 100, "maxUtf8Bytes": 100 },
@@ -675,6 +780,48 @@
             "visibility": { "const": "public" }
           }
         }
+      }
+    },
+    {
+      "id": "manifesto.project.private_content",
+      "service": "manifesto", "method": "POST",
+      "path_template": "/manifesto/api/projects/{projectId}/private-content", "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/MaterialAction" },
+        "backend_consumer_schema": { "$ref": "#/definitions/MaterialAction" }
+      },
+      "response": {
+        "status": 200, "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/MaterialOutcome" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/MaterialOutcome" }
+      }
+    },
+    {
+      "id": "iam.browser.work_choices",
+      "service": "iam", "method": "POST",
+      "path_template": "/iam/api/browser/enterprise/connections", "auth": "origin_checked",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/WorkEntry" },
+        "backend_consumer_schema": { "$ref": "#/definitions/WorkEntry" }
+      },
+      "response": {
+        "status": 200,
+        "backend_producer_schema": { "$ref": "#/definitions/WorkChoices" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/WorkChoices" }
+      }
+    },
+    {
+      "id": "iam.browser.work_start",
+      "service": "iam", "method": "POST",
+      "path_template": "/iam/api/browser/enterprise/start", "auth": "dpop_pending",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/WorkLoginRequest" },
+        "backend_consumer_schema": { "$ref": "#/definitions/WorkLoginRequest" }
+      },
+      "response": {
+        "status": 200,
+        "backend_producer_schema": { "$ref": "#/definitions/WorkRedirect" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/WorkRedirect" }
       }
     },
     {
@@ -1849,6 +1996,18 @@
     }
   ],
   "canonical_transcripts": [
+    {
+      "id": "manifesto.project.draft",
+      "operation_id": "manifesto.project.private_content",
+      "request": {
+        "method": "POST", "path": "/manifesto/api/projects/d9883719-97de-4e84-acc1-9b589bcc8faa/private-content",
+        "body": { "action": "save_draft", "text": "Synthetic draft" }
+      },
+      "response": {
+        "status": 200, "headers": { "cache-control": "no-store" },
+        "body": { "result": "saved", "reference": { "record": "4611c9a8-b7c1-4d3e-9113-bb12791af539", "revision": 0 } }
+      }
+    },
     {
       "id": "manifesto.public_project.active_read",
       "operation_id": "manifesto.public_project.get",

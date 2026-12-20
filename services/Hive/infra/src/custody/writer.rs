@@ -133,6 +133,39 @@ impl ProtectedStore {
         Ok(tx)
     }
 
+    pub(super) async fn publish_materials(
+        &self,
+        state: &Current,
+        project: Scope,
+        records: Vec<Record>,
+    ) -> Result<(), Fault> {
+        // All provider calls finished outside the transaction. Recheck the
+        // generation, latest published parent and available snapshot capacity.
+        let tx = self.fence(state, None).await?;
+        let remaining = super::maintenance::MAX_SNAPSHOT
+            .checked_sub(records.len())
+            .ok_or(Fault::Limit)?;
+        tx.query_one_raw(sql(
+            "SELECT 1 WHERE (SELECT max(revision) FROM hive_protected_records
+                WHERE organization_id=$1 AND object_id=$2 AND purpose='project')=$3
+             AND (SELECT count(*) FROM (SELECT 1 FROM hive_protected_records
+                WHERE organization_id=$1 LIMIT 65) AS inventory)<=$4",
+            [
+                project.organization.into(),
+                project.object.into(),
+                project.revision.into(),
+                i64::try_from(remaining).map_err(storage)?.into(),
+            ],
+        ))
+        .await
+        .map_err(storage)?
+        .ok_or(Fault::Conflict)?;
+        for record in records {
+            record.insert(&tx).await?;
+        }
+        tx.commit().await.map_err(storage)
+    }
+
     pub(super) async fn find(&self, scope: Scope, id: Uuid) -> Result<Record, Fault> {
         let row = self
             .db

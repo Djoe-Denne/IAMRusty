@@ -66,7 +66,7 @@ async function partialLoss(page: Page, profile: string) {
 
 for (const profile of profiles) {
   test(`Protection : ${profile.name} — création, retrait et rétablissement`, {
-    tag: ["@STORY-032", "@STORY-033", "@STORY-034", "@STORY-035"],
+    tag: ["@STORY-032", "@STORY-032.03", "@STORY-033", "@STORY-034", "@STORY-035"],
   }, async ({ page }) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await openSettings(page, profile.id);
@@ -85,6 +85,9 @@ for (const profile of profiles) {
     await page.getByRole("radio", { name: /Clé de mon entreprise/ }).check();
     await review(page, profile.id, "choices");
     await button("Vérifier mes choix").click();
+    await expect(page.getByText(/messages, pièces jointes et brouillons/)).toBeVisible();
+    await expect(page.getByText(/résumé local.*aucun partage externe/)).toBeVisible();
+    await expect(page.getByText(/comptes personnels et les autres organisations restent indépendants/)).toBeVisible();
     await expect(page.getByText(/perte définitive de la clé/i)).toBeVisible();
     await review(page, profile.id, "confirmation");
     await button("Créer l’organisation").press("Enter");

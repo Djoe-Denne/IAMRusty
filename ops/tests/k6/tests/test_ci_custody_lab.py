@@ -12,6 +12,7 @@ from uuid import UUID
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "ops/tests/k6/ci"))
 from binaries import Refused
+import custody_backup as backup
 import custody_lab as lab
 import evidence
 import pki
@@ -214,11 +215,51 @@ class CustodyTests(unittest.TestCase):
         self.assertLess(cases.index("auth-work-organizations"), cases.index(evidence.CUSTODY_CASE))
         self.assertLess(cases.index(evidence.CUSTODY_CASE), cases.index(evidence.LDAP_CASE))
         entry = evidence.CATALOG[evidence.CUSTODY_CASE]
-        self.assertEqual(len(entry["checks"]), 71)
-        self.assertEqual(entry["requests"], 62 * 2 + len(lab.PHASES))
+        self.assertEqual(len(entry["checks"]), 102)
+        self.assertEqual(entry["requests"], (62 + 29) * 2 + len(lab.PHASES))
         self.assertEqual(lab.PHASES, ("project", "rotate", "pause-settlement", "resume-settlement",
                                       "refuse", "allow", "refuse-job", "allow-job",
-                                      "dedicated-v2", "dedicated-v3", "dedicated-loss"))
+                                      "dedicated-v2", "dedicated-v3", "dedicated-loss",
+                                      "refuse-summary", "allow-summary"))
+
+    def test_physical_restore_requires_the_owned_database_pod_and_a_closed_receipt(self):
+        org = self.parent.work_tenants[2]
+        self.parent.postgres_pod.return_value = "campaign-postgres"
+        with self.assertRaisesRegex(Refused, "SCOPE"):
+            backup.verify(self.parent, org)
+        self.parent.state["shard"] = "enterprise-custody"
+        with self.assertRaisesRegex(Refused, "SCOPE"):
+            backup.verify(self.parent, self.parent.work_tenants[0])
+        self.parent.r.k.assert_not_called()
+        for owner, result, failure in (
+            ("replacement", b"", "OWNER"), ("specific-uid", b"unrelated", "RESTORE"),
+            ("specific-uid", b"verified-ciphertext-restore\n", None),
+        ):
+            with self.subTest(owner=owner, failure=failure):
+                pod = {"uid": "original", "ownerReferences": [{"name": "rs", "uid": "abc", "kind": "ReplicaSet"}]}
+                rs = {"uid": "abc", "ownerReferences": [{"name": "postgres", "kind": "Deployment", "uid": owner}]}
+                self.parent.r.k.reset_mock()
+                self.parent.r.k.side_effect = [json.dumps({"metadata": obj}).encode() for obj in (pod, rs)] + [result]
+                if failure:
+                    with self.assertRaisesRegex(Refused, failure):
+                        backup.verify(self.parent, org)
+                    if failure == "OWNER":
+                        self.assertEqual(self.parent.r.k.call_count, 2)
+                else:
+                    self.assertEqual(backup.verify(self.parent, org), 1)
+                    args = self.parent.r.k.call_args.args[0]
+                    self.assertEqual(args[-3:], ["original", self.parent.state["values"]["database"] + "_hive", org])
+
+    def test_replication_is_local_peer_only_and_the_copy_is_ephemeral(self):
+        original = "hostnossl all all 0.0.0.0/0 reject\n"
+        config = {"kind": "ConfigMap", "metadata": {"name": "kind-local-postgres-tls"},
+                  "data": {"pg_hba.conf": original}}
+        backup.configure(config)
+        self.assertEqual(config["data"]["pg_hba.conf"], "local replication postgres peer\n" + original)
+        pod = {"containers": [{"name": "postgres", "volumeMounts": [], "env": []}], "volumes": []}
+        backup.configure({"kind": "Deployment", "metadata": {"name": "postgres"}, "spec": {"template": {"spec": pod}}})
+        self.assertIn("emptyDir", pod["volumes"][0])
+        self.assertEqual(pod["containers"][0]["env"][0]["valueFrom"]["fieldRef"]["fieldPath"], "metadata.uid")
 
     def test_interruption_is_scoped_to_disposable_revision_and_released_even_on_error(self):
         project = str(UUID(int=5))

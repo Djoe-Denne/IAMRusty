@@ -9,7 +9,7 @@ use axum::{
     routing::post,
     Extension, Json, Router,
 };
-use manifesto_domain::{ProjectCustody, ProjectScope};
+use manifesto_domain::{MaterialPart, MaterialPurpose, ProjectCustody, ProjectScope};
 use manifesto_infra::directory::{HttpOrganizationDirectory, ProjectDirectoryChecker};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
@@ -325,6 +325,28 @@ fn content_reply(input: &Value, id: Uuid) -> Response {
         (Some(1), Some("recover")) if operation["record"] == json!(id) => {
             (protected, Json(recovered)).into_response()
         }
+        (Some(1), Some("append"))
+            if operation["parts"]
+                == json!([
+                    {"record":id,"purpose":"draft","payload":"private-draft"}
+                ]) =>
+        {
+            (protected, Json(json!({"result":"appended","records":[id]}))).into_response()
+        }
+        (Some(1), Some("read_part")) => (
+            protected,
+            Json(json!({
+                "result":"part","record":id,"purpose":"draft","payload":"private-draft"
+            })),
+        )
+            .into_response(),
+        (Some(7), Some("append")) => (
+            protected,
+            Json(json!({
+                "result":"appended","records":[Uuid::new_v4()]
+            })),
+        )
+            .into_response(),
         (Some(2), _) => Json(recovered).into_response(),
         (Some(3), _) => (
             protected,
@@ -343,6 +365,36 @@ fn content_reply(input: &Value, id: Uuid) -> Response {
             .into_response(),
         _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
+}
+
+async fn material_receipts(client: &impl ProjectCustody, scope: ProjectScope<'_>, id: Uuid) {
+    let parts = [MaterialPart {
+        record: id,
+        purpose: MaterialPurpose::Draft,
+        payload: "private-draft",
+    }];
+    client.append(scope, &parts).await.unwrap();
+    assert!(
+        matches!(client.read_part(scope,id,MaterialPurpose::Draft).await, Ok(value) if value == "private-draft")
+    );
+    assert!(client
+        .read_part(scope, id, MaterialPurpose::Message)
+        .await
+        .is_err());
+    assert!(client
+        .read_part(scope, Uuid::new_v4(), MaterialPurpose::Draft)
+        .await
+        .is_err());
+    assert!(client
+        .append(
+            ProjectScope {
+                revision: 7,
+                ..scope
+            },
+            &parts
+        )
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -409,6 +461,7 @@ async fn project_custody_transports_the_exact_principal_and_only_admits_scoped_p
     assert!(client.settle(scope(1), id, false).await.is_err());
     assert!(client.settle(scope(1), Uuid::new_v4(), true).await.is_err());
     assert!(matches!(client.recover(scope(1), id).await, Ok(data) if data=="synthetic-content"));
+    material_receipts(&client, scope(1), id).await;
     for revision in 2..=6 {
         assert!(client.recover(scope(revision), id).await.is_err());
         assert!(client

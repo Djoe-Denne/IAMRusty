@@ -242,7 +242,7 @@ class ShippedScenarioTests(unittest.TestCase):
                     ad["administrator"] = ad["owner"]
                     ad["owner"] = ad["archive_admin"]
                     ad["source"] = ad["managed"]["sources"][0]
-                    ad["directory_phases"]["tickets"].append("n" * 43)
+                    ad["directory_phases"]["tickets"].extend(["n" * 43, "o" * 43])
                     fixture.write_text(json.dumps(ad), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
@@ -261,7 +261,7 @@ class ShippedScenarioTests(unittest.TestCase):
                     tenant_input["organizations"] = [f"00000000-0000-4000-8000-00000000000{i}" for i in (3, 4, 5)]
                     tenant_input["references"] = {name: f"00000000-0000-4000-8000-00000000000{i}" for i, name in
                                                   enumerate(("shared", "dedicated", "enterprise"), 6)}
-                    tenant_input["phases"] = {"port": 18452, "tickets": [letter * 43 for letter in "abcdefghijk"]}
+                    tenant_input["phases"] = {"port": 18452, "tickets": [letter * 43 for letter in "abcdefghijklm"]}
                 fixture.write_text(json.dumps(tenant_input), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",

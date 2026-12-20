@@ -4,7 +4,7 @@ title: Synchronize users, groups and memberships from my enterprise
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T15:21:47Z'
+updated_date: '2026-12-20T21:48:21Z'
 labels:
   - enterprise
   - business
@@ -54,4 +54,6 @@ E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/
 The independent revision check and all 470 checks passed in [50599380728](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) after updating the base. The tested OpenLDAP and SCIM results are distinct from the pending Microsoft AD DS qualification.
 
 2026-12-20: The owner approved the directory screens, including incomplete import, rule preview and recovery, using synthetic data. The [directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50627584517) passed the OpenLDAP and SCIM checks. Microsoft AD DS remains open in STORY-029.02.
+
+PR #162: Backend k6 E2E: required. E1–E4: Playwright covers an incomplete Active Directory import with the prior publication visible until a successful retry. The native sealed reader and the new AD-shaped hosted fixture remain separate from real Microsoft AD DS evidence.
 <!-- SECTION:NOTES:END -->

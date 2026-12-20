@@ -94,6 +94,22 @@ impl ProjectProtection {
     }
 }
 
+const fn material_purpose(kind: manifesto_setup::MaterialPurpose) -> hive_setup::MaterialPurpose {
+    use hive_setup::MaterialPurpose as Stored;
+    use manifesto_setup::MaterialPurpose as Project;
+
+    match kind {
+        Project::Message => Stored::Message,
+        Project::Draft => Stored::Draft,
+        Project::AttachmentChunk => Stored::AttachmentChunk,
+        Project::AttachmentManifest => Stored::AttachmentManifest,
+        Project::SearchIndex => Stored::SearchIndex,
+        Project::Embedding => Stored::Embedding,
+        Project::Prompt => Stored::Prompt,
+        Project::Generated => Stored::Generated,
+    }
+}
+
 #[async_trait]
 impl manifesto_setup::ProjectCustody for ProjectProtection {
     async fn prepare(
@@ -142,6 +158,54 @@ impl manifesto_setup::ProjectCustody for ProjectProtection {
             .await?
         {
             hive_setup::ProjectResult::Recovered { payload } => Ok(payload),
+            _ => Err(unavailable_content()),
+        }
+    }
+
+    async fn append(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        parts: &[manifesto_setup::MaterialPart<'_>],
+    ) -> Result<(), rustycog::core::error::DomainError> {
+        let action = hive_setup::ProjectOperation::Append {
+            parts: parts
+                .iter()
+                .map(|part| hive_setup::MaterialPart {
+                    record: part.record,
+                    purpose: material_purpose(part.purpose),
+                    payload: part.payload.to_owned(),
+                })
+                .collect(),
+        };
+        match self.execute(scope, action).await? {
+            hive_setup::ProjectResult::Appended { records }
+                if !records.is_empty()
+                    && records.iter().all(|id| !id.is_nil())
+                    && records
+                        .iter()
+                        .copied()
+                        .eq(parts.iter().map(|part| part.record)) =>
+            {
+                Ok(())
+            }
+            _ => Err(unavailable_content()),
+        }
+    }
+
+    async fn read_part(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        record: uuid::Uuid,
+        purpose: manifesto_setup::MaterialPurpose,
+    ) -> Result<String, rustycog::core::error::DomainError> {
+        let purpose = material_purpose(purpose);
+        let action = hive_setup::ProjectOperation::ReadPart { record, purpose };
+        match self.execute(scope, action).await? {
+            hive_setup::ProjectResult::Part {
+                record: id,
+                purpose: kind,
+                payload,
+            } if !record.is_nil() && record == id && purpose == kind => Ok(payload),
             _ => Err(unavailable_content()),
         }
     }

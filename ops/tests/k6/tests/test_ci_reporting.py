@@ -305,7 +305,8 @@ class ReportingTests(unittest.TestCase):
     def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
         for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
                          "bridge-for-ldap", "extra-grant", "retained-credential", "ldap-for-ad",
-                         "ad-missing-withdrawal", "ad-boolean", "ad-open-session"):
+                         "ad-missing-withdrawal", "ad-boolean", "ad-open-session", "restore-bypassed",
+                         "materials-unverified", "missing-material-key"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source = root / "source"
@@ -333,6 +334,12 @@ class ReportingTests(unittest.TestCase):
                     correlation["ad_contract"]["confirmed_targets"] = True
                 elif failure == "ad-open-session":
                     correlation["ad_contract"]["open_sessions"] = 1
+                elif failure == "restore-bypassed":
+                    correlation["custody"]["physical_restore"] = False
+                elif failure == "materials-unverified":
+                    correlation["custody"]["material_copies"] -= 1
+                elif failure == "missing-material-key":
+                    correlation["custody"]["material_keys"] -= 1
                 elif failure == "extra-grant":
                     correlation["ldap"]["grants_delta"] = 1
                 elif failure == "retained-credential":

@@ -13,6 +13,28 @@ pub struct ProjectScope<'a> {
     pub actor: &'a PrincipalRef,
 }
 
+/// Admitted project data only. Project publication and backup manifests
+/// cannot be addressed through the material operations.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPurpose {
+    Message,
+    Draft,
+    AttachmentChunk,
+    AttachmentManifest,
+    SearchIndex,
+    Embedding,
+    Prompt,
+    Generated,
+}
+
+#[derive(Serialize)]
+pub struct MaterialPart<'a> {
+    pub record: Uuid,
+    pub purpose: MaterialPurpose,
+    pub payload: &'a str,
+}
+
 /// Workload-only protection service. The owning service authorizes each operation.
 #[async_trait]
 pub trait ProjectCustody: Send + Sync {
@@ -29,6 +51,17 @@ pub trait ProjectCustody: Send + Sync {
         committed: bool,
     ) -> Result<(), DomainError>;
     async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError>;
+    async fn append(
+        &self,
+        scope: ProjectScope<'_>,
+        parts: &[MaterialPart<'_>],
+    ) -> Result<(), DomainError>;
+    async fn read_part(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        purpose: MaterialPurpose,
+    ) -> Result<String, DomainError>;
 }
 
 /// Fresh Hive decision for an authenticated action. Independent grants still

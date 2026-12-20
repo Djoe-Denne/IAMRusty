@@ -234,7 +234,7 @@ jobs:
           retention-days: 7
 
   report:
-    name: Merge 5 Kind shards and project unified Allure report
+    name: Merge Kind shards and project unified Allure report
     needs: e2e
     if: ${{ always() && !cancelled() && ( !(inputs.pr_qualification || inputs.pr_number != '') || needs.e2e.outputs.admitted == 'success' ) }}
     runs-on: ubuntu-24.04
@@ -342,7 +342,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Require all 5 Kind shards and the unified evidence to pass after publishing diagnostics
+      - name: Require every Kind shard and the unified evidence to pass after publishing diagnostics
         if: ${{ always() && (needs.e2e.result != 'success' || steps.report.outputs.e2e_status != 'passed') }}
         run: exit 1
 

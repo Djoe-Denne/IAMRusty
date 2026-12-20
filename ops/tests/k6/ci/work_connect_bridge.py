@@ -423,18 +423,20 @@ entity_id = {json.dumps(peers["saml_entity_id"])}
 metadata_file = "{MOUNT}/idp.xml"
 certificate_file = "{MOUNT}/metadata-signer.crt"
 """
+        elif protocols[slug] == "ad":
+            require(slug == "orion" and ad_seed is not None, "E2E_AD_PROFILE")
+            files["orion-ca.pem"] = directories[slug]["ldap_ca"]
+            files["reader-password"] = ad_seed["reader_password"]
+            template = (Path(__file__).parent / "config/ad-provider.toml.in").read_text(encoding="utf-8")
+            config += template.replace("__AD_ENDPOINT__", directories[slug]["ldap_endpoint"]).replace(
+                "__AD_READER__", str(uuid.UUID(ad_seed["reader"]))) + "\n"
         else:
             files[slug + "-ca.pem"] = directories[slug]["ldap_ca"]
-            kind = "ad_ds" if protocols[slug] == "ad" else "ldap"
-            config += f"""type = "{kind}"
+            config += f"""type = "ldap"
 endpoint = {json.dumps(directories[slug]["ldap_endpoint"])}
 people_dn = "dc=example,dc=org"
 ca_file = "{MOUNT}/{slug}-ca.pem"
 """
-            if kind == "ad_ds":
-                files["reader-password"] = ad_seed["reader_password"]
-                config += (f'search_account_guid = "{ad_seed["reader"]}"\n'
-                           f'search_password_file = "{MOUNT}/reader-password"\n')
         vendors[slug] = _vendor(slug, issuer, files[slug + "-client"], connectors[slug])
     require(files["orion-client"] != files["nova-client"] and connectors["orion"] != connectors["nova"],
             "E2E_WORK_CLIENTS")

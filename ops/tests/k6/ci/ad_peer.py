@@ -17,12 +17,13 @@ import uuid
 ROOT = Path("/fixture")
 STATE = Path("/run/ad")
 SUFFIX = b"dc=example,dc=org"
+PEOPLE = b"ou=people," + SUFFIX
 READER = b"cn=reader," + SUFFIX
 WHO = b"1.3.6.1.4.1.4203.1.11.3"
 PAGED = b"1.2.840.113556.1.4.319"
 OK = b"\x0a\x01\x00\x04\x00\x04\x00"
 INVALID = b"\x0a\x01\x31\x04\x00\x04\x00"
-PHASES = ("initial", "renamed", "disabled", "mutable", "mismatch", "recreated", "moved",
+PHASES = ("initial", "renamed", "disabled", "mutable", "mismatch", "rechecked", "recreated", "moved",
           "outage", "restored", "interrupted", "resumed")
 
 
@@ -93,7 +94,7 @@ def identifiers(guid, rid):
 
 
 def login_name(body):
-    check(body.startswith(field(4, SUFFIX)) and b"objectGUID" in body and b"objectSid" in body)
+    check(body.startswith(field(4, PEOPLE)) and b"objectGUID" in body and b"objectSid" in body)
     check(b"objectCategory" in body and b"sAMAccountType" in body and b"servicePrincipalName" in body)
     check(body.count(b"1.2.840.113556.1.4.803") == 2)
     for login in (b"alex", b"alex@example.org", b"sam", b"sam@example.org"):
@@ -146,12 +147,17 @@ class Login:
             self.events.append("rechecked-" + self.phase)
         self.search = body
         self.guid = self.principal(login)
+        if self.phase == "rechecked" and self.step == 6:
+            # Only the second reader lookup differs. The successful user
+            # bind and Who Am I both identified the original principal.
+            self.guid = self.seed["replacement"]
+            self.events.append("guid-changed")
         if self.guid is None:
             self.events.append("absent-" + self.phase)
             self.step = 6
             return [(0x65, OK)]
         self.events.append("upn" if b"@" in login else "short")
-        dn = b"cn=" + login.split(b"@")[0] + b"," + SUFFIX
+        dn = b"cn=" + login.split(b"@")[0] + b"," + PEOPLE
         return [entry(dn, identifiers(self.guid, 1025 if self.phase == "recreated" else 1024)), (0x65, OK)]
 
 
@@ -176,7 +182,7 @@ class Export:
                 self.events.append("complete-" + str(int(revised) + 1))
             return [entry(SUFFIX, [(b"description", marker)]), (0x65, OK)]
         name = b"Sam" if revised else b"Alex"
-        dn = b"cn=" + name + b"," + SUFFIX
+        dn = b"cn=" + name + b"," + PEOPLE
         if self.step == 3:
             check(b"primaryGroupID" in body and b"userAccountControl" in body and b"objectCategory" in body)
             attrs = identifiers(self.seed["person"], 1024) + [
@@ -215,6 +221,11 @@ def serve(stream, write, seed, phase, audit):
             for kind, data in session.answer(tag, body):
                 write(response(number, kind, data, paged))
             if session.step == (5 if export else 6):
+                # The async LDAP client drives its socket and final search in
+                # parallel. A server EOF can win before SearchResultDone has
+                # been consumed. The caller owns normal connection shutdown.
+                if not export:
+                    check(not stream.read(1))
                 return
             number, tag, body, paged = request(stream)
     finally:

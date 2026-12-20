@@ -123,16 +123,43 @@ impl Peer {
         Ok(())
     }
 
-    fn authenticator(&self, endpoint: &str) -> Result<ActiveDirectory, Failure> {
-        ActiveDirectory::new(
-            endpoint.to_owned(),
-            BASE.into(),
+    fn authenticator(&self, endpoint: &str) -> Result<ActiveDirectory> {
+        use work_connect_configuration::{Config, Provider};
+
+        // Validate the actual hosted provider template before invoking the
+        // adapter. Only the ephemeral endpoint and mounted paths differ.
+        let profile = include_str!("../../../ops/tests/k6/ci/config/ad-provider.toml.in")
+            .replace("__AD_ENDPOINT__", endpoint)
+            .replace("__AD_READER__", &self.reader.to_string());
+        let mut config: Config = toml::from_str(include_str!("../config/example.toml"))?;
+        let connection = &mut config.connections[0];
+        connection.test_redirect_uri = Some(
+            connection
+                .redirect_uri
+                .replace("/callback", "/test-callback"),
+        );
+        connection.provider = toml::from_str(&profile)?;
+        config
+            .validate()
+            .map_err(|_| anyhow!("invalid hosted AD profile"))?;
+        let Provider::AdDs {
+            endpoint,
+            people_dn,
+            search_account_guid,
+            ..
+        } = config.connections.remove(0).provider
+        else {
+            return Err(anyhow!("expected an AD profile"));
+        };
+        Ok(ActiveDirectory::new(
+            endpoint,
+            people_dn,
             &self.files.path().join("ca.crt"),
-            self.reader,
+            search_account_guid,
             self.files.path().join("reader"),
             CpuBudget::default(),
             &mut RegistrationSecrets::new()?,
-        )
+        )?)
     }
 
     fn seal(&self, binding: Binding, revised: bool) -> SealedExport {
@@ -167,20 +194,18 @@ impl Peer {
 async fn sign_in_rechecks_the_bound_identity_and_rejects_stale_reader_material() -> Result<()> {
     let mut peer = Peer::start()?;
     let endpoint = peer.address()?;
-    let directory = peer
-        .authenticator(&endpoint)
-        .map_err(|_| anyhow!("AD setup"))?;
+    let directory = peer.authenticator(&endpoint)?;
     let expected = format!("ad_ds:{}", peer.person);
     for (phase, login) in [("initial", "alex@example.org"), ("renamed", "sam")] {
         peer.phase(phase)?;
         let evidence = Evidence::Directory(login.into(), peer.password.clone());
-        let result = directory.authenticate(None, evidence).await;
-        ensure!(
-            result.is_ok_and(|s| s == expected),
-            "identity changed: {phase}"
-        );
+        let subject = directory
+            .authenticate(None, evidence)
+            .await
+            .map_err(|error| anyhow!("AD sign-in failed: {phase}, {error}"))?;
+        ensure!(subject == expected, "identity changed: {phase}");
     }
-    for phase in ["disabled", "mutable", "mismatch", "moved"] {
+    for phase in ["disabled", "mutable", "mismatch", "rechecked", "moved"] {
         peer.phase(phase)?;
         let evidence = Evidence::Directory("sam".into(), peer.password.clone());
         ensure!(
@@ -202,7 +227,9 @@ async fn sign_in_rechecks_the_bound_identity_and_rejects_stale_reader_material()
         directory.start("orion").await.is_err(),
         "reader rotation requires restart"
     );
-    ensure!(!fs::read_to_string(peer.files.path().join("events"))?.contains("unexpected-operation"));
+    let events = fs::read_to_string(peer.files.path().join("events"))?;
+    ensure!(events.lines().filter(|e| *e == "guid-changed").count() == 1);
+    ensure!(!events.contains("unexpected-operation"));
     Ok(())
 }
 

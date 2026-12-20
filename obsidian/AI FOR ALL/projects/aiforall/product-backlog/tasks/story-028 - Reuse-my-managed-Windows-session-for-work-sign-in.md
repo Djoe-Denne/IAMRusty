@@ -4,7 +4,7 @@ title: Reuse my managed Windows session for work sign-in
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T00:42:24Z'
+updated_date: '2026-12-20T21:48:21Z'
 labels:
   - enterprise
   - business
@@ -43,4 +43,6 @@ References: [Windows work sign-in](https://learn.microsoft.com/en-us/deployedge/
 
 <!-- SECTION:NOTES:BEGIN -->
 Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+
+PR #162: Backend k6 E2E: required. E1–E3: Playwright covers automatic and interactive provider returns, local MFA before session establishment, first-use guidance and an independent password sign-in after cancellation. These are synthetic browser controls. Managed Windows remains Unverified.
 <!-- SECTION:NOTES:END -->

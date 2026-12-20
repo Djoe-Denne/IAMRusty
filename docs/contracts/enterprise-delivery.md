@@ -124,9 +124,10 @@ comment. The wording was corrected and all 25 local absence checks passed.
 
 - **032:** the creation API records one immutable choice and requires a
   successful key test before use. Manifesto stores only references for
-  private organization project text. Synthetic records exercise the storage
-  primitive for other categories. Independent messaging, attachments, vector
-  and AI processing and physical backups remain unverified.
+  private organization project text. [Project materials](private-project-materials.md)
+  add immutable messages, attachment chunks, drafts, search and local extractive
+  summaries. The custody shard separately checks the encrypted PostgreSQL
+  copy. Treat historical runs before this addition as project-text evidence only.
 - **033:** the isolated provider exercises organization-scoped references,
   refusal and preservation of the active binding. A failed alternative
   selection cannot displace the current key.
@@ -138,8 +139,9 @@ comment. The wording was corrected and all 25 local absence checks passed.
 - **035:** current checks gate protected reads, writes, search, deferred
   verification and isolated restoration. STORY-035.01 E2 covers immediate
   withdrawal, recovery, isolation, redacted audit and provider request
-  counts. The tests do not qualify a separate inference service or
-  production queue.
+  counts. The project processing check requires a fresh protected use when
+  executing an earlier request. A third-party inference service and production
+  queue remain outside the verified boundary.
 
 **Backend k6 E2E: required** on the updated candidate with an isolated provider.
 

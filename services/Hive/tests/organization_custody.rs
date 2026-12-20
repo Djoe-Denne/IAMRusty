@@ -6,7 +6,9 @@ mod transit;
 
 use common::{browser_subject, BrowserRequest as _, Permission, ResourceRef, PLATFORM_ISSUER};
 use futures::FutureExt;
-use hive_domain::port::custody::{Action, Custody, Fault, Phase, Purpose, Report, Scope};
+use hive_domain::port::custody::{
+    Action, Custody, Fault, MaterialPart, Phase, Purpose, Report, Scope,
+};
 use hive_infra::custody::ProtectedStore;
 use reqwest::{Client, StatusCode};
 use rustycog::permission::PrincipalRef;
@@ -249,6 +251,78 @@ impl TestScope {
         assert!(
             matches!(store.recover(scope, winner).await, Ok(data) if data.as_slice() == PRIVATE)
         );
+        self.atomic_materials(scope, winner).await;
+    }
+
+    async fn atomic_materials(&self, parent: Scope, occupied: Uuid) {
+        let part = |purpose| MaterialPart {
+            record: Uuid::new_v4(),
+            purpose,
+            payload: "private-application-sentinel".into(),
+        };
+        let mut parts = [
+            part(Purpose::SearchIndex),
+            part(Purpose::Embedding),
+            part(Purpose::Message),
+        ];
+        let unconfirmed = Scope {
+            revision: parent.revision + 1,
+            ..parent
+        };
+        assert_eq!(
+            self.store.append_materials(unconfirmed, &parts).await,
+            Err(Fault::Conflict)
+        );
+        let message = parts[2].record;
+        // Force a real final-row uniqueness failure after two successful inserts.
+        parts[2].record = occupied;
+        assert!(self.store.append_materials(parent, &parts).await.is_err());
+        for item in &parts[..2] {
+            let scope = Scope {
+                purpose: item.purpose,
+                ..parent
+            };
+            assert!(matches!(
+                self.store.recover(scope, item.record).await,
+                Err(Fault::Denied)
+            ));
+        }
+        parts[2].record = message;
+        self.store.append_materials(parent, &parts).await.unwrap();
+        for item in &parts {
+            let scope = Scope {
+                purpose: item.purpose,
+                ..parent
+            };
+            assert!(
+                matches!(self.store.recover(scope, item.record).await, Ok(data) if data.as_slice() == PRIVATE)
+            );
+            assert!(matches!(
+                self.store.recover(parent, item.record).await,
+                Err(Fault::Denied)
+            ));
+        }
+        let copy = Uuid::new_v4();
+        let capture = self
+            .apply(|generation| Action::Backup {
+                generation,
+                snapshot: copy,
+            })
+            .await;
+        assert!(capture
+            .snapshots
+            .iter()
+            .any(|s| s.id == copy && s.records == 4));
+        let checked = self
+            .apply(|generation| Action::CheckBackup {
+                generation,
+                snapshot: copy,
+            })
+            .await;
+        assert!(checked
+            .snapshots
+            .iter()
+            .any(|s| s.id == copy && s.verified_at.is_some()));
     }
 
     async fn run(&self, action: Action) -> Report {

@@ -4,7 +4,7 @@ title: Revoke or restore access to protected organization content
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-20T15:21:50Z'
+updated_date: '2026-12-20T21:48:22Z'
 labels:
   - enterprise
   - business
@@ -48,4 +48,6 @@ E2–E4: the [hosted case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/5
 Freshness correction: [50600215599](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) passed the hosted run and final revision check. The real provider, project and application backup checks do not prove a separate AI integration. The rendered administration interface also awaits visual acceptance.
 
 2026-12-20: The owner approved the withdrawal, refusal and recovery views in the synthetic gallery. The [deployed provider campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565) confirmed immediate denial, deferred verification and explicit recovery. Independent AI processing remains unverified for E1.
+
+PR #162: Backend k6 E2E: required. E1: Each new project operation including execution of a previously prepared summary rechecks access and the current key. Integration tests exercise denial on a warm session. The hosted provider refusal and positive revalidation must be checked on the current revision.
 <!-- SECTION:NOTES:END -->

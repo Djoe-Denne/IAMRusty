@@ -4,7 +4,7 @@ title: Choose who controls encryption when I create an organization
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T15:21:48Z'
+updated_date: '2026-12-20T21:48:22Z'
 labels:
   - enterprise
   - business
@@ -49,4 +49,6 @@ E1 and E3: the Web scenarios and [auth-organization-custody](https://github.com/
 Latest accepted [custody run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) on ad0a25c9: effective modes, readiness and real encrypted project content verified. No external inference, vector or messaging integration was added by this evidence.
 
 2026-12-20: The owner approved the synthetic creation and administration views. The [deployed custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565) passed all 71 organization checks on merge c36ea9a9. Independent messaging, attachments, vector and AI integrations remain outside the verified scope of E2 and E4.
+
+PR #162: Backend k6 E2E: required. E2/E4: The project content API and local processing now use the selected organization key. The creation confirmation explains the limits. Native project, storage and provider checks passed. A changed-screen review and deployed candidate evidence are still required.
 <!-- SECTION:NOTES:END -->

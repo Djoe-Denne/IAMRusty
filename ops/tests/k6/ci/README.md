@@ -206,11 +206,23 @@ and three. It verifies the active writer version and both prior dependencies
 before retiring version one on this disposable key. The scenario requires
 version two's surviving record and backup copies to move to version three,
 preserves the permanent loss in the report, and refuses a complete restore.
-The case declares 71 checks and 135 HTTP requests.
-Never publish project text or provider material.
-This scenario covers application snapshots and project metadata; physical
-backup recovery and independent messaging or AI systems require separate
-qualification. See [the coverage matrix](../../../../docs/contracts/organization-custody.md).
+The case declares 102 checks and 195 HTTP requests. It exercises private
+project messages, attachment chunks, drafts, term indexes, embeddings,
+deferred summary execution and authorized retrieval. The operator revokes
+provider access after the first summary and before the next job starts.
+The writer checks the eight purposes, record and key counts, and snapshot
+copies. Never publish project text or provider material.
+
+On `enterprise-custody` only, the disposable PostgreSQL pod permits
+[local peer authentication for physical replication](https://www.postgresql.org/docs/15/auth-pg-hba-conf.html)
+by the PostgreSQL OS user. The parent checks the Pod, ReplicaSet and
+Deployment identities. It runs [pg_basebackup](https://www.postgresql.org/docs/15/app-pgbasebackup.html)
+and [pg_verifybackup](https://www.postgresql.org/docs/15/app-pgverifybackup.html)
+in a private temporary volume, starts the copy with only a private Unix
+socket and logical workers disabled, compares the encrypted inventory and
+stops the copy. No application connects to it and no old authorization is
+restored. Only the integer verdict leaves the parent. See the
+[coverage matrix](../../../../docs/contracts/organization-custody.md).
 
 ### LDAP, SAML and native OIDC session qualification
 

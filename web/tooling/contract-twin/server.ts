@@ -296,10 +296,11 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         operationId: options.operationId,
         method: options.method,
         path: options.path,
-        requestBody: options.operationId === "iam.browser.password" ? undefined : options.requestBody,
+        requestBody: options.operationId === "iam.browser.password" || options.operationId.startsWith("iam.browser.work_")
+          ? undefined : options.requestBody,
         responseStatus: options.status,
         responseHeaders: headers,
-        responseBody: options.body,
+        responseBody: options.operationId === "iam.browser.work_start" ? undefined : options.body,
       });
     }
     for (const [hk, hv] of Object.entries(headers)) {
@@ -601,7 +602,10 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
   async function workSignIn(req: IncomingMessage, res: ServerResponse, path: string, outcome: WorkOutcome) {
     const { value } = await readJsonBody(req);
     const reply = (status: number, body: unknown, setCookies?: string[]) => {
-      recordAndSend(res, { method: "POST", path, status, body, ...(setCookies ? { setCookies } : {}) });
+      const operationId = path.endsWith("/connections") ? "iam.browser.work_choices"
+        : path.endsWith("/start") ? "iam.browser.work_start" : undefined;
+      recordAndSend(res, { method: "POST", path, status, body,
+        ...(operationId ? { operationId, requestBody: value } : {}), ...(setCookies ? { setCookies } : {}) });
     };
     const reject = (code = "flow_unavailable") => {
       reply(code === "flow_unavailable" ? 409 : 400, { error: { code, message: "Synthetic work sign-in refused" } });
@@ -612,7 +616,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     }
     if (path.endsWith("/connections")) {
       if (Object.keys(value).length !== 1 || value.entry !== WORK_ENTRY) reject();
-      else reply(200, { connections: [{ connection_id: WORK_CONNECTION, label: "Connexion de l’entreprise" }] });
+      else reply(200, { connections: [{ connection_id: WORK_CONNECTION, label: "Connexion de l’entreprise", signup_available: false }] });
       return;
     }
     const flow = state.pendingFlows.get(parseCookies(req.headers.cookie).get("oodhive_twin_pending") ?? "");

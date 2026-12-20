@@ -4,7 +4,7 @@ title: Protect stored content and derived data under the selected mode
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T14:32:02Z'
+updated_date: '2026-12-20T21:48:22Z'
 labels:
   - enterprise
   - technical
@@ -46,4 +46,6 @@ Backend k6 E2E: required (E1-E2). The Manifesto writer, protected project reads 
 At [c64cb746](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) the actual Manifesto project writer retained one opaque reference and the Hive writer reported distinct keys and nonces for current and historical data. Authorized project search, denial and two application snapshots were exercised. Native tests used synthetic records for the other categories. Those records do not exercise separate messaging, attachment, vector or inference services. Keep the cross-application examples open.
 
 The [hosted custody run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50629433370) on merge `3c863265` passed all 71 `auth-organization-custody` checks. A temporary fault blocked one Hive confirmation. The new reference remained unreadable and the preparation stayed out of the inventory. The dispatcher reconciled the same committed revision without a second edit. This verifies project text only. Other product data categories still need independent evidence.
+
+PR #162: Backend k6 E2E: required. E1–E2: The project owner and private Hive capability cover immutable messages, chunked small attachments, author-only drafts, sparse vectors, search, summary requests and generated results. The native writer test checks atomic rollback. The custody shard additionally requires a physical PostgreSQL copy and isolated restore. See docs/contracts/private-project-materials.md. External mailboxes, generic third-party inference and separate production schedulers have no qualification.
 <!-- SECTION:NOTES:END -->

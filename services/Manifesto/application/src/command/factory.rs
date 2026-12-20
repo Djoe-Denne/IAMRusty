@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::materials::{MaterialCommand, MaterialHandler};
 use rustycog::command::{CommandRegistry, CommandRegistryBuilder, RegistryConfig};
 use rustycog::config::CommandConfig;
 
@@ -124,6 +125,7 @@ impl ManifestoCommandRegistryFactory {
         project_usecase: Arc<dyn ProjectUseCase>,
     ) -> CommandRegistryBuilder {
         let create_handler = Arc::new(CreateProjectCommandHandler::new(project_usecase.clone()));
+        let materials = Arc::new(MaterialHandler(project_usecase.clone()));
         let get_handler = Arc::new(GetProjectCommandHandler::new(project_usecase.clone()));
         let get_detail_handler =
             Arc::new(GetProjectDetailCommandHandler::new(project_usecase.clone()));
@@ -137,6 +139,11 @@ impl ManifestoCommandRegistryFactory {
         let error_mapper = Arc::new(ProjectErrorMapper);
 
         builder
+            .register::<MaterialCommand, _>(
+                MaterialCommand::KEY.to_owned(),
+                materials,
+                error_mapper.clone(),
+            )
             .register::<CreateProjectCommand, _>(
                 "create_project".to_string(),
                 create_handler,

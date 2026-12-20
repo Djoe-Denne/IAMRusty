@@ -1,4 +1,7 @@
-pub use manifesto_domain::{DirectoryVerdict, OrganizationDirectory, ProjectCustody, ProjectScope};
+pub use manifesto_domain::{
+    DirectoryVerdict, MaterialPart, MaterialPurpose, OrganizationDirectory, ProjectCustody,
+    ProjectScope,
+};
 use std::sync::Arc;
 
 use axum::Router;

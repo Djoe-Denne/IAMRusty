@@ -15,13 +15,14 @@ from work_connect_peers import operator_phases
 sys.path.insert(0, str(ROOT / "ops/tests"))
 from custody.openbao import Authority, FixtureError
 from custody import password_authority
+from custody_backup import verify as verify_physical_backup
 
 IMAGE = "openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641"
 PORT = 18451
 VERIFIER_PORT = 18453
 PHASES = ("project", "rotate", "pause-settlement", "resume-settlement",
           "refuse", "allow", "refuse-job", "allow-job",
-          "dedicated-v2", "dedicated-v3", "dedicated-loss")
+          "dedicated-v2", "dedicated-v3", "dedicated-loss", "refuse-summary", "allow-summary")
 MODES = ("shared", "dedicated", "enterprise")
 
 
@@ -260,6 +261,16 @@ def _effects(campaign, project, organization):
                      AND project_id='{resource}' AND committed),
         'unsettled',(SELECT count(*) FROM hive_project_publications WHERE committed IS NULL),
         'prepared',(SELECT count(*) FROM hive_project_preparations),
+        'material_kinds',(SELECT count(DISTINCT purpose) FROM hive_protected_records
+                          WHERE organization_id='{org}' AND object_id='{resource}' AND purpose<>'project'),
+        'material_rows',(SELECT count(*) FROM hive_protected_records
+                         WHERE organization_id='{org}' AND object_id='{resource}' AND purpose<>'project'),
+        'material_keys',(SELECT count(DISTINCT wrapped) FROM hive_protected_records
+                         WHERE organization_id='{org}' AND object_id='{resource}' AND purpose<>'project'
+                         AND revision=2 AND key_version=2 AND position('private-sentinel'::bytea IN ciphertext)=0
+                         AND position('YWJjYWJj'::bytea IN ciphertext)=0 AND position('flowers'::bytea IN ciphertext)=0),
+        'material_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{org}'
+                           AND object_id='{resource}' AND purpose<>'project' AND key_version=2),
         'discarded',(SELECT count(*) FROM hive_project_publications WHERE organization_id='{org}' AND NOT committed),
         'lost_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{mixed}' AND key_version=1),
         'moved_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{mixed}' AND key_version=3),
@@ -413,14 +424,16 @@ def run(campaign, owner, case, expected):
             elif phase == "dedicated-loss":
                 _dedicated_loss(campaign, authority, tenants[1])
             else:
-                require(phase in ("allow", "refuse", "allow-job", "refuse-job"), "E2E_CUSTODY_ACTION")
-                authority.authorize("test-enterprise", phase in ("allow", "allow-job"))
+                require(phase in ("allow", "refuse", "allow-job", "refuse-job", "refuse-summary", "allow-summary"),
+                        "E2E_CUSTODY_ACTION")
+                authority.authorize("test-enterprise", phase in ("allow", "allow-job", "allow-summary"))
 
         with ExitStack() as fault, operator_phases(PHASES, apply, "E2E_CUSTODY_INCOMPLETE") as phases:
             campaign.scenario(case, browser_account={
                 "run_id": run_id, "owner": owner, "other": campaign.archive_admin,
                 "organizations": tenants, "references": references, "phases": phases})
         observed = _effects(campaign, project, tenants[2])
+        observed["physical_restore"] = verify_physical_backup(campaign, tenants[2])
         require(observed == expected and all(type(value) is int for value in observed.values()),
                 "E2E_CUSTODY_WRITER_EFFECTS")
         return observed

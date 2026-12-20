@@ -72,7 +72,7 @@ def exports(campaign, binding, seed):
 def verify_peer(events):
     """Require both the provider evidence and the second lookup by the original reader."""
     required = {"short", "upn", "rechecked-initial", "rechecked-restored", "absent-disabled", "absent-moved",
-                "who-mutable", "who-mismatch", "rechecked-recreated", "outage", "interrupted",
+                "who-mutable", "who-mismatch", "guid-changed", "rechecked-recreated", "outage", "interrupted",
                 "complete-1", "complete-2", "invalid-bind"}
     require(required <= set(events) and "unexpected-operation" not in events, "E2E_AD_WIRE")
     require(all(events.count(name) == 1 for name in ("interrupted", "complete-1", "complete-2"))

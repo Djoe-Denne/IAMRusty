@@ -8,7 +8,7 @@ export function directoryPhase(fixture, phase) {
   return applyPhase(fixture, phase, phases);
 }
 
-const adPhases = ['renamed', 'disabled', 'mutable', 'mismatch', 'recreated', 'moved', 'outage', 'restored',
+const adPhases = ['renamed', 'disabled', 'mutable', 'mismatch', 'rechecked', 'recreated', 'moved', 'outage', 'restored',
   'interrupted', 'resumed'];
 
 export function adPhase(fixture, phase) {

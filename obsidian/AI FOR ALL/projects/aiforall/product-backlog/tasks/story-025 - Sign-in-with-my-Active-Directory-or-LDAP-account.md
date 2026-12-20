@@ -4,7 +4,7 @@ title: Sign in with my Active Directory or LDAP account
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:30Z'
-updated_date: '2026-12-20T06:29:05Z'
+updated_date: '2026-12-20T21:48:21Z'
 labels:
   - enterprise
   - business
@@ -46,4 +46,6 @@ LDAP reconciliation, 2026-12-18. Backend k6 E2E: required for E1-E3. E1 was demo
 PR #142, qualified application head 7dddde39: [hosted k6 50403352576](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50403352576). E1 and E2 demonstrated for the OpenLDAP journey: selected work connection, required TOTP, requested destination, live ModifyDN preserving the original identity, identical names across two independent authorities, explicit signup and separate Link. E3 refusal, disabled identity, outage and password with MFA passed the OpenLDAP controls. Effective managed-organization withdrawal remains unverified under STORY-031.01. Keep this story open pending the Microsoft profile in STORY-025.01 and outstanding access evidence.
 
 E3, OpenLDAP: [auth-work-ldap 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) passed all 202 checks on e68fbe79. Cancellation, disabled and denied binds and an unavailable directory opened no session. A separate password sign-in required the local factor. Fresh Altair sign-in could not undo either organization block. The independent AD DS profile still needs its own environment.
+
+PR #162: Backend k6 E2E: required. E1–E3: The AD protocol journey uses an isolated LDAPS simulator with real WorkConnect, IAM, OAuthConnect and Hive. OpenLDAP remains a separate control. Actual Microsoft AD DS qualification remains Unverified.
 <!-- SECTION:NOTES:END -->

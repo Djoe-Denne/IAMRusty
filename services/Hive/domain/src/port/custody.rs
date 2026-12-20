@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use rustycog::permission::PrincipalRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroize as _;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -237,6 +238,69 @@ pub enum Purpose {
     BackupManifest,
 }
 
+impl Purpose {
+    /// Only the project data owner may request these records. Project text,
+    /// history and backup manifests have separate publication protocols.
+    #[must_use]
+    pub const fn project_material(self) -> bool {
+        matches!(
+            self,
+            Self::Message
+                | Self::Draft
+                | Self::AttachmentChunk
+                | Self::AttachmentManifest
+                | Self::SearchIndex
+                | Self::Embedding
+                | Self::Prompt
+                | Self::Generated
+        )
+    }
+}
+
+/// One private workload input. Never derive Debug or expose in administrator responses.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialPart {
+    pub record: Uuid,
+    pub purpose: Purpose,
+    pub payload: String,
+}
+
+impl Drop for MaterialPart {
+    fn drop(&mut self) {
+        self.payload.zeroize();
+    }
+}
+
+impl MaterialPart {
+    /// A complete message consists of its index, embedding and message,
+    /// optionally preceded by a bounded attachment and its manifest.
+    #[must_use]
+    pub fn valid_batch(parts: &[Self]) -> bool {
+        if !(1..=8).contains(&parts.len())
+            || parts.iter().enumerate().any(|(i, item)| {
+                item.record.is_nil()
+                    || !(1..=6144).contains(&item.payload.len())
+                    || parts[..i]
+                        .iter()
+                        .any(|previous| previous.record == item.record)
+            })
+            || parts.iter().map(|p| p.payload.len()).sum::<usize>() > 12288
+        {
+            return false;
+        }
+        let purposes: Vec<_> = parts.iter().map(|item| item.purpose).collect();
+        match purposes.as_slice() {
+            [Purpose::Draft | Purpose::Prompt | Purpose::Generated]
+            | [Purpose::SearchIndex, Purpose::Embedding, Purpose::Message] => true,
+            [chunks @ .., Purpose::AttachmentManifest, Purpose::SearchIndex, Purpose::Embedding, Purpose::Message] => {
+                !chunks.is_empty() && chunks.iter().all(|kind| *kind == Purpose::AttachmentChunk)
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
@@ -263,6 +327,8 @@ pub trait Custody: Send + Sync {
         action: Action,
     ) -> Result<Report, Fault>;
     async fn store(&self, scope: Scope, clear: &[u8]) -> Result<Uuid, Fault>;
+    /// Publish an immutable group of material records under one confirmed project.
+    async fn append_materials(&self, project: Scope, parts: &[MaterialPart]) -> Result<(), Fault>;
     /// Stage an encrypted project version outside the readable inventory.
     async fn prepare_project(
         &self,
@@ -288,7 +354,44 @@ pub trait Custody: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Fault, Phase, Uuid};
+    use super::{Action, Fault, MaterialPart, Phase, Purpose, Uuid};
+
+    #[test]
+    fn project_materials_require_a_complete_bounded_bundle_with_distinct_identities() {
+        let part = |purpose| MaterialPart {
+            purpose,
+            record: Uuid::new_v4(),
+            payload: "value".into(),
+        };
+        for kind in [Purpose::BackupManifest, Purpose::Project, Purpose::History] {
+            assert!(!kind.project_material());
+            assert!(!MaterialPart::valid_batch(&[part(kind)]));
+        }
+        let mut complete = vec![
+            part(Purpose::AttachmentChunk),
+            part(Purpose::AttachmentManifest),
+            part(Purpose::SearchIndex),
+            part(Purpose::Embedding),
+            part(Purpose::Message),
+        ];
+        assert!(MaterialPart::valid_batch(&complete));
+        assert!(MaterialPart::valid_batch(&complete[2..]));
+        assert!(!MaterialPart::valid_batch(&complete[1..]));
+        assert!(!MaterialPart::valid_batch(&complete[..4]));
+        complete[3].record = complete[2].record;
+        assert!(!MaterialPart::valid_batch(&complete));
+        complete[3].record = Uuid::nil();
+        assert!(!MaterialPart::valid_batch(&complete));
+        complete[3].record = Uuid::new_v4();
+        complete[4].payload.clear();
+        assert!(!MaterialPart::valid_batch(&complete));
+        complete[4].payload = "x".repeat(6145);
+        assert!(!MaterialPart::valid_batch(&complete));
+        for item in &mut complete {
+            item.payload = "x".repeat(3000);
+        }
+        assert!(!MaterialPart::valid_batch(&complete));
+    }
 
     #[test]
     fn no_other_operation_can_resume_a_withdrawn_or_unavailable_binding() {

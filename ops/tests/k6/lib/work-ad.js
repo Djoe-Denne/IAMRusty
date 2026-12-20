@@ -142,7 +142,7 @@ export async function adJourney(fixture, h) {
   advance('renamed');
   await authenticate(fixture, h, entry, factor, 'sam@example.org', 'same-account-after-rename');
   for (const [phase, assertion] of [['disabled', 'disabled-denied'], ['mutable', 'mutable-name-denied'],
-    ['mismatch', 'sid-mismatch-denied'], ['recreated', 'replacement-unlinked'],
+    ['mismatch', 'sid-mismatch-denied'], ['rechecked', 'changed-guid-denied'], ['recreated', 'replacement-unlinked'],
     ['moved', 'out-of-scope-denied'], ['outage', 'outage']]) {
     advance(phase);
     await rejected(fixture, h, entry, assertion, 'sam', phase === 'recreated');

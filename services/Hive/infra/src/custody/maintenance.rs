@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const BATCH: usize = 4;
-const MAX_SNAPSHOT: usize = 64;
+pub(super) const MAX_SNAPSHOT: usize = 64;
 
 pub(super) struct Replacement {
     id: Uuid,

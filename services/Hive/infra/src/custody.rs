@@ -12,7 +12,9 @@ mod writer;
 use async_trait::async_trait;
 use envelope::{Binding, Record};
 use hive_configuration::custody::TransitProfile;
-use hive_domain::port::custody::{Action, Custody, Fault, Mode, Phase, Purpose, Report, Scope};
+use hive_domain::port::custody::{
+    Action, Custody, Fault, MaterialPart, Mode, Phase, Purpose, Report, Scope,
+};
 use hive_domain::service::custody_policy::{ActiveKey, Policy as KeyPolicy, Work};
 use maintenance::Change;
 use rustycog::permission::PrincipalRef;
@@ -141,6 +143,30 @@ impl ProtectedStore {
         tx.commit().await.map_err(storage)
     }
 
+    async fn seal_materials(
+        &self,
+        state: &mut Current,
+        project: Scope,
+        parts: &[MaterialPart],
+    ) -> Result<(), Fault> {
+        let mut records = Vec::with_capacity(parts.len());
+        for part in parts {
+            let (provider, meta) = self.data_provider(state).await?;
+            let key = state.active()?;
+            meta.require(key.version, true)?;
+            key.continuity(project.organization, provider).await?;
+            let scope = Scope {
+                purpose: part.purpose,
+                ..project
+            };
+            records.push(
+                Record::seal_record(scope, part.record, part.payload.as_bytes(), provider, key)
+                    .await?,
+            );
+        }
+        self.publish_materials(state, project, records).await
+    }
+
     async fn read(
         &self,
         state: &mut Current,
@@ -239,6 +265,22 @@ impl Custody for ProtectedStore {
             self.fail_use(&mut state, "write", error).await?;
         }
         result.map(|()| id)
+    }
+
+    async fn append_materials(&self, project: Scope, parts: &[MaterialPart]) -> Result<(), Fault> {
+        if !project.valid()
+            || project.purpose != Purpose::Project
+            || !MaterialPart::valid_batch(parts)
+        {
+            return Err(Fault::Denied);
+        }
+        let mut state = self.current(project.organization).await?;
+        state.active()?;
+        let result = self.seal_materials(&mut state, project, parts).await;
+        if let Err(fault) = result {
+            self.fail_use(&mut state, "write", fault).await?;
+        }
+        result
     }
 
     async fn prepare_project(

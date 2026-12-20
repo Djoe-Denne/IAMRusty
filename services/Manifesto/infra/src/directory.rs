@@ -2,7 +2,8 @@
 //! outside every permission cache. A caller never supplies the owning organization.
 use async_trait::async_trait;
 use manifesto_domain::{
-    DirectoryVerdict, DomainError, OrganizationDirectory, ProjectCustody, ProjectScope,
+    DirectoryVerdict, DomainError, MaterialPart, MaterialPurpose, OrganizationDirectory,
+    ProjectCustody, ProjectScope,
 };
 use reqwest::{header::HeaderValue, redirect::Policy, Client, Identity, StatusCode, Url};
 use rustycog::permission::{
@@ -297,9 +298,24 @@ pub struct HttpProjectCustody {
 #[derive(serde::Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Operation<'a> {
-    Prepare { record: Uuid, payload: &'a str },
-    Settle { record: Uuid, committed: bool },
-    Recover { record: Uuid },
+    Prepare {
+        record: Uuid,
+        payload: &'a str,
+    },
+    Settle {
+        record: Uuid,
+        committed: bool,
+    },
+    Recover {
+        record: Uuid,
+    },
+    Append {
+        parts: &'a [MaterialPart<'a>],
+    },
+    ReadPart {
+        record: Uuid,
+        purpose: MaterialPurpose,
+    },
 }
 
 #[derive(serde::Serialize)]
@@ -312,9 +328,24 @@ struct Request<'a> {
 #[derive(serde::Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 enum Reply {
-    Prepared { record: Uuid },
-    Settled { record: Uuid, committed: bool },
-    Recovered { payload: String },
+    Prepared {
+        record: Uuid,
+    },
+    Settled {
+        record: Uuid,
+        committed: bool,
+    },
+    Recovered {
+        payload: String,
+    },
+    Appended {
+        records: Vec<Uuid>,
+    },
+    Part {
+        record: Uuid,
+        purpose: MaterialPurpose,
+        payload: String,
+    },
 }
 
 impl HttpProjectCustody {
@@ -387,6 +418,42 @@ impl ProjectCustody for HttpProjectCustody {
     async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError> {
         match self.execute(scope, Operation::Recover { record }).await? {
             Reply::Recovered { payload } => Ok(payload),
+            _ => Err(unavailable(())),
+        }
+    }
+
+    async fn append(
+        &self,
+        scope: ProjectScope<'_>,
+        parts: &[MaterialPart<'_>],
+    ) -> Result<(), DomainError> {
+        match self.execute(scope, Operation::Append { parts }).await? {
+            Reply::Appended { records }
+                if !records.is_empty()
+                    && records.iter().all(|id| !id.is_nil())
+                    && records.iter().copied().eq(parts.iter().map(|p| p.record)) =>
+            {
+                Ok(())
+            }
+            _ => Err(unavailable(())),
+        }
+    }
+
+    async fn read_part(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        purpose: MaterialPurpose,
+    ) -> Result<String, DomainError> {
+        match self
+            .execute(scope, Operation::ReadPart { record, purpose })
+            .await?
+        {
+            Reply::Part {
+                record: id,
+                purpose: kind,
+                payload,
+            } if !record.is_nil() && id == record && kind == purpose => Ok(payload),
             _ => Err(unavailable(())),
         }
     }

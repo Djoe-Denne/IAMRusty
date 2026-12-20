@@ -4,7 +4,7 @@ title: Support managed Windows SSO and its interactive fallback
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-20T00:44:34Z'
+updated_date: '2026-12-20T21:48:21Z'
 labels:
   - enterprise
   - technical
@@ -46,4 +46,6 @@ References: [Windows work sign-in](https://learn.microsoft.com/en-us/deployedge/
 Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
 
 E1: recorded Windows 11, managed Edge, tenant-specific Entra registration and device policy requirements, deployment burden and evidence limits. E2 unverified: the available workstation is outside AD DS and no authorized managed identity environment has been provided.
+
+PR #162: Backend k6 E2E: required. E2: The five work-session Playwright cases use a stateful loopback Twin. Microsoft Edge on a managed Entra device and a separate interactive control are still required. No authorized managed environment was available.
 <!-- SECTION:NOTES:END -->
