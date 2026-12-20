@@ -122,6 +122,10 @@ remains outstanding.
 
 ## Frozen experiment envelope
 
+The current [IAM verifier candidate](password-verifier.md) is a separate
+fresh-install change. See [component results](cryptography-results.md)
+for the measurements and the boundaries that remain unqualified.
+
 The only targets are disposable local processes and the repository's
 authorized isolated test fixtures. Windows 11 build 26300, Ryzen 9 9950X
 (16 cores, 32 logical CPUs), two 32 GiB DDR5 modules configured at 6000,
@@ -172,3 +176,33 @@ or firmware state are inferred from the nominal DIMM rate.
    decisions. **Backend k6 E2E: required** for changed deployed behavior.
    Use separate local evidence for the inventory, provider and algorithms.
    Capture a failed run and its correction as separate results.
+
+### Password component workload (fixed before the first run)
+
+Use the release `iam-service` test target `password_capacity`. The controller
+`ops/crypto/capacity.py` has no target URL or credential input. The fixture
+creates a fresh account identifier, fixed synthetic input, independent salt
+and real disposable OpenBao 2.6.2 Transit authority for each process. The
+four-thread Tokio runtime invokes the installed verifier in process. Timing
+includes the provider's metadata checks, MAC verification and workspace
+erasure. The scheduler has no queue: a ticket late by a full interval counts
+as missed, a full worker pool sheds it immediately, and nothing retries it.
+
+Use 1, 2, 4 and 8 worker pilots (3 s at 60/s, 12 s at 60/s, 2 s at
+120/s). For the two-worker deployment profile perform three separate trials
+of 120 s at 60/s, 600 s at 60/s and 10 s at 120/s. Drain each phase; report
+in-window completions and total completions through drain separately.
+Require a successful cold control, a successful verification after overload
+and refusal with MAC access withdrawn. Count all offered tickets, outcomes
+and dispatch lag. Durations use nearest-rank percentiles. Observe total
+process CPU and peak working set before acknowledging the test result.
+Neither includes the provider's process. Physical memory bandwidth, traffic
+outside the host, the browser, database, factors, signing, liveness and
+authorization are outside this component screen. No component result can
+qualify the end-to-end envelope.
+
+The initial Windows pilots missed 112–118 of 240 overload dispatch
+deadlines with the Tokio timer. Keep those observations separate. A second
+driver uses native deadline waits on the producer thread, with no change
+to the host timer configuration, offer rate, deadline for counting a miss,
+worker limits or outcome checks. Repeat the pilots before the steady runs.

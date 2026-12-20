@@ -12,7 +12,9 @@ workspace = true
 [dependencies]
 work-connect-domain = { path = "../domain" }
 work-connect-configuration = { path = "../configuration" }
-argon2.workspace = true
+password-kdf = { path = "../../../crates/password-kdf" }
+aws-lc-rs = { version = "=1.19.0", default-features = false }
+subtle = "2.6.1"
 async-trait.workspace = true
 chrono.workspace = true
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-aws-lc-rs"] }

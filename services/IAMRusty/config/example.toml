@@ -1,5 +1,17 @@
 # Development environment configuration
 
+# Change the key ID when the independent operator provisions a new key.
+# Issue only metadata, HMAC and verification access to transit/iam-password.
+[password_verifier]
+profile = "standard"
+tls_group = "X25519MLKEM768"
+origin = "https://verifier.example.invalid:8200"
+ca_file = "/run/iam-verifier/ca.crt"
+token_file = "/run/iam-verifier/token"
+key_id = "1b2b1f24-ccb5-40b9-b751-48727f054be4"
+version = 1
+workers = 2
+
 [server]
 host = "127.0.0.1"
 port = 8080

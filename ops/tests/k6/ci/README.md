@@ -67,7 +67,16 @@ probe times, and flags for proof lifetime and edge refusal. These fields
 cannot turn a failing check into a pass. The SAN case restores the good
 certificate even if the bad phase fails.
 
-`auth-browser-password-binding` also exercises the signed-in password change
+The IAM fixture uses an independent, disposable OpenBao 2.6.2 store and
+TLS identity. Only its restricted HMAC and verification role reaches IAM.
+Two fixed 512 MiB Argon2id slots require a 1536 MiB container limit including
+service overhead. The hosted run is a functional test, not a capacity result.
+`auth-browser-password-binding` verifies a protected writer record, suspends
+the role, requires HTTP 503 with no new session or failure debit, and reads
+the existing session. A second one-use operator step restores the role.
+The parent exports only aggregate counts and never exports a verifier.
+
+The case also exercises the signed-in password change
 through the browser-only POST route. After an incorrect current password, it
 retries with the original password, reads the account in the same session,
 signs out and signs back in with the new password. The IAM integration test

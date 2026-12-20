@@ -4,6 +4,9 @@
 # Root-level AppConfig field (must sit above [server] or TOML nests it).
 internal_service_token = "iam-internal-test-token"
 
+[password_verifier]
+profile = "isolated_fixture"
+
 [security]
 mode = "isolated_test"
 

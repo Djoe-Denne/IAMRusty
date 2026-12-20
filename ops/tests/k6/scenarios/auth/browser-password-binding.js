@@ -1,3 +1,4 @@
+import http from 'k6/http';
 import { scenarioContract } from '../../lib/case-contract.js';
 import {
   browserFixture, browserSession, edgeRefused, header, iamSessionRefused, identity,
@@ -6,7 +7,7 @@ import {
 
 const CASE = 'auth-browser-password-binding';
 const contract = scenarioContract(CASE);
-const { origin, account } = browserFixture(CASE);
+const { origin, account, phases } = browserFixture(CASE);
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
@@ -39,6 +40,26 @@ async function assertInvalidCredentials() {
 
 function renewed(response) {
   return response.status === 204 && noStore(response) && header(response, 'Set-Cookie') === undefined;
+}
+
+function operator(index, name) {
+  const result = http.post(`http://127.0.0.1:${phases.port}/phase`, phases.tickets[index], {
+    jar: new http.CookieJar(), redirects: 0, timeout: '15s', responseType: 'none',
+    headers: { 'Content-Type': 'application/octet-stream' }, tags: { name: 'verifier-operator' },
+  });
+  record(contract, name, result.status === 204, true);
+}
+
+async function assertVerifierOutage(owner) {
+  operator(0, 'verifier-restricted');
+  const independent = await browserSession(origin);
+  const denied = await independent.password(account, 'provider-refusal');
+  record(contract, 'verifier-outage-no-session', denied.status === 503
+    && json(denied)?.error?.code === 'authentication_unavailable'
+    && tokenless(denied) && noStore(denied) && !independent.sessionCookie(), true);
+  record(contract, 'existing-session-independent',
+    identity(await owner.account('read-during-outage'), account), true);
+  operator(1, 'verifier-restored');
 }
 
 async function changePassword(owner) {
@@ -81,6 +102,7 @@ export default async function () {
 
   record(contract, 'owner-reads-after', identity(await owner.account('owner-after'), account));
   record(contract, 'owner-renews-after', renewed(await owner.renew('owner-renew-after')));
+  await assertVerifierOutage(owner);
   await assertInvalidCredentials();
   const password = await changePassword(owner);
   record(contract, 'owner-session-cleanup', logoutConfirmed(await owner.logout('owner-cleanup')), true);

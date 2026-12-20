@@ -23,7 +23,9 @@ sea-orm-migration = { workspace = true }
 jsonwebtoken = { workspace = true }
 
 # Password hashing
-argon2 = "0.5.3"
+password-kdf = { path = "../../../crates/password-kdf" }
+transit-transport = { path = "../../../crates/transit-transport" }
+transit-http = { package = "reqwest", version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Utility
 serde = { version = "1.0", features = ["derive"] }

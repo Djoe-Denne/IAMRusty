@@ -35,7 +35,18 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
+      - name: Enforce cryptography policy v1
+        run: python3 -B ops/crypto/policy.py
+
+      - name: Check cryptography policy positive and rejection controls
+        run: python3 -B -m unittest discover -s ops/crypto -p 'test_*.py'
+
       - run: cargo fmt --all -- --check
+
+      - run: cargo fmt --manifest-path ops/crypto/qualification/Cargo.toml -- --check
+
+      - name: Check isolated cryptography conformance
+        run: cargo test --release --locked --manifest-path ops/crypto/qualification/Cargo.toml
 
       - run: cargo fmt --manifest-path ops/architecture-check/Cargo.toml -- --check
 

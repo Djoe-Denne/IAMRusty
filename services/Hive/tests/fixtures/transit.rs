@@ -48,6 +48,7 @@ impl Authority {
             mode: mode.to_owned(),
             organization: organization.map(|id| id.to_string()),
             origin: self.origin.clone(),
+            tls_group: "X25519MLKEM768".into(),
             key: format!("test-{mode}"),
             ca_file: self.root.join("ca.crt").to_str().unwrap().to_owned(),
             token_file: self

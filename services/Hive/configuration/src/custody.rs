@@ -9,6 +9,7 @@ pub struct TransitProfile {
     pub mode: String,
     pub organization: Option<String>,
     pub origin: String,
+    pub tls_group: String,
     pub key: String,
     pub ca_file: String,
     pub token_file: String,

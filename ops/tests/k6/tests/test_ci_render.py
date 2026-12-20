@@ -49,6 +49,13 @@ class CiRenderTests(unittest.TestCase):
         self.assertEqual(len(items), 10)
         self.assertFalse(any(item["metadata"]["name"] in ("iam", "ext-authz") for item in items))
 
+    def test_only_iam_reserves_the_two_password_workspaces(self):
+        limits = {container["name"]: container["resources"]["limits"]["memory"]
+                  for item in self.objects() if item["kind"] == "Deployment"
+                  for container in item["spec"]["template"]["spec"]["containers"]
+                  if container["name"] in {"iam", "oauth", "envoy", "idp"}}
+        self.assertEqual(limits, {"iam": "1536Mi", "oauth": "512Mi", "envoy": "512Mi", "idp": "512Mi"})
+
     def test_ci_adds_distinct_organization_and_browser_check_targets(self):
         items = self.objects()
         self.assertEqual(len(items), 17)

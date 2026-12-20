@@ -1,5 +1,6 @@
 """Verify the hosted KMS fixture's ownership and credential boundaries offline."""
 import json
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
@@ -76,6 +77,7 @@ class CustodyTests(unittest.TestCase):
         self.assertEqual(files["other-file"], b"private")
         for mode, org, item in zip(lab.MODES, tenants, config["custody"], strict=True):
             self.assertEqual(item["reference"], references[mode])
+            self.assertEqual(item["tls_group"], "X25519MLKEM768")
             self.assertEqual(item["origin"], self.origin)
             self.assertEqual(item.get("organization"), None if mode == "shared" else org)
             self.assertEqual(files["wrap-" + mode], "restricted-test-" + mode)
@@ -85,6 +87,63 @@ class CustodyTests(unittest.TestCase):
         self.assertEqual(operations[2]["value"], self.name + "-companions-hive")
         self.assertEqual(operations[3]["value"]["secret"]["secretName"], name)
         self.assertNotIn("restricted-", json.dumps([references, self.parent.state, operations]))
+
+    def test_iam_has_a_distinct_provider_role_and_tls_identity(self):
+        root = self.parent.root / "private/pki"
+        root.mkdir(parents=True)
+        for suffix in ("key", "crt"):
+            (root / ("verifier." + suffix)).write_bytes(b"verifier-only")
+        files = {"development.toml": "", "k6.toml": ""}
+        with patch.object(lab, "Authority", return_value=self.authority), \
+                patch.object(lab.password_authority, "provision", return_value="restricted-iam"):
+            provider, reference = lab.configure_verifier(self.parent, files)
+        self.assertIs(provider, self.authority)
+        self.parent.forward.assert_called_once_with("verifier", lab.VERIFIER_PORT, 8443)
+        self.assertNotEqual(lab.VERIFIER_PORT, lab.PORT)
+        pod_files = self.parent.secret.call_args.args[1]
+        self.assertEqual(pod_files["transit.key"], b"verifier-only")
+        self.assertEqual(json.loads(pod_files["server.json"])["listener"]["tcp"]["tls_min_version"], "tls13")
+        ingress, = self.parent.create.call_args_list[0].args[0]["spec"]["ingress"]
+        allowed, = ingress["from"]
+        self.assertEqual(allowed["podSelector"]["matchLabels"], {
+            "aiforall.dev/k6-run": self.parent.state["run_id"], "aiforall.dev/k6-role": "iam"})
+        self.assertEqual(files["password.token"], "restricted-iam")
+        self.assertEqual(files["k6.toml"], files["development.toml"])
+        policy = tomllib.loads(files["k6.toml"])["password_verifier"]
+        self.assertEqual(policy["profile"], "standard")
+        self.assertEqual(policy["tls_group"], "X25519MLKEM768")
+        self.assertEqual(policy["key_id"], reference)
+        self.assertEqual(policy["workers"], 2)
+        self.assertEqual(policy["origin"], self.origin.replace("-transit.", "-verifier."))
+        self.assertNotIn("restricted-iam", json.dumps([policy, self.parent.state, self.parent.custody_source],
+                                                        default=str))
+        with self.assertRaisesRegex(Refused, "VERIFIER_SCOPE"):
+            lab.configure_verifier(self.parent, files)
+
+    def test_password_outage_requires_no_debit_and_no_extra_session(self):
+        case = "auth-browser-password-binding"
+        self.parent.verifier = self.authority, str(UUID(int=5))
+        account = {"id": str(UUID(int=4)), "email": f'{self.parent.state["run_id"]}-{case}@example.invalid'}
+        baseline = evidence.PASSWORD_BINDING_CORRELATION
+        live = {**baseline, "active": 1}
+
+        @contextmanager
+        def phases(steps, apply, _failure):
+            self.assertEqual(steps, ("refuse", "allow"))
+            apply("refuse")
+            yield {"port": 18454, "tickets": ["a" * 43, "b" * 43]}
+            apply("allow")
+
+        for observed in (live, {**live, "failures": 1}, {**live, "active": 2}, {**live, "protected": True}):
+            self.parent.sql.side_effect = [json.dumps(s) for s in (baseline, live, observed, baseline)]
+            with patch.object(lab, "operator_phases", phases), patch.object(lab.password_authority, "authorize") as acl:
+                if observed is live:
+                    self.assertEqual(lab.run_binding(self.parent, account, case), baseline)
+                    self.assertEqual([call.args[1] for call in acl.call_args_list], [False, True])
+                else:
+                    with self.assertRaisesRegex(Refused, "VERIFIER_(OUTAGE_STATE|WRITER_TYPES)"):
+                        lab.run_binding(self.parent, account, case)
+            self.assertNotIn("phases", account)
 
     def test_wrong_profile_or_receiver_never_yields_an_admitted_fixture(self):
         self.metadata["exportable"] = True

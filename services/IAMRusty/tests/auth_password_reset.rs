@@ -953,10 +953,13 @@ async fn verified_recovery_replaces_password_registration_authority() -> anyhow:
             let email = "registration-recovery@example.com";
             let original = "OriginalPassword123!";
             let replacement = "ReplacementPassword123!";
-            let hash = iam_infra::auth::PasswordService::new()
-                .hash_password(original)
+            let id = uuid::Uuid::new_v4();
+            let hash = iam_infra::auth::PasswordService::fixture()
+                .hash_password(id, original)
+                .await
                 .expect("hash fixture password");
             let user = DbFixtures::user()
+                .id(id)
                 .password_hash(hash)
                 .commit(db.clone())
                 .await

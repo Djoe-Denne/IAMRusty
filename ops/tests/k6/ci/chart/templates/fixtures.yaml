@@ -104,8 +104,14 @@ spec:
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 2, timeoutSeconds: 2}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           resources:
+            {{- if eq $role "iam" }}
+            # Two 512 MiB workspaces, plus the service and allocator.
+            requests: {cpu: 100m, memory: 640Mi}
+            limits: {cpu: "2", memory: 1536Mi}
+            {{- else }}
             requests: {cpu: 50m, memory: 64Mi}
             limits: {cpu: "1", memory: 512Mi}
+            {{- end }}
           volumeMounts:
             - {name: tls, mountPath: /app/certs, readOnly: true}
             {{- if eq $role "envoy" }}

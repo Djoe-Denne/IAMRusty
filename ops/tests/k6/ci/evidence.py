@@ -16,6 +16,7 @@ SUMMARY_FIELDS = frozenset((
 SUMMARY_LIMIT = 65536
 IDENTIFIER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 WORK_CONNECT_CASE = "work-connect-browser"
+PASSWORD_BINDING_CORRELATION = dict(protected=1, failures=0, active=0)
 WORK_CONNECT_CORRELATION = dict(outstanding=0, reservations=2)
 CUSTODY_CASE = "auth-organization-custody"
 CUSTODY_CORRELATION = dict(policies=3, versions=2, fresh_keys=2, nonces=2, rewrapped=2,

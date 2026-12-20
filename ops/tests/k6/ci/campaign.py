@@ -46,13 +46,14 @@ from safety import Child, Rejected, child_environment, new_output, private_path
 HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
 BROWSER_RECOVERY_CASE = "auth-browser-recovery-cutoff"
+BROWSER_BINDING_CASE = "auth-browser-password-binding"
 WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
 PROFILE_CASES = (PROFILE_REQUEST_CASE, PROFILE_CONFIRM_CASE)
 BROWSER_PASSWORD_CASES = {
     "auth-browser-totp": "totp",
-    "auth-browser-password-binding": "binding",
+    BROWSER_BINDING_CASE: "binding",
     "auth-browser-logout": "logout",
     BROWSER_RECOVERY_CASE: "recovery",
 }
@@ -898,6 +899,8 @@ class Campaign:
             from directory_material import DirectoryMaterial
             self.directory_material = DirectoryMaterial(root, self.state["run_id"])
             self.directory_material.iam(iam_secret)
+        from custody_lab import configure_verifier
+        self.verifier = configure_verifier(self, iam_secret)
         self.secret(self.state["name"] + "-iam-config", iam_secret)
         database_url = "postgresql://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/" + values["database"] + "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
         self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
@@ -1009,6 +1012,9 @@ class Campaign:
                 require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
                 if case == "auth-browser-logout":
                     correlation["browser_logout"] = self.run_browser_logout(browser_accounts[case])
+                elif case == BROWSER_BINDING_CASE:
+                    from custody_lab import run_binding
+                    correlation["password_binding"] = run_binding(self, browser_accounts[case], case)
                 else:
                     self.scenario(case, browser_account=browser_accounts[case])
             elif case == evidence.LINK_EMAIL_CASE:

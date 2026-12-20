@@ -85,6 +85,17 @@ def results(root):
 
 
 class ReportingTests(unittest.TestCase):
+    def test_password_qualification_requires_exact_writer_counts(self):
+        for field, value in (("protected", True), ("protected", 0), ("failures", 1), ("active", 1)):
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "source"
+                public_fixture(source)
+                correlation = json.loads((source / "correlation.json").read_text(encoding="utf-8"))
+                correlation["password_binding"][field] = value
+                dump(source, "correlation.json", correlation)
+                self.assertEqual(project(root)["status"], "failed")
+
     def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
         for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
                         "bridge-for-ldap", "extra-grant", "retained-credential"):

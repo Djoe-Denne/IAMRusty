@@ -127,8 +127,14 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
           resources:
+            {{- if eq $name "iam" }}
+            # The local IAM profile permits two fixed 512 MiB derivations.
+            requests: {cpu: 100m, memory: 640Mi}
+            limits: {cpu: "2", memory: 1536Mi}
+            {{- else }}
             requests: {cpu: 50m, memory: 64Mi}
             limits: {cpu: "1", memory: 512Mi}
+            {{- end }}
           volumeMounts:
             {{- if $app.configPath }}
             - name: config

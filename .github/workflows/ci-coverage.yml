@@ -94,12 +94,12 @@ jobs:
       - name: Pull LocalStack only for fixture-bearing service targets
         if: matrix.lane == 'tests' && inputs.service != 'shared'
         run: docker pull localstack/localstack:3.0.2
-      - name: Verify the isolated Hive Transit fixture
-        if: inputs.service == 'hive' && matrix.lane == 'tests' && matrix.shard == 1
+      - name: Verify the isolated Transit fixture for the assigned service
+        if: (inputs.service == 'hive' || inputs.service == 'iam') && matrix.lane == 'tests' && matrix.shard == 1
         run: |
           set -euo pipefail
           umask 077
-          directory="$(mktemp -d "$RUNNER_TEMP/hive-transit.XXXXXX")"
+          directory="$(mktemp -d "$RUNNER_TEMP/oodhive-transit.XXXXXX")"
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
             --max-time 120 --max-filesize 76063610 --output "$directory/bao.tar.gz" \
             https://github.com/openbao/openbao/releases/download/v2.6.2/openbao_2.6.2_linux_amd64.tar.gz

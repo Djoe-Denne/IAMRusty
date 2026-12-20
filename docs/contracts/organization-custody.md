@@ -158,7 +158,11 @@ a fresh browser proof; the action also carries the generation reviewed.
 
 Hive loads `[[custody]]` entries from its service configuration. Each entry
 contains a distinct `reference`, `mode`, HTTPS `origin`, Transit `key`,
-`ca_file` and restricted `token_file`. Supply `organization` for dedicated
+`ca_file`, restricted `token_file` and explicit `tls_group = "X25519MLKEM768"`.
+The shared Transit transport accepts TLS 1.3 and `TLS_AES_256_GCM_SHA384`
+with that group only. A deployment requiring the separate MAX transport
+must keep this integration disabled pending provider and client support.
+Supply `organization` for dedicated
 and enterprise profiles only. Provision the key before verification. Limit
 the application identity to reading its own key metadata and using
 `encrypt`, `decrypt` and `rewrap` on that exact key. Keep provisioning,

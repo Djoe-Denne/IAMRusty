@@ -350,6 +350,16 @@ pub trait AuthenticationSessionWriter: Send + Sync {
         user_id: Uuid,
     ) -> Result<Option<crate::entity::user::User>, crate::error::DomainError>;
 
+    /// Replace only the exact verified binding and epoch. Preserve the failure
+    /// count, account epoch, factors and all pending recovery requirements.
+    async fn upgrade_password_binding(
+        &self,
+        user_id: Uuid,
+        expected_epoch: u64,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<bool, crate::error::DomainError>;
+
     /// Count a definitive mismatch only if the binding is still current and enabled.
     async fn record_password_mismatch(
         &self,

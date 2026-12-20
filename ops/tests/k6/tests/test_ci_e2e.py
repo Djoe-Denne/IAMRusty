@@ -406,7 +406,12 @@ class RestorationTests(unittest.TestCase):
         extra = {**catalog["iam-health"], "id": "ordinary-added", "script": "smoke/ordinary-added.js"}
         catalog = dict(list(catalog.items())[:1] + [(extra["id"], extra)] + list(catalog.items())[1:])
         parent.state["completed_cases"] = order
-        with patch.object(c.evidence, "CATALOG", catalog):
+        def binding(campaign, account, case):
+            self.assertIs(campaign, parent)
+            self.assertEqual(case, c.BROWSER_BINDING_CASE)
+            scenario(case, browser_account=account)
+            return c.evidence.PASSWORD_BINDING_CORRELATION
+        with patch.object(c.evidence, "CATALOG", catalog), patch("custody_lab.run_binding", side_effect=binding):
             parent.run_cases()
         self.assertEqual(order, list(catalog))
         parent.scenario.assert_any_call("ordinary-added")
@@ -422,6 +427,7 @@ class RestorationTests(unittest.TestCase):
         parent.publish.assert_called_once()
         self.assertEqual(parent.publish.call_args.args[1]["link_email"], c.evidence.LINK_EMAIL_CORRELATION)
         self.assertEqual(parent.publish.call_args.args[1]["browser_logout"], c.evidence.BROWSER_LOGOUT_CORRELATION)
+        self.assertEqual(parent.publish.call_args.args[1]["password_binding"], c.evidence.PASSWORD_BINDING_CORRELATION)
         self.assertEqual(parent.publish.call_args.args[1]["browser_recovery"], c.evidence.BROWSER_RECOVERY_CORRELATION)
         browser_cases = [case for case in catalog if case in c.BROWSER_PASSWORD_CASES]
         self.assertEqual(transitions, ["prepare", *browser_cases])

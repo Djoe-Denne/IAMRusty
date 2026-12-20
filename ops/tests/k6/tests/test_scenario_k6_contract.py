@@ -272,10 +272,12 @@ class ShippedScenarioTests(unittest.TestCase):
             if profile or case["id"] in {"auth-browser-totp", "auth-browser-logout", "auth-browser-password-binding",
                                          "auth-browser-recovery-cutoff"}:
                 fixture = directory / "account.json"
+                binding = case["id"] == "auth-browser-password-binding"
                 fixture.write_text(json.dumps({
                     "id": "00000000-0000-4000-8000-000000000001",
                     "email": f"{RUN}-{'owner-omitted' if profile else case['id']}@example.invalid",
                     "password": "Synthetic-Inspect-Only-A9!",
+                    **({"phases": {"port": 18454, "tickets": ["a" * 43, "b" * 43]}} if binding else {}),
                 }), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",

@@ -66,6 +66,10 @@ async fn concurrent_password_mismatches_disable_only_the_current_password_bindin
         assert_eq!(state.password_failure_count, 10);
         assert!(state.password_sign_in_disabled);
         assert!(writer.find_password_user(id).await.unwrap().is_none());
+        assert!(!writer
+            .upgrade_password_binding(id, 0, OLD_HASH, "rotated")
+            .await
+            .unwrap());
 
         writer
             .change_password(id, Some(OLD_HASH.into()), CHANGED_HASH.into())
@@ -95,6 +99,80 @@ async fn concurrent_password_mismatches_disable_only_the_current_password_bindin
         assert_eq!(state.password_failure_count, 0);
         assert!(!state.password_sign_in_disabled);
         assert!(writer.find_password_user(id).await.unwrap().is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn exactly_one_reprotection_wins_without_resetting_epoch_or_failure_count() {
+    let (fixture, _, _) = Box::pin(common::setup_test_server())
+        .await
+        .expect("Postgres harness");
+    fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let id = DbFixtures::user()
+            .username("concurrentrotation")
+            .password_hash("original")
+            .commit(db.clone())
+            .await
+            .unwrap()
+            .id();
+        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
+        writer
+            .record_password_mismatch(id, "original")
+            .await
+            .unwrap();
+        assert!(!writer
+            .upgrade_password_binding(id, 1, "original", "wrong-epoch")
+            .await
+            .unwrap());
+        assert!(!writer
+            .upgrade_password_binding(id, 0, "obsolete", "wrong-binding")
+            .await
+            .unwrap());
+        let pool = Arc::new(writer_barrier::independent_writer(db.as_ref()).await);
+        let (held, holder) = writer_barrier::hold(&pool, "users", id).await;
+        let attempts = [(db.clone(), "first"), (pool.clone(), "second")].map(|(pool, next)| {
+            owned_task::spawn(async move {
+                SeaOrmAuthenticationSessionWriter::new(pool)
+                    .upgrade_password_binding(id, 0, "original", next)
+                    .await
+            })
+        });
+        writer_barrier::wait_for_blocked(db.as_ref(), holder, 2).await;
+        held.commit().await.unwrap();
+        let mut winners = 0;
+        for task in attempts {
+            winners += usize::from(task.await.unwrap().unwrap());
+        }
+        assert_eq!(winners, 1);
+        let row = users::Entity::find_by_id(id)
+            .one(db.as_ref())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.auth_epoch, "0");
+        assert_eq!(row.password_failure_count, 1);
+        assert!(matches!(
+            row.password_hash.as_deref(),
+            Some("first" | "second")
+        ));
+        let winner = row.password_hash.unwrap();
+        writer
+            .change_password(id, Some(winner.clone()), "changed".into())
+            .await
+            .unwrap();
+        assert!(!writer
+            .upgrade_password_binding(id, 0, &winner, "late")
+            .await
+            .unwrap());
+        let current = writer.find_password_user(id).await.unwrap().unwrap();
+        let retained_change = current.password_hash.as_deref() == Some("changed");
+        assert!(
+            retained_change,
+            "a late upgrade cannot undo a credential change"
+        );
     })
     .await;
 }

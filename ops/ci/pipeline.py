@@ -304,12 +304,14 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
     commands = []
     for package in packages:
         names = [name for pkg, name in selected if pkg == package["name"]]
-        # This one binary owns the isolated provider lifecycle. Never turn
-        # on ignored tests for other binaries sharing its service partition.
-        if group == "hive" and package["name"] == "hive-service" and "organization_custody" in names:
-            names.remove("organization_custody")
+        # Only the named binary owns its isolated provider lifecycle. Never
+        # enable ignored tests for other binaries sharing its partition.
+        provider_test = {("hive", "hive-service"): "organization_custody",
+                         ("iam", "iam-service"): "auth_password_authority"}.get((group, package["name"]))
+        if provider_test in names:
+            names.remove(provider_test)
             commands.append([*common, "--package", package["name"], *coverage_features(group, [package]),
-                             "--test", "organization_custody", "--", "--include-ignored"])
+                             "--test", provider_test, "--", "--include-ignored"])
         if names:
             commands.append([
                 *common, "--package", package["name"], *coverage_features(group, [package]),

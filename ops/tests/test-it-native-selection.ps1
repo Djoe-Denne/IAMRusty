@@ -82,7 +82,7 @@ foreach ($name in $telegraphBinaries) {
 if ((Resolve-ItTestBinary -Suites @('iam') -Binary $oauthBinary) -cne $oauthBinary) { throw 'Valid IAM OAuth selection rejected' }
 $iamBinaries = @(
     $oauthBinary, 'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
-    'auth_totp',
+    'auth_totp', 'auth_password_authority',
     'auth_email_password', 'auth_complete_registration',
     'auth_password_reset', 'browser_recovery_race', 'jwks', 'sqs_event_routing_tests',
     'user', 'internal_provider_token', 'password_reset_cooldown',
@@ -149,6 +149,11 @@ $branch = $ast.Find({ param($node)
     $node.Extent.Text.Contains('cargo @cargoArgs')
 }, $true)
 if ($null -eq $branch) { throw 'Missing actual Cargo selection branch' }
+$providerSelection = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.AssignmentStatementAst] -and
+    $node.Left.Extent.Text -ceq '$usesTransit'
+}, $true)
+if ($null -eq $providerSelection) { throw 'Missing Transit fixture preflight selection' }
 function cargo { $script:seen = @($args) }
 $packages = @{manifesto='manifesto-service'; iam='iam-service'; hive='hive-service'; lazaret='lazaret-service'; telegraph='telegraph-service'}
 $IamOpenApi = $false
@@ -160,9 +165,10 @@ foreach ($selected in @('manifesto', 'iam', 'hive', 'lazaret', 'telegraph')) {
                   else { @('') + $names }
     foreach ($testBinary in $selections) {
         $script:seen = @()
+        . ([scriptblock]::Create($providerSelection.Extent.Text))
         . ([scriptblock]::Create($branch.Extent.Text))
-        $expected = if ($testBinary -ceq 'organization_custody') {
-                        @('test','--locked','-p','hive-service','--test','organization_custody','--','--include-ignored','--nocapture')
+        $expected = if ($testBinary -cin @('organization_custody', 'auth_password_authority')) {
+                        @('test','--locked','-p',$packages[$selected],'--test',$testBinary,'--','--include-ignored','--nocapture')
                     }
                     elseif ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }
                     else { @('test','-p',$packages[$selected],'--tests') }

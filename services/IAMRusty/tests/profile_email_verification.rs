@@ -160,8 +160,14 @@ async fn assert_pending_digest(db: &DatabaseConnection, address_id: Uuid, token:
     }
 }
 
-async fn seed_user(db: &Arc<DatabaseConnection>, username: &str, hash: String) -> Uuid {
+async fn seed_user(db: &Arc<DatabaseConnection>, username: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    let hash = PasswordService::fixture()
+        .hash_password(id, PASSWORD)
+        .await
+        .expect("hash fixture password");
     DbFixtures::user()
+        .id(id)
         .username(username)
         .password_hash(hash)
         .commit(db.clone())
@@ -225,12 +231,6 @@ async fn platform_session(api: &Api, row: &user_emails::Model) -> AdmittedAccoun
         "baseline authenticated profile path must work"
     );
     account
-}
-
-fn password_hash() -> String {
-    PasswordService::new()
-        .hash_password(PASSWORD)
-        .expect("hash fixture password")
 }
 
 fn assert_address(list: &[Value], row: &user_emails::Model, verified: bool) {
@@ -306,9 +306,8 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
     let (fixture, api) = Box::pin(setup(Some(LANDING))).await;
     Box::pin(fixture_cleanup::run(&fixture, async {
         let db = fixture.db();
-        let hash = password_hash();
-        let owner = seed_user(&db, "proofowner", hash.clone()).await;
-        let other = seed_user(&db, "proofother", hash).await;
+        let owner = seed_user(&db, "proofowner").await;
+        let other = seed_user(&db, "proofother").await;
         let primary = seed_address(&db, owner, "Primary", true, false).await;
         let pending = seed_address(&db, owner, "Pending", false, false).await;
         let login_address = seed_address(&db, owner, "Login", false, true).await;
@@ -370,32 +369,7 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
             "no implicit resend"
         );
 
-        let (base, client) = Box::pin(common::setup_test_replica(&fixture))
-            .await
-            .expect("start second IAM listener on same writer");
-        let second = Api::new(base, client);
-        let (first, retry) = tokio::join!(
-            api.confirm(Some(&owner_access), &token),
-            second.confirm(Some(&owner_access), &token)
-        );
-        assert!(
-            matches!(
-                (first.status(), retry.status()),
-                (StatusCode::NO_CONTENT, StatusCode::NOT_FOUND)
-                    | (StatusCode::NOT_FOUND, StatusCode::NO_CONTENT)
-            ),
-            "exactly one explicit confirmation must succeed across listeners"
-        );
-        let first_status = first.status();
-        let retry_status = retry.status();
-        assert_empty(first, first_status).await;
-        assert_empty(retry, retry_status).await;
-        assert_empty(
-            api.confirm(Some(&owner_access), &token).await,
-            StatusCode::NOT_FOUND,
-        )
-        .await;
-
+        confirm_once_across_listeners(&fixture, &api, &owner_access, &token).await;
         let list = api.addresses(&owner_access).await;
         assert_eq!(list.len(), 3);
         assert_address(&list, &primary, true);
@@ -425,6 +399,39 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
             "confirmation and replay send no mail"
         );
     }))
+    .await;
+}
+
+async fn confirm_once_across_listeners(
+    fixture: &common::TestFixture,
+    api: &Api,
+    access: &AdmittedAccount,
+    token: &str,
+) {
+    let (base, client) = Box::pin(common::setup_test_replica(fixture))
+        .await
+        .expect("start second IAM listener on same writer");
+    let second = Api::new(base, client);
+    let (first, retry) = tokio::join!(
+        api.confirm(Some(access), token),
+        second.confirm(Some(access), token)
+    );
+    assert!(
+        matches!(
+            (first.status(), retry.status()),
+            (StatusCode::NO_CONTENT, StatusCode::NOT_FOUND)
+                | (StatusCode::NOT_FOUND, StatusCode::NO_CONTENT)
+        ),
+        "exactly one explicit confirmation must succeed across listeners"
+    );
+    let first_status = first.status();
+    let retry_status = retry.status();
+    assert_empty(first, first_status).await;
+    assert_empty(retry, retry_status).await;
+    assert_empty(
+        api.confirm(Some(access), token).await,
+        StatusCode::NOT_FOUND,
+    )
     .await;
 }
 
@@ -463,9 +470,8 @@ async fn resend_is_explicit_throttled_and_scoped_and_stale_links_cannot_verify()
     let (fixture, api) = Box::pin(setup(Some(LANDING))).await;
     Box::pin(fixture_cleanup::run(&fixture, async {
         let db = fixture.db();
-        let hash = password_hash();
-        let owner = seed_user(&db, "resendowner", hash.clone()).await;
-        let other = seed_user(&db, "resendother", hash).await;
+        let owner = seed_user(&db, "resendowner").await;
+        let other = seed_user(&db, "resendother").await;
         let login_address = seed_address(&db, owner, "Login", true, true).await;
         let target = seed_address(&db, owner, "Target", false, false).await;
         let sibling = seed_address(&db, owner, "Sibling", false, false).await;
@@ -554,30 +560,7 @@ async fn resend_is_explicit_throttled_and_scoped_and_stale_links_cannot_verify()
         assert_address(&list, &login_address, true);
         assert_empty(api.request(Some(&access), sibling.id).await, StatusCode::NOT_FOUND).await;
 
-        assert_empty(api.request(Some(&access), changed.id).await, StatusCode::ACCEPTED).await;
-        let rows = intents(db.as_ref(), owner).await;
-        assert_eq!(rows.len(), 5);
-        let changed_payload = rows.iter()
-            .find(|row| row["email"].as_str() == Some(changed.email.as_str()))
-            .expect("explicit intent for changed address");
-        let deleted_token = capability(changed_payload, &changed);
-        change_one(
-            db.as_ref(),
-            "DELETE FROM user_emails WHERE id=$1",
-            vec![changed.id.into()],
-        )
-        .await;
-        let replacement = DbFixtures::user_email()
-            .user_id(owner)
-            .email(changed.email.as_str())
-            .with_primary(false)
-            .with_verified(false)
-            .commit(db.clone())
-            .await
-            .expect("recreate the same address on a new saved row");
-        assert_empty(api.confirm(Some(&access), &deleted_token).await, StatusCode::NOT_FOUND).await;
-        assert_address(&api.addresses(&access).await, replacement.model(), false);
-        assert_eq!(intents(db.as_ref(), owner).await.len(), 5, "no implicit mail");
+        reject_deleted_address_proof(&db, &api, owner, &access, &changed).await;
     }))
     .await;
 }
@@ -588,7 +571,7 @@ async fn absent_landing_fails_closed_without_proof_or_outbox_event() {
     let (fixture, api) = Box::pin(setup(None)).await;
     Box::pin(fixture_cleanup::run(&fixture, async {
         let db = fixture.db();
-        let owner = seed_user(&db, "nolandingowner", password_hash()).await;
+        let owner = seed_user(&db, "nolandingowner").await;
         let login_address = seed_address(&db, owner, "Login", true, true).await;
         let target = seed_address(&db, owner, "Target", false, false).await;
         let access = platform_session(&api, &login_address).await;
@@ -629,6 +612,52 @@ async fn absent_landing_fails_closed_without_proof_or_outbox_event() {
         );
     }))
     .await;
+}
+
+async fn reject_deleted_address_proof(
+    db: &Arc<DatabaseConnection>,
+    api: &Api,
+    owner: Uuid,
+    access: &AdmittedAccount,
+    changed: &user_emails::Model,
+) {
+    assert_empty(
+        api.request(Some(access), changed.id).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let rows = intents(db.as_ref(), owner).await;
+    assert_eq!(rows.len(), 5);
+    let changed_payload = rows
+        .iter()
+        .find(|row| row["email"].as_str() == Some(changed.email.as_str()))
+        .expect("explicit intent for changed address");
+    let deleted_token = capability(changed_payload, changed);
+    change_one(
+        db.as_ref(),
+        "DELETE FROM user_emails WHERE id=$1",
+        vec![changed.id.into()],
+    )
+    .await;
+    let replacement = DbFixtures::user_email()
+        .user_id(owner)
+        .email(changed.email.as_str())
+        .with_primary(false)
+        .with_verified(false)
+        .commit(db.clone())
+        .await
+        .expect("recreate the same address on a new saved row");
+    assert_empty(
+        api.confirm(Some(access), &deleted_token).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_address(&api.addresses(access).await, replacement.model(), false);
+    assert_eq!(
+        intents(db.as_ref(), owner).await.len(),
+        5,
+        "no implicit mail"
+    );
 }
 
 async fn outbox_count(db: &DatabaseConnection) -> i64 {

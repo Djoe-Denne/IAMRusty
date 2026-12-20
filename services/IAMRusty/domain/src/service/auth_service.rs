@@ -110,8 +110,16 @@ pub struct ResendVerificationEmailResponse {
 /// Password service trait for dependency injection
 #[async_trait]
 pub trait PasswordService: Send + Sync {
-    async fn hash_password(&self, password: &str) -> Result<String, AuthError>;
-    async fn verify_password(&self, password: &str, hash: &str) -> Result<bool, AuthError>;
+    async fn hash_password(&self, user: Uuid, password: &str) -> Result<String, AuthError>;
+    async fn verify_password(
+        &self,
+        user: Uuid,
+        password: &str,
+        hash: &str,
+    ) -> Result<bool, AuthError>;
+    /// # Errors
+    /// Rejects records outside the current profile or its permitted overlap.
+    fn needs_upgrade(&self, hash: &str) -> Result<bool, AuthError>;
 }
 
 #[async_trait]
@@ -242,19 +250,32 @@ where
     async fn verify_login_password(
         verifier: &PS,
         writer: &dyn AuthenticationSessionWriter,
-        user_id: Uuid,
+        user: &mut User,
         password: &str,
-        password_hash: &str,
     ) -> Result<bool, AuthError> {
-        let matches = verifier.verify_password(password, password_hash).await?;
-        if !matches {
+        let Some(binding) = user.password_hash.as_deref() else {
+            return Ok(false);
+        };
+        if !verifier.verify_password(user.id, password, binding).await? {
             // Login and signup dispatch once: an ambiguous commit cannot
             // replay the debit for the same submitted password.
-            writer
-                .record_password_mismatch(user_id, password_hash)
-                .await?;
+            writer.record_password_mismatch(user.id, binding).await?;
+            return Ok(false);
         }
-        Ok(matches)
+        if verifier.needs_upgrade(binding)? {
+            let replacement = verifier.hash_password(user.id, password).await?;
+            // Recheck the overlap after the new derivation. A concurrent reset
+            // or disablement invalidates this proof, even for the same password.
+            if !verifier.needs_upgrade(binding)?
+                || !writer
+                    .upgrade_password_binding(user.id, user.auth_epoch, binding, &replacement)
+                    .await?
+            {
+                return Ok(false);
+            }
+            user.password_hash = Some(replacement);
+        }
+        Ok(true)
     }
 
     /// Generate a verification token using UUID v4
@@ -321,7 +342,7 @@ where
         existing_email: UserEmail,
     ) -> Result<String, AuthError> {
         let writer = self.session_writer()?;
-        let existing_user = writer
+        let mut existing_user = writer
             .find_password_user(existing_email.user_id)
             .await?
             .ok_or(AuthError::UserAlreadyExists)?;
@@ -330,20 +351,23 @@ where
             return Err(AuthError::UserAlreadyExists);
         }
 
-        let Some(stored_hash) = existing_user.password_hash.as_deref() else {
-            return Err(AuthError::UserAlreadyExists);
-        };
         if !Self::verify_login_password(
             &self.password_service,
             writer,
-            existing_user.id,
+            &mut existing_user,
             &request.password,
-            stored_hash,
         )
         .await?
-            || !writer
-                .can_continue_password_registration(existing_user.id, stored_hash)
-                .await?
+        {
+            return Err(AuthError::UserAlreadyExists);
+        }
+        let stored_hash = existing_user
+            .password_hash
+            .as_deref()
+            .ok_or(AuthError::UserAlreadyExists)?;
+        if !writer
+            .can_continue_password_registration(existing_user.id, stored_hash)
+            .await?
         {
             return Err(AuthError::UserAlreadyExists);
         }
@@ -355,11 +379,12 @@ where
     }
 
     async fn signup_new_user(&self, request: SignupRequest) -> Result<String, AuthError> {
+        let mut user = User::new_incomplete(None);
         let password_hash = self
             .password_service
-            .hash_password(&request.password)
+            .hash_password(user.id, &request.password)
             .await?;
-        let user = User::new_incomplete_with_password(password_hash, None);
+        user.update_password(password_hash);
         let user_email = UserEmail::new(user.id, request.email.clone(), true, false);
         let email_verification = EmailVerification::new(
             request.email.clone(),
@@ -402,29 +427,27 @@ where
         email: &str,
         password: &str,
     ) -> Result<(User, UserEmail), AuthError> {
-        let user_email = self
+        let address = self
             .user_email_repository
             .email_by_address(email)
             .await
-            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?
-            .ok_or(AuthError::InvalidCredentials)?;
+            .map_err(|e| AuthError::RepositoryError(DomainError::RepositoryError(e.to_string())))?;
         let writer = self.session_writer()?;
-        let user = writer
-            .find_password_user(user_email.user_id)
-            .await?
-            .ok_or(AuthError::InvalidCredentials)?;
-        let password_hash = user
-            .password_hash
-            .as_deref()
-            .ok_or(AuthError::InvalidCredentials)?;
-        if !Self::verify_login_password(
-            &self.password_service,
-            writer,
-            user.id,
-            password,
-            password_hash,
-        )
-        .await?
+        let candidate = match &address {
+            Some(email) => writer.find_password_user(email.user_id).await?,
+            None => None,
+        };
+        let (Some(mut user), Some(user_email)) = (candidate, address) else {
+            // Charge the same expensive work and provider dependency for
+            // unknown, disabled and passwordless accounts. Nothing is retained.
+            drop(
+                self.password_service
+                    .hash_password(Uuid::nil(), password)
+                    .await?,
+            );
+            return Err(AuthError::InvalidCredentials);
+        };
+        if !Self::verify_login_password(&self.password_service, writer, &mut user, password).await?
         {
             return Err(AuthError::InvalidCredentials);
         }
@@ -566,7 +589,7 @@ where
         let hash = user.password_hash.ok_or(TotpError::InvalidProof)?;
         if !self
             .password_service
-            .verify_password(current_password, &hash)
+            .verify_password(user_id, current_password, &hash)
             .await
             .map_err(|_| TotpError::Unavailable)?
         {
