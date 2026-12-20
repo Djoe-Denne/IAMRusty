@@ -60,7 +60,11 @@ password recovery case uses the real confirmation flow; the parent reads the
 outbox to supply the fixture's reset proof. It observes the writer epoch, a
 paused logical apply worker and its catch-up, and an isolated interval when the
 authoritative read is unavailable. The k6 scenario checks the five-second
-cutoff against independent sessions. The SAN case restores the good
+cutoff against independent sessions. The first refusal must arrive within
+five seconds of starting confirmation, a conservative bound on the commit.
+On failure, the parent can retain the status, elapsed confirmation and
+probe times, and flags for proof lifetime and edge refusal. These fields
+cannot turn a failing check into a pass. The SAN case restores the good
 certificate even if the bad phase fails.
 
 `auth-browser-password-binding` also exercises the signed-in password change
@@ -171,7 +175,11 @@ ended, with no new user, work identity or owner grant. Terminal revocation
 removes only the Orion choice and preserves the established account session.
 Both federated journeys require refusal before linking, explicit confirmation,
 a local factor before admission, the exact account at the requested destination,
-denial at the foreign organization and logout. The parent correlates all five
+denial at the foreign organization and logout. Each logout requires the
+confirmed `204`, the retained secure HttpOnly reference and a fresh account
+challenge refused with `403` and `no-store`. This matches the
+[session termination contract](../../../../docs/contracts/iam-browser-session.md).
+The parent correlates all five
 provider links with their expected connection IDs and checks for zero retained
 vendor credentials. The scenario budget includes two additional TOTP steps.
 The sign-in checks cover

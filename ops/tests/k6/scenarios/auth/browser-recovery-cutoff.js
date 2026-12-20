@@ -5,11 +5,15 @@ import { sleep } from 'k6';
 import { browserFixture, browserSession, edgeRefused, header, iamSessionRefused, identity,
   json, record, tokenless } from '../../lib/browser-session.js';
 import { scenarioContract } from '../../lib/case-contract.js';
+import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
 const CASE = 'auth-browser-recovery-cutoff';
 const ACCOUNT = '/iam/api/browser/account';
 const RENEW = '/iam/api/browser/renew';
 const contract = scenarioContract(CASE);
+const cutoffGauges = observationGauges('recovery_cutoff', [
+  'status', 'confirmation_ms', 'probe_start_ms', 'probe_end_ms', 'valid_proof', 'edge_refused',
+]);
 const { origin, account } = browserFixture(CASE);
 const recovery = (() => {
   try {
@@ -72,11 +76,18 @@ export default async function () {
     Date.now() < renewal.validUntil
     && iamSessionRefused(first.submit(renewal, {}, 'old-renewal')), true);
   waitUntil(beforeConfirmation + 4_000);
+  const firstProbe = Date.now();
   const cutoffResponse = first.submit(cutoff, undefined, 'old-cutoff');
   const firstRefusal = Date.now();
+  const refused = edgeRefused(cutoffResponse);
+  recordObservation(cutoffGauges, {
+    status: cutoffResponse.status, confirmation_ms: confirmationReceived - beforeConfirmation,
+    probe_start_ms: firstProbe - beforeConfirmation, probe_end_ms: firstRefusal - beforeConfirmation,
+    valid_proof: firstRefusal < cutoff.validUntil, edge_refused: refused,
+  });
   record(contract, 'cutoff-before-five-seconds',
     firstRefusal <= beforeConfirmation + 5_000 && firstRefusal < cutoff.validUntil
-    && edgeRefused(cutoffResponse), true);
+    && refused, true);
   waitUntil(confirmationReceived + 5_000);
   const postBoundStart = Date.now();
   record(contract, 'other-device-refused-after-five-seconds',
@@ -104,4 +115,13 @@ export default async function () {
   contract.finish();
 }
 
-export function handleSummary(data) { return contract.summary(data); }
+export function handleSummary(data) {
+  const summary = contract.summary(data);
+  const observation = observationSummary(data, cutoffGauges, {}, ['valid_proof', 'edge_refused']);
+  if (observation) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.cutoff.json`] = JSON.stringify({
+      case: CASE, run_id: __ENV.K6_RUN_ID, ...observation,
+    });
+  }
+  return summary;
+}

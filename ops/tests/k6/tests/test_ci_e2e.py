@@ -94,6 +94,23 @@ class SanResponseTests(unittest.TestCase):
                     path.write_text(json.dumps(receipt | delta), encoding="utf-8")
                     self.assertIsNone(c.read_factor_logout_response(path, run, case))
 
+    def test_cutoff_observation_separates_late_delivery_from_a_wrong_refusal(self):
+        run = "a" * 32
+        case = c.BROWSER_RECOVERY_CASE
+        observation = dict(status=403, confirmation_ms=402, probe_start_ms=4001, probe_end_ms=5102,
+                           valid_proof=True, edge_refused=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.cutoff.json"
+            for change in ({}, {"status": 503, "probe_end_ms": 4030, "edge_refused": False}):
+                path.write_text(json.dumps(dict(run_id=run, case=case) | observation | change), encoding="utf-8")
+                self.assertEqual(c.read_cutoff_observation(path, run, case), observation | change)
+            for change in ({"run_id": "b" * 32}, {"status": False}, {"body": "unexpected"},
+                           {"confirmation_ms": -1}, {"probe_start_ms": True}, {"probe_end_ms": 55_001},
+                           {"probe_end_ms": 3999}, {"confirmation_ms": 4002}, {"edge_refused": 1},
+                           {"valid_proof": 0}):
+                path.write_text(json.dumps(dict(run_id=run, case=case) | observation | change), encoding="utf-8")
+                self.assertIsNone(c.read_cutoff_observation(path, run, case))
+
     def test_failed_activation_only_publishes_the_current_childs_account_status(self):
         run = "a" * 32
         case = "auth-browser-totp"

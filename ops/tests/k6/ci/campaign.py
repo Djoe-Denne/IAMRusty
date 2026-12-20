@@ -167,6 +167,20 @@ def read_factor_logout_response(path, run_id, case):
     return value
 
 
+def read_cutoff_observation(path, run_id, case):
+    """Keep only elapsed time, HTTP status and the two independent refusal checks."""
+    times = ("confirmation_ms", "probe_start_ms", "probe_end_ms")
+    flags = {"valid_proof", "edge_refused"}
+    value = read_response_receipt(path, run_id, case, set(times) | flags)
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    if any(type(value[key]) is not int or not 0 <= value[key] <= 55_000 for key in times):
+        return None
+    if not value["confirmation_ms"] <= value["probe_start_ms"] <= value["probe_end_ms"]:
+        return None
+    return value
+
+
 def read_oauth_logout_observation(path, run_id, case):
     """Project only the last bounded OAuth logout status and cache directive."""
     fields = {"phase", "no_store"}
@@ -758,6 +772,11 @@ class Campaign:
                             process["bridge_proof_phase"] = phase
                     except (OSError, Refused, subprocess.SubprocessError):
                         process["bridge_proof_phase"] = "unavailable"
+                if case == BROWSER_RECOVERY_CASE and child.cleanup is True:
+                    observation = read_cutoff_observation(
+                        output / "private/summary.json.cutoff.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["cutoff_observation"] = observation
                 if case == "auth-browser-totp" and child.cleanup is True:
                     checks = process.get("failed_summary", {}).get("checks", {})
                     if checks.get("existing-session-survives-activation", {}).get("fails"):
