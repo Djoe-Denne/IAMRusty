@@ -4,7 +4,7 @@ title: Qualify the SECURITY MAX TLS, encryption and key-custody profiles
 status: In Progress
 assignee: []
 created_date: '2026-12-08T17:48:55Z'
-updated_date: '2026-12-20T07:01:30Z'
+updated_date: '2026-12-20T09:10:48Z'
 labels: []
 dependencies:
   - STORY-022.01
@@ -31,4 +31,6 @@ E1, E5, E7, E8. Prove the exact negotiated group on each controlled leg and docu
 
 <!-- SECTION:NOTES:BEGIN -->
 Backend k6 E2E: required for deployed controlled hops and restored custody. An isolated TLS negotiation is evidence only for those named endpoints. No external hardware provider is available for qualification.
+
+The exact loopback group measurement negotiated TLS 1.3 and TLS_AES_256_GCM_SHA384 with OpenSSL 3.5.4 for both groups. OpenBao 2.6.2 accepted X25519MLKEM768 and refused SecP384r1MLKEM1024. The installed software baseline permits only the explicitly selected hybrid group. The real IAM and Hive Transit tests used that client; a private test server observed the group and cipher and could not negotiate a classical-only connection. MAX and all unmeasured hops remain unqualified. NIST's selected algorithm register lists HQC for future standardization; it is not enabled.
 <!-- SECTION:NOTES:END -->

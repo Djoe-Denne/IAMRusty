@@ -22,6 +22,11 @@ are outside this lexical pass. Review the resolved versions in `Cargo.lock`
 and the SDK pin separately. The scanner cannot attest remote policy,
 dynamic dispatch or the effective settings of a running peer.
 
+The staged delivery on `c0e48de4` inspected 1,840 inputs and matched
+981 files, including 446 fixtures. Relative to the earlier 1,838-input
+candidate, both additional matches are the local IAM capacity test and
+its observation helper. The application policy check covered 964 inputs.
+
 ### Owners and trust boundaries
 
 * **IAM credentials.** `services/IAMRusty/infra/src/auth/password.rs`
@@ -162,7 +167,7 @@ or firmware state are inferred from the nominal DIMM rate.
    authority; retired keys, wrong purpose, stale state, incomplete issuance
    and unavailable authorities must deny. Cache results never extend
    authority. No real account data or bearer credentials are used.
-5. Target 60 eligible logins/s with P95 ≤1,000 ms. Count every offered
+5. Target 60 successful eligible logins/s with P95 ≤1,000 ms. Count every offered
    operation including refusals and timeouts. Separately measure cold
    and warm latency, CPU, peak process working set and memory bandwidth
    where observable. A component run is a screening measurement. Full
@@ -206,3 +211,81 @@ deadlines with the Tokio timer. Keep those observations separate. A second
 driver uses native deadline waits on the producer thread, with no change
 to the host timer configuration, offer rate, deadline for counting a miss,
 worker limits or outcome checks. Repeat the pilots before the steady runs.
+
+### Isolated session comparison
+
+The test owner generates eleven independent references per width. The
+lookup service sees `oodhive:lab:session-lookup:v1`, a zero byte, four
+big-endian version bytes and the unpadded base64url reference. A separate
+TLS OpenBao identity can request only the `session-lookup` HMAC-SHA-512
+operation. The in-memory verifier receives only the resulting 64-byte
+indices. Repeating the lookup must give the same result. After the
+comparison, verify version overlap, denied use, retirement of version 1
+and continued version 2 lookup. No raw reference is recoverable from the
+index to re-index an absent client; require reauthentication at retirement.
+
+The lab signs an exact compact UTF-8 JSON object with sorted field names,
+integer timestamps, no whitespace and a fixed synthetic vocabulary. All
+binary fields use unpadded base64url. Include `iss`, `aud`, `sub`, `jti`,
+`purpose`, `profile`, `binding`, `lookup`, `lookup_version`, `account_epoch`,
+`policy_epoch`, `scope`, `iat` and `exp`. The CMS comparator wraps this
+body in the purpose-5 frame specified in the [qualification record](cryptography-results.md).
+The JWT comparator covers the encoded protected header and payload joined
+by an ASCII period. Its protected `typ` is `oodhive-lab+jwt`. Only the
+independently selected ML-DSA-87 public AKP key is eligible. `kid` is the
+SHA-256 JWK thumbprint over exactly `alg`, `kty` and `pub` in that order.
+
+The untrusted cache holds only a bounded deadline and an integrity tag.
+An independent verifier-owned key authenticates a fixed domain separator,
+SHA3-512 of the expected complete frame, SHA3-512 of the exact signed DER
+and the big-endian deadline. Only successful dual verification can fill
+it. Expiry is the minimum of the session expiry, original checkpoint
+deadline and four seconds after insertion. A missing entry requires both
+checks; a corrupt entry is refused. Recheck proof, factor, committed state,
+current scope, policy, account epoch, profile, key status, expiry and
+checkpoint independently at every use.
+
+The model uses controlled writer and proof decisions and the same eleven
+lookup results per width across all modes. Compare issue, full check,
+cache fill, positive read and cache-unavailable processing separately.
+Physical storage, live browser proof generation, login, permission
+propagation and gateway transport are outside this model. The real browser
+keeps its existing 32-byte opaque reference and proof contract. No public
+bearer route or alternate production session format is introduced.
+
+### IAM sign-in and authenticated reads
+
+STORY-022.07 starts with a local diagnostic. Use the `auth_login_capacity`
+release test, one native IAM TLS listener, eight Tokio threads, the
+PostgreSQL testcontainer, a fixture event publisher and a separate real
+OpenBao 2.6.2 process. Set up 16 synthetic verified accounts with no
+enrolled factor. Establish 128 independent sessions, including an initial
+read for each one. The native client implements the browser protocol;
+there is no Web rendering, public gateway or external network in this test.
+The test does not measure an enrolled user's MFA journey or the replica
+path. It must not be used to qualify the deployed service.
+
+Keep the eight HTTP permits and two STANDARD workers. One source generates
+all traffic. In this fixture alone, use one-second rate windows for 180
+source attempts, 10 per account and 4,096 challenges. These values allow
+the test to distinguish capacity from per-source policy. Never use these
+budgets to describe the default service or change deployed limits.
+
+- Use waves of 1, 4, 8, 16, 32, 64 and 128 sessions. Run at least ten
+  waves and at least 128 observations per width. Measure challenge, proof
+  creation, GET and confirmed identity together. In a separate sweep,
+  obtain each fresh proof first and time the synchronized GETs alone.
+  Record HTTP entries, status categories and peak handlers from router
+  entry to response creation. Include I/O waits. Count any proof or
+  identity failure; client wave size and peak handlers are separate.
+- Offer 60 new password sign-ins/s for ten seconds. Repeat for five
+  seconds with ten waves of 32 established readers at 500 ms intervals.
+  No retries. Count missed dispatches and drain all operations. Record
+  issuance and first protected read from the scheduled start, including
+  proof creation. Require the issued cookie, expected identity, successful
+  independent read and matching writer session delta. Record HTTP 429 and
+  503 separately. A 503 alone cannot identify a specific internal cause.
+- Verify that established reads overlapped password handlers and that an
+  additional sign-in and protected read succeed after pressure. Quantiles
+  use successful observations; report all denominators and failures
+  separately. Sequential waves do not establish maximum sustained throughput.

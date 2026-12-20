@@ -14,6 +14,16 @@ Revisit the software decision by 2027-01-19 or upon a relevant dependency
 or protocol change. These measurements do not confer independent security
 approval or module certification.
 
+**Delivery decision, 2026-12-20.** The owner accepts the measured throughput
+limitation for the current delivery. Keep 512 MiB, three passes, four
+logical lanes and two workers. This satisfies the explicit decision
+required by STORY-022.02 criterion 4: the measured configuration does
+not qualify. STORY-022 E8 remains open. Do not reserve capacity on the
+strength of the component measurements.
+[STORY-022.07](../../obsidian/AI%20FOR%20ALL/projects/aiforall/product-backlog/tasks/story-022.07%20-%20Investigate-password-login-capacity-and-authenticated-traffic-under-load.md)
+owns the performance investigation. The security and functional checks,
+including account revocation, remain in force.
+
 ## Password screen
 
 The release matrix executed all 54 combinations, 11 samples each. The
@@ -75,6 +85,54 @@ is available. A database or backup alone lacks the separate MAC key; loss
 of the authority or its role requires immediate containment and independent
 credential recovery. No password-distribution or compromise-rate estimate
 is inferred from these timings.
+
+### Sustained password verification
+
+The optimized test at `c0e48de4a3c3b32ec691cd658a19af2af235673d`
+used one AMD Ryzen 9 9950X (16 cores, 32 logical processors), 64 GiB
+DDR5 (two 32 GiB modules configured at 6,000 MT/s), Windows 11 Pro x64
+build 26300, Rust 1.99.1 MSVC and a separate OpenBao 2.6.2 process on
+the same host over TLS. The application used the CPU. The operating
+system reported 61.56 GiB visible. Test executable SHA-256:
+`f217d13ea457fff7c42d9e95960e8daa6dc3f309ee86f3d1f7b1d70490ead459`.
+
+Each measured window offered 36,000 valid verifications over 600 seconds
+after a separate 120-second warmup. Latencies below are P50/P95/P99 of
+successful verifications, including work that completed during drain.
+Throughput counts only work finished inside the window. CPU seconds and
+peak working set cover the whole test process, including warmup, overload
+and controls, excluding the separate provider.
+
+- A: 1,428 in time (2.38/s), two late, 34,570 shed. Latency
+  828.450/892.532/927.198 ms, 1,440.875 CPU seconds, 1,084,387,328
+  peak bytes. Recovery took 748.530 ms.
+- B: 1,464 in time (2.44/s), two late, 34,534 shed. Latency
+  803.905/866.640/931.066 ms, 1,439.500 CPU seconds, 1,084,907,520
+  peak bytes. Recovery took 770.063 ms.
+- C: 1,488 in time (2.48/s), two late, 34,510 shed. Latency
+  795.277/838.166/870.120 ms, 1,446.094 CPU seconds, 1,084,911,616
+  peak bytes. Recovery took 697.915 ms.
+
+**Combined: 4,380 in 1,800 seconds, or 2.43/s.** Of 108,000 offers,
+4.06% finished in time, six finished after the windows and 103,614
+(95.94%) were shed. All three runs reached two concurrent verifications.
+Each separate ten-second burst at 120/s completed 24 in time, two late
+and shed 1,174. No schedule misses, provider errors, timeouts or
+mismatches occurred in the nine phases. All three recovery checks
+succeeded and withdrawal of the provider role denied verification.
+
+The producer immediately sheds a ticket when both slots are occupied.
+These counts are local admission outcomes. They do not measure HTTP
+status codes, live traffic, authenticated requests or completed logins.
+A P95 below one second for the accepted minority cannot demonstrate the
+login latency or throughput objective.
+
+The measured throughput gap is about 24.7 times for this one component.
+This ratio cannot predict a replica count: adding workers to the same
+machine already showed diminishing throughput gains and higher latency.
+STORY-022.07 will measure the provider, memory, CPU and writer separately,
+then repeat the mixed workload with independently resourced replicas.
+Keep the current policy until a representative test establishes capacity.
 
 ## Signature and container screen
 
@@ -148,6 +206,68 @@ Independent checks:
   [RFC 9814](https://www.rfc-editor.org/rfc/rfc9814.html) and
   [OpenSSL CMS](https://docs.openssl.org/3.5/man1/openssl-cms/).
 
+## Session comparison
+
+The [isolated session experiment](cryptography-qualification.md#isolated-session-comparison)
+ran 12 cases, 11 observations each, with all refusal controls satisfied.
+Binary SHA-256 `8f53a051485af37414e618133b43b8c78b8785416e9b640e196a261acde45c11`
+was built with the local session changes on base `c0e48de4`. Each process
+uses the same 11 lookup indices per width. The first observation is cold.
+For ten warm observations P95 and P99 both select the maximum. These
+small samples compare implementations and cannot establish a capacity
+limit for live users.
+
+**Lookup.** The 32- and 64-byte references encode to 43 and 86 characters.
+Each yields a 64-byte HMAC index. With 21 warm TLS operations per width,
+provider P50/P95/P99 were 15.292/25.883/26.021 ms and
+15.384/26.165/26.870 ms respectively. Both repeated lookups and distinct
+indices were checked. During rotation the previous version stayed valid
+until retirement. Role withdrawal denied access, retirement rejected the
+old version and the new version remained usable. Keep the existing
+32-byte browser reference. Doubling its length increases transport size
+without changing the stored index size or qualifying another proof type.
+
+**Opaque and JWT.** At 32/64 bytes the warm median local opaque check
+took 1.7/1.8 microseconds on a 482-byte synthetic payload. The ML-DSA-87
+comparator took 452.2/444.7 microseconds to issue and 73.1/72.3 microseconds
+to check. Its compact token was 6,938 bytes including a 6,170-character
+signature. Its one-key JWKS was 3,571 bytes, inside the 4,096-byte slot
+and 1 MiB document budgets. This does not establish rotation capacity,
+header compatibility or support across consumers. RustCrypto and OpenSSL
+both verified the published [RFC 9964 Appendix A.1](https://www.rfc-editor.org/rfc/rfc9964.html#appendix-A.1)
+JWS. The controller also checked the public JWK thumbprint. The lab type
+has no platform issuer or public endpoint.
+
+**Dual authorization.** With ML-DSA-87 and each SLH-DSA variant, the
+following warm medians in milliseconds give issuance, full verification,
+cache fill, authenticated cache hit and full verification when the cache
+is missing, respectively. Within each entry the first sequence uses a
+32-byte reference and the second uses 64 bytes.
+
+- SHAKE-256s: 772.515 / 1.287 / 1.341 / 0.102 / 1.246;
+  774.704 / 1.236 / 1.289 / 0.101 / 1.197.
+- SHAKE-256f: 81.410 / 2.333 / 2.490 / 0.160 / 2.305;
+  81.667 / 2.396 / 2.511 / 0.159 / 2.345.
+- SHA2-256s: 194.857 / 0.449 / 0.517 / 0.102 / 0.425;
+  189.359 / 0.444 / 0.507 / 0.102 / 0.405.
+- SHA2-256f: 18.612 / 0.742 / 0.852 / 0.157 / 0.711;
+  18.237 / 0.690 / 0.825 / 0.154 / 0.670.
+
+Across those eight cases the warm P95/P99 ranged from 19.419 to
+795.960 ms for issuance, 0.492 to 2.529 ms for full verification and
+0.107 to 0.168 ms for a hit. Individual dual-case processes used
+0.250–8.641 CPU seconds and peaked at 5.33–5.72 MiB. This includes
+controls and initialization. Provider timings above are separate.
+
+The cache reduces repeated signature work only. It cannot remove issuance,
+lookup, current authorization or proof checks. The experiment rejected
+changed binding, scope, lookup identity, policy, account epoch and
+unavailable or partial issuance. Rotation tests covered a bounded overlap,
+an immediate change, retirement and a new authorized profile. These tests
+use synthetic decisions for current state. The live browser client,
+database, gateway, cache service and distributed key propagation still
+need separate evidence. No new session profile is approved.
+
 ## Transport screen
 
 On loopback, OpenSSL 3.5.4 negotiated TLS 1.3 and
@@ -178,6 +298,52 @@ not qualify other gateway, database, directory or external-provider legs,
 an HSM, a new KEM or a MAX transport. The current trust and custody
 limitations remain material.
 
+[NIST selected HQC for standardization](https://csrc.nist.gov/news/2025/hqc-announced-as-a-4th-round-selection).
+The [selected algorithms register](https://csrc.nist.gov/Projects/post-quantum-cryptography/post-quantum-cryptography-standardization/selected-algorithms)
+still listed its FIPS publication as forthcoming at this review. Track
+the final standard, maintained implementations, peer support and wire
+identifiers. The application does not enable HQC.
+
+## What survives a failure
+
+- **Password authority unavailable or under load.** The stored record
+  cannot authorize a session by itself. Reject the operation before
+  committing any credential or factor transition. The real provider
+  denial test observed HTTP 503 with unchanged failure and session counts;
+  no new cookie was issued. Process saturation was tested independently.
+  Recovery still requires a provider for the new verifier. An identity
+  administrator must revoke suspect roles, restore a trusted authority
+  and require verified recovery if key custody is uncertain.
+- **Database or backup exposure.** The writer stores a bounded versioned
+  tag and public derivation metadata. The independent provider key and
+  operating role are outside those tables. This separation depends on
+  backup configuration and operator permissions. No physical database
+  backup or operator-host compromise was simulated. Metadata confidentiality
+  is not provided by the password record.
+- **One signing family or signing authority unavailable.** A positive
+  answer from either family alone cannot complete ALL verification. Both
+  signatures must cover the same independently reconstructed content.
+  The remaining family can still reject incomplete or inconsistent evidence.
+  A shared trust-store or issuer compromise remains material. Quarantine
+  dependent authorizations and reissue under a new eligible key set after
+  review. The isolated software tests cannot attest separate hardware
+  failure domains.
+- **Organization key withdrawal.** Generic record and actual project
+  operations require live authorization. An earlier success cannot
+  authorize a new read, write, search or deferred restore. The writer
+  showed distinct nonces and wrapped keys for successive project versions.
+  Rewrapping an existing envelope preserves its ciphertext and nonce;
+  recovery verification only opens an isolated copy. The positive
+  restoration procedure, loss of a required version and exact scope are
+  described in [organization custody](organization-custody.md).
+- **Policy regression.** The required CI check rejects unsupported
+  primitive dependencies and algorithm call sites, altered Argon2id costs
+  or version, a wrong MAC purpose or digest, a weaker TLS selection and
+  an inline or fixture profile in the deployment example. A negative case
+  outside the affected adapter cannot substitute for its production
+  configuration. The refusal controls explicitly mutate those production
+  inputs and keep the original as a positive control.
+
 ## Reproduction
 
 Use the native Windows Cargo slot, release builds and temporary output
@@ -197,6 +363,12 @@ Build `cargo test --locked --release -p iam-service --test password_capacity --n
 Pass the produced release test executable to `ops/crypto/capacity.py` with
 `--binary`, a new `--output` path and one of `pilot-1`, `pilot-2`, `pilot-4`,
 `pilot-8`, `steady-2`. Keep each result distinct, including failures.
+
+With the same release directory, use `ops/crypto/rfc9964.py --release-dir <dir>`
+for the published JWS and `ops/crypto/session_cases.py --release-dir <dir>
+--output <new-file>` for the isolated session cases. The native IAM probe
+uses `ops/tests/it-native.ps1 -Suite iam -TestBinary auth_login_capacity`
+with an approved local testcontainer lease and the same provider variables.
 
 `python -B ops/crypto/policy.py` checks the versioned call-site and
 configuration rules in the required CI Format job. Its mutation controls

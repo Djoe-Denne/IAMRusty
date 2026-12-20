@@ -1,6 +1,8 @@
 # STORY-022 — SECURITY MAX and post-quantum authentication qualification
 
-**Status:** Approved requirements and proposed experiments. No profile, provider, wire format, cache, or deployment is qualified by this document. No benchmarks have been run.
+**Status:** Approved requirements. The [qualification record](../contracts/cryptography-results.md) contains the measured results and their limits. This plan alone does not qualify a profile, provider, wire format, cache or deployment.
+
+**Capacity decision, 2026-12-20:** The owner accepts the current throughput limitation for this delivery. Keep Argon2id v19 at 512 MiB, three passes and four logical lanes. Continue with the two-worker software profile for evaluation. The 60 successful eligible logins/s target remains unmet and the proposed end-to-end P95 of 1,000 ms remains unqualified. [STORY-022.07](../../obsidian/AI%20FOR%20ALL/projects/aiforall/product-backlog/tasks/story-022.07%20-%20Investigate-password-login-capacity-and-authenticated-traffic-under-load.md) tracks the separate performance investigation. This decision changes neither the success criteria below nor the security, revocation and release checks.
 
 **Scope:** [STORY-022](../../obsidian/AI%20FOR%20ALL/projects/aiforall/product-backlog/tasks/story-022%20-%20Modernize-and-enforce-oodhive-cryptography.md), first-party cryptography and infrastructure settings controlled by oodhive. The initial target is a clean pre-production installation. No production rollout, existing-data backfill, or legacy-token compatibility window is required. Profile transition exercises use disposable data issued by two approved test profiles. Only the story and experimental backlog are in scope for this revision.
 

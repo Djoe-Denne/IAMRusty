@@ -4,7 +4,7 @@ title: Modernize and enforce oodhive cryptography
 status: In Progress
 assignee: []
 created_date: '2026-12-08T17:12:10Z'
-updated_date: '2026-12-20T06:45:19Z'
+updated_date: '2026-12-20T09:36:58Z'
 labels: []
 dependencies: []
 documentation:
@@ -38,4 +38,8 @@ As an oodhive platform maintainer, I want one reviewed and versioned SECURITY MA
 
 <!-- SECTION:NOTES:BEGIN -->
 The subsequent owner delivery request schedules this story last and fixes Argon2id memory at 512 MiB (524288 KiB) per password operation. No production rollout, legacy verification window or backfill is required. Baseline 4280ea35 includes the enterprise and custody changes. Backend k6 E2E: required for application sign-in, renewal, revocation, provider availability and deployment effects. Existing ADRs remain authoritative where a candidate is unqualified. Local component measurements cannot establish end-to-end capacity.
+
+The software candidate and independent provider tests are in PR #156. The signature comparison has an explicit no-qualification outcome in STORY-022.03. Do not equate operation timings with service capacity, accept hardware profiles without their provider, or enable public user JWTs. Current evidence, residual dependencies and the review window are in docs/contracts/cryptography-results.md and docs/contracts/password-verifier.md.
+
+2026-12-20 decision: accept the measured capacity limitation for this delivery. E8 remains unmet. Keep the 60 successful eligible logins/s target, proposed end-to-end P95 of 1000 ms, 512 MiB Argon2id profile, independent MAC authority and admission controls. STORY-022.07 now owns the performance investigation, with separate measurements for login and authenticated requests. See docs/contracts/cryptography-results.md. This decision grants no production qualification or waiver of security, recovery or revocation checks.
 <!-- SECTION:NOTES:END -->
