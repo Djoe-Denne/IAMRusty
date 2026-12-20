@@ -67,6 +67,7 @@ SHARDS = (
     "browser-protection",
     "enterprise-custody",
     "enterprise-ldap",
+    "enterprise-ad",
 )
 SHARD_ASSIGNMENTS = {
     "transport-oauth": frozenset((
@@ -95,12 +96,14 @@ SHARD_ASSIGNMENTS = {
     "enterprise-ldap": frozenset((
         evidence.LDAP_CASE,
     )),
+    "enterprise-ad": frozenset((evidence.AD_CASE,)),
 }
 COMPANION_MESH_CASES = frozenset((
     "auth-browser-logout",
     WORK_ORGANIZATIONS,
     evidence.CUSTODY_CASE,
     evidence.LDAP_CASE,
+    evidence.AD_CASE,
 ))
 _ALL_ASSIGNED_CASES = frozenset().union(*SHARD_ASSIGNMENTS.values())
 
@@ -1105,7 +1108,7 @@ class Campaign:
         browser_accounts = None
         if (BROWSER_SIGNUP_CASE not in selected_set
                 and selected_set.intersection({*BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE,
-                                               WORK_ORGANIZATIONS, evidence.CUSTODY_CASE, evidence.LDAP_CASE})):
+                                               WORK_ORGANIZATIONS, evidence.CUSTODY_CASE, evidence.LDAP_CASE, evidence.AD_CASE})):
             browser_accounts = self.seed_browser_accounts_fixture(list(BROWSER_SIGNUP_ACCOUNTS))
         for case, record in evidence.CATALOG.items():
             if case not in selected_set:
@@ -1151,6 +1154,9 @@ class Campaign:
                 correlation.update(self.run_oauth())
             elif case == evidence.WORK_CONNECT_CASE:
                 correlation["work_connect"] = self.run_work_connect()
+            elif case == evidence.AD_CASE:
+                require(browser_accounts is not None, "E2E_AD_ACCOUNTS")
+                correlation["ad_contract"] = self.run_work_ad(browser_accounts)
             elif case == evidence.LDAP_CASE:
                 require(browser_accounts is not None, "E2E_WORK_LDAP_ORDER")
                 if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
@@ -1307,6 +1313,10 @@ class Campaign:
                 and all(evidence.integer(v) for v in observed.values()), "E2E_WORK_DATABASE_EFFECTS")
         self.work_directory = (peers, password)
         return observed
+
+    def run_work_ad(self, accounts):
+        from ad_lab import run
+        return run(self, accounts, evidence.AD_CASE, evidence.AD_CORRELATION)
 
     def run_work_ldap(self, owner):
         from directory_lab import DirectoryLab
@@ -1697,10 +1707,12 @@ def finish(campaign):
     browser_state = state.get("browser_container", {})
     bridge_state = state.get("work_connect_browser", {})
     ldap_state = state.get("ldap_browser", {})
+    ad_state = state.get("ad_browser", {})
     campaign.publish("browser.json", {"launcher": "docker-host-network-disposable-runner", "image_id": browser_state.get("image_id"),
         "profile": browser_state.get("profile_facts"), "policy": browser_state.get("policy"),
         "work_connect": {key: bridge_state.get(key) for key in ("cleanup", "container_exit", "result")},
         "ldap": {key: ldap_state.get(key) for key in ("cleanup", "container_exit", "result")},
+        "ad_contract": {key: ad_state.get(key) for key in ("cleanup", "container_exit", "result")},
         "cleanup": browser_state.get("cleanup"), "container_exit": browser_state.get("container_exit"), "result": browser_state.get("result")})
     with (campaign.public / "browser-docker-resources.jsonl").open("w", encoding="utf-8") as target:
         for item in campaign_browser.browser_receipts(campaign.r):

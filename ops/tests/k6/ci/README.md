@@ -540,24 +540,32 @@ reservations are the signed SAML response and assertion IDs. No unconsumed
 authorization code or pending browser proof should remain. A successful
 bridge test does not qualify the IAM enterprise sign-in journey.
 
-### Parallel 3-shard Kind matrix and non-mutating shard aggregation
+### Parallel Kind matrix and non-mutating shard aggregation
 
-`k6-e2e.yml` shards `jobs.e2e` across three parallel disposable Ubuntu/Kind VMs
+`k6-e2e.yml` shards `jobs.e2e` across six parallel disposable Ubuntu/Kind VMs
 (`strategy.matrix.shard`, `fail-fast: false`), partitioning `catalog.json` via
 `campaign.py:shard_cases`:
 
-- `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases
-  and `auth-oauth-browser`. This shard owns the SAN restoration proof
-  and receives new standard cases without an explicit assignment.
+- `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases,
+  `auth-oauth-browser` and the standalone `work-connect-browser` pilot.
+  This shard owns SAN restoration.
 - `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
   then runs `auth-provider-link-email`, `auth-profile-email-request`,
-  `auth-profile-email-confirm`, `auth-browser-totp`, `auth-browser-password-binding`
-  and `auth-browser-recovery-cutoff`. It owns the `password_binding` writer checks.
-- `enterprise-work`: creates its own accounts via the same signup API
-  (`publish_case=False`), then runs `auth-browser-logout`, `auth-work-organizations`,
-  `auth-organization-custody`, the standalone `work-connect-browser` Chromium
-  pilot and `auth-work-ldap` in catalogue order. The `custody` checks use
-  the organization owner created in this shard before any directory grants.
+  and `auth-profile-email-confirm`.
+- `browser-protection`: `auth-browser-totp`, `auth-browser-password-binding`
+  and `auth-browser-recovery-cutoff`. This shard owns the `password_binding` writer checks.
+- `enterprise-custody`: `auth-browser-logout`, `auth-work-organizations` and
+  `auth-organization-custody`, using the actual owner and its projected permissions.
+- `enterprise-ldap`: `auth-work-ldap` with independent OpenLDAP, SAML, OIDC,
+  sealed LDAP imports and SCIM provisioning.
+- `enterprise-ad`: `auth-work-ad-contract` with a disposable LDAPS protocol
+  peer (`ad_peer.py`) and an independent OpenLDAP authority. The parent
+  supplies only synthetic accounts. The reader bind, GUID bind, SID response,
+  recheck, explicit linking, local factor, imports, interrupted read, restart,
+  effective withdrawal and unrelated organization control all have separate
+  observations. Only the operator can change the peer phase. The AD and
+  OpenLDAP jobs require independent clusters and must have distinct browser
+  receipts. This campaign supplies no Windows device or Microsoft DC verdict.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as
@@ -565,7 +573,7 @@ allowlisted sanitized files under `campaign/public/` as
 `k6-packaging-evidence-<shard>-<run>-<attempt>`.
 
 A read-only downstream `jobs.report` job (which also runs `pr_qualification.py
-verify-tree` before reading `.k6-pr-source` on PR runs) downloads all three
+verify-tree` before reading `.k6-pr-source` on PR runs) downloads all six
 shard artifacts with `digest-mismatch: error` and invokes `reporting.py
 merge-shards`:
 
@@ -583,7 +591,7 @@ merge-shards`:
   original `run_id`, while the merged `report.json` records
   `case_run_ids: {case: shard_run_id}` so `reporting.py project` validates every
   k6 summary and Chromium sandbox witness (`auth-oauth-browser`, `work_connect`,
-  `ldap`) against its originating shard's `run_id`.
+  `ldap`, `ad_contract`) against its originating shard's `run_id`.
 - Uploads the unified `k6-e2e-<run>-<attempt>` campaign artifact, projects
   `k6-e2e-report-<run>-<attempt>` (Allure site, `status.json`, `badge.json`,
   and sanitized results, even when a shard failed so diagnostic reports remain

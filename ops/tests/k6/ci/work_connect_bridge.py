@@ -356,7 +356,7 @@ def _callbacks(slug):
     return [base + suffix for suffix in ("callback", "test-callback", "signup-callback")]
 
 
-def create_enterprise(campaign, peers, organization, archive, iam, oauth):
+def create_enterprise(campaign, peers, organization, archive, iam, oauth, *, ad_seed=None):
     """Deploy four primary authorities and an independent connection for the sealed population."""
     from work_connect_peers import create_dex, create_nova_directory
 
@@ -379,6 +379,11 @@ def create_enterprise(campaign, peers, organization, archive, iam, oauth):
     files = _material(campaign.root / "private/pki", campaign.r.cli, enterprise=True)
     nova, password = create_nova_directory(campaign)
     directories = {"orion": peers, "nova": nova, "altair": nova}
+    protocols = dict(PROTOCOLS)
+    if ad_seed is not None:
+        from ad_lab import deploy_peer
+        directories["orion"] = deploy_peer(campaign, ad_seed)
+        protocols["orion"] = "ad"
     require(nova["ldap_endpoint"] == f"ldaps://{state['name']}-nova-ldap.{NS}.svc.cluster.local:6360"
             and nova["ldap_ca"] != peers["ldap_ca"] and files["orion.pem"] != files["nova.pem"],
             "E2E_WORK_DIRECTORY_ISOLATION")
@@ -420,17 +425,25 @@ certificate_file = "{MOUNT}/metadata-signer.crt"
 """
         else:
             files[slug + "-ca.pem"] = directories[slug]["ldap_ca"]
-            config += f"""type = "ldap"
+            kind = "ad_ds" if protocols[slug] == "ad" else "ldap"
+            config += f"""type = "{kind}"
 endpoint = {json.dumps(directories[slug]["ldap_endpoint"])}
 people_dn = "dc=example,dc=org"
 ca_file = "{MOUNT}/{slug}-ca.pem"
 """
+            if kind == "ad_ds":
+                files["reader-password"] = ad_seed["reader_password"]
+                config += (f'search_account_guid = "{ad_seed["reader"]}"\n'
+                           f'search_password_file = "{MOUNT}/reader-password"\n')
         vendors[slug] = _vendor(slug, issuer, files[slug + "-client"], connectors[slug])
     require(files["orion-client"] != files["nova-client"] and connectors["orion"] != connectors["nova"],
             "E2E_WORK_CLIENTS")
     files.update({"work-connect.toml": config, "envoy.json": _envoy_config(LDAP_PORT, enterprise=True),
                   "writer-url": _writer(campaign, state["values"]["database"] + "_orion")})
     deployment = _deployment(name, run, recovery["tag"], gateway, files, LDAP_PORT, enterprise=True)
+    if ad_seed is not None:
+        # A single AD reader validation uses the full 512 MiB Argon2id profile.
+        deployment["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] = "1536Mi"
     campaign.secret(name, files)
     campaign.create({"apiVersion": "v1", "kind": "Service", "metadata": {"name": LDAP_ROLE},
                      "spec": {"selector": deployment["spec"]["selector"]["matchLabels"],
@@ -445,8 +458,8 @@ ca_file = "{MOUNT}/{slug}-ca.pem"
     vendors["vega"] = _vendor("vega", issuer, dex_secret, connectors["vega"])
     _activate_config(campaign, "oauth", oauth, "".join(vendors.values()))
     policy = "".join(_policy(state, archive if slug == "altair" else organization,
-                             slug, slots[slug], files, vendors[slug], connectors[slug])
-                     for slug in PROTOCOLS)
+                             slug, slots[slug], files, vendors[slug], connectors[slug], protocol=protocol)
+                     for slug, protocol in protocols.items())
     _activate_config(campaign, "iam", iam, policy)
     campaign.wait_endpoint()
     return {**slots["orion"], "second": {**slots["nova"], "directory_password": password},
@@ -474,11 +487,12 @@ allowed_endpoint_origins = ["{origin}"]
 """
 
 
-def _policy(state, organization, slug, slot, files, vendor, connector):
+def _policy(state, organization, slug, slot, files, vendor, connector, *, protocol=None):
     # The approved fixture material is the exact tenant-specific deployment,
     # not a caller-submitted version or an external verification result.
+    protocol = protocol or PROTOCOLS[slug]
     trust = {"oidc": ["ca.crt"], "saml": ["idp.xml", "metadata-signer.crt"],
-             "ldap": [slug + "-ca.pem"]}[PROTOCOLS[slug]]
+             "ldap": [slug + "-ca.pem"], "ad": [slug + "-ca.pem"]}[protocol]
     if slug in ENTERPRISE_SLUGS:
         trust.extend(["work-connect.toml", slug + ".pem"])
     digest = hashlib.sha256(vendor.encode())
@@ -498,7 +512,7 @@ registration_id = "{slot['registration']}"
 connection_id = "{slot['connection']}"
 authority_id = "{uuid.uuid4()}"
 slug = "{slug}"
-protocol = "{PROTOCOLS[slug]}"
+protocol = "{protocol}"
 issuer = "{slot['issuer']}"
 namespace = "{slug}-{state['run_id']}"
 client_id = "{slug}"

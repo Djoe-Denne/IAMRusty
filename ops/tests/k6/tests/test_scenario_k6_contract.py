@@ -196,7 +196,7 @@ class ShippedScenarioTests(unittest.TestCase):
             path.write_text(json.dumps(target), encoding="utf-8")
             phase = case["id"].removeprefix("auth-envoy-san-") if case["lifecycle"] == "san" else ""
             fixture_args = []
-            if case["id"] == "auth-work-ldap":
+            if case["id"] in {"auth-work-ldap", "auth-work-ad-contract"}:
                 fixture = directory / "work-ldap-fixture.json"
                 fixture.write_text(json.dumps({
                     "run_id": RUN, "directory_password": "a" * 43,
@@ -237,6 +237,13 @@ class ShippedScenarioTests(unittest.TestCase):
                     **{name: f"00000000-0000-4000-8000-{index:012d}" for index, name in
                        enumerate(("organization", "other", "connection", "registration"), start=2)},
                 }), encoding="utf-8")
+                if case["id"] == "auth-work-ad-contract":
+                    ad = json.loads(fixture.read_text(encoding="utf-8"))
+                    ad["administrator"] = ad["owner"]
+                    ad["owner"] = ad["archive_admin"]
+                    ad["source"] = ad["managed"]["sources"][0]
+                    ad["directory_phases"]["tickets"].append("n" * 43)
+                    fixture.write_text(json.dumps(ad), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
                                  "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]

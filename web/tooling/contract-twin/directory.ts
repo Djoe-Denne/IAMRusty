@@ -11,6 +11,7 @@ const groups = [
 ];
 const sources = [
   { kind: "Ldap", profile: "8dfe9c39-c05a-4f4f-8221-411c6845fc35", population: "379091c7-f765-416a-bee6-dd05b37fd17b" },
+  { kind: "Ad", profile: "405505b7-dc9b-49fb-9cb6-afc9730045a8", population: "aa24e329-5a6b-47bd-8ce7-76a8c94fb986" },
   { kind: "Scim", profile: "f142f438-d0d1-432b-84d4-0dd2265fd229", population: "ab9db609-f004-49b2-9282-331647fc3e97" },
 ] as const;
 const conflict = { status: 409 };
@@ -22,7 +23,7 @@ function validId(id: unknown): id is string {
 /** Synthetic directory for browser behavior only. Live authority is qualified by the deployment tests. */
 export class TwinDirectory {
   private registration: Registration | null = null;
-  private kind?: "Ldap" | "Scim";
+  private kind?: (typeof sources)[number]["kind"];
   interruptNext: "enroll" | "check_withdrawal" | null = null;
   private revision = 7;
   private state = "incomplete";

@@ -125,7 +125,7 @@ async function linkArchive(page, archive, userId, helpers) {
     'Compte professionnel lié.') && (await bound(page, 'GET', '/iam/api/browser/account', null, 'account')).value?.id === userId);
 }
 
-function access(client, org) {
+export function access(client, org) {
   const endpoint = `${orgs}/${org}/directory-provisioning`;
   return async (action, data = {}) => {
     const result = await client.resource(action ? 'POST' : 'GET', endpoint, action ? { action, ...data } : undefined,
@@ -154,7 +154,7 @@ async function enrollment(fixture, helpers, admin, archiveAdmin) {
   return operations;
 }
 
-async function grant(call, group, project, name, expect) {
+export async function grant(call, group, project, name, expect) {
   const mapping = { group_id: group, project_id: project, access: 'read' };
   const pending = await call('preview', { mapping });
   expect(`${name}-preview`, pending.result === 'rule' && pending.rule?.confirmed === false

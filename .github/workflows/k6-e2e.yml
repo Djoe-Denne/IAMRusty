@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [transport-oauth, browser-account, browser-protection, enterprise-custody, enterprise-ldap]
+        shard: [transport-oauth, browser-account, browser-protection, enterprise-custody, enterprise-ldap, enterprise-ad]
     outputs:
       pr_number: ${{ steps.pr.outputs.pr_number }}
       target_sha: ${{ steps.pr.outputs.target_sha }}

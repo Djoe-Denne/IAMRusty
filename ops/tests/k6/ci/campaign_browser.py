@@ -25,6 +25,9 @@ OWNER = "k6-ci-oauth-browser"
 OAUTH = "auth-oauth-browser"
 WORK = "work-connect-browser"
 LDAP = "auth-work-ldap"
+AD = "auth-work-ad-contract"
+DIRECTORY_FILES = {LDAP: "work-ldap-fixture.json", AD: "work-ad-fixture.json"}
+DIRECTORY_TIMEOUTS = {LDAP: 540, AD: 420}
 
 
 class BrowserCase(NamedTuple):
@@ -47,11 +50,15 @@ CASES = {
     LDAP: BrowserCase("ldap_browser", "ldap-browser", "k6-ci-ldap-browser",
                       "aiforall.dev/ldap-browser-", "scenarios/auth/work-ldap.js", "LDAP_BROWSER_EXECUTION",
                       "https://127.0.0.1:18443", "target.json"),
+    AD: BrowserCase("ad_browser", "ad-contract-browser", "k6-ci-ad-contract-browser",
+                    "aiforall.dev/ad-contract-browser-", "scenarios/auth/work-ldap.js", "AD_CONTRACT_BROWSER_EXECUTION",
+                    "https://127.0.0.1:18443", "target.json"),
 }
 ADDITIONAL_FILES = ("ci/campaign_browser.py", "ci/runtime.py", "ci/artifacts.py", CASES[OAUTH].script, CASES[WORK].script,
                       "lib/summary.js", "lib/campaign-target.js", "lib/case-contract.js", "lib/browser-oauth.js",
                     "lib/browser-key.js", "scenarios/catalog.json", CASES[LDAP].script,
-                    "lib/browser-session.js", "lib/totp.js", "lib/directory-phase.js", "lib/managed-directory.js")
+                    "lib/browser-session.js", "lib/totp.js", "lib/directory-phase.js", "lib/managed-directory.js",
+                    "lib/work-ad.js")
 RESULT_FIELDS = {"qualification", "run_id", "exit", "cleanup", "sandbox", "renderer_observed",
                  "witnesses", "diagnostic", "process_security", "startup"}
 STARTUP_CAUSES = {"NO_USABLE_SANDBOX", "NAMESPACE_DENIED", "SUID_HELPER", "CRASHPAD", "LIBRARY_LOAD",
@@ -145,7 +152,7 @@ def create_arguments(runtime, output, inputs, *, case=OAUTH):
         "--mount", "type=bind,src=" + str(inputs) + ",dst=/run/campaign-input,readonly"]
     for key, value in case_labels(runtime, spec).items():
         args += ["--label", key + "=" + value]
-    if case == LDAP:
+    if case in DIRECTORY_FILES:
         args += ["--add-host", "work-orion.aiforall-local-full.svc.cluster.local:127.0.0.1"]
         args += ["--add-host", "work-dex.aiforall-local-full.svc.cluster.local:127.0.0.1"]
     args += ["--entrypoint", "python3"]
@@ -237,8 +244,8 @@ def execute(runtime, output, case=OAUTH):
         sources = ["options.json", spec.target, "pki/ca-bundle.crt"]
         if case == WORK:
             sources.append("work-connect-fixture.json")
-        elif case == LDAP:
-            sources.append("work-ldap-fixture.json")
+        elif case in DIRECTORY_FILES:
+            sources.append(DIRECTORY_FILES[case])
         for source in sources:
             origin = private / source
             require(origin.is_file() and origin.resolve() == origin, "E2E_BROWSER_INPUT")
@@ -261,7 +268,7 @@ def execute(runtime, output, case=OAUTH):
         validate_mounts(inspected.get("Mounts", []), output, inputs)
         runtime.save()
         runtime.docker(["start", identity])
-        status = runtime.docker(["wait", identity], timeout=560 if case == LDAP else 160).decode().strip()
+        status = runtime.docker(["wait", identity], timeout=DIRECTORY_TIMEOUTS.get(case, 140) + 20).decode().strip()
         require(re.fullmatch(r"[0-9]{1,3}", status), "E2E_BROWSER_CONTAINER_EXIT")
         require(path.is_file() and not path.parent.is_symlink() and not path.is_symlink()
                 and path.stat().st_size <= 65536, "E2E_BROWSER_RESULT_MISSING")
@@ -383,15 +390,15 @@ def in_container(output, run_id, *, case=OAUTH):
         K6_BROWSER_ARGS="enable-logging,log-level=2,log-file=" + str(output / "private/chromium.log"))
     if case == WORK:
         env.update(K6_CASE_ID=WORK, WORK_CONNECT_FIXTURE_FILE=str(inputs / "work-connect-fixture.json"))
-    elif case == LDAP:
-        env.update(K6_CASE_ID=LDAP, K6_BROWSER_FIXTURE_FILE=str(inputs / "work-ldap-fixture.json"))
+    elif case in DIRECTORY_FILES:
+        env.update(K6_CASE_ID=case, K6_BROWSER_FIXTURE_FILE=str(inputs / DIRECTORY_FILES[case]))
     try:
         require(security["apparmor"] == "DOCKER_DEFAULT" and security["seccomp_mode"] == 2
                 and security["no_new_privileges"] == 1 and type(security["filters"]) is int and security["filters"] >= 1,
                 "E2E_BROWSER_PROCESS_SECURITY")
         code = child.execute([pins["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address", "127.0.0.1:0",
                               "--config", str(inputs / "options.json"), str(HERE.parent / spec.script)],
-                             output=output, env=env, timeout=540 if case == LDAP else 140, browser=True)
+                             output=output, env=env, timeout=DIRECTORY_TIMEOUTS.get(case, 140), browser=True)
         require(code == 0 and child.cleanup and child.sandbox and child.renderer_observed, "E2E_BROWSER_CHILD_EVIDENCE")
     except Rejected as error:
         result["diagnostic"] = error.code

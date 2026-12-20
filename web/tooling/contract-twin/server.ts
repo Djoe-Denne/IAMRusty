@@ -85,9 +85,17 @@ interface PendingFlow {
   publicKey: CryptoKey;
   accountId?: string;
   returnTo?: string;
+  work?: { id: string; outcome: WorkOutcome; returned: boolean };
+  workFactor?: boolean;
 }
 
+type WorkOutcome = "linked" | "factor" | "cancelled" | "unlinked";
+const WORK_ENTRY = "W".repeat(43);
+const WORK_CONNECTION = "266e67f2-d27b-4ce8-92a5-b359f4976f54";
+const WORK_ACCOUNT = "61cf918a-419e-48dd-9b25-2c8321f06e90";
+
 interface TwinState {
+  workLogin?: WorkOutcome;
   directory: TwinDirectory;
   protection: TwinProtection;
   passwordAvailable: boolean;
@@ -120,7 +128,7 @@ const DEFAULT_REGISTRATION = "ba6366fb-2cf1-4bfc-94e3-7ae5caf21e1e";
 function createDefaultState(): TwinState {
   const accounts = new Map<string, TwinAccount>();
   const defaultAccount: TwinAccount = {
-    id: "61cf918a-419e-48dd-9b25-2c8321f06e90",
+    id: WORK_ACCOUNT,
     username: "Camille",
     email: "camille@example.invalid",
     password: "Synthetic-Twin-Password-42!",
@@ -383,9 +391,25 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       res.end(JSON.stringify({ reset: true }));
       return true;
     }
+    if (pathname === "/__twin/work-return" && req.method === "POST") {
+      const { value } = await readJsonBody(req);
+      const pending = state.pendingFlows.get(parseCookies(req.headers.cookie).get("oodhive_twin_pending") ?? "");
+      const work = pending?.work;
+      if (work && !work.returned && isRecord(value) && value.id === work.id) {
+        work.returned = true;
+        res.writeHead(204).end();
+      } else {
+        res.writeHead(409).end();
+      }
+      return true;
+    }
     if (pathname === "/__twin/seed" && req.method === "POST") {
       const { value } = await readJsonBody(req);
       if (isRecord(value)) {
+        if (value.workLogin === "linked" || value.workLogin === "factor"
+          || value.workLogin === "cancelled" || value.workLogin === "unlinked") {
+          state.workLogin = value.workLogin;
+        }
         if (typeof value.passwordAvailable === "boolean") state.passwordAvailable = value.passwordAvailable;
         if (value.interruptDirectory === "enroll" || value.interruptDirectory === "check_withdrawal") {
           state.directory.interruptNext = value.interruptDirectory;
@@ -572,6 +596,69 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     }
   }
 
+  // The provider outcome is seeded on the loopback test server. An automatic
+  // redirect alone cannot create a session or authorize a later flow.
+  async function workSignIn(req: IncomingMessage, res: ServerResponse, path: string, outcome: WorkOutcome) {
+    const { value } = await readJsonBody(req);
+    const reply = (status: number, body: unknown, setCookies?: string[]) => {
+      recordAndSend(res, { method: "POST", path, status, body, ...(setCookies ? { setCookies } : {}) });
+    };
+    const reject = (code = "flow_unavailable") => {
+      reply(code === "flow_unavailable" ? 409 : 400, { error: { code, message: "Synthetic work sign-in refused" } });
+    };
+    if (!isRecord(value)) {
+      reject();
+      return;
+    }
+    if (path.endsWith("/connections")) {
+      if (Object.keys(value).length !== 1 || value.entry !== WORK_ENTRY) reject();
+      else reply(200, { connections: [{ connection_id: WORK_CONNECTION, label: "Connexion de l’entreprise" }] });
+      return;
+    }
+    const flow = state.pendingFlows.get(parseCookies(req.headers.cookie).get("oodhive_twin_pending") ?? "");
+    const verified = await verifyOperationProof(req, path, false);
+    if (!flow || !verified || verified.challenge.keyId !== flow.keyId
+      || req.headers["x-oodhive-login-key"] !== flow.keyId) {
+      reject();
+      return;
+    }
+    if (path.endsWith("/start")) {
+      if (flow.work || flow.accountId || verified.challenge.operation !== "enterprise_start"
+        || Object.keys(value).length !== 3 || value.entry !== WORK_ENTRY
+        || value.connection_id !== WORK_CONNECTION || value.return_to !== "/status") {
+        reject();
+        return;
+      }
+      flow.returnTo = value.return_to;
+      flow.work = { id: randomUUID(), outcome, returned: false };
+      reply(200, { authorization_url: `https://provider.example.invalid/work/${flow.work.id}` });
+      return;
+    }
+    if (!flow.work?.returned || verified.challenge.operation !== "complete" || Object.keys(value).length) {
+      reject();
+      return;
+    }
+    const result = flow.work.outcome;
+    delete flow.work;
+    const account = state.accounts.get(WORK_ACCOUNT);
+    if (account && result === "factor") {
+      flow.accountId = account.id;
+      flow.workFactor = true;
+      reply(202, { state: "mfa_required", method: "totp" });
+      return;
+    }
+    state.pendingFlows.delete(flow.flowId);
+    if (!account || result !== "linked") {
+      reject(result === "cancelled" ? "provider_cancelled" : "provider_authentication_failed");
+      return;
+    }
+    const sessionId = randomUUID();
+    state.sessions.set(sessionId, { sessionId, accountId: account.id, keyId: flow.keyId, publicKey: flow.publicKey });
+    const { id, username, email, avatar_url } = account;
+    reply(200, { state: "authenticated", user: { id, username, email, avatar_url }, return_to: flow.returnTo },
+      [`oodhive_twin_session=${sessionId}; Path=/; HttpOnly; SameSite=Lax`]);
+  }
+
   async function handleIamRoutes(
     req: IncomingMessage,
     res: ServerResponse,
@@ -596,6 +683,12 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     }
     if (pathname === "/iam/api/auth/password/reset-authenticated" && req.method === "POST") {
       await changePassword(req, res, pathname);
+      return true;
+    }
+    if (state.workLogin && req.method === "POST" && [
+      "/iam/api/browser/enterprise/connections", "/iam/api/browser/enterprise/start", "/iam/api/browser/complete",
+    ].includes(pathname)) {
+      await workSignIn(req, res, pathname, state.workLogin);
       return true;
     }
     if (pathname === "/iam/api/browser/password" && req.method === "POST") {
@@ -682,7 +775,9 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       const cookies = parseCookies(req.headers.cookie);
       const pending = state.pendingFlows.get(cookies.get("oodhive_twin_pending") ?? "");
       const account = pending?.accountId ? state.accounts.get(pending.accountId) : undefined;
-      if (!verified || !account || !isRecord(value) || value.code !== account.totpCode) {
+      if (!verified || !account || !pending || verified.challenge.keyId !== pending.keyId
+        || verified.challenge.operation !== "mfa" || (pending.workFactor && req.headers["x-oodhive-login-key"] !== pending.keyId)
+        || !isRecord(value) || value.code !== account.totpCode) {
         recordAndSend(res, {
           method: "POST",
           path: pathname,
@@ -691,6 +786,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         });
         return true;
       }
+      state.pendingFlows.delete(pending.flowId);
       const sessionId = randomUUID();
       state.sessions.set(sessionId, {
         sessionId,
@@ -711,7 +807,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
             email: account.email,
             avatar_url: account.avatar_url,
           },
-          return_to: pending?.returnTo ?? "/",
+          return_to: pending.returnTo ?? "/",
         },
       });
       return true;

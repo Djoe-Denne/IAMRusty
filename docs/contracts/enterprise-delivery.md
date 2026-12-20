@@ -31,6 +31,21 @@ acceptance conditions.
   device claim is an authenticator. Require a managed browser and provider
   for acceptance, plus an interactive control.
 
+The [AD protocol fixture](../../ops/tests/k6/ci/ad_peer.py) only accepts
+run-owned synthetic identities. The [native integration tests](../../services/WorkConnect/tests/ad_contract.rs)
+run it on a loopback port with a temporary CA. The isolated k6 shard
+`enterprise-ad` uses the same protocol peer with separate sign-in and
+export credentials, a real Web bundle, IAM, OAuthConnect, WorkConnect and
+Hive. In particular, the mutable `DOMAIN\name` form of
+[Who Am I](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715)
+cannot substitute for the selected SID.
+
+The [Playwright work-session journeys](../../web/e2e-login/work-session.spec.ts)
+simulate an automatic or interactive provider return, local MFA, first-use
+guidance and cancellation followed by password sign-in. The loopback Twin
+checks the operation proof and one-use return before admitting a synthetic
+account. Keep these results distinct from a managed Windows device run.
+
 **Backend k6 E2E: required** for 024–028 E1–3. Exercise the registered gateway,
 real Web application, IAM, OAuthConnect, bridge where applicable, independent
 providers, organization selection, first use, cancellation, local factors,

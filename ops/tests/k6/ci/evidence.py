@@ -24,6 +24,10 @@ CUSTODY_CORRELATION = dict(policies=3, versions=3, fresh_keys=3, nonces=3, rewra
                            lost_copies=1, moved_copies=2, lost_records=1, moved_records=1,
                            snapshots=2, retained=2, restores=3, refusals=1, refused_checks=1, reference_only=1)
 LDAP_CASE = "auth-work-ldap"
+AD_CASE = "auth-work-ad-contract"
+AD_CORRELATION = dict(links=1, total_links=1, credentials=0, users_delta=0, open_sessions=0, factors=1,
+                      managed_sources=1, confirmed_targets=1, sealed_publications=2, withdrawals=1,
+                      recoveries=0, admin_permits=0, scim_changes=0, outstanding=0)
 LDAP_CORRELATION = dict(links=1, nova_links=1, saml_links=1, oidc_links=1, archive_links=1, total_links=5, credentials=0,
                         managed_sources=3, confirmed_targets=2, sealed_publications=2, withdrawals=3,
                         recoveries=1, admin_permits=1, scim_changes=15,
@@ -75,6 +79,7 @@ def load_catalog(path):
         special["auth-oauth-browser"] = "oauth"
         special[WORK_CONNECT_CASE] = "work-connect"
         special[LDAP_CASE] = "work-ldap"
+        special[AD_CASE] = "work-ad-contract"
         for record in document["cases"]:
             if (not isinstance(record, dict) or record.keys() != {
                     "id", "script", "phase", "lifecycle", "timeout_seconds", "requests", "checks"}):
@@ -85,7 +90,7 @@ def load_catalog(path):
                 raise EvidenceError("CATALOG_ID")
             lifecycle = special.get(case, "standard")
             if (record["lifecycle"] != lifecycle
-                    or record["phase"] != ("Chromium" if lifecycle in ("oauth", "work-connect", "work-ldap") else "HTTP")
+                    or record["phase"] != ("Chromium" if lifecycle in ("oauth", "work-connect", "work-ldap", "work-ad-contract") else "HTTP")
                     or not integer(record["timeout_seconds"]) or not 1 <= record["timeout_seconds"] <= 600
                     or not integer(record["requests"]) or record["requests"] > 65535):
                 raise EvidenceError("CATALOG_EXECUTION")
@@ -102,7 +107,7 @@ def load_catalog(path):
             if ((lifecycle == "san" and script != "auth/envoy-san.js")
                     or (lifecycle == "oauth" and script != "auth/oauth-browser.js")
                     or (lifecycle == "work-connect" and script != "pilots/work-connect.js")
-                    or (lifecycle == "work-ldap" and script != "auth/work-ldap.js")):
+                    or (lifecycle in ("work-ldap", "work-ad-contract") and script != "auth/work-ldap.js")):
                 raise EvidenceError("CATALOG_SPECIAL_SCRIPT")
             target = path.parent / script
             if (not target.is_file() or target.is_symlink()

@@ -31,7 +31,8 @@ MAX_METADATA = 128 * 1024
 ATTEMPTS = 15
 DIRECTORY_PHASES = ("administration", "membership", "rename", "disable", "enable", "outage", "restore", "managed", "resume")
 NOVA = "nova-ldap"
-DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,),
+AD_PEER = "ad-contract"
+DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,), AD_PEER: (LDAP_ROLE, "directory"),
                      "sealed-first": ("directory",), "sealed-next": ("directory",)}
 DIRECTORY_FILES = "/container/services/openldap/assets/certs/"
 CONTROLLER = "cn=phase,dc=example,dc=org"
@@ -154,8 +155,13 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
     environment.extend({"name": key, "valueFrom": {"secretKeyRef": {"name": name, "key": key}}}
                        for key in secret_env)
     capabilities = {"drop": ["ALL"]}
+    if role == AD_PEER:
+        image = strict_json((ROOT / "ops/tests/k6/ci/fixtures.lock.json").read_bytes())["idp"]
+        require(re.fullmatch(r"python:3\.13-slim-bookworm@sha256:[0-9a-f]{64}", image), "E2E_AD_IMAGE")
+    else:
+        image = IMAGES["openldap" if role in DIRECTORY_CLIENTS else role]
     container = {
-        "name": role, "image": IMAGES["openldap" if role in DIRECTORY_CLIENTS else role], "imagePullPolicy": "IfNotPresent",
+        "name": role, "image": image, "imagePullPolicy": "IfNotPresent",
         "ports": [{"containerPort": port}], "env": environment, "volumeMounts": bindings,
         "readinessProbe": {**readiness, "periodSeconds": 3, "timeoutSeconds": 3},
         "resources": {"requests": {"cpu": "50m", "memory": "96Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}},
@@ -164,6 +170,9 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
     }
     if role in DIRECTORY_CLIENTS:
         environment.append({"name": "K6_DIRECTORY_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}})
+    if role == AD_PEER:
+        container["command"] = ["python3", "-I", "-B", "/fixture/ad_peer.py"]
+    elif role in DIRECTORY_CLIENTS:
         # Keep osixia's entrypoint: startup copies the built-ins and overlays
         # into these UID-owned directories before bootstrap reads them.
         container["args"] = ["--pre-startup-cmd",
@@ -189,6 +198,9 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
                      "spec": {"replicas": 1, "selector": {"matchLabels": labels},
                               "template": {"metadata": {"labels": labels}, "spec": pod}}})
     campaign.rollout(name)
+    if role == AD_PEER:
+        campaign.state["work_connect_peers"][role] = image
+        campaign.r.save()
 
 
 def _directory(campaign, password, ca, *, role="openldap", authority=None):

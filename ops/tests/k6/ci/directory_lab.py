@@ -131,7 +131,7 @@ def _login(section, slot):
 class DirectoryLab:
     """Keep operator material in memory and private mounts. Never write secrets to run state."""
 
-    def __init__(self, campaign, tenants, slots):
+    def __init__(self, campaign, tenants, slots, *, ad_seed=None):
         self.campaign = campaign
         self.material = campaign.directory_material
         self.root = campaign.root / "private/pki"
@@ -141,8 +141,14 @@ class DirectoryLab:
                 and len(set(tenants)) == len(tenants) == 3, "E2E_MANAGED_SCOPE")
         self.db = "k6_" + self.run + "_directory"
         self.writer = _writer(campaign, self.db)
-        self.bindings = [_binding(tenant, kind) for tenant, kind in zip(tenants, ("Scim", "Scim", "Ldap"), strict=True)]
         self.slots = slots
+        if ad_seed is not None:
+            from ad_lab import exports
+            self.bindings = [_binding(tenants[0], "Ad")]
+            self.generations = exports(campaign, self.bindings[0], ad_seed)
+            self._deploy("directory", self._files("directory"))
+            return
+        self.bindings = [_binding(tenant, kind) for tenant, kind in zip(tenants, ("Scim", "Scim", "Ldap"), strict=True)]
         self.tokens = [secrets.token_urlsafe(32) for _ in range(2)]
         self.person = _Directory(campaign, NOVA).subject
         group = str(uuid.uuid4())
@@ -155,7 +161,7 @@ class DirectoryLab:
         return {"sources": [{"binding_id": b["scope"]["population"], "profile_id": b["scope"]["source"]}
                             for b in self.bindings], "scim": self.tokens}
 
-    def _files(self, role, correlated_id=None):
+    def _files(self, role, correlated_id=None, *, next_export=False):
         require(role in ("directory", "scim"), "E2E_MANAGED_ROLE")
         control = role == "directory"
         origin = f"https://{self.material.directory}:8443" if control else f"https://127.0.0.1:{SCIM_PORT}"
@@ -181,7 +187,7 @@ tls_require_client_cert = true
 client_leaf_sha256 = {list(self.material.pin("hive-provisioning"))}
 token_file = "{MOUNT}/control-token"
 """
-        for i, binding in enumerate(self.bindings[:2]):
+        for i, binding in enumerate(self.bindings[:-1]):
             # Only the private SCIM ingress receives the provisioner's actual
             # credential. The controller's distinct credentials never leave its mount.
             files[f"push-{i}"] = secrets.token_urlsafe(32) if control else self.tokens[i]
@@ -196,11 +202,12 @@ token_file = "{MOUNT}/control-token"
                     text += (f'[[scim.login.correlations]]\nkey = "{_uuid(correlated_id)}"\n'
                              f'subject_digest = "{subject}"\n')
         if control:
-            export = self.generations[int(correlated_id is not None)]
+            export = self.generations[int(next_export or correlated_id is not None)]
             files["manifest.json"] = json.dumps(export["manifest"])
             files["reader"] = export["password"]
-            text += "[[directory_exports]]\n" + _source(self.bindings[2])
-            text += f"""active_directory = false
+            is_ad = self.bindings[-1]["kind"] == "Ad"
+            text += "[[directory_exports]]\n" + _source(self.bindings[-1])
+            text += f"""active_directory = {json.dumps(is_ad)}
 endpoint = "{export['endpoint']}"
 suffix = "{SUFFIX}"
 reader_dn = "{READER}"
@@ -208,7 +215,7 @@ password_file = "{MOUNT}/reader"
 ca_file = "{MOUNT}/ca.crt"
 manifest_file = "{MOUNT}/manifest.json"
 """
-            text += _login("directory_exports", self.slots["archive"])
+            text += _login("directory_exports", self.slots if is_ad else self.slots["archive"])
         files["work-connect.toml"] = text
         return files
 
@@ -255,11 +262,14 @@ manifest_file = "{MOUNT}/manifest.json"
             "SELECT count(*) FROM work_connect_resources WHERE is_person AND confirmed AND block IS NULL "
             f"AND organization_id='{archive}'", self.db, record_stage=False) == "1", "E2E_MANAGED_UNCONFIRMED")
         require(_Directory(campaign, NOVA).subject == self.person, "E2E_MANAGED_SUBJECT")
+        self.replace_export(self._files("directory", _uuid(result)))
+
+    def replace_export(self, files):
+        campaign = self.campaign
         name = campaign.state["name"] + "-directory"
         deployment = campaign.receipt("Deployment", name)
         campaign.receipt("Secret", name)
         next_name = name + "-next"
-        files = self._files("directory", _uuid(result))
         campaign.secret(next_name, files)
         volume = "/spec/template/spec/volumes/0"
         change = [{"op": "test", "path": "/metadata/uid", "value": deployment["uid"]},

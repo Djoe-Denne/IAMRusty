@@ -6,12 +6,14 @@ import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
 import { managedDirectory, validManagedFixture } from '../../lib/managed-directory.js';
+import { adJourney, validAdFixture } from '../../lib/work-ad.js';
 import { codeAt } from '../../lib/totp.js';
 import { confirmedBrowserLogout, observeProviderInterruption } from '../../lib/browser-oauth.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
-const CASE = 'auth-work-ldap';
+const adContract = __ENV.K6_CASE_ID === 'auth-work-ad-contract';
+const CASE = adContract ? 'auth-work-ad-contract' : 'auth-work-ldap';
 const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const origin = target.origin;
@@ -60,6 +62,10 @@ function inputs() {
     if (!raw || raw.length > 4096 || __ENV.K6_ORIGIN !== origin || !__ENV.K6_SUMMARY_PATH
         || !target.secureCookie || __ENV.K6_RUN_ID !== target.run_id) throw new Error();
     const data = JSON.parse(raw);
+    if (adContract) {
+      if (!validAdFixture(data, target.run_id, issuer, secondIssuer)) throw new Error();
+      return data;
+    }
     const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
       data.second.registration, data.second.connection, data.saml.registration, data.saml.connection,
       data.oidc.registration, data.oidc.connection, data.archive.registration, data.archive.connection,
@@ -77,7 +83,7 @@ function inputs() {
 }
 
 const fixture = inputs();
-const federated = [
+const federated = adContract ? [] : [
   { ...fixture.saml, protocol: 'saml', slug: 'lyra', label: 'Lyra SAML' },
   { ...fixture.oidc, protocol: 'oidc', slug: 'vega', label: 'Vega OIDC' },
 ];
@@ -87,7 +93,7 @@ const connection = `${admin}/${fixture.connection}`;
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: '525s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
+    maxDuration: adContract ? '405s' : '525s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
@@ -997,6 +1003,12 @@ export default async function () {
   contract.start();
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
+  if (adContract) {
+    await adJourney(fixture, { origin, admin, settings, account, associate, bound, change, directory, expect,
+      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor });
+    contract.finish();
+    return;
+  }
   const reference = await administer();
   for (const profile of federated) {
     await interruptedLogin(profile, reference.entry, 'aborted');
@@ -1053,6 +1065,7 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  if (adContract) return summary;
   const federation = observationSummary(data, federationGauges, {},
     ['oidc', 'navigation', 'code', 'returned', 'account']);
   if (federation) {
