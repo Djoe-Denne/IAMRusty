@@ -105,7 +105,10 @@ pub(super) async fn accept_pull(
 ) -> Result<Receipt, Reason> {
     let cut = verified.into_cut();
     staging::retain(db, &facts, &cut, Coverage::Complete).await?;
-    let Committed::Source(receipt) = step(db, facts, &Input::FinishCut(cut), None).await? else {
+    // Keep the publication future out of each enclosing LDAP operation.
+    let Committed::Source(receipt) =
+        Box::pin(step(db, facts, &Input::FinishCut(cut), None)).await?
+    else {
         return Err(Reason::Unavailable);
     };
     Ok(receipt)
