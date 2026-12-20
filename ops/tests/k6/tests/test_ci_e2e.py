@@ -588,9 +588,9 @@ class RestorationTests(unittest.TestCase):
                 parent.publish_case("iam-health", value)
 
     def test_browser_environment_carries_pinned_version_and_keeps_sandbox_tls(self):
-        state = dict(run_id="a" * 32, tools=dict(chromium=dict(path="/private/chrome", version="156.0.8078.73")))
+        state = dict(run_id="a" * 32, tools=dict(chromium=dict(path="/private/chrome", version="159.0.8154.112")))
         env = c.stimulus_environment(Path("/private/case"), Path("/private/campaign"), state, True)
-        self.assertEqual(env["K6_EXPECTED_BROWSER_VERSION"], "156.0.8078.73")
+        self.assertEqual(env["K6_EXPECTED_BROWSER_VERSION"], "159.0.8154.112")
         self.assertEqual(env["K6_BROWSER_EXECUTABLE_PATH"], "/private/chrome")
         self.assertEqual(env["K6_BROWSER_ARGS"], "enable-logging,log-level=2,log-file=" + str(Path("/private/case/private/chromium.log")))
         self.assertEqual(env["K6_BROWSER_DEBUG"], "false")

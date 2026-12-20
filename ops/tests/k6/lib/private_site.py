@@ -15,7 +15,7 @@ import time
 
 from safety import BROWSER_DIAGNOSTICS, Rejected, closed_browser_observation, confidential, private_path
 
-BROWSER_VERSION = "156.0.8078.73"
+BROWSER_VERSION = "159.0.8154.112"
 SITE_LIMIT = 1024
 HOST_LABELS = {
     "unprivileged_userns_clone": {"ZERO", "ONE"}, "apparmor_restrict_unprivileged_userns": {"ZERO", "ONE"},
