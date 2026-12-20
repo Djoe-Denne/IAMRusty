@@ -24,6 +24,7 @@ runs:
           echo 'SCCACHE_GHA_ENABLED=true'
           echo 'SCCACHE_GHA_VERSION=aiforall-rust-v1'
           echo 'SCCACHE_IGNORE_SERVER_IO_ERROR=1'
+          echo "SCCACHE_BASEDIRS=$GITHUB_WORKSPACE/.tmp/ci-clippy-base:$GITHUB_WORKSPACE"
         } >> "$GITHUB_ENV"
 
     - name: Authenticate release bytes before extraction or PATH publication

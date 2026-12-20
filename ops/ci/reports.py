@@ -2,15 +2,23 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import sys
+import urllib.parse
+import urllib.request
+import zipfile
 
-from pipeline import BUILD_JOBS, INTEGRATION_JOBS, INVENTORY, ROOT, evidence_identity, parse_execution_scope
+from pipeline import BUILD_JOBS, INTEGRATION_JOBS, INVENTORY, ROOT, SHA, evidence_identity, parse_execution_scope
 
 
 HOSTED_E2E_JOBS = frozenset(("k6-e2e", "e2e-pages-stage", "e2e-pages"))
+MAX_CLIPPY_ZIP = 128 * 1024 ** 2
+CLIPPY_FILES = frozenset(("clippy-production.jsonl", "clippy-tests.jsonl", "clippy.json", "clippy-receipt.json"))
 
 
 def clippy_packages(scope):
@@ -60,12 +68,12 @@ def status(needs, *, event, ref):
     if needs.get("plan", {}).get("result") != "success":
         raise ValueError("CI scope was not established")
     selection = parse_execution_scope(needs["plan"]["outputs"]["selection"])
-    if event != "pull_request" and not selection["full"]:
+    if event != "pull_request" and (not selection["full"] or not all(selection["build"].values())):
         raise ValueError("Only PRs may use a reduced CI scope")
     expected = {"fmt", "plan", "clippy", "web-coverage", "web-coverage-admission"}
     job_groups = {"build": BUILD_JOBS, "integration": INTEGRATION_JOBS}
-    full_only = {"infra-static", "apparatus-p0", "web"}
-    all_lanes = set(BUILD_JOBS.values()) | set(INTEGRATION_JOBS.values()) | full_only
+    full_only = {"infra-static", "apparatus-p0"}
+    all_lanes = set(BUILD_JOBS.values()) | set(INTEGRATION_JOBS.values()) | full_only | {"web"}
     if (needs["plan"]["outputs"].get("docs_only") == "true") != (selection["mode"] == "docs"):
         raise ValueError("Invalid documentation-only CI selection")
     if selection["mode"] == "docs":
@@ -85,6 +93,8 @@ def status(needs, *, event, ref):
     }
     if selection["full"]:
         selected_lanes.update(full_only)
+    if selection["web"]:
+        selected_lanes.add("web")
     if event == "pull_request" and selection["full"]:
         expected.add("dependency-review")
     elif needs.get("dependency-review", {}).get("result") != "skipped":
@@ -140,14 +150,145 @@ def status(needs, *, event, ref):
     return "Complete declared CI checks passed. Full coverage was submitted to Sonar."
 
 
+def verify_base_clippy_directory(directory, base_sha, root=ROOT):
+    """Admit a restored master Clippy directory only when toolchain, policy and SHA match."""
+    if not SHA.fullmatch(base_sha or ""):
+        raise ValueError("Invalid PR base SHA")
+    directory = Path(directory)
+    receipt = json.loads((directory / "clippy-receipt.json").read_text(encoding="utf-8"))
+    combined = complete_clippy_report(directory)
+    if (receipt.get("schema") != "aiforall.ci-clippy/v1"
+            or receipt.get("identity", {}).get("GITHUB_SHA") != base_sha
+            or receipt.get("report_sha256") != hashlib.sha256(combined).hexdigest()
+            or receipt.get("policy_sha256") != hashlib.sha256((Path(root) / ".cargo/config.toml").read_bytes()).hexdigest()
+            or receipt.get("toolchain_sha256") != hashlib.sha256((Path(root) / "rust-toolchain.toml").read_bytes()).hexdigest()
+            or receipt.get("package_args") != ["--workspace"]):
+        raise ValueError("Base Clippy report does not match current toolchain, policy or base SHA")
+    return receipt
+
+
+class _SafeArtifactRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, url):
+        parsed = urllib.parse.urlsplit(url)
+        if not (parsed.scheme == "https" and parsed.hostname and (
+            parsed.hostname == "api.github.com"
+            or parsed.hostname.endswith(".githubusercontent.com")
+            or parsed.hostname.endswith(".blob.core.windows.net")
+        )):
+            raise ValueError("Disallowed Clippy artifact redirect host")
+        redirected = super().redirect_request(request, fp, code, message, headers, url)
+        if redirected is not None and parsed.hostname != "api.github.com":
+            redirected.remove_header("Authorization")
+            redirected.remove_header("Cookie")
+        return redirected
+
+
+def acquire_base_clippy(base_sha, destination, *, environment=os.environ, root=ROOT, opener=None):
+    """Reuse an immutable master push Clippy artifact when available and policy-identical."""
+    if not SHA.fullmatch(base_sha or ""):
+        raise ValueError("Invalid PR base SHA")
+    repo = environment.get("GITHUB_REPOSITORY", "")
+    token = environment.get("GH_TOKEN", "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not token:
+        raise ValueError("Missing repository or token for base Clippy lookup")
+    client = urllib.request.build_opener(_SafeArtifactRedirect()) if opener is None else opener
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "aiforall-ci-clippy-base",
+    }
+
+    def api_json(suffix):
+        req = urllib.request.Request(f"https://api.github.com/repos/{repo}/{suffix}", headers=headers)
+        with client.open(req, timeout=30) as resp:
+            raw = resp.read(4 * 1024 ** 2 + 1)
+        if len(raw) > 4 * 1024 ** 2:
+            raise ValueError("Oversized GitHub API response")
+        return json.loads(raw.decode("utf-8"))
+
+    runs = api_json(
+        f"actions/workflows/ci.yml/runs?event=push&branch=master&head_sha={base_sha}&per_page=10"
+    ).get("workflow_runs", [])
+    eligible = sorted(
+        (r for r in runs if r.get("head_sha") == base_sha and r.get("event") == "push"
+         and r.get("head_branch") == "master" and r.get("path") == ".github/workflows/ci.yml"
+         and type(r.get("id")) is int and type(r.get("run_attempt")) is int),
+        key=lambda r: (r["id"], r["run_attempt"]),
+        reverse=True,
+    )
+    for run in eligible:
+        run_id, attempt = run["id"], run["run_attempt"]
+        artifact_name = f"clippy-a{attempt}"
+        artifacts = api_json(f"actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
+        matches = [
+            a for a in artifacts
+            if a.get("name") == artifact_name and a.get("expired") is False
+            and type(a.get("id")) is int and isinstance(a.get("digest"), str)
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", a["digest"])
+            and 0 < int(a.get("size_in_bytes", 0)) <= MAX_CLIPPY_ZIP
+            and a.get("workflow_run", {}).get("head_sha") == base_sha
+        ]
+        if len(matches) != 1:
+            continue
+        item = matches[0]
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/actions/artifacts/{item['id']}/zip",
+            headers=headers,
+        )
+        buf = io.BytesIO()
+        digest = hashlib.sha256()
+        with client.open(req, timeout=60) as resp:
+            while chunk := resp.read(1024 * 1024):
+                if buf.tell() + len(chunk) > MAX_CLIPPY_ZIP:
+                    raise ValueError("Clippy artifact zip exceeds limit")
+                digest.update(chunk)
+                buf.write(chunk)
+        if "sha256:" + digest.hexdigest() != item["digest"]:
+            raise ValueError("Clippy artifact API digest mismatch")
+        buf.seek(0)
+        staging = Path(destination)
+        if staging.exists():
+            for child in staging.iterdir():
+                if child.is_file() and not child.is_symlink():
+                    child.unlink()
+        else:
+            staging.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(buf) as archive:
+            infos = archive.infolist()
+            names = {info.filename for info in infos}
+            if len(infos) != len(CLIPPY_FILES) or names != CLIPPY_FILES:
+                raise ValueError("Unexpected Clippy artifact archive members")
+            for info in infos:
+                if (stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
+                        or info.flag_bits & 1 or info.file_size > MAX_CLIPPY_ZIP):
+                    raise ValueError("Invalid Clippy archive entry")
+                (staging / info.filename).write_bytes(archive.read(info))
+        verify_base_clippy_directory(staging, base_sha, root=root)
+        return run_id, attempt
+    raise ValueError("No verified master Clippy artifact available for base SHA")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("clippy-packages", "clippy-create", "clippy-verify", "status"))
+    parser.add_argument(
+        "command",
+        choices=("clippy-packages", "clippy-create", "clippy-verify", "clippy-acquire-base", "status"),
+    )
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--producer-attempt")
+    parser.add_argument("--base")
     args = parser.parse_args()
     if args.command == "clippy-packages":
         print("\n".join(clippy_packages(parse_execution_scope(os.environ["CI_EXECUTION_SCOPE"]))))
+        return 0
+    if args.command == "clippy-acquire-base":
+        try:
+            run_id, attempt = acquire_base_clippy(args.base, args.directory)
+        except Exception as error:
+            print(f"Base Clippy artifact unavailable ({error}); falling back to local base compilation.")
+            return 1
+        print(f"Reused verified master Clippy artifact from run {run_id} attempt {attempt} for {args.base}.")
         return 0
     if args.command == "status":
         message = status(json.loads(os.environ["CI_NEEDS"]),

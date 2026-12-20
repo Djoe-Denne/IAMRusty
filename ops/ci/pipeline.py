@@ -16,10 +16,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 # These are workflow identities, not executable input supplied by a PR.
 GROUPS = {
-    "iam": ("services/IAMRusty", 4),
+    "iam": ("services/IAMRusty", 5),
     "telegraph": ("services/Telegraph", 4),
-    "hive": ("services/Hive", 2),
-    "manifesto": ("services/Manifesto", 3),
+    "hive": ("services/Hive", 3),
+    "manifesto": ("services/Manifesto", 4),
     "lazaret": ("services/Lazaret", 2),
     "oauth": ("services/OAuthConnect", 1),
     "work-connect": ("services/WorkConnect", 1),
@@ -40,6 +40,7 @@ BUILD_JOBS = {
     "work-connect": "build-work-connect",
     "sentinel-sync": "build-sentinel", "ext-authz": "build-ext-authz",
 }
+K6_PRODUCER_BUILDS = frozenset(("iam", "oauth", "ext-authz", "monolith"))
 INTEGRATION_JOBS = {
     "iam": "test-iam", "telegraph": "test-telegraph", "hive": "test-hive",
     "manifesto": "test-manifesto", "sentinel-sync": "test-sentinel",
@@ -48,14 +49,24 @@ INTEGRATION_JOBS = {
 }
 
 
-def execution_scope(mode, *, builds=(), integration=()):
-    if mode == "full":
-        builds, integration = BUILD_JOBS, INTEGRATION_JOBS
-    elif mode == "docs":
-        builds, integration = (), ()
-    elif mode != "services":
-        raise ValueError("Unknown CI execution mode")
+def execution_scope(mode, *, builds=(), integration=(), web=None):
     builds, integration = set(builds), set(integration)
+    if mode == "full":
+        builds = builds if builds else set(BUILD_JOBS)
+        if builds not in (set(BUILD_JOBS), set(K6_PRODUCER_BUILDS)):
+            raise ValueError("Full execution scope requires complete or k6-producer builds")
+        integration = set(INTEGRATION_JOBS)
+        web_enabled = True if web is None else bool(web)
+        if not web_enabled:
+            raise ValueError("Full execution scope requires Web smoke")
+    elif mode == "docs":
+        if builds or integration or web:
+            raise ValueError("Documentation-only scope cannot enable builds, suites or Web")
+        web_enabled = False
+    elif mode == "services":
+        web_enabled = bool(web)
+    else:
+        raise ValueError("Unknown CI execution mode")
     if not builds <= BUILD_JOBS.keys() or not integration <= INTEGRATION_JOBS.keys():
         raise ValueError("Unrecognized build or integration group")
     coverage = sorted(integration & INVENTORY["coverage"].keys())
@@ -64,7 +75,7 @@ def execution_scope(mode, *, builds=(), integration=()):
     ):
         raise ValueError("Service selection must cover selected builds and include coverage")
     return {
-        "mode": mode, "full": mode == "full",
+        "mode": mode, "full": mode == "full", "web": web_enabled,
         "build": {group: group in builds for group in BUILD_JOBS},
         "integration": {group: group in integration for group in INTEGRATION_JOBS},
         "coverage": coverage, "has_coverage": bool(coverage),
@@ -76,14 +87,16 @@ def parse_execution_scope(raw):
     if not isinstance(plan, dict) or not all(isinstance(plan.get(k), dict)
                                              for k in ("build", "integration")):
         raise ValueError("Invalid CI execution scope")
+    if any(type(plan.get(flag)) is not bool for flag in ("full", "web", "has_coverage")):
+        raise ValueError("Inconsistent CI execution scope")
     canonical = execution_scope(
         plan.get("mode"),
         builds=(k for k, enabled in plan["build"].items() if enabled is True),
         integration=(k for k, enabled in plan["integration"].items() if enabled is True),
+        web=plan.get("web"),
     )
     if (plan != canonical or any(type(value) is not bool
-                                 for k in ("build", "integration") for value in plan[k].values())
-            or type(plan.get("full")) is not bool or type(plan.get("has_coverage")) is not bool):
+                                 for k in ("build", "integration") for value in plan[k].values())):
         raise ValueError("Inconsistent CI execution scope")
     return canonical
 
@@ -258,20 +271,76 @@ def partition(targets, count, index):
     ]
 
 
-def test_partition(targets, group, index):
-    """Preserve Telegraph's first shard and split only its former second shard."""
-    if group != "telegraph":
-        return partition(targets, GROUPS[group][1], index)
-    if not 0 <= index < 4:
+TARGET_WEIGHTS = {
+    ("iam-service", "auth_totp"): 160,
+    ("iam-service", "auth_password_reset"): 105,
+    ("iam-service", "browser_session"): 65,
+    ("iam-service", "auth_complete_registration"): 55,
+    ("iam-service", "auth_email_password"): 50,
+    ("iam-service", "outbox_tests"): 45,
+    ("iam-service", "work_connection_writer"): 43,
+    ("iam-service", "oauth_cleanup_lifecycle"): 40,
+    ("iam-service", "signing_admission"): 38,
+    ("iam-service", "auth_transactions_postgres"): 36,
+    ("iam-service", "profile_email_verification"): 35,
+    ("iam-service", "sqs_event_routing_tests"): 30,
+    ("iam-service", "app_cleanup_supervision"): 22,
+    ("iam-service", "auth_resend_verification"): 18,
+    ("iam-service", "user"): 16,
+    ("iam-service", "browser_recovery_race"): 15,
+    ("telegraph-service", "notification_created_routing_test"): 80,
+    ("telegraph-service", "user_email_verified_event_test"): 65,
+    ("telegraph-service", "user_signup_event_test"): 60,
+    ("telegraph-service", "password_reset_requested_event_test"): 55,
+    ("telegraph-service", "profile_email_verification_event_test"): 50,
+    ("telegraph-service", "event_consumer_resilience_test"): 48,
+    ("telegraph-service", "outbox_runtime_tests"): 45,
+    ("telegraph-service", "outbox_tests"): 40,
+    ("telegraph-service", "notification_http_endpoints_test"): 38,
+    ("telegraph-service", "notification_business_logic_test"): 35,
+    ("telegraph-service", "notification_error_scenarios_test"): 35,
+}
+
+
+def target_weight(item):
+    if item in TARGET_WEIGHTS:
+        return TARGET_WEIGHTS[item]
+    package, name = item
+    if name == "common":
+        return 1
+    if package.endswith("-service") or package in ("sentinel-sync", "ext-authz", "oodhive-monolith"):
+        return 25
+    if package.endswith("-infra"):
+        return 8
+    return 3
+
+
+def lpt_partition(targets, count, index):
+    """Deterministic Longest-Processing-Time greedy bin-packing across shards."""
+    if count < 1 or not 0 <= index < count:
         raise ValueError("Invalid test partition")
-    if index == 0:
-        return partition(targets, 2, 0)
-    split = partition(targets, 2, 1)
-    isolated = {
-        ("telegraph-service", "notification_created_routing_test"): 1,
-        ("telegraph-service", "user_email_verified_event_test"): 3,
-    }
-    return [target for target in split if isolated.get(target, 2) == index]
+    if count == 1:
+        return sorted(targets)
+    bins = [[] for _ in range(count)]
+    loads = [0] * count
+    ordered = sorted(
+        targets,
+        key=lambda item: (
+            -target_weight(item),
+            int.from_bytes(hashlib.sha256("\0".join(item).encode()).digest()[:8], "big"),
+            item,
+        ),
+    )
+    for item in ordered:
+        chosen = min(range(count), key=lambda shard: (loads[shard], len(bins[shard]), shard))
+        bins[chosen].append(item)
+        loads[chosen] += target_weight(item)
+    return sorted(bins[index])
+
+
+def test_partition(targets, group, index):
+    """Balance whole-target integration shards deterministically by execution weight."""
+    return lpt_partition(targets, GROUPS[group][1], index)
 
 
 def coverage_features(group, packages):
@@ -300,16 +369,52 @@ def coverage_commands(data, group, lane, shard, root=ROOT):
         return [[*common, *args, *coverage_features(group, eligible), "--lib", "--bins"]]
     if lane != "tests":
         raise ValueError("Unknown coverage lane")
-    selected = test_partition(test_targets(data, group, root), group, shard)
-    commands = []
+    all_targets = test_targets(data, group, root)
+    defined_by_pkg = {}
+    for pkg_name, target_name in all_targets:
+        defined_by_pkg.setdefault(pkg_name, set()).add(target_name)
+    selected = test_partition(all_targets, group, shard)
+    selected_set = set(selected)
+    batches = []
     for package in packages:
-        names = [name for pkg, name in selected if pkg == package["name"]]
-        if names:
-            commands.append([
-                *common, "--package", package["name"], *coverage_features(group, [package]),
-                *[arg for name in names for arg in ("--test", name)],
-            ])
-    return commands
+        pkg_name = package["name"]
+        names = [name for pkg, name in selected if pkg == pkg_name]
+        if not names:
+            continue
+        feat = tuple(coverage_features(group, [package]))
+        placed = False
+        for batch in batches:
+            if batch["feat"] != feat:
+                continue
+            candidate_pkgs = [*batch["pkgs"], pkg_name]
+            candidate_names = batch["names"] | set(names)
+            if all(
+                (p_chk, t_chk) in selected_set
+                for p_chk in candidate_pkgs
+                for t_chk in candidate_names
+                if t_chk in defined_by_pkg.get(p_chk, ())
+            ):
+                batch["pkgs"].append(pkg_name)
+                batch["ordered_names"].extend(n for n in names if n not in batch["names"])
+                batch["names"].update(names)
+                placed = True
+                break
+        if not placed:
+            batches.append({
+                "feat": feat,
+                "pkgs": [pkg_name],
+                "ordered_names": list(names),
+                "names": set(names),
+            })
+    return [
+        [
+            *common,
+            *[arg for p in batch["pkgs"] for arg in ("--package", p)],
+            *batch["feat"],
+            *[arg for name in batch["ordered_names"] for arg in ("--test", name)],
+        ]
+        for batch in batches
+    ]
 
 
 def target_assignment(data, group, lane, shard, root=ROOT):
@@ -391,6 +496,16 @@ def matrix_for(data, group, root=ROOT):
         if test_partition(targets, group, index):
             rows.append({"lane": "tests", "shard": index})
     return {"include": rows}
+
+
+def matrices_for_scope(data, scope, root=ROOT):
+    if scope["mode"] == "docs":
+        return {group: {"include": []} for group in INVENTORY["coverage"]}
+    selected = set(scope["coverage"])
+    return {
+        group: matrix_for(data, group, root) if group in selected else {"include": []}
+        for group in INVENTORY["coverage"]
+    }
 
 
 def coverage_inputs(directory, expected, identity, job_pages):
