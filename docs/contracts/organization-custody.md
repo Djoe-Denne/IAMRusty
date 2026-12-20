@@ -197,3 +197,20 @@ use synthetic messages, attachment chunks and manifests, drafts, indexes,
 embeddings, prompts and generated output. They establish the storage
 primitive's behavior only. They do not qualify independent applications,
 physical backups, third-party inference or a production job queue.
+
+### Qualification record
+
+The [hosted run on `922677ca`](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738)
+completed all 52 organization checks with the real TLS provider. The
+writer observed three policies, two versions, two independent data keys
+and nonces, two rewrapped records, two snapshots, three verified restorations
+and one refused restoration check. Manifesto stored only the reference
+and revision alongside the public placeholder. Both cleanup receipts and
+certificate restoration passed. The final GitHub revision check failed
+because `master` advanced during the campaign. These observations describe
+the tested tree, not the freshness of a later pull request.
+
+In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, median
+write and read latency for 11 records was 9.877 and 8.789 ms. Deliberate
+destruction of an old version made the dependent snapshot unrecoverable;
+loss of connectivity alone left the dependency status undetermined.

@@ -4,7 +4,7 @@ title: Revoke or restore access to protected organization content
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-20T03:23:05Z'
+updated_date: '2026-12-20T07:57:43Z'
 labels:
   - enterprise
   - business
@@ -33,13 +33,15 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 E1 - Every new protected read, write, search, backup restoration or AI operation needs current KMS authorization. Revocation, refusal or unavailability blocks new use without a grace period, even with cached material or an open session.
-- [ ] #2 E2 - A queued job must satisfy the same rule when it starts. No plaintext fallback, alternative platform key or unprotected copy is used. Already disclosed content cannot be recalled.
-- [ ] #3 E3 - Only the minimal administration and recovery information needed to diagnose and restore key access remains available. Other organizations and personal accounts remain usable.
-- [ ] #4 E4 - After access is restored and positively verified, authorized operations can resume. I can review the time, scope and outcome of connection, rotation, withdrawal and restoration events without seeing private content or key material.
+- [x] #2 E2 - A queued job must satisfy the same rule when it starts. No plaintext fallback, alternative platform key or unprotected copy is used. Already disclosed content cannot be recalled.
+- [x] #3 E3 - Only the minimal administration and recovery information needed to diagnose and restore key access remains available. Other organizations and personal accounts remain usable.
+- [x] #4 E4 - After access is restored and positively verified, authorized operations can resume. I can review the time, scope and outcome of connection, rotation, withdrawal and restoration events without seeing private content or key material.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Withdrawal and recovery qualification tracked in STORY-035.01. No reusable authorization or data key and no automatic reopening after a refusal.
+
+E2–E4: the [hosted case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) exercised provider withdrawal between scheduling and execution, no fallback, recovery-only administration, independent availability and positively verified resumption. E1 was demonstrated on deployed project reads, writes, search and restore, and synthetic records only for AI. Independent AI processing remains unverified. Updated merge and visual review remain open.
 <!-- SECTION:NOTES:END -->

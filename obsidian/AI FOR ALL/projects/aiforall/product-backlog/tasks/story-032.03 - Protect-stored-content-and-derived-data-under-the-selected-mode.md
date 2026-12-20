@@ -4,7 +4,7 @@ title: Protect stored content and derived data under the selected mode
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T03:19:41Z'
+updated_date: '2026-12-20T07:57:40Z'
 labels:
   - enterprise
   - technical
@@ -42,4 +42,6 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 
 <!-- SECTION:NOTES:BEGIN -->
 Backend k6 E2E: required (E1-E2). The Manifesto writer, protected project reads and bounded search require the real Hive custody command, Transit, and current organization access. Unimplemented content surfaces must remain closed.
+
+At [c64cb746](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) the actual Manifesto project writer retained one opaque reference and the Hive writer reported distinct keys and nonces for current and historical data. Authorized project search, denial and two application snapshots were exercised. Native tests used synthetic records for the other categories. Those records do not exercise separate messaging, attachment, vector or inference services. Keep the cross-application examples open.
 <!-- SECTION:NOTES:END -->

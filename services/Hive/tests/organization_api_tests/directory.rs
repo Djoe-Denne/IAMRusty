@@ -261,10 +261,19 @@ async fn explicit_rules_and_withdrawals_override_a_live_cached_grant_only_in_the
         read(&client, &base, peers.manual, StatusCode::FORBIDDEN).await;
         read(&client, &format!("{url}/api/organizations/{}",other.id), peers.manual, StatusCode::OK).await;
         visible_memberships(&client, &url, peers.manual, &[other.id]).await;
-        let status = admin(json!({"action":"check_withdrawal","issuer":PLATFORM_ISSUER,"subject":peers.manual}))
+        let target = json!({"action":"check_withdrawal","issuer":PLATFORM_ISSUER,"subject":peers.manual});
+        let status = admin(target.clone())
             .send().await.unwrap().json::<Value>().await.unwrap();
         assert_eq!(status["effective"], true);
         assert_eq!(status["associated"], false);
+        // A previous positive report cannot stand in for live withdrawal evidence.
+        peers.unavailable.store(true, Ordering::SeqCst);
+        let unknown = admin(target.clone()).send().await.unwrap();
+        assert_eq!(unknown.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(unknown.bytes().await.unwrap().is_empty());
+        peers.unavailable.store(false, Ordering::SeqCst);
+        let restored = admin(target).send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(restored["effective"], true);
         uncertain_approval(&fixture, &client, &endpoint, org.id, owner, &peers).await;
     }).await;
 }

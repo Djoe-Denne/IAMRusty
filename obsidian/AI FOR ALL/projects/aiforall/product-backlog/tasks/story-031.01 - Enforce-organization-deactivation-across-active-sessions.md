@@ -4,7 +4,7 @@ title: Enforce organization deactivation across active sessions
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:53Z'
-updated_date: '2026-12-20T06:29:09Z'
+updated_date: '2026-12-20T07:52:26Z'
 labels:
   - enterprise
   - technical
@@ -39,7 +39,7 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 <!-- AC:BEGIN -->
 - [x] #1 E1 - Demonstrate that after confirmed deactivation neither a pre-existing sign-in nor a new sign-in can use protected organization resources, even with direct privileges or delayed projections.
 - [x] #2 E2 - Verify the unaffected account and second organization, distinguish loss of group access from deactivation and prove that delayed updates do not reactivate the person.
-- [ ] #3 E3 - Qualify both directory and SCIM inputs before delivery. Record the distinction between received, pending and effective withdrawal; an unavailable downstream must not be reported as completed.
+- [x] #3 E3 - Qualify both directory and SCIM inputs before delivery. Record the distinction between received, pending and effective withdrawal; an unavailable downstream must not be reported as completed.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -50,4 +50,6 @@ Backend k6 E2E: required for current and new sessions, delayed projections, alte
 Hive it-2fe438a9dd1b41bc81579600d86d3bea: 26/26 native tests. A cached allow and previous membership are denied after withdrawal and unlink; another organization remains available. A lost approval reply pins the original role until retirement acknowledges the writer outcome. Private peers are scripted. Manifesto project visibility tests: 7/7. Live multi-service checks remain open.
 
 E1–E2: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) confirmed denial for existing and alternate sessions, retained other-organization access, and distinguished the final group removal from a population block. Newer positive state alone did not reopen access. A fresh approved review was necessary. Hive's native cached-grant test adds the delayed projection control. E3 has both inputs and current withdrawal reports; an interrupted deployment check follows.
+
+E3: [auth-work-ldap at 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) confirmed both the sealed LDAP and SCIM paths. Report reception and a pending notification are separate from a live denial. The writer recorded three withdrawals and one recovery. After a successful effective report, the native Hive test required a 503 with an empty body while the downstream was unavailable and a new positive observation on recovery (organization_api_tests, it-762f0dfd7fdb48fd8bf32d0f1cb57819, 26/26). This strengthens the original cached-allow check. The final hosted freshness job must be repeated after the base change.
 <!-- SECTION:NOTES:END -->
