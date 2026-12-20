@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-20T06:12:01Z'
+updated_date: '2026-12-20T07:47:03Z'
 labels:
   - enterprise
   - technical
@@ -35,7 +35,7 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 E1 - Verify initial and subsequent imports, renames, membership changes and explicit deactivation with representative LDAP and AD fixtures. Confirm no writes to the source directory.
-- [ ] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
+- [x] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -58,4 +58,6 @@ Delivery waiver: the user explicitly requested pushing this backlog update and m
 The sealed export reader now has a separate AD DS path for binary identity, explicit account status, member range continuation and primary group resolution. Representative BER fixtures are not a Microsoft qualification. See docs/contracts/controlled-directory-provisioning.md. Backend k6 E2E: required for E1–E2.
 
 2026-12-20 representative AD export: five native work-connect-infra AD tests passed, including interrupted read, restart at the original seal, same-GUID rename and explicit deactivation, removal of a direct membership, retained primary group, prior target and operation-tag checks. The LDAPS service is scripted. It does not qualify a Microsoft domain controller. See docs/contracts/controlled-directory-provisioning.md. The deployed OpenLDAP gate is tracked separately.
+
+E2: auth-work-ldap on [65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) temporarily removed the second sealed endpoint. The incomplete report preserved the published revision and group, showed zero withdrawals and retained prior access. The next complete pull after restoration established revision 2 and one effective withdrawal. The independent AD DS reader simulation also exercises resume from the identical seal. Actual Microsoft AD DS remains unqualified for E1. The hosted job's final base check requires a fresh run.
 <!-- SECTION:NOTES:END -->

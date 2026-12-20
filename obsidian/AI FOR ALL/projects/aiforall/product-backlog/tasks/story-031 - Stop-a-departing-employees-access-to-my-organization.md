@@ -4,7 +4,7 @@ title: Stop a departing employee's access to my organization
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T06:29:09Z'
+updated_date: '2026-12-20T07:47:04Z'
 labels:
   - enterprise
   - business
@@ -35,7 +35,7 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 <!-- AC:BEGIN -->
 - [x] #1 E1 - Once deactivation or removal from the authoritative population is confirmed, the next protected action in this organization is denied, including actions using manually granted or inherited rights.
 - [x] #2 E2 - Signing in another way does not restore access to the blocked organization. The person's account and access to unrelated organizations remain usable under their own rules.
-- [ ] #3 E3 - An incomplete import, an outage or departure from a single group does not deactivate the person. A confirmed deactivation takes precedence over any group mapping.
+- [x] #3 E3 - An incomplete import, an outage or departure from a single group does not deactivate the person. A confirmed deactivation takes precedence over any group mapping.
 - [x] #4 E4 - An administrator can tell whether access withdrawal has taken effect. Queuing a change alone does not count as completion.
 <!-- AC:END -->
 
@@ -45,4 +45,6 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 Backend k6 E2E: required. Prove a current denial on the same bound session and on a fresh authentication, with independent organization access and a separate recovery decision.
 
 E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) observed current denials after each authoritative input and the administrator's effective status. The original account could still sign in through Altair and read the control organization. Affected organization and project access stayed blocked. A missing source read is being qualified separately.
+
+E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) preserved direct access through the incomplete cut and differentiated loss of group support from deactivation. A complete sealed withdrawal and a separate SCIM deactivation denied protected actions by existing sessions and alternate sign-in. A later positive record did not override the block. The hosted revision must be refreshed after the base change.
 <!-- SECTION:NOTES:END -->

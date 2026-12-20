@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T06:29:04Z'
+updated_date: '2026-12-20T07:47:03Z'
 labels:
   - enterprise
   - epic
@@ -70,4 +70,8 @@ Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. T
 Enterprise browser access: [CI 50587546628](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50587546628) and [hosted k6 50588054831](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588054831), attempt 1, ec648a51 + 37a5ea7f tested as 7ccaa3e5. All 16 cases, 388 named checks and 345 expected HTTP requests passed. This includes both federated logouts, recovery cutoff, the Chromium sandbox and writer checks. SAN restoration, package and campaign cleanup passed. The new browser interruption checks, directory and key custody extensions require their own current verdicts. The Microsoft and independent content integration limits remain open.
 
 Directory deployment: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527), attempt 1, e68fbe79 + 37a5ea7f tested as afea7257. All 16 cases, 463 checks and 450 HTTP requests passed. The writer reported three managed sources, two confirmed targets, 15 SCIM changes, two sealed publications, three withdrawals, one recovery and zero open work sessions. Sandbox, SAN restoration, package and campaign cleanup passed. CI 50587546551 separately failed the OAuth cleanup observer; the next revision isolates that actor. The Microsoft profiles, additional interruption tests and organization protection require their own evidence.
+
+PR #153 merged as 4188f1ff. Tree 20ec16f94a10689a2dfbedac80441d5f1e443f36 is identical to the accepted head 683df573. [CI 50594163513](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50594163513) and [hosted k6 50594649028](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50594649028) passed: 16 cases, 392 named checks, 345 requests, final writer correlation, SAN restoration and clean release. The earlier failed retention check is retained separately. This establishes STORY-026 and STORY-027, without extending the result to managed Windows.
+
+The [directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) executed the exact 4efd136c candidate on 37a5ea7f as 65d896b0: 16 cases, 470 checks and 457 requests, writer correlation, SAN restoration and both cleanups passed. The separate freshness job failed when #153 merged. These are historical observations; a fresh campaign must validate the current PR merge.
 <!-- SECTION:NOTES:END -->
