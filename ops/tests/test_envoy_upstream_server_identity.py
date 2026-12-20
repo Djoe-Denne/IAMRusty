@@ -77,5 +77,59 @@ class UpstreamServerIdentityTests(unittest.TestCase):
             with self.subTest(cluster=cluster):
                 self.assertEqual(issued[short], "DNS:" + KIND_NAMES[cluster])
 
+    def test_public_listeners_enforce_path_normalization_header_stripping_and_internal_404s(self):
+        configs = {
+            "compose": yaml.safe_load((ROOT / "ops/deploy/mesh/envoy.yaml").read_text(encoding="utf-8")),
+            "kind-mesh": self.envoy_config(
+                yaml.safe_load_all((ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml").read_text(encoding="utf-8"))
+            ),
+            "k6-ci": yaml.safe_load((ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8")),
+        }
+        self.assertIn("admin", configs["compose"])
+        self.assertIn("admin", configs["k6-ci"])
+        required_stripped = {
+            "x-iam-session-fallback-token",
+            "x-iam-checkpoint-token",
+            "x-iam-reset-delivery-token",
+        }
+        required_denied_prefixes = {
+            "/iam/internal/auth/",
+            "/iam/internal/organizations/",
+            "/iam/internal/reset-delivery/",
+            "/iam/mesh/",
+        }
+        for label, config in configs.items():
+            with self.subTest(config=label):
+                if "admin" in config:
+                    self.assertEqual(
+                        config["admin"]["address"]["socket_address"]["address"],
+                        "127.0.0.1",
+                    )
+                for listener in config["static_resources"]["listeners"]:
+                    hcm = listener["filter_chains"][0]["filters"][0]["typed_config"]
+                    self.assertIs(hcm.get("normalize_path"), True)
+                    self.assertIs(hcm.get("merge_slashes"), True)
+                    self.assertEqual(
+                        hcm.get("path_with_escaped_slashes_action"),
+                        "UNESCAPE_AND_REDIRECT",
+                    )
+                    vhost = hcm["route_config"]["virtual_hosts"][0]
+                    stripped = set(vhost.get("request_headers_to_remove", ()))
+                    self.assertTrue(required_stripped <= stripped, f"{label} missing {required_stripped - stripped}")
+                    routes = vhost["routes"]
+                    iam_catchall_idx = next(
+                        idx for idx, route in enumerate(routes)
+                        if route.get("match") == {"prefix": "/iam/"}
+                    )
+                    denied_prefixes = {
+                        route["match"].get("prefix")
+                        for route in routes[:iam_catchall_idx]
+                        if route.get("direct_response", {}).get("status") == 404
+                    }
+                    self.assertTrue(
+                        required_denied_prefixes <= denied_prefixes,
+                        f"{label} missing 404 prefixes {required_denied_prefixes - denied_prefixes}",
+                    )
+
 if __name__ == "__main__":
     unittest.main()

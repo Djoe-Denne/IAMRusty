@@ -12,7 +12,6 @@ use readiness::{attach_ready, ReadinessProbe};
 use rustycog::http::{AppState, RouteBuilder};
 use std::sync::Arc;
 
-use crate::handlers::mesh_echo::mesh_echo_headers;
 use crate::handlers::profile_email_verification;
 use crate::handlers::session_checkpoint::session_checkpoint;
 use crate::handlers::totp;
@@ -157,10 +156,6 @@ pub fn create_router(
     let mut router = builder
         .into_router()
         .merge(browser)
-        .route(
-            "/mesh/echo-headers",
-            axum::routing::get(mesh_echo_headers).post(mesh_echo_headers),
-        )
         .layer(middleware::from_fn(rate_limit_auth))
         .layer(middleware::from_fn(browser_session::response_policy))
         .layer(Extension(idp));

@@ -149,9 +149,6 @@ playwright-report/
 /.serena/cache/
 /.serena/project.local.yml
 
-# Docker
-.dockerignore
-
 # Project specific
 # Add any project-specific patterns here
 

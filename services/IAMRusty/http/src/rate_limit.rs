@@ -23,11 +23,23 @@ const MAX_AUTH_BODY: usize = 16 * 1024;
 const MAX_XFF_BYTES: usize = 1024;
 const MAX_XFF_HOPS: usize = 8;
 
-static INTERNAL_TOKEN: OnceLock<String> = OnceLock::new();
+struct ExpectedInternalToken {
+    len: usize,
+    sha256: [u8; 32],
+}
+
+static INTERNAL_TOKEN: OnceLock<ExpectedInternalToken> = OnceLock::new();
 
 /// Configure the shared secret required by internal `IdP` token routes.
 pub fn configure_internal_service_token(token: impl Into<String>) {
-    let _ = INTERNAL_TOKEN.set(token.into());
+    use sha2::Digest as _;
+
+    let token = token.into();
+    let sha256 = Sha256::digest(token.as_bytes()).into();
+    let _ = INTERNAL_TOKEN.set(ExpectedInternalToken {
+        len: token.len(),
+        sha256,
+    });
 }
 
 /// Required header value for `/internal/{provider}/token` and `/revoke`.
@@ -36,32 +48,39 @@ pub fn configure_internal_service_token(token: impl Into<String>) {
 ///
 /// Returns [`StatusCode::FORBIDDEN`] when the shared secret is unset or the header does not match.
 pub fn require_internal_service_token(headers: &HeaderMap) -> Result<(), StatusCode> {
-    let expected = INTERNAL_TOKEN.get().map_or("", String::as_str);
-    if expected.is_empty() {
+    use sha2::Digest as _;
+    use subtle::ConstantTimeEq as _;
+
+    let Some(expected) = INTERNAL_TOKEN.get() else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    if expected.len == 0 {
         return Err(StatusCode::FORBIDDEN);
     }
     let presented = headers
         .get("x-iam-internal-token")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    if constant_time_token_eq(presented.as_bytes(), expected.as_bytes()) {
+        .map_or(&[][..], axum::http::HeaderValue::as_bytes);
+    let presented_digest: [u8; 32] = Sha256::digest(presented).into();
+    let digest_match = presented_digest.ct_eq(&expected.sha256);
+    let len_match = presented.len().ct_eq(&expected.len);
+    if bool::from(digest_match & len_match) {
         Ok(())
     } else {
         Err(StatusCode::FORBIDDEN)
     }
 }
 
-/// Compare two buffers without exiting on the first differing byte.
-/// Length mismatch is folded into the accumulator; both sides are always scanned.
+/// Compare two secret token buffers in constant time without leaking length
+/// boundaries via data-dependent loop iterations or branches.
 pub(crate) fn constant_time_token_eq(left: &[u8], right: &[u8]) -> bool {
-    let max_len = left.len().max(right.len());
-    let mut acc = left.len() ^ right.len();
-    for i in 0..max_len {
-        let l = left.get(i).copied().unwrap_or(0);
-        let r = right.get(i).copied().unwrap_or(0);
-        acc |= usize::from(l ^ r);
-    }
-    acc == 0
+    use sha2::Digest as _;
+    use subtle::ConstantTimeEq as _;
+
+    let left_digest = Sha256::digest(left);
+    let right_digest = Sha256::digest(right);
+    let digest_match = left_digest.ct_eq(&right_digest);
+    let len_match = left.len().ct_eq(&right.len());
+    bool::from(digest_match & len_match)
 }
 
 pub(crate) fn is_limited_path(path: &str) -> bool {
@@ -834,7 +853,19 @@ mod tests {
     #[test]
     fn internal_token_different() {
         configure_internal_service_token("iam-handler-unit-token");
-        assert!(!constant_time_token_eq(b"same-secret", b"other-secret"));
+        assert!(!constant_time_token_eq(b"same-secret", b"diff-secret"));
+        assert!(!constant_time_token_eq(
+            b"iam-handler-unit-token",
+            b"iam-handler-unit-tokeX"
+        ));
+        assert_eq!(
+            require_internal_service_token(&HeaderMap::new()),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            require_internal_service_token(&headers_with_token("iam-handler-unit-tokeX")),
+            Err(StatusCode::FORBIDDEN)
+        );
         assert_eq!(
             require_internal_service_token(&headers_with_token("wrong-handler-unit-token")),
             Err(StatusCode::FORBIDDEN)

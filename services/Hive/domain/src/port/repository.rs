@@ -138,6 +138,16 @@ pub trait OrganizationMemberReadRepository: Send + Sync {
         &self,
         organization_id: &Uuid,
     ) -> Result<i64, DomainError>;
+
+    /// Return `true` when at least one other active member holds an owner role
+    /// or matches the organization's attributed primary owner principal.
+    #[must_use = "await the future"]
+    async fn has_other_active_owner(
+        &self,
+        organization_id: &Uuid,
+        excluded_user_id: &Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError>;
 }
 
 /// Write operations for `OrganizationMember` entities
@@ -349,6 +359,10 @@ pub trait OrganizationInvitationWriteRepository: Send + Sync {
     /// Delete invitation by ID
     #[must_use = "await the future"]
     async fn delete_by_id(&self, id: &Uuid) -> Result<(), DomainError>;
+
+    /// Atomically transition an invitation from `Pending` to `Cancelled`.
+    #[must_use = "await the future"]
+    async fn cancel_pending(&self, organization_id: &Uuid, id: &Uuid) -> Result<bool, DomainError>;
 }
 
 /// Combined `OrganizationInvitation` repository

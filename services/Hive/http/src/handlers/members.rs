@@ -45,7 +45,10 @@ fn member_command_error(error: &rustycog::command::CommandError) -> HttpError {
         HttpError::Conflict {
             message: "MEMBER_PRINCIPAL_AMBIGUOUS".into(),
         }
-    } else if code == "PRINCIPAL_INVALID" || code == "PRINCIPAL_INCOMPATIBLE" {
+    } else if matches!(
+        code,
+        "PERMISSION_DENIED" | "PRINCIPAL_INVALID" | "PRINCIPAL_INCOMPATIBLE"
+    ) {
         HttpError::Forbidden
     } else {
         HttpError::Internal {

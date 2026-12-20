@@ -86,6 +86,10 @@ fn routes(dist: &Path) -> Router {
             header::REFERRER_POLICY,
             HeaderValue::from_static("no-referrer"),
         ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+        ))
         .route_layer(middleware::from_fn(require_canonical_resource_path));
 
     let assets = Router::new()
@@ -107,6 +111,10 @@ fn routes(dist: &Path) -> Router {
         .merge(shell)
         .merge(assets)
         .route("/_web/health", get(|| async { "ok" }))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
 }
 
 #[tokio::main]
@@ -132,6 +140,7 @@ mod tests {
 
     fn assert_shell_policy(response: &Response, shell: bool) {
         let headers = response.headers();
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         if shell {
             let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
             assert!(csp.split("; ").any(|rule| rule == "script-src 'self'"));
@@ -139,9 +148,14 @@ mod tests {
             assert!(csp.split("; ").any(|rule| rule == "img-src 'self' https:"));
             assert!(csp.split("; ").any(|rule| rule == "frame-ancestors 'none'"));
             assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+            assert_eq!(
+                headers["permissions-policy"],
+                "camera=(), microphone=(), geolocation=()"
+            );
         } else {
             assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
             assert!(!headers.contains_key(header::REFERRER_POLICY));
+            assert!(!headers.contains_key("permissions-policy"));
         }
     }
 

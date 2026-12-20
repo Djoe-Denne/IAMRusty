@@ -2,11 +2,16 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use chrono::Utc;
 use hive_domain::{
     entity::{OrganizationInvitation, RolePermission},
-    service::invitation_service::InvitationService,
+    port::directory::DirectoryAdmission,
+    service::{invitation_service::InvitationService, MemberService, OrganizationService},
 };
-use hive_events::{HiveDomainEvent, InvitationCreatedEvent, InvitationCreatedEventData, Role};
+use hive_events::{
+    HiveDomainEvent, InvitationAcceptedEvent, InvitationCreatedEvent, InvitationCreatedEventData,
+    MemberJoinedEvent, Role,
+};
 use rustycog::core::error::DomainError;
 use rustycog::events::{DomainEvent, EventPublisher};
 
@@ -22,6 +27,7 @@ pub trait InvitationUseCase: Send + Sync {
         organization_id: Uuid,
         request: &CreateInvitationRequest,
         invited_by_user_id: Uuid,
+        invited_by_issuer: &str,
     ) -> Result<InvitationResponse, ApplicationError>;
 
     async fn accept_invitation(
@@ -35,6 +41,8 @@ pub trait InvitationUseCase: Send + Sync {
         &self,
         organization_id: Uuid,
         invitation_id: Uuid,
+        cancelled_by_user_id: Option<Uuid>,
+        cancelled_by_issuer: &str,
     ) -> Result<(), ApplicationError>;
 
     async fn get_invitation(
@@ -47,6 +55,8 @@ pub struct InvitationUseCaseImpl {
     invitation_service: Arc<dyn InvitationService>,
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     outbox_unit_of_work: Option<Arc<dyn HiveOutboxUnitOfWork>>,
+    membership_guard: Option<(Arc<dyn MemberService>, Arc<dyn OrganizationService>)>,
+    directory: Option<Arc<dyn DirectoryAdmission>>,
 }
 
 impl InvitationUseCaseImpl {
@@ -58,6 +68,8 @@ impl InvitationUseCaseImpl {
             invitation_service,
             event_publisher,
             outbox_unit_of_work: None,
+            membership_guard: None,
+            directory: None,
         }
     }
 
@@ -70,7 +82,54 @@ impl InvitationUseCaseImpl {
             invitation_service,
             event_publisher,
             outbox_unit_of_work: Some(outbox_unit_of_work),
+            membership_guard: None,
+            directory: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_membership_guard(
+        mut self,
+        member_service: Arc<dyn MemberService>,
+        organization_service: Arc<dyn OrganizationService>,
+    ) -> Self {
+        self.membership_guard = Some((member_service, organization_service));
+        self
+    }
+
+    #[must_use]
+    pub fn with_directory(mut self, directory: Arc<dyn DirectoryAdmission>) -> Self {
+        self.directory = Some(directory);
+        self
+    }
+
+    async fn enforce_role_authority(
+        &self,
+        organization_id: Uuid,
+        actor_id: Uuid,
+        actor_issuer: &str,
+        roles: &[RolePermission],
+    ) -> Result<(), ApplicationError> {
+        if super::rbac::roles_tier(roles) == super::rbac::RoleTier::Standard {
+            return Ok(());
+        }
+        let Some((member_service, organization_service)) = &self.membership_guard else {
+            return Err(ApplicationError::Domain(DomainError::permission_denied(
+                "Privileged invitation roles require membership authority verification",
+            )));
+        };
+        let organization = organization_service
+            .get_organization(&organization_id)
+            .await
+            .map_err(ApplicationError::Domain)?;
+        super::rbac::require_can_assign_roles(
+            member_service.as_ref(),
+            &organization,
+            actor_id,
+            actor_issuer,
+            roles,
+        )
+        .await
     }
 
     async fn record_or_publish_event(
@@ -139,34 +198,15 @@ impl InvitationUseCaseImpl {
 
         self.record_or_publish_event(event.into()).await
     }
-}
 
-struct InvitationCreatedParams<'a> {
-    organization_id: Uuid,
-    organization_name: &'a str,
-    invitation_id: Uuid,
-    email: &'a str,
-    role_permissions: &'a [RolePermission],
-    invited_by_user_id: Uuid,
-    invitation_token: &'a str,
-    expires_at: chrono::DateTime<chrono::Utc>,
-}
-
-#[async_trait]
-impl InvitationUseCase for InvitationUseCaseImpl {
-    async fn create_invitation(
+    async fn persist_created_invitation(
         &self,
         organization_id: Uuid,
         request: &CreateInvitationRequest,
+        role_permissions: Vec<RolePermission>,
         invited_by_user_id: Uuid,
-    ) -> Result<InvitationResponse, ApplicationError> {
-        let role_permissions: Vec<RolePermission> = request
-            .roles
-            .iter()
-            .map(RolePermission::try_from)
-            .collect::<Result<_, _>>()
-            .map_err(ApplicationError::Domain)?;
-        let invitation = if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
+    ) -> Result<OrganizationInvitation, ApplicationError> {
+        if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
             let invitation = self
                 .invitation_service
                 .prepare_invitation_by_email(
@@ -202,7 +242,7 @@ impl InvitationUseCase for InvitationUseCaseImpl {
             ));
             outbox_unit_of_work
                 .save_invitation(invitation, event.into())
-                .await?
+                .await
         } else {
             let invitation = self
                 .invitation_service
@@ -228,8 +268,52 @@ impl InvitationUseCase for InvitationUseCaseImpl {
                 expires_at: invitation.expires_at,
             })
             .await?;
-            invitation
-        };
+            Ok(invitation)
+        }
+    }
+}
+
+struct InvitationCreatedParams<'a> {
+    organization_id: Uuid,
+    organization_name: &'a str,
+    invitation_id: Uuid,
+    email: &'a str,
+    role_permissions: &'a [RolePermission],
+    invited_by_user_id: Uuid,
+    invitation_token: &'a str,
+    expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[async_trait]
+impl InvitationUseCase for InvitationUseCaseImpl {
+    async fn create_invitation(
+        &self,
+        organization_id: Uuid,
+        request: &CreateInvitationRequest,
+        invited_by_user_id: Uuid,
+        invited_by_issuer: &str,
+    ) -> Result<InvitationResponse, ApplicationError> {
+        let role_permissions: Vec<RolePermission> = request
+            .roles
+            .iter()
+            .map(RolePermission::try_from)
+            .collect::<Result<_, _>>()
+            .map_err(ApplicationError::Domain)?;
+        self.enforce_role_authority(
+            organization_id,
+            invited_by_user_id,
+            invited_by_issuer,
+            &role_permissions,
+        )
+        .await?;
+        let invitation = self
+            .persist_created_invitation(
+                organization_id,
+                request,
+                role_permissions,
+                invited_by_user_id,
+            )
+            .await?;
 
         Ok(Self::invitation_to_response(&invitation, true))
     }
@@ -240,11 +324,54 @@ impl InvitationUseCase for InvitationUseCaseImpl {
         user_id: Uuid,
         issuer: &str,
     ) -> Result<(), ApplicationError> {
-        self.invitation_service
+        if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
+            outbox_unit_of_work
+                .accept_invitation(&token, user_id, issuer, self.directory.as_deref())
+                .await?;
+            return Ok(());
+        }
+        let member = self
+            .invitation_service
             .accept_invitation(token, user_id, issuer)
             .await
             .map_err(ApplicationError::Domain)?;
-
+        let org_name = match &self.membership_guard {
+            Some((_, org_service)) => org_service
+                .get_organization(&member.organization_id)
+                .await
+                .map_or_else(|_| String::new(), |org| org.name),
+            None => String::new(),
+        };
+        let roles = member
+            .roles
+            .iter()
+            .map(|grant| {
+                Role::new(
+                    grant.role_permission.permission.level.to_str().to_string(),
+                    grant.role_permission.resource.name.clone(),
+                )
+            })
+            .collect();
+        let accepted_at = member.joined_at.unwrap_or_else(Utc::now);
+        let mut joined = MemberJoinedEvent::new(
+            member.organization_id,
+            org_name.clone(),
+            member.user_id,
+            roles,
+            accepted_at,
+        );
+        joined.issuer = Some(member.issuer);
+        self.record_or_publish_event(HiveDomainEvent::MemberJoined(joined).into())
+            .await?;
+        let accepted = InvitationAcceptedEvent::new(
+            member.organization_id,
+            org_name,
+            member.id.unwrap_or_else(Uuid::new_v4),
+            member.user_id,
+            accepted_at,
+        );
+        self.record_or_publish_event(HiveDomainEvent::InvitationAccepted(accepted).into())
+            .await?;
         Ok(())
     }
 
@@ -252,7 +379,34 @@ impl InvitationUseCase for InvitationUseCaseImpl {
         &self,
         organization_id: Uuid,
         invitation_id: Uuid,
+        cancelled_by_user_id: Option<Uuid>,
+        cancelled_by_issuer: &str,
     ) -> Result<(), ApplicationError> {
+        let existing = self
+            .invitation_service
+            .get_invitation(invitation_id)
+            .await
+            .map_err(ApplicationError::Domain)?;
+        if existing.organization_id != organization_id {
+            return Err(ApplicationError::Domain(DomainError::entity_not_found(
+                "organization_invitation",
+                &invitation_id.to_string(),
+            )));
+        }
+        if super::rbac::roles_tier(&existing.role_permissions) != super::rbac::RoleTier::Standard {
+            let actor_id = cancelled_by_user_id.ok_or_else(|| {
+                ApplicationError::Domain(DomainError::permission_denied(
+                    "Authenticated actor is required to cancel privileged invitations",
+                ))
+            })?;
+            self.enforce_role_authority(
+                organization_id,
+                actor_id,
+                cancelled_by_issuer,
+                &existing.role_permissions,
+            )
+            .await?;
+        }
         self.invitation_service
             .cancel_invitation(organization_id, invitation_id)
             .await

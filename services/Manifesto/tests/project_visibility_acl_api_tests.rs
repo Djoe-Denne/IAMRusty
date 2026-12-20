@@ -832,10 +832,21 @@ async fn link_project_to_org(openfga: &TestOpenFga, project_id: Uuid, org_id: Uu
         .expect("project organization parent");
 }
 
+async fn grant_org_viewer(openfga: &TestOpenFga, user_id: Uuid, org_id: Uuid) {
+    openfga
+        .write_tuple(
+            &format!("user:{user_id}"),
+            "viewer",
+            &format!("organization:{org_id}"),
+        )
+        .await
+        .expect("org viewer tuple");
+}
+
 async fn grant_internal_org_viewer(openfga: &TestOpenFga, project_id: Uuid, org_id: Uuid) {
     openfga
         .write_tuple(
-            &format!("organization:{org_id}#member"),
+            &format!("organization:{org_id}#viewer"),
             "viewer",
             &format!("project:{project_id}"),
         )
@@ -858,6 +869,7 @@ async fn org_member_gets_internal_but_not_private_and_anonymous_internal_is_403(
     let org_id = Uuid::new_v4();
     let creator = Uuid::new_v4();
     let org_member = Uuid::new_v4();
+    let org_viewer = Uuid::new_v4();
     let internal_name = format!("OrgInternal-{}", Uuid::new_v4());
     let private_name = format!("OrgPrivate-{}", Uuid::new_v4());
     let internal_id = seed_org_project(
@@ -880,30 +892,34 @@ async fn org_member_gets_internal_but_not_private_and_anonymous_internal_is_403(
     .await;
 
     grant_org_member(&openfga, org_member, org_id).await;
+    grant_org_viewer(&openfga, org_viewer, org_id).await;
     link_project_to_org(&openfga, internal_id, org_id).await;
     link_project_to_org(&openfga, private_id, org_id).await;
     grant_internal_org_viewer(&openfga, internal_id, org_id).await;
 
-    let jwt = browser_subject(org_member);
-    assert_eq!(
-        authenticated_get(&client, &base_url, &jwt, internal_id).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        authenticated_get(&client, &base_url, &jwt, private_id).await,
-        StatusCode::FORBIDDEN
-    );
+    for user in [org_member, org_viewer] {
+        let jwt = browser_subject(user);
+        assert_eq!(
+            authenticated_get(&client, &base_url, &jwt, internal_id).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            authenticated_get(&client, &base_url, &jwt, private_id).await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            authenticated_list_contains(&client, &base_url, &jwt, internal_id, &internal_name)
+                .await,
+            "org viewer and org member must see internal in list"
+        );
+        assert!(
+            !authenticated_list_contains(&client, &base_url, &jwt, private_id, &private_name).await,
+            "org viewer and org member must not see private in list"
+        );
+    }
     assert_eq!(
         anonymous_get(&client, &base_url, internal_id).await,
         StatusCode::FORBIDDEN
-    );
-    assert!(
-        authenticated_list_contains(&client, &base_url, &jwt, internal_id, &internal_name).await,
-        "org member must see internal in list"
-    );
-    assert!(
-        !authenticated_list_contains(&client, &base_url, &jwt, private_id, &private_name).await,
-        "org member must not see private in list"
     );
 }
 

@@ -389,7 +389,7 @@ fn setup_application(
             event_publisher.clone(),
             outbox_unit_of_work.clone(),
         )
-        .with_directory(directory),
+        .with_directory(directory.clone()),
     );
 
     // Create member use case
@@ -401,11 +401,15 @@ fn setup_application(
     ));
 
     // Create invitation use case
-    let invitation_usecase = Arc::new(InvitationUseCaseImpl::new_with_outbox_unit_of_work(
-        invitation_service.clone(),
-        event_publisher.clone(),
-        outbox_unit_of_work.clone(),
-    ));
+    let invitation_usecase = Arc::new(
+        InvitationUseCaseImpl::new_with_outbox_unit_of_work(
+            invitation_service.clone(),
+            event_publisher.clone(),
+            outbox_unit_of_work.clone(),
+        )
+        .with_membership_guard(member_service.clone(), organization_service.clone())
+        .with_directory(directory),
+    );
 
     // Create external link use case
     let external_link_usecase = Arc::new(ExternalLinkUseCaseImpl::new_with_outbox_unit_of_work(

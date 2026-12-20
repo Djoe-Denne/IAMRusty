@@ -22,6 +22,7 @@ impl NamedConnectorProxy {
     /// Returns [`ConnectorError::FetchFailed`] if the HTTP client cannot be built.
     pub fn new(registry: ConnectorRegistry) -> Result<Self, ConnectorError> {
         let client = Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -40,8 +41,8 @@ impl NamedConnectorProxy {
         path: &str,
         injected_bearer: Option<&[u8]>,
     ) -> Result<Vec<u8>, ConnectorError> {
-        let url = self.registry.join_path(name, path)?;
-        let mut request = self.client.get(&url);
+        let url = self.registry.join_url(name, path)?;
+        let mut request = self.client.get(url);
         if let Some(secret) = injected_bearer {
             let token = String::from_utf8_lossy(secret);
             request = request.bearer_auth(token.as_ref());

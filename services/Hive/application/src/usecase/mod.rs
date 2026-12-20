@@ -4,6 +4,7 @@ pub mod external_link;
 pub mod invitation;
 pub mod member;
 pub mod organization;
+pub mod rbac;
 pub mod role;
 pub mod sync_job;
 
@@ -55,6 +56,18 @@ pub trait HiveOutboxUnitOfWork: Send + Sync {
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<(), ApplicationError>;
 
+    async fn remove_member_as_actor(
+        &self,
+        organization_id: Uuid,
+        user_id: Uuid,
+        issuer: String,
+        _actor: (Uuid, &str),
+        event: Box<dyn DomainEvent + 'static>,
+    ) -> Result<(), ApplicationError> {
+        self.remove_member(organization_id, user_id, issuer, event)
+            .await
+    }
+
     /// Replace all member grants and record the event in one writer transaction.
     async fn replace_member_roles(
         &self,
@@ -65,11 +78,35 @@ pub trait HiveOutboxUnitOfWork: Send + Sync {
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<OrganizationMember, ApplicationError>;
 
+    async fn replace_member_roles_as_actor(
+        &self,
+        organization_id: Uuid,
+        user_id: Uuid,
+        issuer: String,
+        roles: Vec<RolePermission>,
+        _actor: (Uuid, &str),
+        event: Box<dyn DomainEvent + 'static>,
+    ) -> Result<OrganizationMember, ApplicationError> {
+        self.replace_member_roles(organization_id, user_id, issuer, roles, event)
+            .await
+    }
+
     async fn save_invitation(
         &self,
         invitation: OrganizationInvitation,
         event: Box<dyn DomainEvent + 'static>,
     ) -> Result<OrganizationInvitation, ApplicationError>;
+
+    /// Atomically mark a pending invitation accepted, persist the resulting
+    /// membership and grants, and record `MemberJoined` + `InvitationAccepted`
+    /// in one writer transaction.
+    async fn accept_invitation(
+        &self,
+        token: &str,
+        user_id: Uuid,
+        issuer: &str,
+        directory: Option<&dyn hive_domain::port::directory::DirectoryAdmission>,
+    ) -> Result<OrganizationMember, ApplicationError>;
 
     async fn save_external_link(
         &self,

@@ -31,7 +31,13 @@ impl IntoResponse for HttpError {
             Self::NotFound { message } => (StatusCode::NOT_FOUND, message),
             Self::Conflict { message } => (StatusCode::CONFLICT, message),
             Self::Validation { message } => (StatusCode::UNPROCESSABLE_ENTITY, message),
-            Self::Internal { message } => (StatusCode::INTERNAL_SERVER_ERROR, message),
+            Self::Internal { message } => {
+                tracing::error!(error = %message, "Manifesto internal HTTP error");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error".into(),
+                )
+            }
         };
 
         let body = Json(json!({
@@ -61,5 +67,32 @@ pub fn error_mapper(error: CommandError) -> HttpError {
         CommandError::Infrastructure { message, .. }
         | CommandError::RetryExhausted { message, .. }
         | CommandError::Timeout { message, .. } => HttpError::Internal { message },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+    use rustycog::command::CommandError;
+
+    use super::{error_mapper, HttpError};
+
+    #[tokio::test]
+    async fn internal_errors_redact_diagnostic_details_from_http_response() {
+        for err in [
+            HttpError::Internal {
+                message: "sqlx: error connecting to postgres://manifesto_dev".into(),
+            },
+            error_mapper(CommandError::infrastructure(
+                "db_down",
+                "pool timed out waiting for internal-pg.cluster.local",
+            )),
+        ] {
+            let response = err.into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = to_bytes(response.into_body(), 4096).await.unwrap();
+            let text = String::from_utf8(body.to_vec()).unwrap();
+            assert_eq!(text, r#"{"error":"Internal server error"}"#);
+        }
     }
 }

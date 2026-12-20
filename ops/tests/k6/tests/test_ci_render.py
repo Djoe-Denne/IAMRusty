@@ -147,7 +147,27 @@ class CiRenderTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             objects = [item for item in yaml.safe_load_all(result.stdout) if item]
-            self.assertEqual(len(objects), (5, 4, 2)[number])
+            self.assertEqual(len(objects), (6, 4, 2)[number])
+            if number == 0:
+                policies = {item["metadata"]["name"]: item for item in objects if item["kind"] == "NetworkPolicy"}
+                self.assertEqual(set(policies), {"kind-local-native-ingress", "kind-local-plugin-lazaret-ingress"})
+                native_sources = policies["kind-local-native-ingress"]["spec"]["ingress"][0]["from"]
+                self.assertFalse(any(
+                    src.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
+                    == "aiforall-local-plugins"
+                    for src in native_sources
+                ))
+                lazaret_spec = policies["kind-local-plugin-lazaret-ingress"]["spec"]
+                self.assertEqual(lazaret_spec["podSelector"]["matchLabels"], {
+                    "app.kubernetes.io/name": "lazaret",
+                    "aiforall.dev/kind-minimal": "true",
+                })
+                self.assertEqual(lazaret_spec["ingress"], [{
+                    "from": [{"namespaceSelector": {"matchLabels": {
+                        "kubernetes.io/metadata.name": "aiforall-local-plugins",
+                    }}}],
+                    "ports": [{"protocol": "TCP", "port": 8080}],
+                }])
             identities = {(item["kind"], item["metadata"]["name"]) for item in objects}
             self.assertFalse(identities & seen)
             seen |= identities

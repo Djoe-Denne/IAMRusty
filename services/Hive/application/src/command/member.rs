@@ -30,6 +30,7 @@ fn member_operation_error(error: &ApplicationError, fallback: &'static str) -> C
         {
             "PRINCIPAL_INCOMPATIBLE"
         }
+        ApplicationError::Domain(DomainError::PermissionDenied { .. }) => "PERMISSION_DENIED",
         _ => fallback,
     };
     CommandError::business(code, error.to_string())

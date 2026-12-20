@@ -292,8 +292,9 @@ where
                 message: e.to_string(),
             })?;
 
-        let mut invitation = invitation
-            .ok_or_else(|| DomainError::entity_not_found("organization_invitation", &token))?;
+        let mut invitation = invitation.ok_or_else(|| {
+            DomainError::entity_not_found("organization_invitation", "[redacted]")
+        })?;
 
         if let Ok(expected_user) = Uuid::parse_str(&invitation.aggregate_id) {
             if expected_user != user_id {
@@ -363,34 +364,28 @@ where
         organization_id: Uuid,
         invitation_id: Uuid,
     ) -> Result<(), DomainError> {
-        let invitation = self
+        if self
+            .invitation_repo
+            .cancel_pending(&organization_id, &invitation_id)
+            .await?
+        {
+            return Ok(());
+        }
+        let existing = self
             .invitation_repo
             .find_by_id(&invitation_id)
             .await
             .map_err(|e| DomainError::Internal {
                 message: e.to_string(),
-            })?;
-
-        let mut invitation = invitation
+            })?
             .filter(|invitation| invitation.organization_id == organization_id)
             .ok_or_else(|| {
                 DomainError::entity_not_found("organization_invitation", &invitation_id.to_string())
             })?;
 
-        if invitation.status != InvitationStatus::Pending {
-            return Err(DomainError::business_rule_violation(
-                format!("Invitation is not pending, but {:?}", invitation.status).as_str(),
-            ));
-        }
-
-        invitation.cancel()?;
-        self.invitation_repo
-            .save(&invitation)
-            .await
-            .map_err(|e| DomainError::Internal {
-                message: e.to_string(),
-            })?;
-        Ok(())
+        Err(DomainError::business_rule_violation(
+            format!("Invitation is not pending, but {:?}", existing.status).as_str(),
+        ))
     }
 
     /// Get invitation by ID

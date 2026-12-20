@@ -605,6 +605,16 @@ impl HiveOutboxUnitOfWork for Probe {
         panic!("unexpected invitation mutation");
     }
 
+    async fn accept_invitation(
+        &self,
+        _: &str,
+        _: Uuid,
+        _: &str,
+        _: Option<&dyn hive_domain::port::directory::DirectoryAdmission>,
+    ) -> Result<OrganizationMember, ApplicationError> {
+        panic!("unexpected invitation acceptance");
+    }
+
     async fn save_external_link(
         &self,
         _: ExternalLink,

@@ -114,25 +114,31 @@ pub fn validate_non_empty_string(value: &str) -> Result<(), ValidationError> {
 /// not match [`USERNAME_REGEX`] (`invalid_username_format`), or contains no letter
 /// (`username_needs_letter`).
 pub fn validate_username(username: &str) -> Result<(), ValidationError> {
-    debug!("Validating username: '{username}'");
+    debug!("Validating username (len={})", username.len());
 
     if username.trim().is_empty() {
-        warn!("Username is empty: '{username}'");
+        warn!("Username validation failed: empty or whitespace-only");
         return Err(ValidationError::new("empty_username"));
     }
 
     if !USERNAME_REGEX.is_match(username) {
-        warn!("Username format invalid: '{username}'");
+        warn!(
+            "Username validation failed: invalid format (len={})",
+            username.len()
+        );
         return Err(ValidationError::new("invalid_username_format"));
     }
 
     // Require at least one letter (cannot be only numbers/symbols)
     if !HAS_LETTER_REGEX.is_match(username) {
-        warn!("Username must contain at least one letter: '{username}'");
+        warn!(
+            "Username validation failed: missing letter (len={})",
+            username.len()
+        );
         return Err(ValidationError::new("username_needs_letter"));
     }
 
-    debug!("Username is valid: '{username}'");
+    debug!("Username format is valid");
     Ok(())
 }
 
@@ -386,12 +392,14 @@ mod tests {
                 " ".to_string(),
             ] {
                 let _ = validate_non_empty_string(&credential);
+                let _ = validate_username(&credential);
                 let _ = validate_oauth_code(&credential);
                 let _ = validate_reset_token_format(&credential);
                 let _ = validate_verification_token(&credential);
             }
         });
         let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("Validating username"));
         assert!(logs.contains("Validating OAuth code"));
         assert!(logs.contains("too long"));
         assert!(!logs.contains(sentinel));

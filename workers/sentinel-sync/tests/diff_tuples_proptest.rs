@@ -31,7 +31,7 @@ fn bounded_tuple_domain() -> [Tuple; TUPLE_DOMAIN_SIZE] {
             "viewer",
             "organization",
             Uuid::from_u128(4),
-            "member",
+            "viewer",
         ),
     ]
 }

@@ -365,6 +365,23 @@ impl OrganizationInvitationWriteRepository for OrganizationInvitationWriteReposi
 
         Ok(())
     }
+
+    async fn cancel_pending(&self, organization_id: &Uuid, id: &Uuid) -> Result<bool, DomainError> {
+        use sea_orm::sea_query::Expr;
+
+        let result = OrganizationInvitations::update_many()
+            .col_expr(
+                organization_invitations::Column::Status,
+                Expr::value("Cancelled"),
+            )
+            .filter(organization_invitations::Column::Id.eq(*id))
+            .filter(organization_invitations::Column::OrganizationId.eq(*organization_id))
+            .filter(organization_invitations::Column::Status.eq("Pending"))
+            .exec(self.db.as_ref())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        Ok(result.rows_affected == 1)
+    }
 }
 
 /// Combined delegator
@@ -460,6 +477,10 @@ impl OrganizationInvitationWriteRepository for OrganizationInvitationRepositoryI
 
     async fn delete_by_id(&self, id: &Uuid) -> Result<(), DomainError> {
         self.write_repo.delete_by_id(id).await
+    }
+
+    async fn cancel_pending(&self, organization_id: &Uuid, id: &Uuid) -> Result<bool, DomainError> {
+        self.write_repo.cancel_pending(organization_id, id).await
     }
 }
 
