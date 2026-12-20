@@ -90,6 +90,7 @@ interface PendingFlow {
 interface TwinState {
   directory: TwinDirectory;
   protection: TwinProtection;
+  passwordAvailable: boolean;
   accounts: Map<string, TwinAccount>;
   projects: Map<string, ReturnType<typeof makeContractProjectResponse>>;
   registrationsByOrg: Map<
@@ -156,6 +157,7 @@ function createDefaultState(): TwinState {
   return {
     directory: new TwinDirectory(),
     protection: new TwinProtection(),
+    passwordAvailable: true,
     accounts,
     projects,
     registrationsByOrg,
@@ -286,7 +288,7 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
         operationId: options.operationId,
         method: options.method,
         path: options.path,
-        requestBody: options.requestBody,
+        requestBody: options.operationId === "iam.browser.password" ? undefined : options.requestBody,
         responseStatus: options.status,
         responseHeaders: headers,
         responseBody: options.body,
@@ -384,6 +386,10 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     if (pathname === "/__twin/seed" && req.method === "POST") {
       const { value } = await readJsonBody(req);
       if (isRecord(value)) {
+        if (typeof value.passwordAvailable === "boolean") state.passwordAvailable = value.passwordAvailable;
+        if (value.interruptDirectory === "enroll" || value.interruptDirectory === "check_withdrawal") {
+          state.directory.interruptNext = value.interruptDirectory;
+        }
         const acc = value.account;
         if (isRecord(acc) && typeof acc.id === "string") {
           const accId = acc.id;
@@ -542,6 +548,30 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     });
   }
 
+  // Model only the observable password outcome. The Twin has no cryptographic authority.
+  async function changePassword(req: IncomingMessage, res: ServerResponse, path: string) {
+    const verified = await verifyOperationProof(req, path, true);
+    const account = verified?.session && state.accounts.get(verified.session.accountId);
+    const { value } = await readJsonBody(req);
+    const reply = (status: number, body?: unknown) => {
+      recordAndSend(res, { method: "POST", path, status, body });
+    };
+    if (!account || verified.challenge.operation !== "request" || verified.challenge.targetPath !== path
+      || verified.challenge.targetMethod !== "POST") {
+      reply(403);
+    } else if (!state.passwordAvailable) {
+      reply(503);
+    } else if (!isRecord(value) || typeof value.new_password !== "string" || !value.new_password
+      || typeof value.current_password !== "string" || Object.keys(value).length !== 2) {
+      reply(400);
+    } else if (value.current_password !== account.password) {
+      reply(400, { error: { error_code: "incorrect_current_password", message: "Incorrect current password", status: 400 } });
+    } else {
+      account.password = value.new_password;
+      reply(200, { message: "Password has been successfully changed" });
+    }
+  }
+
   async function handleIamRoutes(
     req: IncomingMessage,
     res: ServerResponse,
@@ -564,6 +594,10 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
       await handleIamChallenge(req, res, pathname);
       return true;
     }
+    if (pathname === "/iam/api/auth/password/reset-authenticated" && req.method === "POST") {
+      await changePassword(req, res, pathname);
+      return true;
+    }
     if (pathname === "/iam/api/browser/password" && req.method === "POST") {
       const verified = await verifyOperationProof(req, pathname, false);
       const { value } = await readJsonBody(req);
@@ -573,6 +607,13 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
           path: pathname,
           status: 401,
           body: { error: { code: "invalid_credentials", message: "Invalid credentials" } },
+        });
+        return true;
+      }
+      if (!state.passwordAvailable) {
+        recordAndSend(res, {
+          operationId: "iam.browser.password", method: "POST", path: pathname, requestBody: value, status: 503,
+          body: { error: { code: "authentication_unavailable", message: "Authentication unavailable" } },
         });
         return true;
       }

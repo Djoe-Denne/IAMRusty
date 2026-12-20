@@ -26,23 +26,32 @@ or Linux/Kind k6 campaigns (ADR 0504).
 
 ### 2.1 Producer sequence
 
-1. `vitest run --coverage` executes fast unit and contract conformance suites,
-   emitting `web/coverage/coverage-final.json` seeded with the complete
-   `web/src/**/*.{ts,tsx}` (excluding `*.test.{ts,tsx}` and `*.d.ts`) zero-hit
-   file inventory.
-2. `playwright test --config playwright.login.config.ts` executes browser E2E
-   journeys with `AIFORALL_E2E_COVERAGE_DIR` pointing to
-   `web/coverage/.e2e-v8`. A shared Playwright fixture
-   (`web/e2e-login/coverageFixture.ts`) records Chromium V8 precise script
-   coverage (`resetOnNavigation: false`) for `/src/` modules across full-page
-   navigations.
-3. `node ./tooling/merge-coverage.mjs` merges V8 ranges per module URL
-   (`@bcoe/v8-coverage`), extracts inline Vite source maps, remaps V8 offsets
-   to TypeScript ESTree nodes (`vitest/node` `parseAstAsync` +
-   `ast-v8-to-istanbul`), merges the resulting Istanbul coverage map by source
-   location (`@vitest/istanbul-lib-coverage`) into Vitest's coverage map, and
-   writes a single deduplicated `web/coverage/lcov.info` with repository-relative
-   POSIX `SF:web/src/...` paths.
+1. On every non-documentation run, `web-e2e` starts four independent
+   [Playwright shards](https://playwright.dev/docs/test-sharding). Each owns
+   its Vite instance, Twin and single Chromium worker. The
+   [reporter](../../web/tooling/playwright-shards.ts) uses
+   [TestRun](https://playwright.dev/docs/api/class-testrun) to distribute
+   sorted test IDs round-robin. This spreads long specs and appearance
+   variants across the matrix. Tests must be independent. The producer
+   rejects duplicate IDs, serial groups and more than 32 cases per shard.
+2. The [coverage fixture](../../web/e2e-login/coverageFixture.ts) records
+   Chromium V8 coverage across navigations for `/src/` modules. Each runner
+   requires one capture per passing test, merges V8 ranges per module and
+   remaps them with Vite source maps and `ast-v8-to-istanbul`. It uploads
+   only `shard.json`: source/run/attempt, Node version, partition, test IDs,
+   result metadata and Istanbul counters under relative source paths. Raw
+   scripts, traces, reporter output and screenshots stay on the runner.
+3. `web-coverage` downloads digest-checked artifacts into separate directories.
+   A partial rerun selects the latest attempt for each shard in this run.
+   The merge rejects mismatched identity, unexpected partitions, missing or
+   duplicate cases, failed or skipped results, retries and empty coverage.
+   A fresh `playwright test --list` supplies the exact test inventory, titles,
+   nested suites and story tags without starting another browser.
+4. The same job runs `vitest run --coverage` once. The complete application
+   inventory includes zero-hit `web/src/**/*.{ts,tsx}` files and excludes
+   `*.test.{ts,tsx}` and `*.d.ts`. The [merger](../../web/tooling/merge-coverage.mjs)
+   combines counts by source location and emits one `web/coverage/lcov.info`
+   with repository-relative `SF:web/src/...` paths. See the [local commands](../../web/README.md#browser-journeys).
 
 ### 2.2 Admission invariants
 
@@ -55,8 +64,9 @@ artifact where:
 - Any tool identity or configuration digest differs between `create` and
   `admit`: Node version, `vitest` version, `@playwright/test` version, and
   SHA-256 hashes of `web/package.json`, `web/package-lock.json`,
-  `web/vitest.config.ts`, `web/playwright.login.config.ts`, and
-  `web/tooling/merge-coverage.mjs`.
+   `web/vitest.config.ts`, `web/playwright.login.config.ts`,
+   `web/e2e-login/coverageFixture.ts`, `web/tooling/playwright-shards.ts`,
+   `web/tooling/run-merged-coverage.mjs` and `web/tooling/merge-coverage.mjs`.
 
 ## 3. Stateful Contract Twin (`web/tooling/contract-twin/`)
 
@@ -128,13 +138,13 @@ and verify these transcripts in CI.
   Playwright `{ tag: ["@STORY-XXX", ...] }` annotations referencing canonical
   product backlog entries under
   `obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-*.md`.
-- `web/tooling/run-merged-coverage.mjs` sets `AIFORALL_PLAYWRIGHT_JSON_REPORT`
-  so Playwright writes `web/coverage/playwright-e2e.json` alongside V8 coverage
-  with zero additional npm dependencies.
+- `web/tooling/run-merged-coverage.mjs` writes the complete
+  `web/coverage/playwright-e2e.json`. The sharded report associates each
+  executed test with its one-based shard number.
 - `web-coverage-admission` runs `ops/ci/web_allure.py project --require-stories`,
   rejecting any untagged or unknown `@STORY-*` test and emitting strictly
   allowlisted Allure 2 `*-result.json` files (`parentSuite: "Web E2E"`, `suite`,
-  `epic`, `feature`, `story`, `tag`) without raw Playwright stacks, stdout,
+  `epic`, `feature`, `story`, `tag` including `web-shard-N`) without raw Playwright stacks, stdout,
   cookies, or attachments.
 - On `master` pushes, `e2e-pages-stage` merges the sanitized Web E2E Allure
   results into the staged k6 E2E report (which emits matching `epic`/`story`

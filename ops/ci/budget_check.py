@@ -193,6 +193,25 @@ def check_rust_coverage_budgets(root: Path = ROOT) -> list[str]:
     return violations
 
 
+def check_web_shards(jobs: dict) -> list[str]:
+    """Keep Playwright split across independent runners. The runner checks actual test counts."""
+    browser = jobs.get("web-e2e", {})
+    strategy = browser.get("strategy", {})
+    matrix = strategy.get("matrix", {})
+    shards = matrix.get("shard", [])
+    violations = []
+    if (set(matrix) != {"shard"} or not isinstance(shards, list) or len(shards) < 2
+            or shards != [str(i + 1) for i in range(len(shards))]):
+        violations.append("[web-shard] Expected one Playwright matrix numbered 1..N without gaps or duplicates.")
+    if browser.get("needs") != ["plan"] or "max-parallel" in strategy or strategy.get("fail-fast") != "false":
+        violations.append("[web-shard] Run all Playwright shards independently after plan, with fail-fast disabled.")
+    if "web-e2e" not in jobs.get("web-coverage", {}).get("needs", []):
+        violations.append("[web-shard] Web coverage must wait for all Playwright shards.")
+    if any("test:login" in step.get("run", "") for step in jobs.get("web", {}).get("steps", [])):
+        violations.append("[web-shard] The Envoy smoke job must not rerun the complete Playwright suite.")
+    return violations
+
+
 def check_ci_workflow_invariants(root: Path = ROOT) -> list[str]:
     import yaml
 
@@ -214,6 +233,7 @@ def check_ci_workflow_invariants(root: Path = ROOT) -> list[str]:
         )
 
     ci_jobs = ci.get("jobs", {})
+    violations.extend(check_web_shards(ci_jobs))
     forbidden_deps = {"fmt"} | set(pipeline.BUILD_JOBS.values())
     for job_id in ("clippy", "ext-authz-unit", "apparatus-p0", *pipeline.INTEGRATION_JOBS.values()):
         job = ci_jobs.get(job_id)

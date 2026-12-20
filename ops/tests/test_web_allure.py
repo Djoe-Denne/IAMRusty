@@ -52,6 +52,7 @@ class WebAllureProjectionTests(unittest.TestCase):
                             "results": [
                                 {
                                     "status": "passed",
+                                    "shardIndex": 3,
                                     "stdout": [{"text": "SECRET_STDOUT_TOKEN"}],
                                     "attachments": [{"name": "trace", "path": "/secret/trace.zip"}],
                                 }
@@ -117,12 +118,19 @@ class WebAllureProjectionTests(unittest.TestCase):
             self.assertIn(("story", "STORY-002 — Sign back in with email and password"), labels)
             self.assertIn(("story", "STORY-007.03 — Deliver Web sign-in with linked GitHub"), labels)
             self.assertIn(("tag", "web-e2e"), labels)
+            self.assertIn(("tag", "web-shard-3"), labels)
             self.assertNotIn("statusDetails", passed_rec)
 
             failed_rec = records["UI-login-work: organization choices"]
             self.assertEqual(failed_rec["status"], "failed")
+            self.assertFalse(any(label["value"].startswith("web-shard-") for label in failed_rec["labels"]))
             self.assertIn("inspect private GitHub Actions run logs", failed_rec["statusDetails"]["message"])
             self.assertEqual(failed_rec["links"][0]["url"], "https://github.com/Djoe-Denne/IAMRusty/actions/runs/42")
+
+    def test_shard_tag_accepts_only_a_positive_matrix_index(self):
+        for value in (True, 0, -1, 257, "1", "private-output"):
+            with self.subTest(value=value), self.assertRaisesRegex(wa.WebAllureError, "shard"):
+                wa._shard_number({"results": [{"shardIndex": value}]})
 
     def test_refuses_missing_or_unknown_story_tags(self):
         with tempfile.TemporaryDirectory() as directory:

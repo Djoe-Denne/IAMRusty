@@ -9,8 +9,10 @@ const groups = [
   { id: "46f4783b-7334-48b3-aabb-6f9cd7ef01f9", label: "Recherche" },
   { id: "89c03aeb-3cb6-4668-82ab-efab231710c9", label: "Administrateurs" },
 ];
-const profile = "8dfe9c39-c05a-4f4f-8221-411c6845fc35";
-const population = "379091c7-f765-416a-bee6-dd05b37fd17b";
+const sources = [
+  { kind: "Ldap", profile: "8dfe9c39-c05a-4f4f-8221-411c6845fc35", population: "379091c7-f765-416a-bee6-dd05b37fd17b" },
+  { kind: "Scim", profile: "f142f438-d0d1-432b-84d4-0dd2265fd229", population: "ab9db609-f004-49b2-9282-331647fc3e97" },
+] as const;
 const conflict = { status: 409 };
 const denied = { status: 403 };
 function validId(id: unknown): id is string {
@@ -19,7 +21,9 @@ function validId(id: unknown): id is string {
 
 /** Synthetic directory for browser behavior only. Live authority is qualified by the deployment tests. */
 export class TwinDirectory {
-  private registration?: Registration;
+  private registration: Registration | null = null;
+  private kind?: "Ldap" | "Scim";
+  interruptNext: "enroll" | "check_withdrawal" | null = null;
   private revision = 7;
   private state = "incomplete";
   private blocked = true;
@@ -28,10 +32,11 @@ export class TwinDirectory {
   private rules = new Map<string, Rule>();
 
   report(): Reply {
-    if (!this.registration) return { status: 200, body: { result: "enrollment", pending: null } };
+    if (!this.kind || !this.registration) return { status: 200, body: { result: "enrollment", pending: this.registration } };
     const revision = this.revision;
+    const { profile_id, binding_id } = this.registration;
     return { status: 200, body: {
-      result: "status", kind: "Ldap", profile_id: profile, binding_id: population, state: this.state,
+      result: "status", kind: this.kind, profile_id, binding_id, state: this.state,
       cursor: revision, revision, pending_approval: false,
       groups: this.empty ? [] : groups,
       report: { revision, counts: { people: this.empty ? 24 : 3, groups: 2, edges: 6, withdrawals: this.empty ? 24 : 1 },
@@ -40,18 +45,31 @@ export class TwinDirectory {
     } };
   }
 
+  private enroll(body: Record<string, unknown>): Reply {
+    const { enrollment_id, profile_id, binding_id } = body;
+    const source = sources.find(item => item.profile === profile_id && item.population === binding_id);
+    if (!source || !validId(enrollment_id)) return denied;
+    const existing = this.registration;
+    if (existing && (existing.enrollment_id !== enrollment_id || existing.profile_id !== profile_id
+      || existing.binding_id !== binding_id)) return conflict;
+    this.registration = { enrollment_id, profile_id: source.profile, binding_id: source.population };
+    if (this.interruptNext === "enroll") {
+      this.interruptNext = null;
+      return { status: 503 };
+    }
+    this.kind = source.kind;
+    // SCIM represents an already published push. No browser-initiated pull is allowed.
+    if (this.kind === "Scim") this.state = "complete";
+    return { status: 200, body: { result: "managed", ...this.registration } };
+  }
+
   change(body: unknown): Reply {
     if (!isRecord(body)) return { status: 400 };
-    if (body.action === "enroll") {
-      const { enrollment_id, profile_id, binding_id } = body;
-      if (!validId(enrollment_id) || profile_id !== profile || binding_id !== population) return denied;
-      if (this.registration && this.registration.enrollment_id !== enrollment_id) return conflict;
-      this.registration = { enrollment_id, profile_id, binding_id };
-      return { status: 200, body: { result: "managed", ...this.registration } };
-    }
-    if (!this.registration) return conflict;
+    if (body.action === "enroll") return this.enroll(body);
+    if (!this.kind) return conflict;
     switch (body.action) {
       case "pull":
+        if (this.kind === "Scim") return conflict;
         if (this.state === "incomplete") {
           this.state = "complete";
           this.revision += 1;
@@ -80,6 +98,10 @@ export class TwinDirectory {
         return { status: 200, body: { result: "rule", rule } };
       }
       case "check_withdrawal": {
+        if (this.interruptNext === "check_withdrawal") {
+          this.interruptNext = null;
+          return { status: 503 };
+        }
         const associated = matchesAccount(body) && !this.empty;
         return { status: 200, body: {
           result: "withdrawal", associated, active: associated, effective: matchesAccount(body) && this.blocked,

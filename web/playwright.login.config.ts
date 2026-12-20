@@ -11,8 +11,8 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   reporter: jsonReportPath
-    ? [["list"], ["json", { outputFile: jsonReportPath }]]
-    : "list",
+    ? [["./tooling/playwright-shards.ts"], ["list"], ["json", { outputFile: jsonReportPath }]]
+    : [["./tooling/playwright-shards.ts"], ["list"]],
   use: {
     baseURL,
     browserName: "chromium",

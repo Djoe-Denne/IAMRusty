@@ -101,17 +101,55 @@ configuration with `disabled: true` for that exact public static route. The
 Helm workload has no user credentials or application configuration to mount.
 The full-profile launcher also requires its existing authorization and inputs.
 
+## Browser journeys
+
+Use `npm run test:login` in `web/` for the Chromium journeys. The command
+starts Vite and the Stateful Contract Twin on loopback. For the enterprise
+regressions alone:
+
+```powershell
+npm run test:login -- directory-access.spec.ts organization-keys.spec.ts password-authority.spec.ts
+```
+
+The directory tests cover interrupted enrollment, pushed SCIM state, scoped
+rules and withdrawal verification. The key tests cover refused changes,
+restartable snapshot rotation and stale tabs. Password tests distinguish a
+generic refusal from unavailable verification, require MFA and exercise
+signed-in password changes. The Twin supplies synthetic accounts and service
+outcomes. The browser runs the application and signs its own requests. The
+deployed authorization and key providers have separate k6 evidence.
+
+Use `npm run test:coverage` for the complete local Vitest and Playwright
+run. To reproduce CI sharding on one workstation, run these commands
+**separately, in order** in the same checkout. They share the local ports
+and output directories. CI runs the first four commands on isolated runners.
+
+```powershell
+npm run test:coverage -- --shard=1/4
+npm run test:coverage -- --shard=2/4
+npm run test:coverage -- --shard=3/4
+npm run test:coverage -- --shard=4/4
+npm run test:coverage -- --merge-shards=4
+```
+
+Keep the same sources throughout. The last command checks the results
+against Playwright discovery, runs Vitest once, and writes
+`coverage/playwright-e2e.json` and `coverage/lcov.info`. Each test needs
+an existing `@STORY-*` tag, the shared coverage fixture and an independent
+starting state. Increase the matrix size when the suite would exceed 32
+tests per shard. Run `python3 -B ops/ci/budget_check.py` from the repository root.
+
 ## CI
 
 The existing conservative CI scope runs the required Web job for frontend and
 delivery changes. It lints and type-checks the client, builds the release image,
 and runs Playwright through an isolated Envoy listener using the checked-in
-route matches and a simulated IAM endpoint. An independent Chromium fixture
-checks the sign-in interface, including appearance selection. The smoke
-verifies delivery routing, not the real IAM service, HTTPS, mesh authorization
-or a Kind rollout. Every non-doc CI scope produces merged Vitest unit and Playwright Chromium V8
-LCOV (`npm --prefix web run test:coverage`) in an unprivileged `web-coverage`
-job. A separate no-token admission job runs the formal Web-backend contract
+route matches and a simulated IAM endpoint. This smoke includes direct
+navigation and reload on the delivered administration pages. Every non-doc
+CI scope runs four `web-e2e` shards independently of the build. The
+unprivileged `web-coverage` job combines their remapped Chromium coverage
+with Vitest and produces one story-linked report. A separate no-token
+admission job runs the formal Web-backend contract
 prover and mutation suite (`ops/ci/contract_proof.py`) and validates
 source/run/attempt identity, report and tool hashes, canonical paths and the
 exact application-file inventory before the canonical `Djoe-Denne_IAMRusty`

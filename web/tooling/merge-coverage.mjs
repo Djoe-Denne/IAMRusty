@@ -148,6 +148,31 @@ export async function remapPlaywrightV8Directory(options) {
   return playwrightMap;
 }
 
+// Remap on each browser runner, before crossing the artifact boundary. A
+// different checkout path (or Vite transform) must not discard another shard.
+export async function portableBrowserCoverage(webRoot, v8Dir) {
+  const map = await remapPlaywrightV8Directory({ webRoot, v8Dir, pathByCanonicalKey: new Map() });
+  return Object.fromEntries(map.files().map(file => {
+    const path = toPosix(relative(webRoot, file));
+    return [path, { ...map.fileCoverageFor(file).toJSON(), path }];
+  }));
+}
+
+function mergeBrowserMaps(webRoot, paths, maps) {
+  const result = createCoverageMap({});
+  for (const map of maps) {
+    if (Object.keys(map).length === 0) throw new Error("Empty Playwright coverage shard");
+    for (const [file, data] of Object.entries(map)) {
+      const local = paths.get(canonicalKey(resolve(webRoot, file)));
+      if (!local || data?.path !== file || toPosix(relative(webRoot, local)) !== file) {
+        throw new Error("Playwright shard contains a non-canonical application path");
+      }
+      result.addFileCoverage({ ...data, path: local });
+    }
+  }
+  return result;
+}
+
 export async function mergeUnitAndPlaywrightCoverage(options = {}) {
   const webRoot = resolve(options.webRoot ?? DEFAULT_WEB_ROOT);
   const reportsDir = resolve(options.reportsDir ?? resolve(webRoot, "coverage"));
@@ -182,11 +207,9 @@ export async function mergeUnitAndPlaywrightCoverage(options = {}) {
   }
 
   const combinedMap = createCoverageMap(normalizedUnit);
-  const playwrightMap = await remapPlaywrightV8Directory({
-    webRoot,
-    v8Dir,
-    pathByCanonicalKey,
-  });
+  const playwrightMap = options.browserMaps
+    ? mergeBrowserMaps(webRoot, pathByCanonicalKey, options.browserMaps)
+    : await remapPlaywrightV8Directory({ webRoot, v8Dir, pathByCanonicalKey });
   combinedMap.merge(playwrightMap);
 
   const context = libReport.createContext({

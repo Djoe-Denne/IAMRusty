@@ -18,6 +18,21 @@ class CiBudgetCheckTests(unittest.TestCase):
     def test_current_repository_passes_all_mechanical_ci_budgets(self):
         self.assertEqual(budget_check.run_all(ROOT), [])
 
+    def test_playwright_shards_are_complete_disjoint_and_parallel(self):
+        import yaml
+
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = yaml.load(workflow, Loader=yaml.BaseLoader)["jobs"]
+        for matrix in (["1"], ["1", "3"], ["1", "2", "2"]):
+            with self.subTest(matrix=matrix), patch.dict(jobs["web-e2e"]["strategy"]["matrix"], shard=matrix):
+                self.assertTrue(budget_check.check_web_shards(jobs))
+        with patch.dict(jobs["web-e2e"]["strategy"], {"max-parallel": "1"}):
+            self.assertTrue(budget_check.check_web_shards(jobs))
+        with patch.dict(jobs["web-e2e"], needs=["plan", "web"]):
+            self.assertTrue(budget_check.check_web_shards(jobs))
+        with patch.dict(jobs["web"], steps=[{"run": "npm --prefix web run test:login"}]):
+            self.assertTrue(budget_check.check_web_shards(jobs))
+
     def test_unassigned_new_k6_case_fails_mechanical_gate(self):
         augmented = {
             **evidence.CATALOG,

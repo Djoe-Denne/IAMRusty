@@ -1,9 +1,9 @@
-import { expect, test, type Page } from "./coverageFixture.ts";
+import { expect, type Page } from "./coverageFixture.ts";
 import { profiles } from "./profiles";
+import { openSettings, test } from "./twinFixture";
 
 test.use({ trace: "off", screenshot: "off" });
 
-const twin = "http://127.0.0.1:15186";
 const org = "7f078991-da14-4361-a6ee-aef89875b287";
 const profileId = "8dfe9c39-c05a-4f4f-8221-411c6845fc35";
 const population = "379091c7-f765-416a-bee6-dd05b37fd17b";
@@ -29,15 +29,9 @@ async function review(page: Page, profile: string, screen: string) {
 for (const profile of profiles) {
   test(`Annuaire : ${profile.name} — sélection, règles et reprise`, {
     tag: ["@STORY-029", "@STORY-030", "@STORY-031"],
-  }, async ({ page, request }) => {
-    expect((await request.post(`${twin}/__twin/reset`)).ok()).toBe(true);
-    await page.goto("/login");
-    await page.evaluate(id => { localStorage.setItem("oodhive.appearance", id); }, profile.id);
-    await page.getByLabel("Adresse e-mail", { exact: true }).fill("camille@example.invalid");
-    await page.getByLabel("Mot de passe", { exact: true }).fill("Synthetic-Twin-Password-42!");
+  }, async ({ page }) => {
+    await openSettings(page, profile.id);
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    await button("Se connecter").click();
-    await expect(page).not.toHaveURL(/\/login(?:\?|$)/);
     await page.goto(`/work-connections/${org}`);
     await expect(page.getByLabel("Nom affiché")).toBeVisible();
     await review(page, profile.id, "connections");
@@ -92,7 +86,5 @@ for (const profile of profiles) {
     await expect(page.getByText(/Administration refusée pour cette organisation/)).toBeVisible();
     await expect(page.getByText(/Décision appliquée/)).toHaveCount(0);
     await review(page, profile.id, "denied");
-    const state = await request.get(`${twin}/__twin/state`);
-    expect(await state.json()).toMatchObject({ violations: [] });
   });
 }
