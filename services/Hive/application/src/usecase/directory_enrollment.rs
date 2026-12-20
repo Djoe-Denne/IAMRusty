@@ -1,4 +1,4 @@
-//! Internal resume of a durable reservation. No browser or scheduled entry point.
+//! Internal resume of a durable reservation and retrieval of IAM-owned link evidence.
 
 use hive_domain::port::{
     repository::directory_enrollment::{
@@ -13,8 +13,8 @@ const RESUME_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Resumes only the exact tuple already reserved on Hive's writer.
 pub struct DirectoryEnrollmentCoordinator {
-    writer: Arc<dyn DirectoryEnrollmentRepository>,
-    iam: Arc<dyn IamEnrollmentFence>,
+    pub(super) writer: Arc<dyn DirectoryEnrollmentRepository>,
+    pub(super) iam: Arc<dyn IamEnrollmentFence>,
 }
 
 impl DirectoryEnrollmentCoordinator {

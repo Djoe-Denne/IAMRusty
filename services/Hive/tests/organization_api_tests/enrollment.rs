@@ -260,6 +260,13 @@ struct CloseScript {
 
 #[async_trait::async_trait]
 impl IamEnrollmentFence for CloseScript {
+    async fn confirmed_link(
+        &self,
+        _: hive_domain::port::directory::LinkLookup,
+    ) -> Result<Option<hive_domain::port::directory::LinkEvidence>, EnrollmentError> {
+        Err(EnrollmentError::Denied)
+    }
+
     async fn close_s01(
         &self,
         intent: IamFenceAcknowledgement,

@@ -1,3 +1,6 @@
+use super::directory::{
+    DirectoryCommand, DirectoryHandler, DirectoryMapper, ResolveDirectoryAccess,
+};
 use super::work_connection::{
     AdministerWorkConnections, WorkAdministrationHandler, WorkAdministrationMapper,
 };
@@ -46,6 +49,7 @@ use std::sync::Arc;
 
 /// Ports required to register the full Hive command set.
 pub struct HiveCommandRegistryParams {
+    pub directory: Arc<crate::usecase::directory_policy::DirectoryPolicy>,
     pub organization_usecase: Arc<dyn OrganizationUseCase>,
     pub member_usecase: Arc<dyn MemberUseCase>,
     pub invitation_usecase: Arc<dyn InvitationUseCase>,
@@ -68,6 +72,7 @@ impl HiveCommandRegistryFactory {
         command_config: &CommandConfig,
     ) -> CommandRegistry {
         let HiveCommandRegistryParams {
+            directory,
             organization_usecase,
             member_usecase,
             invitation_usecase,
@@ -90,6 +95,16 @@ impl HiveCommandRegistryFactory {
         let builder =
             register_organization_signer_commands(builder, iam_signer_client, organization_repo);
         builder
+            .register::<ResolveDirectoryAccess, _>(
+                ResolveDirectoryAccess::KEY.to_owned(),
+                Arc::new(DirectoryHandler(directory.clone())),
+                Arc::new(DirectoryMapper),
+            )
+            .register::<DirectoryCommand, _>(
+                DirectoryCommand::KEY.to_owned(),
+                Arc::new(DirectoryHandler(directory)),
+                Arc::new(DirectoryMapper),
+            )
             .register::<AdministerWorkConnections, _>(
                 AdministerWorkConnections::KEY.to_owned(),
                 Arc::new(work_administration),

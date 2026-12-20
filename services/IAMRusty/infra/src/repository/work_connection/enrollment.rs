@@ -1,6 +1,10 @@
 use async_trait::async_trait;
-use iam_domain::port::directory_enrollment::{CloseS01, CloseS01Error, DirectoryEnrollmentFence};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use iam_domain::port::directory_enrollment::{
+    CloseS01, CloseS01Error, DirectoryEnrollmentFence, LinkEvidence, LinkLookup,
+};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{storage, Refusal, SeaOrmWorkConnectionRepository, WriteError};
@@ -22,6 +26,57 @@ impl DirectoryEnrollmentFence for SeaOrmWorkConnectionRepository {
             _ => CloseS01Error::Unavailable,
         })?;
         Ok(intent)
+    }
+
+    async fn confirmed_link(
+        &self,
+        query: LinkLookup,
+    ) -> Result<Option<LinkEvidence>, CloseS01Error> {
+        if [
+            query.organization_id,
+            query.enrollment_id,
+            query.connection_id,
+            query.subject,
+        ]
+        .iter()
+        .any(Uuid::is_nil)
+            || query.issuer.is_empty()
+            || query.issuer.len() > 256
+            || query.issuer.trim() != query.issuer
+            || query.provider_issuer.is_empty()
+            || query.provider_issuer.len() > 1024
+        {
+            return Err(CloseS01Error::Invalid);
+        }
+        let row = self.writer.query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT p.id, p.provider_user_id FROM iam_work_administration_closures f
+             JOIN iam_work_connections c ON c.organization_id=f.organization_id
+               AND c.connection_id=$3 AND c.issuer_hash=$4
+             LEFT JOIN identities i ON i.issuer=$5 AND i.subject=$6 AND i.user_id=$7 AND i.kind='platform'
+             LEFT JOIN provider_tokens p ON p.work_connection_id=c.connection_id AND p.user_id=i.user_id
+               AND p.access_token IS NULL AND p.refresh_token IS NULL
+             WHERE f.organization_id=$1 AND f.operation_id=$2",
+            vec![query.organization_id.into(),query.enrollment_id.into(),query.connection_id.into(),
+                Sha256::digest(query.provider_issuer.as_bytes()).to_vec().into(),
+                query.issuer.into(),query.subject.to_string().into(),query.subject.into()],
+        )).await.map_err(|_| CloseS01Error::Unavailable)?.ok_or(CloseS01Error::Conflict)?;
+        let revision: Option<i32> = row
+            .try_get("", "id")
+            .map_err(|_| CloseS01Error::Unavailable)?;
+        let Some(revision) = revision else {
+            return Ok(None);
+        };
+        let subject: String = row
+            .try_get("", "provider_user_id")
+            .map_err(|_| CloseS01Error::Unavailable)?;
+        if revision <= 0 || subject.is_empty() {
+            return Err(CloseS01Error::Unavailable);
+        }
+        Ok(Some(LinkEvidence {
+            subject_digest: URL_SAFE_NO_PAD.encode(Sha256::digest(subject.as_bytes())),
+            revision,
+        }))
     }
 }
 

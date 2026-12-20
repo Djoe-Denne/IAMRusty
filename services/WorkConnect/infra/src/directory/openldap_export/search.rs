@@ -6,11 +6,11 @@ const PAGE_SIZE: u16 = 32;
 const MAX_PAGES: usize = MAX_RECORDS / PAGE_SIZE as usize + 1;
 const SEARCH_SECONDS: i32 = 3;
 
-pub(super) async fn paged_read(
+pub(super) async fn paged_read<const N: usize>(
     ldap: &mut Session,
     suffix: &str,
     filter: Filter,
-    attrs: [&'static str; 3],
+    attrs: [&'static str; N],
     mut collect: impl FnMut(Record<'_>) -> Result<(), Issue>,
 ) -> Result<(), Issue> {
     let search = request(suffix, SearchScope::WholeSubtree, filter, &attrs, 0);
@@ -61,7 +61,7 @@ pub(super) async fn single_read<T>(
     value.ok_or(Issue::Missing)?
 }
 
-fn request(
+pub(super) fn request(
     base_dn: &str,
     scope: SearchScope,
     filter: Filter,

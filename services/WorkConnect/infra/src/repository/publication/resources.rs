@@ -105,11 +105,7 @@ impl Keys {
     }
 }
 
-pub(super) async fn load(
-    db: &mut PgConnection,
-    facts: &mut Facts,
-    input: &Input,
-) -> Result<Keys, Reason> {
+pub(super) async fn read_view(db: &mut PgConnection, facts: &mut Facts) -> Result<(), Reason> {
     let scope = facts.head.binding.scope;
     if facts.head.revision.0 != 0 {
         let directory: String = sqlx::query_scalar(
@@ -128,6 +124,16 @@ pub(super) async fn load(
             return Err(Reason::Unavailable);
         }
     }
+    Ok(())
+}
+
+pub(super) async fn load(
+    db: &mut PgConnection,
+    facts: &mut Facts,
+    input: &Input,
+) -> Result<Keys, Reason> {
+    let scope = facts.head.binding.scope;
+    read_view(db, facts).await?;
     let mut keys = Keys::relevant(facts, input)?;
     let names: Vec<_> = keys.0.keys().cloned().collect();
     let rows = sqlx::query(
@@ -198,6 +204,44 @@ fn load_person(facts: &mut Facts, key: PersonKey, row: &PgRow) -> Result<(), Rea
     Ok(())
 }
 
+async fn login_subjects(
+    db: &mut PgConnection,
+    scope: Scope,
+    names: &[String],
+    people: &[bool],
+) -> Result<Vec<Option<String>>, Reason> {
+    let issuer: Option<String> = sqlx::query_scalar(
+        "SELECT login_issuer FROM work_connect_enrollments WHERE organization_id=$1",
+    )
+    .bind(scope.organization)
+    .fetch_optional(db)
+    .await
+    .map_err(unavailable)?
+    .flatten();
+    let Some(issuer) = issuer else {
+        return Ok(vec![None; names.len()]);
+    };
+    names
+        .iter()
+        .zip(people)
+        .map(|(name, person)| {
+            if !person {
+                return Ok(None);
+            }
+            let value = match serde_json::from_str::<Key>(name).map_err(unavailable)? {
+                Key::Ldap(id) => id.to_string(),
+                Key::Ad(id) => format!("ad_ds:{id}"),
+                // A SCIM ID is assigned by this provider. Only an independently
+                // verified, operator-approved correlation can select a login.
+                Key::Scim(_) => return Ok(None),
+            };
+            let subject =
+                work_connect_domain::provider_subject(scope.organization, &issuer, &value);
+            Ok(Some(work_connect_domain::digest(&subject)))
+        })
+        .collect()
+}
+
 async fn register(db: &mut PgConnection, scope: Scope, keys: Keys) -> Result<(), Reason> {
     if keys.0.is_empty() {
         return Ok(());
@@ -205,10 +249,11 @@ async fn register(db: &mut PgConnection, scope: Scope, keys: Keys) -> Result<(),
     let count = u64::try_from(keys.0.len()).map_err(unavailable)?;
     let (names, owners): (Vec<_>, Vec<_>) = keys.0.into_iter().unzip();
     let (people, scim): (Vec<_>, Vec<_>) = owners.into_iter().unzip();
+    let subjects = login_subjects(db, scope, &names, &people).await?;
     let result = sqlx::query(
         "INSERT INTO work_connect_resources
-         (organization_id, population_id, source_id, stable_key, is_person, scim_id)
-         SELECT $1,$2,$3,k,p,s FROM unnest($4::text[], $5::boolean[], $6::text[]) AS t(k,p,s)
+         (organization_id, population_id, source_id, stable_key, is_person, scim_id,login_subject)
+         SELECT $1,$2,$3,k,p,s,l FROM unnest($4::text[], $5::boolean[], $6::text[], $7::text[]) AS t(k,p,s,l)
          ON CONFLICT DO NOTHING",
     )
     .bind(scope.organization)
@@ -217,6 +262,7 @@ async fn register(db: &mut PgConnection, scope: Scope, keys: Keys) -> Result<(),
     .bind(names)
     .bind(people)
     .bind(scim)
+    .bind(subjects)
     .execute(db)
     .await
     .map_err(unavailable)?;

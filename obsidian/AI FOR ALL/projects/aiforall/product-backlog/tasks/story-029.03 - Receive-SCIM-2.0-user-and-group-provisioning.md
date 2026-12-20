@@ -1,9 +1,10 @@
 ---
 id: STORY-029.03
 title: Receive SCIM 2.0 user and group provisioning
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:53Z'
+updated_date: '2026-12-20T02:46:28Z'
 labels:
   - enterprise
   - technical
@@ -12,6 +13,7 @@ dependencies:
 documentation:
   - https://www.rfc-editor.org/rfc/rfc7643.html
   - https://www.rfc-editor.org/rfc/rfc7644.html
+  - docs/contracts/scim.md
 parent_task_id: STORY-029
 type: task
 ordinal: 65000
@@ -35,3 +37,11 @@ References: [SCIM schema](https://www.rfc-editor.org/rfc/rfc7643.html) · [SCIM 
 - [ ] #1 E1 - Document supported User and Group operations. Verify create, update, membership removal, deactivation and removal with an independent provisioning client.
 - [ ] #2 E2 - Prove equivalent final state after repeated or reordered deliveries, safe conflict reporting and isolation of organizations. No global account deletion or implicit association follows from a provisioning request.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+17a686b8: reuse the existing writer, ordered reducer and durable withdrawal rules. Add a private, source-bound SCIM 2.0 profile with retry receipts and conditional edits. Backend k6 E2E: required for provisioning and isolation. The provider observation cannot prove a Hive access decision.
+
+Native protocols it-fa42e108e2cb429eb7cdeb3ad8a623b3: 12/12 passed. The independent HTTPS client covers conditional writes, conflicts, deletion and isolation. PostgreSQL observes a blocked positive update, a retired permit, rejection of a different reviewer and the committed administrative recovery. Deployed correlation remains open.
+<!-- SECTION:NOTES:END -->

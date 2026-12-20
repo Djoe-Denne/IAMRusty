@@ -1,5 +1,8 @@
 //! HTTP delivery for the `WorkConnect` service.
 
+pub mod directory;
+pub mod scim;
+
 use axum::{
     extract::{DefaultBodyLimit, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},

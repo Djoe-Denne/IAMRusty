@@ -1,3 +1,4 @@
+pub mod directory;
 pub mod external_link;
 pub mod factory;
 pub mod invitation;

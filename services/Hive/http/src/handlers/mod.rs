@@ -1,3 +1,4 @@
+pub(crate) mod directory;
 pub mod external_links;
 pub mod invitations;
 pub mod members;

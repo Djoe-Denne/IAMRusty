@@ -29,10 +29,69 @@ struct Fence(AtomicUsize);
 
 #[async_trait]
 impl DirectoryEnrollmentFence for Fence {
+    async fn confirmed_link(
+        &self,
+        _: super::LinkLookup,
+    ) -> Result<Option<iam_domain::port::directory_enrollment::LinkEvidence>, CloseS01Error> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }
+
     async fn close_s01(&self, intent: CloseS01) -> Result<CloseS01, CloseS01Error> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(intent)
     }
+}
+
+#[tokio::test]
+async fn link_lookup_requires_its_own_action_credential_and_verified_peer() {
+    let fence = Arc::new(Fence::default());
+    let token = Uuid::new_v4().simple().to_string();
+    let other = Uuid::new_v4().simple().to_string();
+    let leaf = certificate(&[SAN]);
+    let router = DirectoryEnrollment {
+        fence: fence.clone(),
+        peer: Some(Arc::new(EnrollmentPeer {
+            san: SAN.to_owned(),
+            leaf_sha256: Sha256::digest(&leaf).into(),
+            token: other.clone(),
+            link_token: Some(token.clone()),
+            fence: fence.clone(),
+        })),
+    }
+    .standalone_router();
+    let lookup = super::LinkLookup {
+        organization_id: Uuid::new_v4(),
+        enrollment_id: Uuid::new_v4(),
+        connection_id: Uuid::new_v4(),
+        provider_issuer: "https://provider.example".into(),
+        issuer: "https://iam.example".into(),
+        subject: Uuid::new_v4(),
+    };
+    let payload = serde_json::to_vec(&lookup).expect("fixture query");
+    let link = |leaf, header, token| {
+        let mut request = call(payload.clone(), leaf, header, token);
+        *request.uri_mut() = super::LINK_PATH.parse().expect("fixed path");
+        request
+    };
+    for denied in [
+        link(None, super::LINK_HEADER, &token),
+        link(Some(&leaf), TOKEN_HEADER, &other),
+        link(Some(&leaf), super::LINK_HEADER, &other),
+    ] {
+        assert_eq!(
+            router.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(fence.0.load(Ordering::SeqCst), 0);
+    let success = router
+        .oneshot(link(Some(&leaf), super::LINK_HEADER, &token))
+        .await
+        .unwrap();
+    assert_eq!(success.status(), StatusCode::OK);
+    assert_eq!(success.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(fence.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -66,6 +125,7 @@ async fn close_route_requires_its_exact_peer_and_credential_before_dispatch() {
     let router = DirectoryEnrollment {
         fence: fence.clone(),
         peer: Some(Arc::new(EnrollmentPeer {
+            link_token: None,
             san: SAN.to_owned(),
             leaf_sha256: Sha256::digest(&dedicated).into(),
             token: token.clone(),
@@ -126,6 +186,7 @@ async fn close_route_requires_its_exact_peer_and_credential_before_dispatch() {
 fn a_pinned_leaf_must_still_have_only_the_dedicated_san() {
     let multiple_sans = certificate(&[SAN, OTHER_SAN]);
     let peer = EnrollmentPeer {
+        link_token: None,
         san: SAN.to_owned(),
         leaf_sha256: Sha256::digest(&multiple_sans).into(),
         token: Uuid::new_v4().simple().to_string(),
@@ -144,6 +205,7 @@ async fn close_refuses_an_admitted_peer_with_an_incomplete_body() {
     let router = DirectoryEnrollment {
         fence: fence.clone(),
         peer: Some(Arc::new(EnrollmentPeer {
+            link_token: None,
             san: SAN.to_owned(),
             leaf_sha256: Sha256::digest(&leaf).into(),
             token,

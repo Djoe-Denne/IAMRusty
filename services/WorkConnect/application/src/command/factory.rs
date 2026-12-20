@@ -1,10 +1,12 @@
 //! Assemble one registry for the connection catalogue and provisioning writer.
 
+use super::directory::{DirectoryCommand, DirectoryHandler};
 use super::{
     provisioning::ProvisioningHandler, ApplyProvisioningCommand, BeginAuthorizationCommand,
     BeginAuthorizationCommandHandler, BridgeErrorMapper, ClaimSourceCommand,
     CompleteAuthenticationCommand, CompleteAuthenticationCommandHandler, DrainNextCommand,
-    RedeemAuthorizationCodeCommand, RedeemAuthorizationCodeCommandHandler, StageSnapshotCommand,
+    RedeemAuthorizationCodeCommand, RedeemAuthorizationCodeCommandHandler, ScimCommand,
+    StageSnapshotCommand,
 };
 use crate::Bridge;
 use async_trait::async_trait;
@@ -21,6 +23,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 use work_connect_domain::port::repository::ProvisioningRepository;
+use work_connect_domain::provisioning::administration::DirectoryOperations;
 
 /// Bounded in-process aggregates over the framework command-metrics stream.
 ///
@@ -129,6 +132,7 @@ impl CommandRegistryFactory {
     pub fn create_work_connect_registry(
         connections: BTreeMap<String, Bridge>,
         writer: Option<Arc<dyn ProvisioningRepository>>,
+        directory: Option<Arc<dyn DirectoryOperations>>,
         config: &CommandConfig,
     ) -> (CommandRegistry, Arc<WorkConnectMetrics>) {
         let connections = Arc::new(connections);
@@ -153,10 +157,23 @@ impl CommandRegistryFactory {
             Arc::new(RedeemAuthorizationCodeCommandHandler(connections)),
             mapper.clone(),
         );
+        let registry = match directory {
+            Some(control) => registry.register::<DirectoryCommand, _>(
+                DirectoryCommand::KEY.into(),
+                Arc::new(DirectoryHandler(control)),
+                mapper.clone(),
+            ),
+            None => registry,
+        };
         let registry = match writer {
             Some(writer) => {
                 let provisioning = Arc::new(ProvisioningHandler(writer));
                 registry
+                    .register::<ScimCommand, _>(
+                        ScimCommand::KEY.into(),
+                        provisioning.clone(),
+                        mapper.clone(),
+                    )
                     .register::<ClaimSourceCommand, _>(
                         ClaimSourceCommand::KEY.into(),
                         provisioning.clone(),

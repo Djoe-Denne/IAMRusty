@@ -1,10 +1,10 @@
 ---
 id: STORY-029
 title: Synchronize users, groups and memberships from my enterprise
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-19T00:18:03Z'
+updated_date: '2026-12-20T00:53:18Z'
 labels:
   - enterprise
   - business
@@ -17,6 +17,7 @@ documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://www.rfc-editor.org/rfc/rfc7643.html
   - https://www.rfc-editor.org/rfc/rfc7644.html
+  - docs/contracts/scim.md
 ordinal: 50000
 ---
 
@@ -43,4 +44,6 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [SCIM schema](ht
 
 <!-- SECTION:NOTES:BEGIN -->
 STORY-029.02 draft evidence: E1 has writer-level source conflict tests and a read-only OpenLDAP candidate; public authority selection remains unverified. E2 has reducer, PostgreSQL, and sealed OpenLDAP reader evidence; no deployed synchronization journey is qualified. E3 has reader-level incomplete detection; administrative visibility is pending. E4 still depends on trusted IAM association and explicit Hive access attribution. No parent acceptance criterion was changed or checked.
+
+17a686b8: reuse the existing writer, ordered reducer and durable withdrawal rules. Add a private, source-bound SCIM 2.0 profile with retry receipts and conditional edits. Backend k6 E2E: required for provisioning and isolation. The provider observation cannot prove a Hive access decision.
 <!-- SECTION:NOTES:END -->

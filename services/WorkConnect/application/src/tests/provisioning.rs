@@ -67,6 +67,17 @@ impl Writer {
 
 #[async_trait]
 impl ProvisioningRepository for Writer {
+    async fn scim(
+        &self,
+        _: Authority,
+        _: &work_connect_domain::provisioning::scim::Request,
+    ) -> Result<
+        work_connect_domain::provisioning::scim::Reply,
+        work_connect_domain::provisioning::scim::Problem,
+    > {
+        Err(work_connect_domain::provisioning::scim::Problem::Unavailable)
+    }
+
     async fn claim(&self, authority: Authority, request: &Claim) -> Result<Head, Reason> {
         self.record(authority, Call::from(request))?;
         Ok(Head {

@@ -2,7 +2,10 @@ use std::{borrow::Borrow, collections::HashMap, sync::Arc};
 
 use super::super::PLATFORM_ISSUER;
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, DatabaseConnection, DbBackend, Set, Statement,
+    TransactionTrait,
+};
 use uuid::Uuid;
 
 use hive_infra::repository::entity::{
@@ -486,6 +489,7 @@ impl OrganizationFixtureBuilder {
         db: impl Borrow<DatabaseConnection> + Send,
     ) -> anyhow::Result<organizations::Model> {
         let now = Utc::now();
+        let tx = db.borrow().begin().await?;
         let model = organizations::ActiveModel {
             id: Set(self.id),
             name: Set(self.name),
@@ -500,8 +504,18 @@ impl OrganizationFixtureBuilder {
             created_at: Set(now),
             updated_at: Set(now),
         }
-        .insert(db.borrow())
+        .insert(&tx)
         .await?;
+        // The API records local provenance in the creation transaction.
+        // This fixture creates a new local organization, even for an
+        // explicitly unresolved owner. Never infer it for an existing row.
+        let marked = tx.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE organizations SET directory_managed=false WHERE id=$1 AND directory_managed IS NULL",
+            [model.id.into()],
+        )).await?;
+        anyhow::ensure!(marked.rows_affected() == 1, "local fixture provenance");
+        tx.commit().await?;
         Ok(model)
     }
 }

@@ -1,9 +1,56 @@
 //! Durable Hive reservation before the independently committed IAM fence.
 
+use crate::port::directory::{Association, Managed, Management, Rule, RuleChange};
 use async_trait::async_trait;
 use rustycog::permission::PrincipalRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Authoritative policy reads and conditional writes on the Hive writer.
+#[async_trait]
+pub trait DirectoryPolicyRepository: Send + Sync {
+    async fn management(&self, organization: Uuid) -> Result<Management, EnrollmentError>;
+    async fn finish(
+        &self,
+        actor: &PrincipalRef,
+        request: EnrollmentRequest,
+        receipt: &Managed,
+    ) -> Result<(), EnrollmentError>;
+    async fn admin(&self, actor: &PrincipalRef, organization: Uuid) -> Result<(), EnrollmentError>;
+    /// Pin exactly one current administrative grant until the source writer
+    /// acknowledges consumption or irreversible retirement.
+    async fn reserve_permit(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        review: Uuid,
+    ) -> Result<Uuid, EnrollmentError>;
+    async fn outstanding_permit(&self, organization: Uuid)
+        -> Result<Option<Uuid>, EnrollmentError>;
+    async fn release_permit(&self, organization: Uuid, permit: Uuid)
+        -> Result<(), EnrollmentError>;
+    async fn association(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        revision: Option<i32>,
+    ) -> Result<Option<Association>, EnrollmentError>;
+    async fn remember(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        person: Uuid,
+        revision: i32,
+    ) -> Result<(), EnrollmentError>;
+    async fn rules(&self, organization: Uuid) -> Result<Vec<Rule>, EnrollmentError>;
+    async fn change(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        revision: u64,
+        change: RuleChange,
+    ) -> Result<Rule, EnrollmentError>;
+}
 
 /// Stable business rule for attempts to delete a pending organization.
 pub const PENDING_DELETION_RULE: &str = "directory_enrollment_pending";

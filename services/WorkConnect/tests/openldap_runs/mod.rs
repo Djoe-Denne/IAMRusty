@@ -38,6 +38,8 @@ use super::{
     provisioning_claims::{initial, seed_fence},
 };
 
+mod managed;
+
 #[tokio::test]
 #[serial_test::serial]
 async fn sealed_openldap_run_retries_partial_and_publishes_exactly_once() -> Result<()> {
@@ -602,10 +604,24 @@ async fn verify_two_cuts(lab: &mut Lab) -> Result<()> {
     let (peer_a, spec_a, ids_a) = Box::pin(start_first_generation(lab)).await?;
     let (peer_b, spec_b) = Box::pin(start_second_generation(lab, &ids_a)).await?;
 
-    let first = run_generation(&store, head.binding, &peer_a, &spec_a, Position(1)).await?;
+    let first = Box::pin(run_generation(
+        &store,
+        head.binding,
+        &peer_a,
+        &spec_a,
+        Position(1),
+    ))
+    .await?;
     let registry_a = registry(&pool, head.binding).await?;
     check_first_generation(&pool, head.binding, &first, &registry_a).await?;
-    let second = run_generation(&store, head.binding, &peer_b, &spec_b, Position(2)).await?;
+    let second = Box::pin(run_generation(
+        &store,
+        head.binding,
+        &peer_b,
+        &spec_b,
+        Position(2),
+    ))
+    .await?;
     let registry_b = registry(&pool, head.binding).await?;
     check_second_generation(
         &pool,
@@ -620,10 +636,23 @@ async fn verify_two_cuts(lab: &mut Lab) -> Result<()> {
 
     // Independent writer baseline: a restricted reader cannot complete B.
     let (other, _, baseline, _) = claim_writer(&url).await?;
-    let published = run_generation(&other, baseline.binding, &peer_a, &spec_a, Position(1)).await?;
+    let published = Box::pin(run_generation(
+        &other,
+        baseline.binding,
+        &peer_a,
+        &spec_a,
+        Position(1),
+    ))
+    .await?;
     let before = registry(&pool, baseline.binding).await?;
-    let blocked =
-        run_restricted_generation(&other, baseline.binding, &peer_b, &spec_b, Position(2)).await?;
+    let blocked = Box::pin(run_restricted_generation(
+        &other,
+        baseline.binding,
+        &peer_b,
+        &spec_b,
+        Position(2),
+    ))
+    .await?;
     check_blocked_generation(&pool, baseline.binding, &published, &before, &blocked).await?;
     ensure!(
         other

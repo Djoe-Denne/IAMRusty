@@ -16,6 +16,7 @@ use work_connect_domain::{
 };
 
 use super::map_failure;
+use work_connect_domain::provisioning::scim;
 
 // No Clone: GenericCommandService::execute_once is the only execution path.
 struct Scoped<T> {
@@ -275,6 +276,50 @@ impl Command for DrainNextCommand {
 }
 
 pub(super) struct ProvisioningHandler(pub(super) Arc<dyn ProvisioningRepository>);
+
+/// One private workload request. Debug output only contains the command ID.
+#[derive(Debug)]
+pub struct ScimCommand(Scoped<scim::Request>);
+
+impl ScimCommand {
+    pub(super) const KEY: &str = "provisioning_scim";
+
+    /// Bind parsed input to the independently authenticated workload.
+    #[must_use]
+    pub fn new(binding: Binding, request: scim::Request) -> Self {
+        Self(Scoped::new(Authority::Workload(binding), request))
+    }
+}
+
+impl Command for ScimCommand {
+    type Result = Result<scim::Reply, scim::Problem>;
+
+    fn command_id(&self) -> Uuid {
+        self.0.id
+    }
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+
+    fn validate(&self) -> Result<(), CommandError> {
+        require(matches!(self.0.authority, Authority::Workload(b)
+            if b.enabled && b.kind == work_connect_domain::provisioning::SourceKind::Scim))
+    }
+}
+
+#[async_trait]
+impl CommandHandler<ScimCommand> for ProvisioningHandler {
+    async fn handle(
+        &self,
+        command: ScimCommand,
+    ) -> Result<Result<scim::Reply, scim::Problem>, CommandError> {
+        let response = self.0.scim(command.0.authority, &command.0.request).await;
+        if matches!(response, Err(scim::Problem::Unavailable)) {
+            return Err(failure(Reason::Unavailable));
+        }
+        Ok(response)
+    }
+}
 
 #[async_trait]
 impl CommandHandler<ClaimSourceCommand> for ProvisioningHandler {

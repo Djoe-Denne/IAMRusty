@@ -394,6 +394,81 @@ fn usecase_with_checker(
     )
 }
 
+fn account(user_id: Uuid) -> rustycog::permission::PrincipalRef {
+    rustycog::permission::PrincipalRef::new("https://platform.example/iam", user_id)
+        .expect("fixture account")
+}
+
+struct ProjectGate {
+    organization: Uuid,
+    project: Uuid,
+    reader: Uuid,
+    blocked: Uuid,
+}
+
+#[async_trait]
+impl manifesto_domain::OrganizationDirectory for ProjectGate {
+    async fn decision(
+        &self,
+        org: Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+        project: Option<Uuid>,
+        action: FgaPermission,
+    ) -> Result<manifesto_domain::DirectoryVerdict, DomainError> {
+        use manifesto_domain::DirectoryVerdict;
+        assert_eq!(org, self.organization);
+        assert_eq!(project, Some(self.project));
+        if actor.subject == self.blocked {
+            return Ok(DirectoryVerdict::Denied);
+        }
+        if actor.subject == self.reader
+            && actor.issuer == "https://platform.example/iam"
+            && action == FgaPermission::Read
+        {
+            return Ok(DirectoryVerdict::Mapped);
+        }
+        Ok(DirectoryVerdict::Independent)
+    }
+}
+
+#[tokio::test]
+async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
+    let mut project = build_project(Visibility::Private);
+    project.owner_type = OwnerType::Organization;
+    project.owner_id = Uuid::new_v4();
+    let reader = account(Uuid::new_v4());
+    let owner = account(project.created_by);
+    let gate = Arc::new(ProjectGate {
+        organization: project.owner_id,
+        project: project.id,
+        reader: reader.subject,
+        blocked: owner.subject,
+    });
+    let publisher = Arc::new(RecordingEventPublisher::default());
+    let usecase = usecase(&project, publisher.clone()).with_directory(Some(gate));
+    let foreign =
+        rustycog::permission::PrincipalRef::new("https://other.example/iam", reader.subject)
+            .expect("foreign authority");
+    assert!(usecase.get_project(project.id, Some(&reader)).await.is_ok());
+    assert!(usecase
+        .get_project(project.id, Some(&foreign))
+        .await
+        .is_err());
+    assert!(usecase.get_project(project.id, Some(&owner)).await.is_err());
+    let request = UpdateProjectRequest {
+        name: Some("Denied".into()),
+        description: FieldUpdate::Unchanged,
+        visibility: None,
+    };
+    for actor in [&reader, &owner] {
+        assert!(usecase
+            .update_project(project.id, &request, actor)
+            .await
+            .is_err());
+    }
+    assert_eq!(publisher.event_types(), [] as [String; 0]);
+}
+
 fn admin_checker(user_id: Uuid, project_id: Uuid) -> Arc<InMemoryPermissionChecker> {
     let checker = Arc::new(InMemoryPermissionChecker::default());
     checker.allow(
@@ -422,7 +497,7 @@ async fn update_visibility_flip_emits_visibility_changed_then_updated() {
                 description: FieldUpdate::Unchanged,
                 visibility: Some("public".to_string()),
             },
-            project.created_by,
+            &account(project.created_by),
         )
         .await
         .expect("visibility flip should succeed");
@@ -447,7 +522,7 @@ async fn update_name_only_does_not_emit_visibility_changed() {
                 description: FieldUpdate::Unchanged,
                 visibility: None,
             },
-            project.created_by,
+            &account(project.created_by),
         )
         .await
         .expect("name update should succeed");
@@ -484,7 +559,7 @@ async fn update_to_public_without_admin_is_denied() {
                 description: FieldUpdate::Unchanged,
                 visibility: Some("public".to_string()),
             },
-            project.created_by,
+            &account(project.created_by),
         )
         .await;
 
@@ -507,7 +582,7 @@ async fn get_private_is_denied_for_anonymous_and_allowed_for_owner() {
     }
 
     let visible = usecase
-        .get_project(project.id, Some(project.created_by))
+        .get_project(project.id, Some(&account(project.created_by)))
         .await
         .expect("owner can read their private project");
     assert_eq!(visible.id, project.id);

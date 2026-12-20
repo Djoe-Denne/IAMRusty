@@ -143,7 +143,7 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
             .inner_join(OrganizationMembers)
             .filter(organization_members::Column::UserId.eq(*user_id))
             .filter(organization_members::Column::Issuer.eq(issuer))
-            .filter(organization_members::Column::Status.eq("Active"))
+            .filter(Expr::cust("lower(organization_members.status) = 'active'"))
             .order_by(organizations::Column::CreatedAt, Order::Desc)
             .paginate(self.db.as_ref(), u64::from(page_size))
             .fetch_page(u64::from(page))
@@ -191,7 +191,7 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
                 Condition::all()
                     .add(organization_members::Column::UserId.eq(principal.subject))
                     .add(organization_members::Column::Issuer.eq(principal.issuer))
-                    .add(organization_members::Column::Status.eq("Active")),
+                    .add(Expr::cust("lower(organization_members.status) = 'active'")),
             );
         }
 

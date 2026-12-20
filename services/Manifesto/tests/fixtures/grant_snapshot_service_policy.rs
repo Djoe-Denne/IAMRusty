@@ -144,8 +144,8 @@ fn harness() -> Harness {
                 description: None,
                 status: "draft".to_owned(),
                 owner_type: "personal".to_owned(),
-                owner_id: command.user_id,
-                created_by: command.user_id,
+                owner_id: command.actor.subject,
+                created_by: command.actor.subject,
                 visibility: "private".to_owned(),
                 created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
                 updated_at: "2026-01-01T00:00:00Z".parse().unwrap(),
@@ -388,6 +388,7 @@ async fn grant_snapshot_policy_does_not_leak_to_human_account_routes() {
     assert!(body.contains(&format!(r#""created_by":"{ACTOR}""#)));
     let calls = harness.accounts.lock().unwrap();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].user_id, ACTOR);
+    assert_eq!(calls[0].actor.subject, ACTOR);
+    assert_eq!(calls[0].actor.issuer, IAM_ISSUER);
     assert!(harness.snapshots.lock().unwrap().is_empty());
 }

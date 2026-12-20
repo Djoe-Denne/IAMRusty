@@ -1,9 +1,10 @@
 ---
 id: STORY-030.01
 title: Attribute effective access to explicit group mappings
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:53Z'
+updated_date: '2026-12-20T01:27:47Z'
 labels:
   - enterprise
   - technical
@@ -12,6 +13,7 @@ dependencies:
 documentation:
   - docs/adr/0314-principal-authority-through-openfga.md
   - docs/adr/0303-sentinel-sync-worker-fga.md
+  - docs/adr/0423-managed-directory-decisions.md
 parent_task_id: STORY-030
 type: task
 ordinal: 66000
@@ -35,3 +37,9 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 - [ ] #1 E1 - Verify administrative scope, preview and explicit confirmation of mappings. Unknown and unmapped groups grant nothing, including groups with privileged names.
 - [ ] #2 E2 - Exercise overlapping mappings, direct grants, renamed groups and removal of the final supporting grant. Verify the resulting organization and project decisions for each source.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Hive uses an exact administrator grant, version-bound preview, explicit confirmation and live directory facts. Backend k6 E2E: required for each example including the effective project decision. No acceptance result inferred from the design.
+<!-- SECTION:NOTES:END -->

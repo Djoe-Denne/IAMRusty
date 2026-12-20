@@ -89,7 +89,16 @@ impl Lab {
 }
 
 pub fn free_port() -> Result<u16> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+    // The supervised SDK requires a nonzero port before creation. Keep it
+    // outside the Windows outbound range (49152–65535): an outbound socket
+    // can otherwise take the released port while the SDK inventories peers.
+    for _ in 0..32 {
+        let port = rand_10::random_range(20_000_u16..30_000);
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return Ok(listener.local_addr()?.port());
+        }
+    }
+    Err(anyhow!("no available local fixture port"))
 }
 
 pub fn synthetic_key(seed: u64) -> Result<String> {

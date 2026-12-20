@@ -1,5 +1,6 @@
-//! Read-only connector for independently attested, sealed `OpenLDAP` exports.
+//! Read-only connector for independently attested, sealed LDAP and AD DS exports.
 
+mod ad;
 mod search;
 mod transport;
 mod wire;
@@ -75,7 +76,7 @@ impl OpenLdapExport {
         secret: Zeroizing<String>,
         ca: &[u8],
     ) -> Result<Self, Failure> {
-        if binding.kind != SourceKind::Ldap
+        if !matches!(binding.kind, SourceKind::Ldap | SourceKind::Ad)
             || endpoint.scheme() != "ldaps"
             || endpoint.host().is_none()
             || !endpoint.username().is_empty()
@@ -156,7 +157,11 @@ impl OpenLdapExport {
     ) -> Result<Cut, Issue> {
         ldap.bind(&self.reader_dn, self.secret.as_bytes()).await?;
         check_marker(ldap, &self.suffix, manifest.export_id).await?;
-        let snapshot = read_projection(ldap, &self.suffix, head.binding).await?;
+        let snapshot = match head.binding.kind {
+            SourceKind::Ldap => read_projection(ldap, &self.suffix, head.binding).await?,
+            SourceKind::Ad => ad::read(ldap, &self.suffix, head.binding.scope).await?,
+            SourceKind::Scim => return Err(Issue::Proof),
+        };
         check_marker(ldap, &self.suffix, manifest.export_id).await?;
         if export_fingerprint(head.binding, manifest.position, &snapshot) != manifest.projection {
             return Err(Issue::Visibility);

@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-19T11:04:58Z'
+updated_date: '2026-12-20T01:09:33Z'
 labels:
   - enterprise
   - technical
@@ -54,4 +54,6 @@ Run processor checkpoint: the internal WorkConnect processor passed 9 native pro
 Qualification update: head ef1aa49e aligns the story branch with master d7cc708; test merge 63045f1c has the required parents. Producer CI 50476495341/1 passed all 60 jobs, and CodeQL Rust/automation passed. Hosted campaign 50476954224/1 and its independent revision verification passed on merge 63045f1c using producer 50476495341/1. All 16 cases completed; auth-work-ldap passed 108/108 checks in one iteration and 21 requests, including cancel-* and revoked-mfa-no-session. SAN restoration, sandbox/renderer observation and cleanup passed with zero owned running resources. Diagnostic commit ff0176cf adds a bounded refusal receipt without changing the oracle; 26 campaign and 10 scenario-contract tests passed locally. Earlier functional failures did not reproduce, and no failure receipt is published on a successful case, so no product root cause is claimed. The earlier 50476017617 admission failure was PR_E2E_MERGE_IDENTITY from a stale base and was fixed by the ef1aa49e alignment. PR #144 remains draft and unmerged. Activation, broker delivery, deployed provisioning k6 and Microsoft AD DS qualification remain outstanding; acceptance criteria are unchanged and unchecked.
 
 Delivery waiver: the user explicitly requested pushing this backlog update and merging PR #144 without waiting for a new check. The successful hosted campaign applies to head ef1aa49e and test merge 63045f1c, not to the new backlog-commit head. No admin bypass is authorized by this note.
+
+The sealed export reader now has a separate AD DS path for binary identity, explicit account status, member range continuation and primary group resolution. Representative BER fixtures are not a Microsoft qualification. See docs/contracts/controlled-directory-provisioning.md. Backend k6 E2E: required for E1–E2.
 <!-- SECTION:NOTES:END -->

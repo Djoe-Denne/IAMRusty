@@ -1,9 +1,10 @@
 ---
 id: STORY-031.01
 title: Enforce organization deactivation across active sessions
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:53Z'
+updated_date: '2026-12-20T02:46:42Z'
 labels:
   - enterprise
   - technical
@@ -15,6 +16,7 @@ documentation:
   - docs/adr/0314-principal-authority-through-openfga.md
   - docs/adr/0303-sentinel-sync-worker-fga.md
   - docs/adr/0417-browser-only-platform-user-access.md
+  - docs/adr/0423-managed-directory-decisions.md
 parent_task_id: STORY-031
 type: task
 ordinal: 67000
@@ -39,3 +41,11 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 - [ ] #2 E2 - Verify the unaffected account and second organization, distinguish loss of group access from deactivation and prove that delayed updates do not reactivate the person.
 - [ ] #3 E3 - Qualify both directory and SCIM inputs before delivery. Record the distinction between received, pending and effective withdrawal; an unavailable downstream must not be reported as completed.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required for current and new sessions, delayed projections, alternate login, SCIM, sealed pulls and denial at protected organization and project resources. Native IAM link and Hive peer tests are complementary.
+
+Hive it-2fe438a9dd1b41bc81579600d86d3bea: 26/26 native tests. A cached allow and previous membership are denied after withdrawal and unlink; another organization remains available. A lost approval reply pins the original role until retirement acknowledges the writer outcome. Private peers are scripted. Manifesto project visibility tests: 7/7. Live multi-service checks remain open.
+<!-- SECTION:NOTES:END -->

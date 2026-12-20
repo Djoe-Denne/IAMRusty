@@ -87,12 +87,14 @@ impl Connection {
     /// Map an upstream stable identifier to a connection-local subject.
     #[must_use]
     pub fn subject(&self, stable_id: &str) -> String {
-        digest(&format!(
-            "{}:{}:{stable_id}",
-            self.organization,
-            digest(&self.issuer)
-        ))
+        provider_subject(self.organization, &self.issuer, stable_id)
     }
+}
+
+/// One subject derivation for interactive sign-in and sealed directory evidence.
+#[must_use]
+pub fn provider_subject(organization: Uuid, issuer: &str, stable_id: &str) -> String {
+    digest(&format!("{organization}:{}:{stable_id}", digest(issuer)))
 }
 
 impl Authorization {

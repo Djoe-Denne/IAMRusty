@@ -97,6 +97,7 @@ fn configuration(pki: &TestPki, files: &Path, token: &str, origin: String) -> Ap
     config.directory_enrollment.enabled = true;
     config.directory_enrollment.http = Some(DirectoryEnrollmentHttpConfig {
         origin,
+        link_token_file: None,
         identity_file: identity.to_string_lossy().into_owned(),
         iam_ca_file: pki.client_ca_path.clone(),
         token_file: token_file.to_string_lossy().into_owned(),
@@ -114,6 +115,7 @@ fn enrollment_rejects_an_oversized_identity_before_parsing() {
     config.directory_enrollment.enabled = true;
     config.directory_enrollment.http = Some(DirectoryEnrollmentHttpConfig {
         origin: "https://127.0.0.1:443".into(),
+        link_token_file: None,
         identity_file: oversized.to_string_lossy().into_owned(),
         iam_ca_file: String::new(),
         token_file: String::new(),

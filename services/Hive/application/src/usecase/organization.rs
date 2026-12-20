@@ -103,6 +103,7 @@ pub trait OrganizationUseCase: Send + Sync {
 }
 
 pub struct OrganizationUseCaseImpl {
+    directory: Option<Arc<dyn hive_domain::port::directory::DirectoryAdmission>>,
     organization_service: Arc<dyn OrganizationService>,
     // Retain the existing constructor/lifetime contract. Deletion now reads
     // authoritative membership through the writer UoW, never this read service.
@@ -119,6 +120,7 @@ impl OrganizationUseCaseImpl {
         event_publisher: Arc<dyn EventPublisher<DomainError>>,
     ) -> Self {
         Self {
+            directory: None,
             organization_service,
             _member_service: member_service,
             event_publisher,
@@ -133,11 +135,39 @@ impl OrganizationUseCaseImpl {
         outbox_unit_of_work: Arc<dyn HiveOutboxUnitOfWork>,
     ) -> Self {
         Self {
+            directory: None,
             organization_service,
             _member_service: member_service,
             event_publisher,
             outbox_unit_of_work: Some(outbox_unit_of_work),
         }
+    }
+
+    /// Apply current withdrawal evidence after reading a membership projection.
+    #[must_use]
+    pub fn with_directory(
+        mut self,
+        directory: Arc<dyn hive_domain::port::directory::DirectoryAdmission>,
+    ) -> Self {
+        self.directory = Some(directory);
+        self
+    }
+
+    async fn visible(
+        &self,
+        rows: Vec<Organization>,
+        principal: Option<&rustycog::permission::PrincipalRef>,
+    ) -> Vec<Organization> {
+        let (Some(directory), Some(actor)) = (&self.directory, principal) else {
+            return rows;
+        };
+        let mut visible = Vec::with_capacity(rows.len());
+        for org in rows {
+            if directory.admitted(org.id, actor).await {
+                visible.push(org);
+            }
+        }
+        visible
     }
 
     async fn record_or_publish_event(
@@ -418,7 +448,7 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
         issuer: &str,
         pagination: &PaginationRequest,
     ) -> Result<OrganizationListResponse, ApplicationError> {
-        rustycog::permission::PrincipalRef::new(issuer, user_id).map_err(|_| {
+        let actor = rustycog::permission::PrincipalRef::new(issuer, user_id).map_err(|_| {
             ApplicationError::Domain(DomainError::invalid_input("PRINCIPAL_INVALID"))
         })?;
         let organizations = self
@@ -426,6 +456,7 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
             .list_user_organizations(&user_id, issuer, pagination.page(), pagination.page_size())
             .await
             .map_err(ApplicationError::Domain)?;
+        let organizations = self.visible(organizations, Some(&actor)).await;
 
         let total_count = i64::try_from(organizations.len()).unwrap_or(i64::MAX);
         let page = pagination.page();
@@ -458,13 +489,14 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
             .organization_service
             .search_organizations(
                 &request.query,
-                principal,
+                principal.clone(),
                 request.page.unwrap_or(1),
                 request.page_size.unwrap_or(10),
             )
             .await
             .map_err(ApplicationError::Domain)?;
 
+        let organizations = self.visible(organizations, principal.as_ref()).await;
         let total_count = i64::try_from(organizations.len()).unwrap_or(i64::MAX);
         let page = request.page.unwrap_or(1);
         let mut pagination_response =

@@ -20,6 +20,8 @@ use hive_infra::repository::entity::{
 use hive_migration::{Migrator, MigratorTrait, SchemaManager};
 
 mod common;
+#[path = "organization_api_tests/directory.rs"]
+mod directory;
 #[path = "organization_api_tests/enrollment.rs"]
 mod enrollment;
 use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
@@ -793,7 +795,7 @@ async fn remove_empty_enrollment_table_from_legacy_fixture(tx: &sea_orm::Databas
     assert!(!row.try_get::<bool>("", "enrolled").unwrap());
     // Model the initial schema in this disposable, rolled-back transaction.
     // The production enrollment migration remains irreversible.
-    tx.execute_unprepared("DROP TABLE hive_directory_enrollments")
+    tx.execute_unprepared("DROP TABLE hive_directory_permits, hive_directory_rules, hive_directory_subjects, hive_directory_bindings, hive_directory_enrollments")
         .await
         .unwrap();
 }
@@ -958,7 +960,8 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
             .map(|row| row["version"].as_str().unwrap()).collect();
         versions.sort_unstable();
         assert_eq!(versions, vec!["m20240101_000001_initial_schema", "m20261028_000002_owner_issuer",
-            "m20261218_000001_directory_authority", "m20261219_000001_directory_enrollments"],
+            "m20261218_000001_directory_authority", "m20261219_000001_directory_enrollments",
+            "m20261220_000001_directory_policy"],
             "all Hive migrations must be recorded after reset");
         let directory = reset["columns"].as_array().unwrap().iter()
             .find(|column| column["table_name"] == "organizations" && column["column_name"] == "directory_managed")

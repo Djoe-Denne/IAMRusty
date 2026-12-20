@@ -1,10 +1,10 @@
 ---
 id: STORY-030
 title: Assign organization and project access through explicit group rules
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-12T16:00:14Z'
+updated_date: '2026-12-20T01:27:46Z'
 labels:
   - enterprise
   - business
@@ -15,6 +15,7 @@ references:
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
   - docs/adr/0314-principal-authority-through-openfga.md
+  - docs/adr/0423-managed-directory-decisions.md
 ordinal: 51000
 ---
 
@@ -35,3 +36,9 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 - [ ] #2 E2 - I can review the scope and effect of a rule before confirming it. A member of the mapped Research group receives only the specified access within this organization.
 - [ ] #3 E3 - Leaving a group or removing a rule withdraws only access justified by that source. An independent manual grant or a second matching rule remains effective unless the person is deactivated.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Hive uses an exact administrator grant, version-bound preview, explicit confirmation and live directory facts. Backend k6 E2E: required for each example including the effective project decision. No acceptance result inferred from the design.
+<!-- SECTION:NOTES:END -->

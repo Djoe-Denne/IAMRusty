@@ -53,7 +53,7 @@ pub trait MemberUseCase: Send + Sync {
     async fn join_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &rustycog::permission::PrincipalRef,
     ) -> Result<MemberResponse, ApplicationError>;
 
     /// Get one project member.
@@ -146,6 +146,7 @@ pub trait MemberUseCase: Send + Sync {
 
 /// Default [`MemberUseCase`] implementation.
 pub struct MemberUseCaseImpl {
+    directory: Option<Arc<dyn manifesto_domain::OrganizationDirectory>>,
     member_service: Arc<dyn MemberService>,
     project_service: Arc<dyn ProjectService>,
     permission_service: Arc<dyn PermissionService>,
@@ -164,6 +165,7 @@ impl MemberUseCaseImpl {
         business_config: BusinessConfig,
     ) -> Self {
         Self {
+            directory: None,
             member_service,
             project_service,
             permission_service,
@@ -171,6 +173,16 @@ impl MemberUseCaseImpl {
             business_config,
             authorization_uow: None,
         }
+    }
+
+    /// Apply organization withdrawal before a public-project self join.
+    #[must_use]
+    pub fn with_directory(
+        mut self,
+        directory: Option<Arc<dyn manifesto_domain::OrganizationDirectory>>,
+    ) -> Self {
+        self.directory = directory;
+        self
     }
 
     /// Persist member writes through the same `AuthZ` outbox unit of work as project creation.
@@ -453,9 +465,25 @@ impl MemberUseCase for MemberUseCaseImpl {
     async fn join_project(
         &self,
         project_id: Uuid,
-        user_id: Uuid,
+        actor: &rustycog::permission::PrincipalRef,
     ) -> Result<MemberResponse, ApplicationError> {
+        let user_id = actor.subject;
         let project = self.project_service.get_project(&project_id).await?;
+        if let (Some(directory), manifesto_domain::OwnerType::Organization) =
+            (&self.directory, project.owner_type)
+        {
+            let decision = directory
+                .decision(
+                    project.owner_id,
+                    actor,
+                    Some(project.id),
+                    rustycog::permission::Permission::Read,
+                )
+                .await?;
+            if decision == manifesto_domain::DirectoryVerdict::Denied {
+                return Err(DomainError::permission_denied("Organization access withdrawn").into());
+            }
+        }
         if !allows_world_read(&project) {
             return Err(ApplicationError::from(DomainError::permission_denied(
                 "Only public active projects can be joined",

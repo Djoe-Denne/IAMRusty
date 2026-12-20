@@ -1,6 +1,6 @@
 # Controlled directory snapshot provisioning
 
-**Status: dormant implementation merged; production activation and acceptance remain open.**
+**Status: opt-in implementation; deployment and provider qualification are separate.**
 [ADR 0420](../adr/0420-enterprise-provisioning-authority.md) and the
 [enterprise provisioning contract](enterprise-provisioning.md) govern authority,
 identity and publication. The product owner approved a dedicated provisioning
@@ -46,17 +46,72 @@ envelopes are deliberately separate:
   admin merge without waiting for the new head's checks. Neither that commit nor
   final merge `e0f92b26` inherits the hosted qualification envelope.
 
-Before production activation, prove durable Hive-to-IAM enrollment and lost-reply
-recovery, every serving IAM writer's latch, trusted operator manifest provenance,
-bounded global admission and approved endpoint/egress policy, scheduler/worker and
-durable reports, real broker delivery, and independent source no-write operations.
-Add the administration screens and show real desktop/mobile renders in Carnet
-commun, Forge ouverte and Agora for owner feedback or explicit waiver. Measure
-finalization cost, add a lost-COMMIT-reply witness, and run exact-head deployed
-provisioning k6. Representative AD decoding still needs implementation and a real
-isolated Microsoft AD DS qualification. Recorded withdrawal is not effective
-enforcement; STORY-031.01 owns that proof. SAML STORY-026/STORY-026.01 is a separate
-open journey, not closed by any LDAP result.
+## Current candidate
+
+The opt-in path extends the earlier core. WorkConnect selects a single
+approved profile per organization. The private control listener uses a pinned
+client certificate and a dedicated action credential. A separate [SCIM
+profile](scim.md) shares the publication writer. An explicit pull reads a
+sealed generation. A process admits two concurrent reads and paces starts
+per source; a database lease serializes the publication. Deployment-wide
+scheduling, egress restrictions, operator custody of the manifest, broker
+delivery, finalization cost and isolated Microsoft qualification still need
+independent evidence.
+
+The browser sends a fresh bound request to Hive for each operation. GET
+returns the current report. POST accepts one closed `action`:
+
+- `enroll`: `enrollment_id`, `profile_id`, `binding_id`. The last two select
+  an approved source and its population. Retain the same enrollment ID after
+  an uncertain reply. A conflicting retry leaves the original intent intact.
+- `report` and `pull`: return the last committed revision, counts, source
+  cursor, current attempt state, groups, confirmed rules and any outstanding
+  approval. `incomplete` preserves the previous publication. A successful
+  pull may still require an empty-population review.
+- `preview`: `mapping` holds an immutable `group_id`, an optional `project_id`
+  and one `access` value (`read` or `write`). `confirm` accepts the
+  `preview_id` only for the same administrator, organization and publication
+  within five minutes. `revoke` takes a `rule_id`. Evaluate all independent
+  reasons on the next action. A project rule applies only if Manifesto's
+  writer resolves the requested project to the same organization.
+- `check_withdrawal`: `issuer` and `subject` identify an exact account.
+  `effective` requires a durable person block read from the authority. An
+  unavailable peer returns an error. Neither an unprocessed queue item nor
+  a successful delivery to a broker is an enforcement result.
+- `review_recovery` uses the same account fields. Require a live IAM link,
+  a current block and a strictly newer positive observation for that same
+  identity in the same lineage. `review_empty` selects the exact complete
+  generation under review from the operator mount. Either returns a
+  five-minute preview with the affected count and publication revision.
+- `approve` takes the opaque `review_id`. Hive pins one active membership,
+  its assignment and the exact administrative role through foreign keys.
+  WorkConnect rechecks current blocks and consumes that permit atomically
+  with the reviewed publication. A stale revision, competing reviewer or
+  changed export cannot approve the action. On uncertain delivery, `settle`
+  retrieves the recorded publication revision or permanently retires the
+  permit unused. Release the grant only after observing that outcome. An
+  outstanding permit therefore prevents a conflicting role revocation until
+  settlement. Re-evaluate current rules after recovery.
+
+For standalone operation set IAM `directory_enrollment.enabled` and configure
+its `http` section. Allocate different credentials for closure and link
+lookup, plus a dedicated Hive client identity separate from the gateway and
+ordinary sign-in administration. Enable both `enabled` and `provisioning`
+under Hive `directory_enrollment`. Configure the IAM `http` peer, private
+`work_connect` peer and `project_peer` for the pinned Manifesto caller.
+Configure Manifesto `directory_access` for the same deployment. Every
+Manifesto replica serving managed projects needs that transport. The
+monolith injects the corresponding capabilities. Keep all `/internal/`
+routes and the SCIM service outside the public browser gateway.
+
+WorkConnect `directory_exports` and `scim` entries bind a complete scope.
+An optional `login` specifies a confirmed connection and exact issuer.
+LDAP/AD derive the opaque subject from the stable directory key. SCIM
+requires an independently maintained `correlations` list of server-assigned
+resource UUIDs and verified subject digests. Never copy a username or
+`externalId` into this list. Without this independent evidence a SCIM record
+stays unresolved. The publication count of unresolved entries describes
+the associations known at publication time. It cannot confer current access.
 
 ## Enrollment and administration
 
@@ -154,12 +209,18 @@ operator-approved endpoint and egress policy.
 
 ## Microsoft AD DS qualification
 
-The candidate profile needs an independently sealed naming context, an
-authenticated dedicated reader, verified visibility and export identity,
-binary `objectGUID`, explicit `userAccountControl` and all `member` ranges
-on the same DC connection. It also needs a defined and verified primary-group
-rule: resolve `primaryGroupID` against a group SID in the approved scope or
-reject an unsupported scope. A USN, a paging cookie or AD-shaped test data
+The candidate profile reads an independently sealed naming context over
+verified LDAPS. It requires the same base marker and independent projection
+as the LDAP profile. Use a scoped export containing normal users and domain
+groups, without computers, trust accounts, nested groups or built-in SIDs.
+Decode binary `objectGUID` using Microsoft byte order. Require
+`userAccountControl` with `NORMAL_ACCOUNT`; the `ACCOUNTDISABLE` bit records
+explicit inactivity. Read consecutive `member` ranges on one connection and
+recheck the group GUID and DN on every continuation. Resolve `primaryGroupID`
+against the group SID in the user's own SID domain. Missing primary groups,
+duplicate SIDs, hidden entries, unsupported references or incomplete ranges
+prevent publication. Direct member DNs must match the canonical names in the
+same sealed export. A USN, a paging cookie or AD-shaped test data
 does not substitute for this evidence. Microsoft AD DS qualification requires
 a real isolated Microsoft environment. Existing AD DS sign-in code is
 independent of this profile.

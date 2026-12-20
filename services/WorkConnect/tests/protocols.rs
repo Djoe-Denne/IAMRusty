@@ -2,6 +2,7 @@
 
 mod fixtures;
 mod openldap_runs;
+mod scim;
 mod sealed_directory;
 
 mod provisioning_claims {

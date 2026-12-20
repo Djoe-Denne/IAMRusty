@@ -10,7 +10,7 @@ use manifesto_application::{
     ResumeProjectCommand, SuspendProjectCommand, UpdateProjectCommand, UpdateProjectRequest,
 };
 use rustycog::command::CommandContext;
-use rustycog::http::{AppState, AuthUser, OptionalAuthPrincipal, ValidatedJson};
+use rustycog::http::{AppState, AuthPrincipal, AuthUser, OptionalAuthPrincipal, ValidatedJson};
 use rustycog::permission::ResourceId;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -36,11 +36,12 @@ pub struct ProjectQueryParams {
 pub async fn create_project(
     State(state): State<AppState>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectResponse>), HttpError> {
     tracing::info!("Creating project: {}", request.name);
 
-    let command = CreateProjectCommand::new(request, auth_user.user_id);
+    let command = CreateProjectCommand::new(request, actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
@@ -66,7 +67,10 @@ pub async fn get_project(
     tracing::info!("Getting project: {}", project_id);
 
     let (user_id, context) = super::public_read_identity(&auth_user);
-    let command = GetProjectCommand::new(project_id.id(), user_id);
+    let command = GetProjectCommand::new(
+        project_id.id(),
+        user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
+    );
 
     let result = state
         .command_service
@@ -91,7 +95,10 @@ pub async fn get_project_detail(
     tracing::info!("Getting project details: {}", project_id);
 
     let (user_id, context) = super::public_read_identity(&auth_user);
-    let command = GetProjectDetailCommand::new(project_id.id(), user_id);
+    let command = GetProjectDetailCommand::new(
+        project_id.id(),
+        user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
+    );
 
     let result = state
         .command_service
@@ -112,11 +119,12 @@ pub async fn update_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, HttpError> {
     tracing::info!("Updating project: {}", project_id);
 
-    let command = UpdateProjectCommand::new(project_id.id(), request, auth_user.user_id);
+    let command = UpdateProjectCommand::new(project_id.id(), request, actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
@@ -178,7 +186,7 @@ pub async fn list_projects(
         params.owner_id,
         params.status,
         params.search,
-        user_id,
+        user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
         params.pagination,
     );
 

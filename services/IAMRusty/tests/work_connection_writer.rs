@@ -1519,6 +1519,82 @@ async fn enroll_enterprise_factor(
 
 #[tokio::test]
 #[serial]
+async fn directory_link_lookup_requires_a_committed_latch_and_exact_issuer_pair() {
+    use iam_domain::port::directory_enrollment::{CloseS01, DirectoryEnrollmentFence, LinkLookup};
+    let fixture = database().await;
+    let db = fixture.db();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let target = configure_ldap_registry(&mut config);
+    let issuer = config.jwt.platform_issuer();
+    let catalogue = WorkConnectionCatalogue::from_config(&config).unwrap();
+    let (slot, _) = catalogue
+        .browser_slot(target.organization_id, target.connection_id)
+        .unwrap();
+    let actor = PrincipalRef::new(issuer.clone(), Uuid::new_v4()).unwrap();
+    let auth = admin(&actor, slot.registration);
+    let created = writer
+        .apply(slot, auth, operation(None), CREATE)
+        .await
+        .unwrap();
+    enable_fixture_connection(&db, &writer, slot, auth, created.audit.version).await;
+    let directory = tempfile::tempdir().unwrap();
+    let key = common::create_fixture_totp_key(&directory).unwrap();
+    let totp = SeaOrmTotpStore::new(db.clone(), Some(&key)).unwrap();
+    let owner = enroll_enterprise_factor(&db, &totp, &issuer, target.connection_id).await;
+    let enrollment_id = Uuid::new_v4();
+    let request = || LinkLookup {
+        organization_id: target.organization_id,
+        enrollment_id,
+        connection_id: target.connection_id,
+        provider_issuer: config.work_connections[0].issuer.clone(),
+        issuer: issuer.clone(),
+        subject: owner.account,
+    };
+    assert!(writer.confirmed_link(request()).await.is_err());
+    let latch = CloseS01 {
+        organization_id: target.organization_id,
+        enrollment_id,
+        intent_fingerprint: [29; 32],
+    };
+    writer.close_s01(latch).await.unwrap();
+    let evidence = writer
+        .confirmed_link(request())
+        .await
+        .unwrap()
+        .expect("confirmed work subject");
+    let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(WORK_SUBJECT.as_bytes()));
+    assert_eq!(evidence.subject_digest, expected);
+    assert!(evidence.revision > 0);
+    let foreign = LinkLookup {
+        issuer: "https://foreign.example/iam".into(),
+        ..request()
+    };
+    assert!(writer.confirmed_link(foreign).await.unwrap().is_none());
+    for wrong in [
+        LinkLookup {
+            provider_issuer: format!("{}/", request().provider_issuer),
+            ..request()
+        },
+        LinkLookup {
+            enrollment_id: Uuid::new_v4(),
+            ..request()
+        },
+        LinkLookup {
+            connection_id: Uuid::new_v4(),
+            ..request()
+        },
+        LinkLookup {
+            organization_id: Uuid::new_v4(),
+            ..request()
+        },
+    ] {
+        assert!(writer.confirmed_link(wrong).await.is_err());
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn work_identity_is_readable_as_a_link_but_never_as_a_credential() {
     let fixture = database().await;
     let db = fixture.db();

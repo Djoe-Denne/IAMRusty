@@ -3,6 +3,7 @@
 mod receipts;
 mod resources;
 mod reviews;
+pub(super) mod scim;
 mod staging;
 
 use crate::directory::VerifiedOpenLdapCut;
@@ -28,6 +29,71 @@ pub(super) async fn lock_pull(
     binding: Binding,
 ) -> Result<Facts, Reason> {
     locked(db, authority, binding, None).await
+}
+
+pub(super) async fn read_view(db: &mut PgConnection, facts: &mut Facts) -> Result<(), Reason> {
+    resources::read_view(db, facts).await
+}
+
+// Only the enrolled Hive capability may reach this entry point. The caller
+// holds the organization and publication locks and has checked the exact
+// reviewer, unfinished permit, binding and approved generation in this transaction.
+pub(super) async fn consume_permit(
+    db: &mut PgConnection,
+    mut facts: Facts,
+    input: &Input,
+    permit: uuid::Uuid,
+) -> Result<u64, Reason> {
+    let (control, action) = match input {
+        Input::ConfirmCut(control, ..) => (*control, "confirm"),
+        Input::ApproveRecovery(control, _) => (*control, "recover"),
+        _ => return Err(Reason::Denied),
+    };
+    let result = sqlx::query(
+        "INSERT INTO work_connect_admin_permits (organization_id,permit,review_id)
+         SELECT organization_id,$2,id FROM work_connect_admin_reviews
+         WHERE organization_id=$1 AND id=$3 AND reviewer=$4 AND revision=$5
+           AND applied IS NULL AND expires_at>clock_timestamp()
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(control.admin.organization)
+    .bind(permit)
+    .bind(control.id)
+    .bind(control.admin.principal.as_bytes())
+    .bind(counter(facts.head.revision.0)?)
+    .execute(&mut *db)
+    .await
+    .map_err(unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(Reason::Conflict);
+    }
+    facts.authority = Authority::Administrator(control.admin);
+    let expected = facts
+        .head
+        .revision
+        .0
+        .checked_add(1)
+        .ok_or(Reason::Unavailable)?;
+    let Committed::Control(report) = step(db, facts, input, Some((control, action))).await? else {
+        return Err(Reason::Unavailable);
+    };
+    if report.revision.0 != expected {
+        return Err(Reason::Conflict);
+    }
+    let result = sqlx::query(
+        "UPDATE work_connect_admin_reviews SET applied=$3 WHERE organization_id=$1 AND id=$2
+         AND applied IS NULL AND expires_at>clock_timestamp()",
+    )
+    .bind(control.admin.organization)
+    .bind(control.id)
+    .bind(counter(expected)?)
+    .execute(db)
+    .await
+    .map_err(unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(Reason::Stale);
+    }
+    Ok(expected)
 }
 
 pub(super) async fn accept_pull(

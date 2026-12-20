@@ -1,10 +1,10 @@
 ---
 id: STORY-031
 title: Stop a departing employee's access to my organization
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-12T16:00:14Z'
+updated_date: '2026-12-20T02:00:38Z'
 labels:
   - enterprise
   - business
@@ -38,3 +38,9 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 - [ ] #3 E3 - An incomplete import, an outage or departure from a single group does not deactivate the person. A confirmed deactivation takes precedence over any group mapping.
 - [ ] #4 E4 - An administrator can tell whether access withdrawal has taken effect. Queuing a change alone does not count as completion.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Backend k6 E2E: required. Prove a current denial on the same bound session and on a fresh authentication, with independent organization access and a separate recovery decision.
+<!-- SECTION:NOTES:END -->

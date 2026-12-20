@@ -1,6 +1,8 @@
 //! Independent login-proof and provisioning writer boundaries.
 
-use crate::provisioning::{Authority, Claim, Coverage, Cut, Head, Input, Reason, Receipt, Report};
+use crate::provisioning::{
+    scim, Authority, Claim, Coverage, Cut, Head, Input, Reason, Receipt, Report,
+};
 use crate::{Failure, Transaction};
 use async_trait::async_trait;
 
@@ -28,6 +30,16 @@ pub enum Committed {
 /// Durable source ownership, independent of expiring login transactions.
 #[async_trait]
 pub trait ProvisioningRepository: Send + Sync {
+    /// Read or conditionally update the provisioner's selected population.
+    ///
+    /// # Errors
+    /// Refuses unconfirmed bindings, conflicting writes and unavailable commits.
+    async fn scim(
+        &self,
+        authority: Authority,
+        request: &scim::Request,
+    ) -> Result<scim::Reply, scim::Problem>;
+
     /// Serialize selection across the organization and return only a committed head.
     /// The caller supplies its trusted authority separately from the reviewed request.
     ///

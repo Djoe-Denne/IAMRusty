@@ -1,5 +1,6 @@
 //! PostgreSQL is the shared consumption authority across replicas.
 
+pub mod administration;
 mod claims;
 mod openldap_runs;
 mod outbox;
