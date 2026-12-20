@@ -10,7 +10,7 @@ const load = async (file) => (await readFile(new URL(`../lib/${file}`, import.me
     "const encoding = { b64encode: (value) => Buffer.from(typeof value === 'string' ? value : new Uint8Array(value)).toString('base64url') };");
 const keyUrl = `data:text/javascript;base64,${Buffer.from(await load('browser-key.js')).toString('base64')}`;
 const source = (await load('browser-oauth.js')).replace("'./browser-key.js'", JSON.stringify(keyUrl));
-const { authorization, browserOAuth, safeBody } = await import(
+const { authorization, browserOAuth, confirmedBrowserLogout, safeBody } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const metricValues = new Map();
 class OfflineMetric {
@@ -43,6 +43,50 @@ test('safe response oracle finds nested credentials without rejecting safe profi
   for (const name of ['access_token', 'refresh_token', 'id_token', 'authorization',
     'token', 'preparation_token', 'registration_token']) {
     assert.equal(safeBody({ nested: [{ [name]: 'private' }] }), false);
+  }
+});
+
+test('federated logout requires confirmed termination and an inert, retained HttpOnly reference', async () => {
+  const previous = globalThis.fetch;
+  const location = globalThis.location;
+  const receipt = { status: 204, private: true };
+  const cookie = { name: '__Host-oodhive_session', httpOnly: true, secure: true, path: '/' };
+  const page = { evaluate: (fn, arg) => fn(arg) };
+  const context = { cookies: async () => [cookie] };
+  const check = () => confirmedBrowserLogout(page, context, origin, receipt);
+  const headers = { 'cache-control': 'no-store', 'content-type': 'text/plain' };
+  let probes = 0;
+  try {
+    globalThis.location = { origin };
+    globalThis.fetch = async (target, options) => {
+      assert.equal(target, '/iam/api/browser/session-challenge');
+      assert.equal(options.credentials, 'same-origin');
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { operation: 'account' });
+      probes++;
+      return new Response('', { status: 403, headers });
+    };
+    for (const result of [{ ...receipt, status: 503 }, { ...receipt, private: false }]) {
+      assert.equal(await confirmedBrowserLogout(page, context, origin, result), false);
+    }
+    for (const cookies of [[], [cookie, cookie], [{ ...cookie, httpOnly: false }], [{ ...cookie, secure: false }]]) {
+      assert.equal(await confirmedBrowserLogout(page, { cookies: async () => cookies }, origin, receipt), false);
+    }
+    assert.equal(probes, 0);
+    assert.equal(await check(), true);
+    assert.equal(probes, 1);
+    for (const [status, responseHeaders, body] of [
+      [200, headers, ''], [503, headers, ''], [403, {}, ''], [403, headers, '{}'],
+      [403, { ...headers, 'x-principal-issuer': 'unexpected' }, ''],
+      [403, { ...headers, 'content-type': 'application/json' }, ''],
+    ]) {
+      globalThis.fetch = async () => new Response(body, { status, headers: responseHeaders });
+      assert.equal(await check(), false);
+    }
+  } finally {
+    globalThis.fetch = previous;
+    if (location === undefined) delete globalThis.location;
+    else globalThis.location = location;
   }
 });
 
