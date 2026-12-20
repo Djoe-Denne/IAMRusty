@@ -11343,6 +11343,7 @@ dependencies = [
  "readiness",
  "rustycog-framework",
  "tokio",
+ "tracing",
  "work-connect-application",
  "work-connect-configuration",
  "work-connect-domain",

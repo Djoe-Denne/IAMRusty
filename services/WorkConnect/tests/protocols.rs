@@ -473,7 +473,49 @@ async fn expired_code_is_not_redeemable(writer: &str) -> Result<()> {
         matches!(store.take(&key).await, Err(Failure::Denied)),
         "expired grant accepted"
     );
+    check_idle_expiration(&store, &pool).await?;
     pool.close().await;
+    Ok(())
+}
+
+async fn check_idle_expiration(store: &Store, pool: &sqlx::PgPool) -> Result<()> {
+    // The failed redemption above left one expired grant. Include abandoned
+    // attempts and a live replay reservation in the same disposable writer.
+    sqlx::query(
+        "INSERT INTO work_connect_proofs (id,payload,expires_at)
+         SELECT 'idle-' || n, '{\"Pending\":{}}', now()-interval '1 second'
+         FROM generate_series(1,32) n",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO work_connect_proofs (id,payload,expires_at) VALUES
+         ('live-reservation',NULL,now()+interval '60 seconds'),
+         ('live-attempt','{\"Pending\":{}}',now()+interval '60 seconds')",
+    )
+    .execute(pool)
+    .await?;
+    ensure!(store.expire_proofs().await? == 32, "unbounded cleanup");
+    ensure!(
+        store.expire_proofs().await? == 1,
+        "abandoned proof retained"
+    );
+    ensure!(
+        store.expire_proofs().await? == 0,
+        "expired work counted twice"
+    );
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM work_connect_proofs ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+    ensure!(
+        remaining == ["live-attempt", "live-reservation"],
+        "live proof lost"
+    );
+    // Remove only test controls before the protocol checks count reservations.
+    sqlx::query("DELETE FROM work_connect_proofs WHERE id IN ('live-attempt','live-reservation')")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

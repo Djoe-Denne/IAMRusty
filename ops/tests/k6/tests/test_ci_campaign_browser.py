@@ -44,6 +44,27 @@ def runtime(root):
 
 
 class ResultTests(unittest.TestCase):
+    def test_interrupted_saml_requires_a_pair_and_an_empty_writer_after_expiry(self):
+        sql = Mock(return_value="2")
+        self.assertEqual(campaign.abandoned_saml(sql, "owned"), 2)
+        self.assertIn("Pending", sql.call_args.args[0])
+        self.assertIn("lyra", sql.call_args.args[0])
+        for value in ("0", "1", "3", "-1", "invalid"):
+            sql.return_value = value
+            with self.assertRaisesRegex(b.Refused, "PENDING"):
+                campaign.abandoned_saml(sql, "owned")
+        with patch.object(campaign.time, "sleep") as pause:
+            sql.side_effect = ["81", "0"]
+            self.assertEqual(campaign.settled_work_proofs(sql, "owned"), 0)
+            pause.assert_called_once_with(81)
+            self.assertNotIn("expires_at", sql.call_args.args[0])
+            self.assertIn("payload IS NOT NULL", sql.call_args.args[0])
+            for value in ("invalid", "301", "-1"):
+                sql.side_effect = [value]
+                with self.assertRaisesRegex(b.Refused, "LIFETIME"):
+                    campaign.settled_work_proofs(sql, "owned")
+            pause.assert_called_once_with(81)
+
     def test_browser_qualifications_are_not_interchangeable(self):
         oauth = json.dumps(result()).encode()
         work = {**result(), "qualification": "WORK_CONNECT_BROWSER_EXECUTION"}
