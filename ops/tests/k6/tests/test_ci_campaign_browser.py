@@ -329,7 +329,7 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(campaign.read_federation_observation(path, RUN, c.LDAP), observed)
             for invalid in (dict(url="private"), dict(code="private"), dict(run_id="stale"),
                              dict(post=True), dict(authorize=600), dict(callbacks=11), dict(oidc=0), dict(page=7),
-                             dict(challenge=99), dict(guard="private"), dict(review=True), dict(review=9)):
+                             dict(challenge=99), dict(guard="private"), dict(review=True), dict(review=10)):
                 path.write_text(json.dumps(valid | invalid), encoding="utf-8")
                 self.assertIsNone(campaign.read_federation_observation(path, RUN, c.LDAP))
 

@@ -207,7 +207,7 @@ def read_federation_observation(path, run_id, case):
         return None
     if type(value["page"]) is not int or not 0 <= value["page"] <= 6:
         return None
-    if type(value["review"]) is not int or not 0 <= value["review"] <= 8:
+    if type(value["review"]) is not int or not 0 <= value["review"] <= 9:
         return None
     if any(type(value[key]) is not int or (value[key] != 0 and not 100 <= value[key] <= 599)
            for key in statuses):
