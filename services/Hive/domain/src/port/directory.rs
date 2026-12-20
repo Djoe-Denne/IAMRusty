@@ -104,10 +104,17 @@ pub enum Action {
 }
 
 /// Opaque reference to the precise Hive principal and last observed IAM revision.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
 pub struct TargetEvidence {
     pub reference: Uuid,
     pub association_revision: u64,
+}
+
+/// Identity bound to a recovery preview. An empty snapshot has no such target.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct RecoveryTarget {
+    pub person: Uuid,
+    pub association: TargetEvidence,
 }
 
 #[derive(Clone, Copy)]
@@ -167,7 +174,7 @@ pub struct Person {
     pub matched: bool,
     pub active: bool,
     pub blocked: bool,
-    pub groups: Vec<Uuid>,
+    pub groups: std::collections::BTreeSet<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -288,6 +295,39 @@ pub enum Verdict {
     Mapped,
 }
 
+/// One organization's current read support. `None` withdraws independent
+/// access, while an empty set preserves only independent reasons.
+pub type ProjectReads = Option<std::collections::BTreeSet<Uuid>>;
+
+fn supports(person: &Person, rule: &Rule, action: Permission) -> bool {
+    person.matched
+        && person.active
+        && !person.blocked
+        && rule.confirmed
+        && person.groups.contains(&rule.mapping.group_id)
+        && matches!(
+            (rule.mapping.access, action),
+            (Access::Read, Permission::Read) | (Access::Write, Permission::Write)
+        )
+}
+
+#[must_use]
+pub fn project_reads(person: Option<&Person>, rules: &[Rule]) -> ProjectReads {
+    let Some(person) = person else {
+        return Some(std::collections::BTreeSet::new());
+    };
+    if person.blocked {
+        return None;
+    }
+    Some(
+        rules
+            .iter()
+            .filter(|rule| supports(person, rule, Permission::Read))
+            .filter_map(|rule| rule.mapping.project_id)
+            .collect(),
+    )
+}
+
 #[must_use]
 pub fn decide(
     person: Option<&Person>,
@@ -301,18 +341,9 @@ pub fn decide(
     if person.blocked {
         return Verdict::Denied;
     }
-    if !person.matched || !person.active {
-        return Verdict::Independent;
-    }
-    let grants = rules.iter().any(|rule| {
-        rule.confirmed
-            && rule.mapping.project_id == project
-            && person.groups.contains(&rule.mapping.group_id)
-            && matches!(
-                (rule.mapping.access, action),
-                (Access::Read, Permission::Read) | (Access::Write, Permission::Write)
-            )
-    });
+    let grants = rules
+        .iter()
+        .any(|rule| rule.mapping.project_id == project && supports(person, rule, action));
     if grants {
         Verdict::Mapped
     } else {
@@ -346,13 +377,14 @@ mod tests {
     fn preview_alone_grants_nothing_and_only_the_final_support_changes_the_decision() {
         let a = Uuid::new_v4();
         let b = Uuid::new_v4();
-        let project = Some(Uuid::new_v4());
+        let id = Uuid::new_v4();
+        let project = Some(id);
         let mut person = Person {
             id: Uuid::new_v4(),
             active: true,
             matched: true,
             blocked: false,
-            groups: vec![a, b],
+            groups: [a, b].into(),
         };
         let mut rules = [a, b].map(|group_id| Rule {
             id: Uuid::new_v4(),
@@ -365,7 +397,14 @@ mod tests {
             },
         });
         let decision = |person: &Person, rules: &[Rule]| {
-            decide(Some(person), rules, project, Permission::Read)
+            let verdict = decide(Some(person), rules, project, Permission::Read);
+            let reads = super::project_reads(Some(person), rules);
+            assert_eq!(reads.is_none(), verdict == Verdict::Denied);
+            assert_eq!(
+                reads.is_some_and(|ids| ids.contains(&id)),
+                verdict == Verdict::Mapped
+            );
+            verdict
         };
         assert!(decision(&person, &rules) == Verdict::Independent);
         for rule in &mut rules {
@@ -374,7 +413,7 @@ mod tests {
         assert!(decision(&person, &rules) == Verdict::Mapped);
         assert!(decide(Some(&person), &rules, None, Permission::Read) == Verdict::Independent);
         assert!(decide(Some(&person), &rules, project, Permission::Admin) == Verdict::Independent);
-        person.groups.remove(0);
+        person.groups.remove(&a);
         assert!(decision(&person, &rules) == Verdict::Mapped);
         assert!(decision(&person, &rules[..1]) == Verdict::Independent);
         person.matched = false;

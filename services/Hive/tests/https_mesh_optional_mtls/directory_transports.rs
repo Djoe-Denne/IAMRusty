@@ -13,7 +13,7 @@ use axum::{
 };
 use hive_application::command::{
     custody::{ProjectCommand, ProjectResult},
-    directory::ResolveDirectoryAccess,
+    directory::{ProjectAccess, ProjectReadQuery, ResolveDirectoryAccess, ResolveProjectReads},
 };
 use hive_configuration::{
     directory_enrollment::{DirectoryEnrollmentHttpConfig, ProjectPeer, WorkDirectoryHttpConfig},
@@ -183,6 +183,36 @@ impl CommandHandler<ProjectCommand> for Decisions {
     }
 }
 
+#[async_trait]
+impl CommandHandler<ResolveProjectReads> for Decisions {
+    async fn handle(
+        &self,
+        _: ResolveProjectReads,
+    ) -> Result<hive_domain::port::directory::ProjectReads, CommandError> {
+        Ok(Some([Uuid::from_u128(42)].into()))
+    }
+}
+
+async fn scoped_reads(client: &reqwest::Client, origin: &str, token: &str, actor: &Value) {
+    let path = format!("{origin}/hive/internal/directory/v1/project-reads");
+    let request = json!({"organization":Uuid::new_v4(), "actor":actor});
+    let denied = client.post(&path).json(&request).send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let granted = client
+        .post(&path)
+        .header(HEADER, token)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(granted.status(), StatusCode::OK);
+    assert_eq!(granted.headers()["cache-control"], "no-store");
+    assert_eq!(
+        granted.json::<Value>().await.unwrap(),
+        json!([Uuid::from_u128(42)])
+    );
+}
+
 impl CommandErrorMapper for Decisions {
     fn map_error(&self, _: Box<dyn std::error::Error + Send + Sync>) -> CommandError {
         CommandError::infrastructure("test", "unavailable")
@@ -218,6 +248,11 @@ async fn manifesto_decision_route_requires_the_verified_leaf_and_separate_operat
     };
     let mut state = app_state();
     let registry = CommandRegistryBuilder::new()
+        .register::<ResolveProjectReads, _>(
+            "resolve_directory_project_reads".into(),
+            Arc::new(Decisions),
+            Arc::new(Decisions),
+        )
         .register::<ResolveDirectoryAccess, _>(
             "resolve_directory_access".into(),
             Arc::new(Decisions),
@@ -225,6 +260,17 @@ async fn manifesto_decision_route_requires_the_verified_leaf_and_separate_operat
         )
         .build();
     state.command_service = Arc::new(GenericCommandService::new(Arc::new(registry)));
+    let decisions = ProjectAccess::new(state.command_service.clone());
+    let actor = PrincipalRef::new("https://platform.example/iam", Uuid::new_v4()).unwrap();
+    assert!(matches!(
+        decisions
+            .reads(ProjectReadQuery {
+                organization: Uuid::nil(),
+                actor
+            })
+            .await,
+        Err(CommandError::Validation { .. })
+    ));
     let probe = Arc::new(ReadinessProbe::new("hive"));
     let server = dual_bind_config(&pki, 0, port, pki.client_ca_path.clone());
     let client = project_client(&pki, true);
@@ -268,6 +314,7 @@ async fn manifesto_decision_route_requires_the_verified_leaf_and_separate_operat
     assert_eq!(granted.status(), StatusCode::OK);
     assert_eq!(granted.headers()["cache-control"], "no-store");
     assert_eq!(granted.json::<Value>().await.unwrap(), "independent");
+    scoped_reads(&client, &origin, &token, &body["actor"]).await;
     handle.abort();
     let _ = handle.await;
 }

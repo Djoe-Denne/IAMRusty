@@ -87,3 +87,15 @@ class CiCargoConfigTests(unittest.TestCase):
         for name, job in workflow["jobs"].items():
             with self.subTest(job=name):
                 self.assertEqual(job.get("env", {}).get("CARGO_TARGET_DIR", expected), expected)
+
+    def test_ci_overrides_windows_24_jobs_and_optimizes_dev_crypto_crates(self):
+        import tomllib
+        for rel in (".github/workflows/ci.yml", ".github/workflows/ci-coverage.yml",
+                    ".github/workflows/iam-cache-qualification.yml"):
+            with self.subTest(workflow=rel):
+                wf = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
+                self.assertEqual(str(wf["env"]["CARGO_BUILD_JOBS"]), "6")
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        dev_pkgs = manifest["profile"]["dev"]["package"]
+        for crate in ("argon2", "rsa", "num-bigint-dig", "crypto-bigint", "pbkdf2", "scrypt"):
+            self.assertEqual(dev_pkgs[crate]["opt-level"], 3)

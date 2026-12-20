@@ -64,7 +64,7 @@ impl IamEnrollmentFence for InProcessEnrollmentFence {
 pub struct InProcessDirectory(pub(super) work_connect_setup::DirectoryControl);
 
 /// Host-provided capability. Only Hive owns the decision and mapping data.
-pub struct ProjectDirectory(pub(super) Arc<hive_setup::DirectoryPolicy>);
+pub struct ProjectDirectory(pub(super) hive_setup::ProjectAccess);
 
 /// Only Manifesto receives this handle. Both deployments execute the same
 /// Hive command and validate the same actor, project and content version.
@@ -127,6 +127,23 @@ impl manifesto_setup::ProjectCustody for ProjectProtection {
 
 #[async_trait]
 impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
+    async fn project_reads(
+        &self,
+        organization: uuid::Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<uuid::Uuid>>, rustycog::core::error::DomainError>
+    {
+        self.0
+            .reads(hive_setup::ProjectReadQuery {
+                organization,
+                actor: actor.clone(),
+            })
+            .await
+            .map_err(|_| {
+                rustycog::core::error::DomainError::internal_error("Directory decision unavailable")
+            })
+    }
+
     async fn decision(
         &self,
         organization: uuid::Uuid,
@@ -138,7 +155,12 @@ impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
         use manifesto_setup::DirectoryVerdict;
         let result = self
             .0
-            .decision(organization, actor, project, action)
+            .resolve(hive_setup::ProjectDecision {
+                organization,
+                actor: actor.clone(),
+                project,
+                action,
+            })
             .await
             .map_err(|_| {
                 rustycog::core::error::DomainError::internal_error("Directory decision unavailable")

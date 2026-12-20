@@ -9,13 +9,11 @@ use axum::{
 };
 use hive_application::command::{
     custody::{ProjectCommand, ProjectRequest},
-    directory::{ProjectDecision, ResolveDirectoryAccess},
+    directory::{ProjectAccess, ProjectDecision, ProjectReadQuery},
 };
 use hive_configuration::directory_enrollment::ProjectPeer;
-use rustycog::{
-    command::CommandContext,
-    http::{AppState, PeerClientCertificate},
-};
+use rustycog::command::CommandContext;
+use rustycog::http::{AppState, PeerClientCertificate};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -26,8 +24,16 @@ const CUSTODY: &str = "x-hive-project-custody";
 pub fn routes(state: AppState, peer: ProjectPeer) -> Router {
     Router::new()
         .route("/hive/internal/directory/v1/project-access", post(access))
-        .route("/hive/internal/directory/v1/project-content", post(content))
-        .with_state((state, peer))
+        .route("/hive/internal/directory/v1/project-reads", post(reads))
+        .with_state((
+            ProjectAccess::new(state.command_service.clone()),
+            peer.clone(),
+        ))
+        .merge(
+            Router::new()
+                .route("/hive/internal/directory/v1/project-content", post(content))
+                .with_state((state, peer)),
+        )
 }
 
 fn admitted(peer: &ProjectPeer, request: &Request, action: &str) -> bool {
@@ -64,11 +70,11 @@ fn admitted(peer: &ProjectPeer, request: &Request, action: &str) -> bool {
     bool::from(leaf.ct_eq(&peer.client_leaf_sha256) & verifier.ct_eq(&expected))
 }
 
-async fn access(
-    State((state, peer)): State<(AppState, ProjectPeer)>,
+async fn input<T: serde::de::DeserializeOwned>(
+    peer: &ProjectPeer,
     request: Request,
-) -> Result<Response, StatusCode> {
-    if !admitted(&peer, &request, HEADER) {
+) -> Result<T, StatusCode> {
+    if !admitted(peer, &request, HEADER) {
         return Err(StatusCode::FORBIDDEN);
     }
     if request.uri().query().is_some() {
@@ -78,11 +84,26 @@ async fn access(
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let input: ProjectDecision =
-        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let verdict = state
-        .command_service
-        .execute_once(ResolveDirectoryAccess::new(input), CommandContext::new())
+    serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn reads(
+    State((decisions, peer)): State<(ProjectAccess, ProjectPeer)>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let scope = decisions
+        .reads(input::<ProjectReadQuery>(&peer, request).await?)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(scope)).into_response())
+}
+
+async fn access(
+    State((decisions, peer)): State<(ProjectAccess, ProjectPeer)>,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let verdict = decisions
+        .resolve(input::<ProjectDecision>(&peer, request).await?)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(verdict)).into_response())

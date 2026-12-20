@@ -171,7 +171,8 @@ def main():
         if args.action == "acquire":
             acquire(args.output, args.pr_number, env)
         elif args.action == "verify-tree":
-            require(premerge_job(env), "PR_E2E_JOB_SCOPE")
+            report_env = dict(env, GITHUB_JOB="e2e") if env.get("GITHUB_JOB") == "report" else env
+            require(premerge_job(report_env), "PR_E2E_JOB_SCOPE")
             verify_tree(args.source, args.merge, args.base, args.head)
         else:
             require(NUMBER.fullmatch(args.pr_number) and SHA.fullmatch(args.merge), "PR_E2E_CURRENT_IDENTITY")

@@ -64,6 +64,12 @@ cargo test -p manifesto-service
 
 Manifesto uses the shared RustyCog config model with the `MANIFESTO_` prefix.
 
+Standalone replicas require the private Hive `directory_access` profile.
+The test and development profiles explicitly select `local_organizations_only`
+for isolated local organizations. The writer rejects mixed replica modes.
+See the [directory provisioning contract](../../docs/contracts/controlled-directory-provisioning.md)
+for the required trust files, admission rules and monolith configuration.
+
 Important sections:
 
 - `auth.jwt.hs256_secret` (current shared verifier path is HS256-only)

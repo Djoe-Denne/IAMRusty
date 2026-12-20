@@ -101,3 +101,72 @@ fn deactivation_cannot_disappear_inside_an_atomic_patch() {
     let changes = [Change::Active(false), Change::Active(true)];
     assert!(matches!(row.patch(&changes), Err(Problem::Invalid)));
 }
+
+#[test]
+fn each_text_change_must_be_valid_even_if_overwritten() {
+    let b = binding();
+    let mut directory = Directory::default();
+    let id = Uuid::new_v4();
+    for (subject, login) in [(id, "alice"), (Uuid::new_v4(), "bob")] {
+        let mutations = Collection::new(&directory, b.scope)
+            .create(subject, &user(login))
+            .unwrap();
+        let [Mutation::Person(person, entry)] = mutations.as_slice() else {
+            panic!("expected user")
+        };
+        directory.people.insert(
+            person.clone(),
+            Person {
+                attributes: entry.attributes.clone(),
+                activity: Activity::Inactive,
+            },
+        );
+    }
+    let people = Collection::new(&directory, b.scope);
+    for (invalid, replacement) in [
+        (Change::Name(String::new()), Change::Name("carol".into())),
+        (Change::Name("alîce".into()), Change::Name("carol".into())),
+        (
+            Change::Display(" leading".into()),
+            Change::Display("Alice".into()),
+        ),
+        (
+            Change::External(Some("x".repeat(513))),
+            Change::External(None),
+        ),
+    ] {
+        let patch = Edit::Patch(vec![invalid, replacement]);
+        assert!(matches!(
+            people.edit(Kind::User, id, &patch),
+            Err(Problem::Invalid)
+        ));
+    }
+    let collision = Edit::Patch(vec![
+        Change::Name("BOB".into()),
+        Change::Name("carol".into()),
+    ]);
+    assert!(matches!(
+        people.edit(Kind::User, id, &collision),
+        Err(Problem::Conflict)
+    ));
+    let allowed = Edit::Patch(vec![
+        Change::Name("ALICE".into()),
+        Change::Name("carol".into()),
+    ]);
+    assert!(people.edit(Kind::User, id, &allowed).is_ok());
+    assert!(matches!(people.get(Kind::User, id), Ok(Record::User { name, .. }) if name == "alice"));
+}
+
+#[test]
+fn invalid_group_label_cannot_be_repaired_later_in_the_same_patch() {
+    let mut group = Record::Group {
+        display: "Research".into(),
+        external: None,
+        members: BTreeSet::new(),
+    };
+    let changes = [
+        Change::Display("line\nbreak".into()),
+        Change::Display("Valid".into()),
+    ];
+    assert_eq!(group.patch(&changes), Err(Problem::Invalid));
+}

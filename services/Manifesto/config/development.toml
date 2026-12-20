@@ -4,6 +4,8 @@
 # `aiforall-network`. Hostnames `postgres`, `localstack`, and `openfga`
 # resolve to the matching compose services.
 
+local_organizations_only = true
+
 [server]
 host = "0.0.0.0"
 port = 8080

@@ -41,6 +41,8 @@ use std::sync::Arc;
 pub struct CommandRegistryFactory;
 
 pub struct IamRegistryUseCases {
+    pub directory:
+        Option<Arc<dyn iam_domain::port::directory_enrollment::DirectoryEnrollmentFence>>,
     pub oauth: Arc<dyn OAuthUseCase>,
     pub provider: Arc<dyn ProviderUseCase>,
     pub token: Arc<dyn TokenUseCase>,
@@ -69,7 +71,11 @@ impl CommandRegistryFactory {
         let builder = Self::register_auth_commands(builder, usecases.login_auth);
         let builder = Self::register_registration_commands(builder, usecases.registration);
         let builder = Self::register_password_reset_commands(builder, usecases.password_reset);
-        Self::register_work_connections(builder, usecases.work_connections).build()
+        let builder = Self::register_work_connections(builder, usecases.work_connections);
+        match usecases.directory {
+            Some(writer) => super::directory_enrollment::register(builder, writer).build(),
+            None => builder.build(),
+        }
     }
 
     pub(super) fn register_work_connections(

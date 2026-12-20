@@ -12,7 +12,7 @@ use reqwest::{Client, StatusCode};
 use rustycog::permission::PrincipalRef;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{json, Value};
-use std::{panic::AssertUnwindSafe, sync::Arc, time::Instant};
+use std::{panic::AssertUnwindSafe, sync::Arc};
 use uuid::Uuid;
 
 const PRIVATE: &[u8] = b"private-application-sentinel";
@@ -170,8 +170,6 @@ impl TestScope {
     async fn populate(&self) -> Vec<(Scope, Uuid)> {
         let first = project(self.org);
         let mut records = Vec::new();
-        let mut writes = Vec::new();
-        let mut reads = Vec::new();
         for (i, purpose) in [
             Purpose::Project,
             Purpose::Message,
@@ -193,17 +191,12 @@ impl TestScope {
                 revision: i64::try_from(i).unwrap(),
                 ..first
             };
-            let start = Instant::now();
             let id = self.store.store(scope, PRIVATE).await.unwrap();
-            writes.push(start.elapsed().as_micros());
-            let start = Instant::now();
             assert!(
                 matches!(self.store.recover(scope, id).await, Ok(data) if data.as_slice() == PRIVATE)
             );
-            reads.push(start.elapsed().as_micros());
             records.push((scope, id));
         }
-        println!("TLS + PostgreSQL sequential microseconds: writes={writes:?} reads={reads:?}");
         records
     }
 

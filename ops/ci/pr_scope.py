@@ -9,8 +9,8 @@ import re
 import subprocess
 
 from pipeline import (
-    INVENTORY, ROOT, SHA, changed_paths, evidence_identity, execution_scope, owner,
-    parse_execution_scope,
+    INVENTORY, K6_PRODUCER_BUILDS, ROOT, SHA, changed_paths, evidence_identity, execution_scope,
+    matrices_for_scope, owner, parse_execution_scope,
 )
 
 
@@ -74,24 +74,52 @@ def pr_paths(base, head, tested, root=ROOT):
     return changed_paths(_merge_actual_base(base, head, tested, root), tested, root)
 
 
-def docs_only(paths, base, tested, root=ROOT):
-    """Allow ordinary Markdown, excluding files that can instruct agents."""
-    instruction_directories = {".agents", ".claude", ".codex", ".cursor", ".opencode"}
-    normalized = [path.lower().split("/") for path in paths or ()]
-    if not normalized or any(
+INSTRUCTION_DIRECTORIES = frozenset({".agents", ".claude", ".codex", ".cursor", ".opencode"})
+
+
+def _is_ordinary_markdown(path):
+    """True for regular Markdown docs, excluding files that can instruct agents."""
+    if not path:
+        return False
+    parts = path.replace("\\", "/").lower().split("/")
+    return not (
         not parts[-1].endswith(".md")
         or parts[-1] in {"agents.md", "claude.md", "gemini.md"}
-        or instruction_directories.intersection(parts[:-1])
+        or INSTRUCTION_DIRECTORIES.intersection(parts[:-1])
         or (parts[0] == ".github" and
-            (parts[-1] == "copilot-instructions.md" or parts[1] in {"agents", "instructions", "prompts"}))
-        for parts in normalized
-    ):
+            (parts[-1] == "copilot-instructions.md"
+             or (len(parts) > 1 and parts[1] in {"agents", "instructions", "prompts"})))
+    )
+
+
+def _is_scoped_web_path(path):
+    """True for Web application/test files that do not alter lockfiles or agent rules."""
+    if not path:
         return False
+    normalized = path.replace("\\", "/")
+    if not normalized.startswith("web/"):
+        return False
+    lower = normalized.lower()
+    if lower in {"web/package.json", "web/package-lock.json"}:
+        return False
+    if lower.endswith(".md"):
+        return _is_ordinary_markdown(normalized)
+    return True
+
+
+def _regular_blobs(paths, base, tested, root=ROOT):
     for path in paths:
         entries = [git(root, "ls-tree", "-z", revision, "--", path) for revision in (base, tested)]
         if not any(entries) or any(entry and not entry.startswith(b"100644 blob ") for entry in entries):
             return False
     return True
+
+
+def docs_only(paths, base, tested, root=ROOT):
+    """Allow ordinary Markdown, excluding files that can instruct agents."""
+    if not paths or not all(_is_ordinary_markdown(path) for path in paths):
+        return False
+    return _regular_blobs(paths, base, tested, root)
 
 
 def dependency_closure(seeds, edges):
@@ -106,7 +134,7 @@ def dependency_closure(seeds, edges):
 
 
 def shadow_plan(paths, data, root=ROOT):
-    """Do not use this plan to skip jobs until the runtime edges are qualified."""
+    """Map changed paths to Cargo build/test closures, Web smoke, and runtime advisories."""
     groups_by_package = {
         pkg: group for group, packages in INVENTORY["packages"].items() for pkg in packages
     }
@@ -122,22 +150,27 @@ def shadow_plan(paths, data, root=ROOT):
                 if dep.get("kind") != "dev":
                     normal[upstream].add(pkg["name"])
 
-    builds, suites = defaultdict(set), defaultdict(set)
+    builds, suites, runtime_advisory = defaultdict(set), defaultdict(set), defaultdict(set)
     suite_groups = set(INVENTORY["coverage"]) | {"ext-authz"}
+    web = False
 
     def full(reason):
         return {
-            "full": True, "reason": reason,
+            "full": True, "web": True, "reason": reason,
             "build": {lane: [reason] for lane in sorted(INVENTORY["builds"])},
             "integration": {lane: [reason] for lane in sorted(suite_groups)},
         }
 
     for path in paths or (None,):
-        if path and (path == "README.md" or
-                     (path.startswith("docs/") and path.endswith(".md"))):
+        if path and _is_ordinary_markdown(path):
+            continue
+        if path and _is_scoped_web_path(path):
+            web = True
             continue
         pkg = None
-        if path and path.endswith(".rs") and owner(path) not in (None, "shared", "readiness"):
+        is_rust = bool(path and path.endswith(".rs"))
+        is_sql = bool(path and path.endswith(".sql"))
+        if path and (is_rust or is_sql) and owner(path) not in (None, "shared", "readiness"):
             # Prefer the most specific manifest (a service contains nested crates).
             file = root / path
             package_dir = next((d for d in file.parents if d in directories), None)
@@ -145,7 +178,8 @@ def shadow_plan(paths, data, root=ROOT):
                 pkg = directories[package_dir]
                 kind = file.relative_to(package_dir).parts[0]
                 group = groups_by_package[pkg]
-                if group not in INVENTORY["builds"] or kind not in ("src", "tests"):
+                allowed_kinds = ("src", "migrations", "tests") if is_rust else ("src", "migrations")
+                if group not in INVENTORY["builds"] or kind not in allowed_kinds:
                     pkg = None
         if pkg is None:
             return full(f"Uncertain or global input: {path or '(no proven diff)'}")
@@ -169,27 +203,43 @@ def shadow_plan(paths, data, root=ROOT):
         for lane in (test_consumers | affected_builds) & suite_groups:
             suites[lane].add(f"Build or test dependency on {pkg}")
         for lane in (runtime - test_consumers - affected_builds) & suite_groups:
-            suites[lane].add(f"Conservative runtime dependency on {group}")
+            runtime_advisory[lane].add(f"Conservative runtime dependency on {group}")
 
-    return {
+    result = {
         "full": set(builds) == set(INVENTORY["builds"]) and set(suites) == suite_groups,
+        "web": web,
         "build": {group: sorted(reasons) for group, reasons in sorted(builds.items())},
         "integration": {group: sorted(reasons) for group, reasons in sorted(suites.items())},
     }
+    if runtime_advisory:
+        result["runtime_advisory"] = {
+            group: sorted(reasons) for group, reasons in sorted(runtime_advisory.items())
+        }
+    return result
 
 
-def service_scope(paths, base, tested, data, root=ROOT):
-    """Prune known Rust paths only; mixed or unproven inputs run the full baseline."""
-    if not paths or any(not path.endswith(".rs") for path in paths):
-        return execution_scope("full")
-    for path in paths:
-        entries = [git(root, "ls-tree", "-z", revision, "--", path) for revision in (base, tested)]
-        if not any(entries) or any(entry and not entry.startswith(b"100644 blob ") for entry in entries):
-            return execution_scope("full")
+def pr_full_scope():
+    """On PRs, build-monolith already compiles companion binaries; build only k6 bundle producers."""
+    return execution_scope("full", builds=K6_PRODUCER_BUILDS)
+
+
+def service_scope(paths, base, tested, data, root=ROOT, *, pr_builds_only=True):
+    """Prune known Rust, SQL, Web and regular Markdown paths; unproven inputs run full baseline."""
+    fallback = pr_full_scope if pr_builds_only else lambda: execution_scope("full")
+    if not paths or not _regular_blobs(paths, base, tested, root):
+        return fallback()
     plan = shadow_plan(paths, data, root)
-    if plan["full"] or not set(plan["integration"]) & INVENTORY["coverage"].keys():
-        return execution_scope("full")
-    return execution_scope("services", builds=plan["build"], integration=plan["integration"])
+    if plan["full"]:
+        return fallback()
+    suites = set(plan["integration"])
+    web = bool(plan.get("web"))
+    if web and not (suites & INVENTORY["coverage"].keys()):
+        # Anchor Web-only PRs with the 1-shard readiness unit lane so merge-coverage and Sonar evaluate Web gates.
+        suites.add("readiness")
+    if not (suites & INVENTORY["coverage"].keys()):
+        return fallback()
+    builds = set(plan["build"]) & K6_PRODUCER_BUILDS if pr_builds_only else set(plan["build"])
+    return execution_scope("services", builds=builds, integration=suites, web=web)
 
 
 def write_outputs(**values):
@@ -226,6 +276,13 @@ def project_path(raw, root, manifest=None):
     candidates = [root / path]
     if not path.is_absolute() and isinstance(manifest, str):
         candidates.append((root / manifest).parent / path)
+        manifest_path = Path(manifest)
+        if manifest_path.is_absolute():
+            try:
+                rel_manifest = manifest_path.resolve().relative_to(ROOT.resolve())
+                candidates.append((root / rel_manifest).parent / path)
+            except (OSError, RuntimeError, ValueError):
+                pass
     result = []
     for candidate in candidates:
         try:
@@ -308,8 +365,10 @@ def main():
         except (ValueError, UnicodeError, subprocess.CalledProcessError):
             selected = False
         if selected:
+            docs_scope = execution_scope("docs")
             summary("Markdown-only PR: no build, tests, Clippy, coverage or Sonar required.")
-            write_outputs(docs_only=True, selection=execution_scope("docs"))
+            write_outputs(docs_only=True, selection=docs_scope,
+                          matrices={group: {"include": []} for group in INVENTORY["coverage"]})
         else:
             write_outputs(docs_only=False)
         return
@@ -330,14 +389,16 @@ def main():
 
         data = metadata(root)
         validate_inventory(data, root)
+        default_full = pr_full_scope if args.event == "pull_request" else lambda: execution_scope("full")
         try:
             selected = service_scope(paths, actual_base, args.tested, data, root) \
-                if args.execute_services and args.event == "pull_request" else execution_scope("full")
+                if args.execute_services and args.event == "pull_request" else default_full()
         except (UnicodeError, subprocess.CalledProcessError):
-            selected = execution_scope("full")
+            selected = default_full()
+        matrices = matrices_for_scope(data, selected, root)
         summary("### Service CI execution scope\n\n"
                 "```json\n" + json.dumps(selected, indent=2) + "\n```")
-        write_outputs(selection=selected)
+        write_outputs(selection=selected, matrices=matrices)
         return
 
     ranges = changed_rust_ranges(actual_base, args.tested, paths, root)

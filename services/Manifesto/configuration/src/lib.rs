@@ -19,6 +19,9 @@ pub type AppConfig = ManifestoConfig;
 /// Main Manifesto service configuration
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ManifestoConfig {
+    /// Explicit standalone opt-out, only for a database dedicated to local organizations.
+    #[serde(default)]
+    pub local_organizations_only: bool,
     /// Dedicated, private Hive policy endpoint for standalone deployments.
     #[serde(default)]
     pub directory_access: Option<DirectoryAccessConfig>,

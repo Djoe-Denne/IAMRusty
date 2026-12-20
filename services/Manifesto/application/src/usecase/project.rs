@@ -386,6 +386,44 @@ impl ProjectUseCaseImpl {
         self
     }
 
+    async fn scope_listing(
+        &self,
+        filters: &mut ProjectListFilters,
+        actor: Option<&PrincipalRef>,
+    ) -> Result<(), ApplicationError> {
+        let (Some(directory), Some(actor)) = (&self.directory, actor) else {
+            return Ok(());
+        };
+        if filters.owner_type == Some(OwnerType::Personal) {
+            return Ok(());
+        }
+        let mut scope = manifesto_domain::ProjectReadScope::new();
+        let mut after = None;
+        loop {
+            let owners = self
+                .project_service
+                .organization_owners(filters, after)
+                .await?;
+            let last = owners.len() < manifesto_domain::OWNER_BATCH;
+            for org in owners {
+                if after.is_some_and(|id| id >= org) {
+                    return Err(DomainError::internal_error("Invalid owner order").into());
+                }
+                after = Some(org);
+                // An unavailable or withdrawn organization contributes neither
+                // a project nor a count. Keep unrelated owners available.
+                if let Ok(Some(projects)) = directory.project_reads(org, actor).await {
+                    scope.insert(org, projects);
+                }
+            }
+            if last {
+                break;
+            }
+        }
+        filters.directory = Some(Arc::new(scope));
+        Ok(())
+    }
+
     async fn decision(
         &self,
         project: &Project,
@@ -950,7 +988,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             (Vec::new(), Vec::new())
         };
 
-        let filters = ProjectListFilters {
+        let mut filters = ProjectListFilters {
             owner_type,
             owner_id,
             status,
@@ -958,31 +996,26 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             viewer_user_id: subject.map(|s| s.user_id),
             org_viewer_ids,
             org_admin_ids,
+            directory: None,
             page,
             page_size,
         };
 
+        self.scope_listing(&mut filters, actor).await?;
         if let Some(term) = search.as_deref().filter(|s| !s.is_empty()) {
             return self.search_authorized(filters, actor, term).await;
         }
         let projects = self.project_service.list_projects(filters.clone()).await?;
-
         let total_count = self.project_service.count_projects(filters).await?;
-
         let data = self
             .visible_page(&projects, actor, owner_id.is_some())
             .await?;
-
-        let consumed = i64::from(page.saturating_add(1).saturating_mul(page_size));
-        let has_more = consumed < total_count;
-        let next_cursor = if has_more {
-            Some((page + 1).to_string())
-        } else {
-            None
-        };
-
-        let visible_count = (projects.len() == data.len()).then_some(total_count);
-        let pagination_response = PaginationResponse::new(next_cursor, has_more, visible_count);
+        let consumed = (u64::from(page) + 1) * u64::from(page_size);
+        let visible = (projects.len() == data.len()).then_some(total_count);
+        let has_more =
+            page < u32::MAX && consumed < u64::try_from(visible.unwrap_or(0)).unwrap_or(0);
+        let next_cursor = has_more.then(|| (page + 1).to_string());
+        let pagination_response = PaginationResponse::new(next_cursor, has_more, visible);
 
         Ok(ProjectListResponse {
             data,

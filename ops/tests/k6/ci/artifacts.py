@@ -1,5 +1,6 @@
 """Verify native bundles and acquire automatic/manual master build inputs."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -218,12 +219,18 @@ def save_bundles(output, api, repo, repo_id, workflow_id, run_id, attempt, sourc
     output.mkdir(mode=0o700)
     web = selected.pop("web")
     require(web["size_in_bytes"] <= 64 * 1024 ** 2, "WEB_ARTIFACT_SIZE")
-    api.download(web, output / "web.zip")
-    for role, item in selected.items():
+
+    def fetch_role(role, item):
         path = output / (role + ".zip")
         api.download(item, path)
         unwrap_zip(path, output / (role + ".tar.gz"))
         path.unlink()
+
+    with ThreadPoolExecutor(max_workers=len(selected) + 1) as pool:
+        futures = [pool.submit(api.download, web, output / "web.zip")]
+        futures.extend(pool.submit(fetch_role, role, item) for role, item in selected.items())
+        for future in futures:
+            future.result()
     selection = dict(schema="aiforall.k6-selection/v1", repository=repo, repository_id=repo_id,
                      workflow_id=workflow_id, run_id=run_id, run_attempt=attempt,
                      source_sha=source_sha, artifacts=selected, web=web)

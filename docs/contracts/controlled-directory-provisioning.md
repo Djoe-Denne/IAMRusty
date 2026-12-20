@@ -83,7 +83,13 @@ returns the current report. POST accepts one closed `action`:
   identity in the same lineage. `review_empty` selects the exact complete
   generation under review from the operator mount. Either returns a
   five-minute preview with the affected count and publication revision.
-- `approve` takes the opaque `review_id`. Hive pins one active membership,
+- `approve` takes the opaque `review_id`. For recovery, Hive binds the preview
+  to the reviewer, the target's issuer-qualified account, the exact directory
+  person and the IAM link revision. It reads the live link and current block
+  again before issuing the permit. Removing or replacing the link requires a
+  new preview. The permit records the decision at issuance; it does not lock
+  IAM across the subsequent WorkConnect transaction.
+  Hive pins one active membership,
   its assignment and the exact administrative role through foreign keys.
   WorkConnect rechecks current blocks and consumes that permit atomically
   with the reviewed publication. A stale revision, competing reviewer or
@@ -99,10 +105,28 @@ lookup, plus a dedicated Hive client identity separate from the gateway and
 ordinary sign-in administration. Enable both `enabled` and `provisioning`
 under Hive `directory_enrollment`. Configure the IAM `http` peer, private
 `work_connect` peer and `project_peer` for the pinned Manifesto caller.
-Configure Manifesto `directory_access` for the same deployment. Every
-Manifesto replica serving managed projects needs that transport. The
-monolith injects the corresponding capabilities. Keep all `/internal/`
-routes and the SCIM service outside the public browser gateway.
+Configure Manifesto `directory_access` with `origin`, `ca_file`,
+`identity_file` and `token_file`. Every standalone replica serving managed
+projects needs that transport. The monolith injects the corresponding
+capability. A standalone deployment dedicated to local organizations may
+explicitly set `local_organizations_only = true` without a directory client.
+The first successful mode registration on the Manifesto writer binds all
+replicas to that mode. Missing configuration, conflicting settings and a
+different mode on the same writer prevent startup.
+
+Manifesto reads distinct organization owners from its writer in batches of
+64. For each owner, Hive's private `POST /hive/internal/directory/v1/project-reads`
+evaluates the same principal, block, active association and confirmed rules
+as `project-access`. A denial or unavailable decision excludes that owner.
+An empty set preserves independent support. Each mapped ID must match the
+actual owner, and a mapping cannot grant access to a suspended project.
+Manifesto applies this request's decisions to both the list and the count
+before pagination. Keep these private routes and SCIM outside the browser gateway.
+
+Hive organization search and membership lists use zero-based pages. Search
+accepts a `page_size` from 1 to 100. Only distinct, admitted organizations
+occupy a page. Continuation requires another admitted row; while a continuation
+exists, totals are unknown. The final page reports the admitted total.
 
 WorkConnect `directory_exports` and `scim` entries bind a complete scope.
 An optional `login` specifies a confirmed connection and exact issuer.

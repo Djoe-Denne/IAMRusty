@@ -25,7 +25,10 @@ binding or removing its registration across all replicas.
 - GET an individual resource to learn its current version. PUT replaces a
   resource, PATCH updates selected attributes, DELETE removes it. Group
   membership supports full replacement, addition and filtered removal by
-  `members[value eq "<uuid>"]`. PATCH applies all operations or none.
+  `members[value eq "<uuid>"]`. PATCH validates each intermediate value,
+  including case-insensitive login uniqueness, even when a later operation
+  overwrites it. A failed operation leaves the resource, ETag, publication
+  and idempotency journal unchanged.
   Nested groups, password attributes, cross-population references, ambiguous
   operations, unsupported extensions and unbounded bulk requests are refused.
 - Send a fresh UUID `Idempotency-Key` for every logical write. Repeat the

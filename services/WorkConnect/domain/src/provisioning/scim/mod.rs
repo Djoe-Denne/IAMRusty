@@ -164,23 +164,40 @@ impl Label {
         serde_json::from_slice(value.as_bytes()).map_err(|_| Problem::Unavailable)
     }
 
-    fn encode(&self) -> Result<Attributes, Problem> {
-        if [&self.name, &self.display, &self.external]
-            .into_iter()
-            .flatten()
-            .any(|text| {
-                text.is_empty()
-                    || text.len() > 512
-                    || text.trim() != text
-                    || text.chars().any(char::is_control)
-            })
-            || self.name.as_ref().is_some_and(|s| !s.is_ascii())
+    fn validate(text: &str, login: bool) -> Result<(), Problem> {
+        if text.is_empty()
+            || text.len() > 512
+            || text.trim() != text
+            || text.chars().any(char::is_control)
+            || (login && !text.is_ascii())
         {
             return Err(Problem::Invalid);
+        }
+        Ok(())
+    }
+
+    fn encode(&self) -> Result<Attributes, Problem> {
+        if let Some(name) = &self.name {
+            Self::validate(name, true)?;
+        }
+        for value in [&self.display, &self.external].into_iter().flatten() {
+            Self::validate(value, false)?;
         }
         let bytes = serde_json::to_vec(self).map_err(|_| Problem::Invalid)?;
         Attributes::new(&bytes).ok_or(Problem::Invalid)
     }
+}
+
+/// Read a SCIM group label without materializing the group's members.
+///
+/// # Errors
+/// Rejects malformed or incomplete persisted group attributes.
+pub fn group_display(attributes: &Attributes) -> Result<String, Problem> {
+    let display = Label::read(attributes)?
+        .display
+        .ok_or(Problem::Unavailable)?;
+    Label::validate(&display, false).map_err(|_| Problem::Unavailable)?;
+    Ok(display)
 }
 
 impl Record {
@@ -199,6 +216,13 @@ impl Record {
         }
         let mut status_seen = false;
         for change in changes {
+            match change {
+                Change::Name(value) => Label::validate(value, true)?,
+                Change::Display(value) | Change::External(Some(value)) => {
+                    Label::validate(value, false)?;
+                }
+                _ => {}
+            }
             match (&mut *self, change) {
                 (Self::User { name, .. }, Change::Name(value)) => name.clone_from(value),
                 (Self::User { display, .. }, Change::Display(value)) => {
@@ -212,6 +236,9 @@ impl Record {
                 (Self::Group { members, .. }, Change::Members(value)) => members.clone_from(value),
                 (Self::Group { members, .. }, Change::Add(value)) if !value.is_empty() => {
                     members.extend(value);
+                    if members.len() >= MAX_CHANGES {
+                        return Err(Problem::Invalid);
+                    }
                 }
                 (Self::Group { members, .. }, Change::Remove(value)) => {
                     if !members.remove(value) {
@@ -316,21 +343,21 @@ impl<'a> Collection<'a> {
         {
             return Err(Problem::Conflict);
         }
-        self.write(id, record, None, true)
+        self.write(id, record, None, true, &[])
     }
 
     /// # Errors
     /// Rejects any unknown resource, invalid path or unresolved member atomically.
     pub fn edit(&self, kind: Kind, id: Uuid, edit: &Edit) -> Result<Vec<Mutation>, Problem> {
         let previous = self.get(kind, id)?;
-        let (next, status) = match edit {
+        let (next, status, patch): (_, _, &[Change]) = match edit {
             Edit::Delete => {
                 return Ok(vec![match kind {
                     Kind::User => Mutation::DeletePerson(PersonKey(self.scope, key(id)?)),
                     Kind::Group => Mutation::DeleteGroup(GroupKey(self.scope, key(id)?)),
                 }]);
             }
-            Edit::Replace(record) if record.kind() == kind => (record.clone(), true),
+            Edit::Replace(record) if record.kind() == kind => (record.clone(), true, &[]),
             Edit::Replace(_) => return Err(Problem::Invalid),
             Edit::Patch(changes) => {
                 let mut next = previous.clone();
@@ -340,10 +367,42 @@ impl<'a> Collection<'a> {
                     }
                 }
                 next.patch(changes)?;
-                (next, changes.iter().any(|c| matches!(c, Change::Active(_))))
+                (
+                    next,
+                    changes.iter().any(|c| matches!(c, Change::Active(_))),
+                    changes,
+                )
             }
         };
-        self.write(id, &next, Some(&previous), status)
+        self.write(id, &next, Some(&previous), status, patch)
+    }
+
+    fn check_logins(
+        &self,
+        person: &PersonKey,
+        name: &str,
+        patch: &[Change],
+    ) -> Result<(), Problem> {
+        // Every intermediate login must be unique. Check the other people
+        // once even when the patch renames the same user several times.
+        let mut requested = BTreeSet::from([name.to_ascii_lowercase()]);
+        for change in patch {
+            if let Change::Name(login) = change {
+                requested.insert(login.to_ascii_lowercase());
+            }
+        }
+        for (other, row) in &self.directory.people {
+            if other == person || other.0 != person.0 {
+                continue;
+            }
+            let login = Label::read(&row.attributes)?
+                .name
+                .ok_or(Problem::Unavailable)?;
+            if requested.contains(&login.to_ascii_lowercase()) {
+                return Err(Problem::Conflict);
+            }
+        }
+        Ok(())
     }
 
     fn check_members(&self, members: &BTreeSet<Uuid>) -> Result<(), Problem> {
@@ -368,6 +427,7 @@ impl<'a> Collection<'a> {
         record: &Record,
         previous: Option<&Record>,
         status: bool,
+        patch: &[Change],
     ) -> Result<Vec<Mutation>, Problem> {
         match record {
             Record::User {
@@ -383,18 +443,7 @@ impl<'a> Collection<'a> {
                     external: external.clone(),
                 }
                 .encode()?;
-                for (other, row) in &self.directory.people {
-                    if other != &person && other.0 == self.scope {
-                        let label = Label::read(&row.attributes)?;
-                        if label
-                            .name
-                            .ok_or(Problem::Unavailable)?
-                            .eq_ignore_ascii_case(name)
-                        {
-                            return Err(Problem::Conflict);
-                        }
-                    }
-                }
+                self.check_logins(&person, name, patch)?;
                 Ok(vec![Mutation::Person(
                     person,
                     Entry {

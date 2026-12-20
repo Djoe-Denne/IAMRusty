@@ -57,6 +57,9 @@ pub(super) async fn rollback_pause_resume(
 }
 
 async fn commit_checkpoint(pg: &LogicalPostgres, client: &Client, base: &str, token: &str) -> Uuid {
+    // SessionCheckpoint enforces a 50ms minimum dispatch spacing; with optimized
+    // Argon2 in [profile.dev.package], reset-confirm completes in under 50ms.
+    tokio::time::sleep(Duration::from_millis(60)).await;
     let challenge = Uuid::new_v4();
     let url = format!("{base}/internal/auth/session-liveness/checkpoint");
     let body = json!({"challenge": challenge});

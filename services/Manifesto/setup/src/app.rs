@@ -182,6 +182,7 @@ impl Application {
         // Setup database connection
         let db = setup_database(&config).await?;
         let db_write = db.get_write_connection();
+        manifesto_infra::directory::bind_directory_mode(&db_write, directory.is_some()).await?;
         // Refuse false-config/persistent-fence rollback BEFORE any legacy tick
         // or consumer is started, not after a background task has escaped.
         let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
@@ -531,11 +532,28 @@ async fn organization_clients(
     config: &AppConfig,
     overrides: ManifestoOutboundOverrides,
 ) -> Result<ManifestoOutboundOverrides, Error> {
-    if overrides.directory.is_some() || overrides.custody.is_some() {
+    if overrides.directory.is_some()
+        || (config.local_organizations_only
+            && config.directory_access.is_none()
+            && overrides.custody.is_some())
+    {
         return Ok(overrides);
     }
-    let Some(settings) = config.directory_access.clone() else {
-        return Ok(ManifestoOutboundOverrides::default());
+    if overrides.custody.is_some() {
+        anyhow::bail!("A managed custody override requires an organization directory");
+    }
+    let settings = match (
+        config.local_organizations_only,
+        config.directory_access.clone(),
+    ) {
+        (true, None) => return Ok(ManifestoOutboundOverrides::default()),
+        (false, Some(settings)) => settings,
+        (false, None) => {
+            anyhow::bail!("Manifesto requires directory_access for managed organizations")
+        }
+        (true, Some(_)) => {
+            anyhow::bail!("local_organizations_only conflicts with directory_access")
+        }
     };
     tokio::task::spawn_blocking(move || {
         let directory = manifesto_infra::directory::HttpOrganizationDirectory::new(
@@ -556,6 +574,47 @@ async fn organization_clients(
         })
     })
     .await?
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn standalone_directory_is_required_unless_local_only_is_explicit() {
+        let mut config = AppConfig::default();
+        assert!(
+            organization_clients(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+        config.local_organizations_only = true;
+        assert!(matches!(
+            organization_clients(&config, ManifestoOutboundOverrides::default()).await,
+            Ok(ManifestoOutboundOverrides {
+                directory: None,
+                custody: None
+            })
+        ));
+        config.directory_access = Some(manifesto_configuration::DirectoryAccessConfig {
+            origin: "http://invalid.example".into(),
+            ca_file: String::new(),
+            identity_file: String::new(),
+            token_file: String::new(),
+            custody_token_file: None,
+        });
+        assert!(
+            organization_clients(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+        config.local_organizations_only = false;
+        assert!(
+            organization_clients(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+    }
 }
 
 fn setup_permission_checker(config: &AppConfig) -> Result<Arc<dyn PermissionChecker>, Error> {
@@ -784,7 +843,7 @@ fn setup_domain(db: &DbConnectionPool, config: &AppConfig) -> Result<DomainServi
 }
 
 fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
-    // Custody references and organization ownership must come from the writer.
+    // Read custody references, project ownership and direct grants on the writer.
     let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_write_connection()));
     let project_write_repo = Arc::new(ProjectWriteRepositoryImpl::new(db.get_write_connection()));
     let project_repo = Arc::new(ProjectRepositoryImpl::new(

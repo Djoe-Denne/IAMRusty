@@ -25,7 +25,7 @@ import uuid
 import yaml
 
 from artifacts import premerge_job
-from binaries import RECOVERY_ROLE, ROOT, Refused, command, require, sha, strict_json
+from binaries import RECOVERY_ROLE, ROLES, ROOT, Refused, command, require, sha, strict_json
 import browser as browser_profile
 import campaign_browser
 import evidence
@@ -60,6 +60,36 @@ LINK_PROFILES = ("attested", "false", "omitted")
 BROWSER_SIGNUP_ACCOUNTS = BROWSER_PASSWORD_CASES | {
     f"owner-{profile}": f"link_{profile}" for profile in LINK_PROFILES
 }
+SHARDS = ("transport-oauth", "browser-account", "enterprise-work")
+BROWSER_ACCOUNT_SHARD_CASES = frozenset((
+    BROWSER_SIGNUP_CASE,
+    evidence.LINK_EMAIL_CASE,
+    *PROFILE_CASES,
+    "auth-browser-totp",
+    "auth-browser-password-binding",
+    BROWSER_RECOVERY_CASE,
+))
+ENTERPRISE_WORK_SHARD_CASES = frozenset((
+    "auth-browser-logout",
+    WORK_ORGANIZATIONS,
+    evidence.CUSTODY_CASE,
+    evidence.WORK_CONNECT_CASE,
+    evidence.LDAP_CASE,
+))
+
+
+def shard_cases(catalog, shard=None):
+    if shard is None:
+        return list(catalog)
+    require(shard in SHARDS, "E2E_UNKNOWN_SHARD")
+    if shard == "browser-account":
+        return [case for case in catalog if case in BROWSER_ACCOUNT_SHARD_CASES]
+    if shard == "enterprise-work":
+        return [case for case in catalog if case in ENTERPRISE_WORK_SHARD_CASES]
+    return [
+        case for case in catalog
+        if case not in BROWSER_ACCOUNT_SHARD_CASES and case not in ENTERPRISE_WORK_SHARD_CASES
+    ]
 RESERVED_FALLBACK = """
 [session_fallback]
 token_env = "K6_IAM_FALLBACK_TOKEN"
@@ -543,17 +573,41 @@ class Campaign:
         self.state["certificate_phase"] = phase
         self.r.save()
 
-    def prepare_browser_accounts(self, cases):
+    def _create_browser_accounts(self, cases, *, publish_case):
         require(cases == list(BROWSER_SIGNUP_ACCOUNTS)
                 and re.fullmatch(r"[a-f0-9]{32}", self.state["run_id"]), "E2E_BROWSER_FIXTURE_SELECTION")
-        inputs = [{
+        account_inputs = [{
             "case": case, "email": f"{self.state['run_id']}-{case}@example.invalid",
             "password": "A9!" + secrets.token_hex(20),
             "username": BROWSER_SIGNUP_ACCOUNTS[case] + "_" + secrets.token_hex(8),
         } for case in cases]
-        self.scenario(BROWSER_SIGNUP_CASE, browser_account={"run_id": self.state["run_id"], "accounts": inputs})
+        payload = {"run_id": self.state["run_id"], "accounts": account_inputs}
+        if publish_case:
+            self.scenario(BROWSER_SIGNUP_CASE, browser_account=payload)
+        else:
+            record = evidence.CATALOG[BROWSER_SIGNUP_CASE]
+            require(sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256, "E2E_CATALOG_CHANGED")
+            require(sha(self.state["tools"]["k6"]["path"]) == self.state["tools"]["k6"]["sha256"],
+                    "E2E_STIMULUS_TOOL_CHANGED")
+            output = new_output(str(self.root / "private/fixture-browser-signup"))
+            env = stimulus_environment(output, self.root, self.state, False)
+            env["K6_CASE_ID"] = BROWSER_SIGNUP_CASE
+            fixture = output / "private/browser-account.json"
+            write_json(fixture, payload)
+            env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
+            child = Child()
+            code = child.execute(
+                [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
+                 "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
+                 str(ROOT / "ops/tests/k6/scenarios" / record["script"])],
+                output=output, env=env, timeout=record["timeout_seconds"], browser=False,
+            )
+            summary_file = output / "private/summary.json"
+            require(summary_file.is_file() and not summary_file.is_symlink(), "E2E_CASE_SUMMARY_PATH")
+            evidence.accept_summary(summary_file.read_bytes(), self.state["run_id"], BROWSER_SIGNUP_CASE, code)
+            require(child.cleanup is True, "E2E_CHILD_EVIDENCE")
         accounts = {}
-        for item in inputs:
+        for item in account_inputs:
             # Observe only the writer's actual signup effects. Never seed credentials.
             rows = strict_json(self.sql(
                 "SELECT coalesce(json_agg(row_to_json(account)), '[]'::json) FROM ("
@@ -584,6 +638,12 @@ class Campaign:
             require(verified == "t", "E2E_BROWSER_FIXTURE_VERIFIED")
             accounts[item["case"]] = {"id": subject, "email": item["email"], "password": item["password"]}
         return accounts
+
+    def prepare_browser_accounts(self, cases):
+        return self._create_browser_accounts(cases, publish_case=True)
+
+    def seed_browser_accounts_fixture(self, cases):
+        return self._create_browser_accounts(cases, publish_case=False)
 
     def run_browser_recovery(self, account):
         require(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", account["id"]),
@@ -911,8 +971,12 @@ class Campaign:
         self.secret(self.state["name"] + "-idp-config", {"provider.json": json.dumps(provider)})
         fixtures = json.loads((HERE / "fixtures.lock.json").read_text())
         images = {role: item["tag"] for role, item in self.state["images"]["roles"].items()} | {role: fixtures[role] for role in ("envoy", "idp")}
-        for role in ("iam", "oauth", "ext-authz", RECOVERY_ROLE):
-            self.r.cli("kind", ["load", "docker-image", "--name", self.state["cluster"], images[role]], timeout=180)
+        self.r.cli(
+            "kind",
+            ["load", "docker-image", "--name", self.state["cluster"],
+             *(images[role] for role in ("iam", "oauth", "ext-authz", RECOVERY_ROLE))],
+            timeout=240,
+        )
         envoy = yaml.safe_load((HERE / "config/envoy.yaml").read_text())
         late_check.add_listener(envoy)
         if companion_mesh:
@@ -989,17 +1053,25 @@ class Campaign:
         self.publish("admission.json", {"loaded_iam_destination": True, "jwks_compatible": True,
                                         "replica_checkpoint_applied": True})
 
-    def run_cases(self):
+    def run_cases(self, shard=None):
         self.admit_services()
+        shard = self.state.get("shard") if shard is None else shard
+        selected_list = shard_cases(evidence.CATALOG, shard)
+        selected_set = set(selected_list)
         san_good = san_bad = san_restored = None
-        correlation = {"san_delta": 1}
+        correlation = {"san_delta": 1} if "auth-envoy-san-good" in selected_set else {}
         cases = list(evidence.CATALOG)
         browser_cases = [*BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE]
         require(all(case in cases and cases.index(BROWSER_SIGNUP_CASE) < cases.index(case)
                     for case in browser_cases),
                  "E2E_BROWSER_SIGNUP_CASE_ORDER")
         browser_accounts = None
+        if (BROWSER_SIGNUP_CASE not in selected_set
+                and selected_set.intersection({"auth-browser-logout", WORK_ORGANIZATIONS, evidence.LDAP_CASE})):
+            browser_accounts = self.seed_browser_accounts_fixture(list(BROWSER_SIGNUP_ACCOUNTS))
         for case, record in evidence.CATALOG.items():
+            if case not in selected_set:
+                continue
             if case == BROWSER_SIGNUP_CASE:
                 browser_accounts = self.prepare_browser_accounts(list(BROWSER_SIGNUP_ACCOUNTS))
             elif case == BROWSER_RECOVERY_CASE:
@@ -1042,8 +1114,9 @@ class Campaign:
                 require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"]
                         and evidence.WORK_CONNECT_CASE in self.state["completed_cases"], "E2E_WORK_LDAP_ORDER")
                 correlation["ldap"] = self.run_work_ldap(browser_accounts["auth-browser-logout"])
-        require(self.state["completed_cases"] == list(evidence.CATALOG), "E2E_INCOMPLETE_CASES")
-        require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
+        require(self.state["completed_cases"] == selected_list, "E2E_INCOMPLETE_CASES")
+        if "auth-envoy-san-good" in selected_set:
+            require(all(value is not None for value in (san_good, san_bad, san_restored)), "E2E_SAN_MISSING")
         correlation["restoration"] = self.state["restoration"]
         self.publish("correlation.json", correlation)
 
@@ -1396,8 +1469,10 @@ class Campaign:
                                           db_before, db_after, self.state["run_id"])
 
 
-def prepare(directory, cli_directory, browser_directory, image_directory):
+def prepare(directory, cli_directory, browser_directory, image_directory, *, shard=None):
     hosted()
+    if shard is not None:
+        require(shard in SHARDS, "E2E_UNKNOWN_SHARD")
     harness = os.environ["GITHUB_SHA"]
     if premerge_job(os.environ):
         harness = os.environ.get("K6_PR_TARGET_SHA", "")
@@ -1427,6 +1502,8 @@ def prepare(directory, cli_directory, browser_directory, image_directory):
         "host": socket.gethostname(), "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
         "resources": [], "processes": [], "completed_cases": [], "process_evidence": {}, "certificate_phase": "good",
         "restoration": "NOT_REQUIRED", "verdict": "NOT_RUN", "cleanup": {"status": "NOT_RUN"}, "volumes": []}
+    if shard is not None:
+        state["shard"] = shard
     runtime = Runtime(root, state)
     runtime.save()
     Campaign(runtime).publish("selection.json", evidence.selection_receipt(run, harness, images["target_sha"]))
@@ -1458,6 +1535,22 @@ def load(directory):
     require(state["version"] == 1 and state["job_run_id"] == os.environ["GITHUB_RUN_ID"]
             and state["job_attempt"] == os.environ["GITHUB_RUN_ATTEMPT"], "E2E_STATE_OWNER")
     return Campaign(Runtime(root, state))
+
+
+def packaging_inputs(images):
+    """Identify the admitted inputs independently of each runner's Docker output."""
+    roles = images["roles"]
+    artifacts = {role: roles[role]["artifact"] for role in ROLES}
+    artifacts["web"] = roles[RECOVERY_ROLE]["web"]["artifact"]
+    recipes = {role: {key: roles[role][key] for key in ("dockerfile_sha256", "manifest")}
+               for role in ROLES}
+    common = dict(runtime=images["runtime"], entrypoint=images["entrypoint_sha256"],
+                  profile=images["cargo_profile"], instrumentation=images["instrumentation"],
+                  recipes=recipes, web=roles[RECOVERY_ROLE]["web"]["files"])
+    fingerprint = sha256(json.dumps(common, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return dict(run_id=images["producer_run_id"], attempt=images["producer_attempt"],
+                artifacts={role: {k: item[k] for k in ("id", "digest")} for role, item in artifacts.items()},
+                inputs_sha256=fingerprint)
 
 
 def finish(campaign):
@@ -1512,15 +1605,21 @@ def finish(campaign):
     with (campaign.public / "docker-resources.jsonl").open("w", encoding="utf-8") as target:
         for item in records:
             target.write(json.dumps(item, sort_keys=True) + "\n")
-    campaign.publish("report.json", {"version": 1, "run_id": state["run_id"], "verdict": state["verdict"],
+    report_payload = {"version": 1, "run_id": state["run_id"], "verdict": state["verdict"],
         "diagnostic": state.get("diagnostic"), "browser_diagnostic": state.get("browser_diagnostic"),
         "chromium_diagnostic": state.get("chromium_diagnostic"), "browser_preflight": state.get("browser_preflight"),
         "restoration": state["restoration"], "completed_cases": state["completed_cases"], "cleanup": cleanup["status"],
-        "stage": state.get("stage"), "resources": state.get("resources", [])})
-    campaign.publish("provenance.json", {"harness_sha": state.get("harness_sha") or os.environ["GITHUB_SHA"], "target_sha": state["images"]["target_sha"],
+        "stage": state.get("stage"), "resources": state.get("resources", [])}
+    if state.get("shard") is not None:
+        report_payload["shard"] = state["shard"]
+    campaign.publish("report.json", report_payload)
+    provenance = {"harness_sha": state.get("harness_sha") or os.environ["GITHUB_SHA"], "target_sha": state["images"]["target_sha"],
         "sdk_sha": state["images"]["sdk_sha"], "packaging_sha": state["images"]["harness_sha"],
         "images": {role: value["image_id"] for role, value in state["images"]["roles"].items()},
-        "tools": {name: {key: value for key, value in pin.items() if key != "path"} for name, pin in state["tools"].items()}})
+        "tools": {name: {key: value for key, value in pin.items() if key != "path"} for name, pin in state["tools"].items()}}
+    if state.get("shard") is not None:
+        provenance["inputs"] = packaging_inputs(state["images"])
+    campaign.publish("provenance.json", provenance)
     campaign.r.save()
 
 
@@ -1531,6 +1630,7 @@ def main():
     parser.add_argument("--cli-directory", type=Path)
     parser.add_argument("--browser-directory", type=Path)
     parser.add_argument("--image-directory", type=Path)
+    parser.add_argument("--shard", choices=SHARDS)
     args = parser.parse_args()
     os.umask(0o077)
     campaign = None
@@ -1543,14 +1643,14 @@ def main():
             finish(campaign)
             return 0 if campaign.state["cleanup"]["status"] == "PASS" else 1
         require(all(value is not None for value in (args.cli_directory, args.browser_directory, args.image_directory)), "E2E_INPUTS_REQUIRED")
-        campaign = prepare(args.directory, args.cli_directory, args.browser_directory, args.image_directory)
+        campaign = prepare(args.directory, args.cli_directory, args.browser_directory, args.image_directory, shard=args.shard)
 
         def interrupted(_signal, _frame):
             raise Refused("E2E_INTERRUPTED")
 
         signal.signal(signal.SIGTERM, interrupted)
         campaign.bootstrap()
-        campaign.run_cases()
+        campaign.run_cases(shard=args.shard)
         campaign.state["verdict"] = "PASS"
     except BaseException as error:
         if campaign is None and (args.directory / "private/state.json").exists():
@@ -1567,8 +1667,9 @@ def main():
                 campaign.state["verdict"] = "FAIL"
                 campaign.r.save()
     if campaign and campaign.state["verdict"] == "PASS" and campaign.state["cleanup"]["status"] == "PASS":
-        checks = sum(len(record["checks"]) for record in evidence.CATALOG.values())
-        print(f"Ubuntu k6 E2E PASS; {len(evidence.CATALOG)} cases, {checks} checks and parent deltas; cleanup PASS")
+        executed = shard_cases(evidence.CATALOG, args.shard)
+        checks = sum(len(evidence.CATALOG[case]["checks"]) for case in executed)
+        print(f"Ubuntu k6 E2E PASS; {len(executed)} cases, {checks} checks and parent deltas; cleanup PASS")
         return 0
     print("Three-scenario Ubuntu E2E failed or incomplete; no compiler fallback")
     return 1

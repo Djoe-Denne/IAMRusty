@@ -170,13 +170,8 @@ destinations, tokens and key bytes are never browser inputs.
 
 Access is checked on each use. A ready-state read makes two provider
 requests (metadata and unwrap). A new write makes four (metadata, continuity
-check, wrapping and round-trip verification). These are request counts from
-the adapter, not monetary estimates. The isolated Windows test with OpenBao
-2.6.2 over TLS and PostgreSQL on 2026-12-20 measured median write/read times
-of 9.855/8.238 ms for 11 sequential synthetic records in each direction
-(`it-0b0af1ff3db44d88a57752577a84318d`). This excludes external network
-latency, provider billing, saturation, and production availability. The
-self-hosted fixture used no metered KMS. Reads, writes and scheduled work
+check, wrapping and round-trip verification). The isolated OpenBao 2.6.2
+fixture used no metered KMS. Reads, writes and scheduled work
 must stop when denied; removing the denial alone does not reopen a blocked
 organization. Restore explicitly and verify the resulting state.
 
@@ -216,7 +211,6 @@ passed the hosted campaign and final revision check. The producer
 All 52 custody controls and the same writer counts passed, along with
 the complete 17-case catalogue, SAN restoration and both cleanups.
 
-In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, median
-write and read latency for 11 records was 9.877 and 8.789 ms. Deliberate
+In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, deliberate
 destruction of an old version made the dependent snapshot unrecoverable;
 loss of connectivity alone left the dependency status undetermined.

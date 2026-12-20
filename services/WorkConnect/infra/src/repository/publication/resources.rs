@@ -127,13 +127,12 @@ pub(super) async fn read_view(db: &mut PgConnection, facts: &mut Facts) -> Resul
     Ok(())
 }
 
-pub(super) async fn load(
+pub(super) async fn load_resources(
     db: &mut PgConnection,
     facts: &mut Facts,
     input: &Input,
 ) -> Result<Keys, Reason> {
     let scope = facts.head.binding.scope;
-    read_view(db, facts).await?;
     let mut keys = Keys::relevant(facts, input)?;
     let names: Vec<_> = keys.0.keys().cloned().collect();
     let rows = sqlx::query(

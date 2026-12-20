@@ -74,7 +74,9 @@ pub(super) async fn consume_permit(
         .0
         .checked_add(1)
         .ok_or(Reason::Unavailable)?;
-    let Committed::Control(report) = step(db, facts, input, Some((control, action))).await? else {
+    let Committed::Control(report) =
+        step_with_view(db, facts, input, Some((control, action))).await?
+    else {
         return Err(Reason::Unavailable);
     };
     if report.revision.0 != expected {
@@ -242,6 +244,18 @@ async fn step(
     input: &Input,
     action: Option<Action>,
 ) -> Result<Committed, Reason> {
+    resources::read_view(db, &mut facts).await?;
+    step_with_view(db, facts, input, action).await
+}
+
+// The caller loaded this exact revision under the publication lock.
+// An empty directory is also a complete view.
+async fn step_with_view(
+    db: &mut PgConnection,
+    mut facts: Facts,
+    input: &Input,
+    action: Option<Action>,
+) -> Result<Committed, Reason> {
     match input {
         Input::Delta(delta) | Input::Drain(delta) => {
             if delta.changes.len() > MAX_CHANGES {
@@ -264,7 +278,7 @@ async fn step(
     if let Some(action) = action {
         receipts::control(db, &mut facts, action).await?;
     }
-    let keys = resources::load(db, &mut facts, input).await?;
+    let keys = resources::load_resources(db, &mut facts, input).await?;
     match decide(&facts, input) {
         Decision::Rejected(reason) => Err(reason),
         Decision::ControlReplay(report) => Ok(Committed::Control(report)),
