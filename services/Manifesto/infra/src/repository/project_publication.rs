@@ -94,8 +94,8 @@ impl ProjectPublicationOutbox for ProjectPublicationWriter {
     }
 
     async fn due_publications(&self) -> Result<Vec<(ProjectPublication, bool)>, DomainError> {
-        // A single statement arbitrates expiry against confirm(). The writer
-        // lock is released before either transport is called.
+        // A single statement arbitrates expiry against confirm(). Its row
+        // locks end with the statement, before any call to Hive.
         self.0
             .query_all_raw(Statement::from_string(
                 DbBackend::Postgres,

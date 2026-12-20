@@ -556,9 +556,8 @@ bridge test does not qualify the IAM enterprise sign-in journey.
 - `enterprise-work`: creates its own accounts via the same signup API
   (`publish_case=False`), then runs `auth-browser-logout`, `auth-work-organizations`,
   `auth-organization-custody`, the standalone `work-connect-browser` Chromium
-  pilot and `auth-work-ldap`
-  in catalogue order. The `custody` checks use the organization owner created
-  in this shard before any directory grants.
+  pilot and `auth-work-ldap` in catalogue order. The `custody` checks use
+  the organization owner created in this shard before any directory grants.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as
