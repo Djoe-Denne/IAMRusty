@@ -2,6 +2,8 @@
 //! parent has read OS counters for its own child process.
 use std::io::{Read, Write};
 
+pub mod paired;
+
 /// # Errors
 /// Rejects a broken or incomplete measurement pipe.
 pub fn report(data: &serde_json::Value) -> Result<(), &'static str> {
