@@ -130,6 +130,7 @@ impl ProjectUseCaseImpl {
         project: &Project,
         actor: &PrincipalRef,
     ) -> Result<Option<Text>, ApplicationError> {
+        let subject = self.access.subject(actor)?;
         if self
             .decision(project, Some(actor), super::Permission::Write)
             .await?
@@ -139,9 +140,9 @@ impl ProjectUseCaseImpl {
         }
         super::require_project_mutation_actor(
             project,
-            actor.subject,
+            &subject,
             &self.member_service,
-            &self.org_permission_checker,
+            &self.access.checker,
         )
         .await?;
         self.private_text(project, Some(actor)).await

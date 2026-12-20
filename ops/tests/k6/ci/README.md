@@ -139,6 +139,31 @@ run-specific Hive certificate identity and service credential. The reference
 is never part of a public report. This HTTP case qualifies the prerequisites;
 it does not assert an LDAP-authenticated IAM session.
 
+### Organization protection and recovery
+
+`auth-work-organizations` creates three organizations through the gateway
+with explicit shared, dedicated and enterprise choices. An identical
+creation replay must return the same organization. Changing an existing
+intent must fail. `auth-organization-custody` runs before directory grants,
+using the two actual administrators and a separate disposable OpenBao
+2.6.2 Transit instance. Its TLS certificate is bound to the run. Only Hive
+receives the three restricted workload credentials. The operator initializes
+the in-memory instance and supplies opaque references to the scenario.
+The deployment update checks the expected UID and prior configuration.
+
+The scenario verifies that missing setup, cross-organization administration,
+an unapproved key and a failed replacement cannot admit a private write or
+displace a working key. It uses Manifesto's project API and waits for the
+real Sentinel Sync receipt. It exercises protected reads, edits and search,
+rotation across two backups, interrupted work, explicit withdrawal, provider
+refusal and reauthorization, and separate personal and dedicated projects.
+The operator can perform only the fixed sequence of single-use actions via
+the loopback channel. It observes version, copy, audit and opaque-reference
+counts on the writers. Never publish project text or provider material.
+This scenario covers application snapshots and project metadata; physical
+backup recovery and independent messaging or AI systems require separate
+qualification. See [the coverage matrix](../../../../docs/contracts/organization-custody.md).
+
 ### LDAP, SAML and native OIDC session qualification
 
 After the independent bridge pilot, `auth-work-ldap` binds an operator

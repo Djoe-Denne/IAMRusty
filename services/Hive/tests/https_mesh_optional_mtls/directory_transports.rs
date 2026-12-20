@@ -11,7 +11,10 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use hive_application::command::directory::ResolveDirectoryAccess;
+use hive_application::command::{
+    custody::{ProjectCommand, ProjectResult},
+    directory::ResolveDirectoryAccess,
+};
 use hive_configuration::{
     directory_enrollment::{DirectoryEnrollmentHttpConfig, ProjectPeer, WorkDirectoryHttpConfig},
     AppConfig,
@@ -171,6 +174,15 @@ impl CommandHandler<ResolveDirectoryAccess> for Decisions {
     }
 }
 
+#[async_trait]
+impl CommandHandler<ProjectCommand> for Decisions {
+    async fn handle(&self, _: ProjectCommand) -> Result<ProjectResult, CommandError> {
+        Ok(ProjectResult::Stored {
+            record: Uuid::from_u128(17),
+        })
+    }
+}
+
 impl CommandErrorMapper for Decisions {
     fn map_error(&self, _: Box<dyn std::error::Error + Send + Sync>) -> CommandError {
         CommandError::infrastructure("test", "unavailable")
@@ -256,6 +268,83 @@ async fn manifesto_decision_route_requires_the_verified_leaf_and_separate_operat
     assert_eq!(granted.status(), StatusCode::OK);
     assert_eq!(granted.headers()["cache-control"], "no-store");
     assert_eq!(granted.json::<Value>().await.unwrap(), "independent");
+    handle.abort();
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn project_content_has_an_independent_workload_credential_and_a_private_receipt() {
+    install_crypto();
+    let pki = generate_pki();
+    let port = ephemeral_port();
+    let origin = format!("https://127.0.0.1:{port}");
+    let decision = credential();
+    let content = credential();
+    let peer = ProjectPeer {
+        client_leaf_sha256: Sha256::digest(&pki.client_der).into(),
+        token_sha256: Sha256::digest(decision.as_bytes()).into(),
+        custody_token_sha256: Some(Sha256::digest(content.as_bytes()).into()),
+    };
+    let mut state = app_state();
+    let registry = CommandRegistryBuilder::new()
+        .register::<ProjectCommand, _>(
+            "protect_project".into(),
+            Arc::new(Decisions),
+            Arc::new(Decisions),
+        )
+        .build();
+    state.command_service = Arc::new(GenericCommandService::new(Arc::new(registry)));
+    let probe = Arc::new(ReadinessProbe::new("hive"));
+    let server = dual_bind_config(&pki, 0, port, pki.client_ca_path.clone());
+    let client = project_client(&pki, true);
+    let handle = tokio::spawn(hive_http::serve_with_directory(state, server, probe, peer));
+    wait_until_ready(&handle, &client, &format!("{origin}/hive/ready")).await;
+    let path = format!("{origin}/hive/internal/directory/v1/project-content");
+    let action = "x-hive-project-custody";
+    let valid = || client.post(&path).header(action, &content);
+    let body = json!({
+        "actor": PrincipalRef::new("https://platform.example/iam", Uuid::new_v4()).unwrap(),
+        "organization": Uuid::new_v4(), "project": Uuid::new_v4(), "revision": 0,
+        "operation": {"action":"store", "payload":"synthetic-private-content"}
+    });
+    for refused in [
+        project_client(&pki, false)
+            .post(&path)
+            .header(action, &content),
+        client.post(&path).header(action, &decision),
+        client.post(&path).header(HEADER, &decision),
+        client
+            .post(format!("{origin}{PROJECT}"))
+            .header(action, &content),
+        valid().header(HEADER, &decision),
+        valid().header(action, &content),
+        valid().header("cookie", "unrelated=browser"),
+        valid().header("authorization", "unrelated"),
+        valid().header("origin", "https://example.invalid"),
+    ] {
+        assert_eq!(
+            refused.json(&body).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    for invalid in [
+        valid().query(&[("extra", "true")]).json(&body),
+        valid().body(body.to_string()),
+        valid().json(&json!({"action":"store"})),
+        valid().json(&"x".repeat(16384)),
+    ] {
+        assert_eq!(
+            invalid.send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let response = valid().json(&body).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"result":"stored","record":Uuid::from_u128(17)})
+    );
     handle.abort();
     let _ = handle.await;
 }

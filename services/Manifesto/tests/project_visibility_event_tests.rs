@@ -380,6 +380,11 @@ fn usecase(project: &Project, publisher: Arc<RecordingEventPublisher>) -> Projec
     )
 }
 
+fn platform_policy() -> rustycog::permission::PrincipalPolicy {
+    rustycog::permission::PrincipalPolicy::new("https://platform.example/iam", false)
+        .expect("fixture authority")
+}
+
 fn usecase_with_checker(
     project: &Project,
     publisher: Arc<RecordingEventPublisher>,
@@ -392,13 +397,39 @@ fn usecase_with_checker(
         Arc::new(UnusedPermissionService),
         publisher,
         BusinessConfig::default(),
-        checker,
+        manifesto_application::ProjectAccess {
+            checker,
+            policy: Arc::new(platform_policy()),
+        },
     )
 }
 
 fn account(user_id: Uuid) -> rustycog::permission::PrincipalRef {
     rustycog::permission::PrincipalRef::new("https://platform.example/iam", user_id)
         .expect("fixture account")
+}
+
+#[tokio::test]
+async fn local_owner_membership_requires_the_configured_platform_authority() {
+    let project = build_project(Visibility::Private);
+    let owner = account(project.created_by);
+    let other =
+        rustycog::permission::PrincipalRef::new("https://separate.example/iam", owner.subject)
+            .expect("separate authority");
+    let events = Arc::new(RecordingEventPublisher::default());
+    let service = usecase(&project, events.clone());
+    assert!(service.get_project(project.id, Some(&owner)).await.is_ok());
+    assert!(service.get_project(project.id, Some(&other)).await.is_err());
+    let update = UpdateProjectRequest {
+        name: Some("Other title".into()),
+        description: FieldUpdate::Unchanged,
+        visibility: None,
+    };
+    assert!(service
+        .update_project(project.id, &update, &other)
+        .await
+        .is_err());
+    assert_eq!(events.event_types(), [] as [String; 0]);
 }
 
 struct ProjectGate {
@@ -483,7 +514,7 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
 fn admin_checker(user_id: Uuid, project_id: Uuid) -> Arc<InMemoryPermissionChecker> {
     let checker = Arc::new(InMemoryPermissionChecker::default());
     checker.allow(
-        Subject::new(user_id),
+        Subject::from_principal(account(user_id), &platform_policy()).expect("platform subject"),
         FgaPermission::Admin,
         ResourceRef::new("project", project_id),
     );

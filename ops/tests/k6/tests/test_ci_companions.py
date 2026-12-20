@@ -122,7 +122,11 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(len({hive_files[name] for name in ("close-token", "link-token", "control-token")}), 3)
             self.assertNotIn("decision-token", hive_files)
             manifesto_name, manifesto_files = campaign.secret.call_args_list[2].args
-            self.assertEqual(set(manifesto_files), {"k6.toml", "decision-token", "decision.pem"})
+            self.assertEqual(set(manifesto_files), {"k6.toml", "decision-token", "content-token", "decision.pem"})
+            self.assertNotEqual(manifesto_files["content-token"], manifesto_files["decision-token"])
+            self.assertNotIn("content-token", hive_files)
+            self.assertEqual(tomllib.loads(manifesto_files["k6.toml"])["queue"]["queues"]["project_created"],
+                             ["sentinel-sync-events"])
             self.assertIn("directory_access", tomllib.loads(manifesto_files["k6.toml"]))
             self.assertEqual(hive_config["queue"]["queues"]["organization_created"], ["sentinel-sync-events"])
             self.assertNotIn("platform-signing.pem", common)

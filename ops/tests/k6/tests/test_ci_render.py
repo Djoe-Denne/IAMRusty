@@ -240,7 +240,14 @@ class CiRenderTests(unittest.TestCase):
         manager = config["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"]
         routes = manager["route_config"]["virtual_hosts"][0]["routes"]
         pages = [route for route in routes if route.get("route", {}).get("cluster") == "web"]
-        self.assertEqual(len(pages), 4)
+        self.assertEqual(len(pages), 5)
+        protection, = (route["match"]["safe_regex"]["regex"] for route in pages
+                       if "organizations" in route["match"].get("safe_regex", {}).get("regex", ""))
+        for path in ("/organizations", "/organizations/af14e2e8-0c55-465b-9a7e-9880669aa033"):
+            self.assertRegex(path, protection)
+        for path in ("/organizations/unknown", "/organizations/af14e2e8-0c55-465b-9a7e-9880669aa033/keys",
+                     "/hive/api/organizations"):
+            self.assertNotRegex(path, protection)
         administration, = (route["match"]["safe_regex"]["regex"] for route in pages
                            if "work-connections" in route["match"].get("safe_regex", {}).get("regex", ""))
         for path in ("/work-connections", "/work-connections/test/complete",

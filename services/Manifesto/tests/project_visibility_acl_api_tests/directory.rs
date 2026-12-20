@@ -9,6 +9,7 @@ use axum::{
     routing::post,
     Extension, Json, Router,
 };
+use manifesto_domain::{ProjectCustody, ProjectScope};
 use manifesto_infra::directory::{HttpOrganizationDirectory, ProjectDirectoryChecker};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
@@ -16,7 +17,10 @@ use rcgen::{
 use rustycog::{
     config::ServerConfig,
     http::{start_router_owned, HttpShutdownBudget, PeerClientCertificate},
-    permission::{InMemoryPermissionChecker, Permission, PermissionChecker, ResourceRef, Subject},
+    permission::{
+        InMemoryPermissionChecker, Permission, PermissionChecker, PrincipalRef, ResourceRef,
+        Subject,
+    },
 };
 use serde_json::{json, Value};
 use serial_test::serial;
@@ -208,4 +212,112 @@ async fn current_hive_decision_precedes_a_persistent_independent_grant() {
     );
     assert!(!server.join().await.unwrap().forced);
     assert!(!check(Permission::Read).await);
+}
+
+fn content_reply(input: &Value, id: Uuid) -> Response {
+    let protected = [("cache-control", "no-store")];
+    let recovered = json!({"result":"recovered", "payload":"synthetic-content"});
+    let operation = &input["operation"];
+    match (input["revision"].as_i64(), operation["action"].as_str()) {
+        (Some(1), Some("store")) if operation["payload"] == "synthetic-content" => {
+            (protected, Json(json!({"result":"stored","record":id}))).into_response()
+        }
+        (Some(1), Some("recover")) if operation["record"] == json!(id) => {
+            (protected, Json(recovered)).into_response()
+        }
+        (Some(2), _) => Json(recovered).into_response(),
+        (Some(3), _) => (
+            protected,
+            Json(json!({"result":"stored","record":Uuid::nil()})),
+        )
+            .into_response(),
+        (Some(4), _) => (
+            protected,
+            Json(json!({"result":"recovered","payload":"x".repeat(16384)})),
+        )
+            .into_response(),
+        (Some(5), _) => (
+            protected,
+            Json(json!({"result":"recovered","extra":true,"payload":"x"})),
+        )
+            .into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn project_custody_transports_the_exact_principal_and_only_admits_scoped_private_replies() {
+    let root = tempfile::tempdir().unwrap();
+    let token = || format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let material = files(root.path(), &token());
+    let key = token();
+    let path = root.path().join("content");
+    std::fs::write(&path, &key).unwrap();
+    let actor = PrincipalRef::new(PLATFORM_ISSUER, Uuid::new_v4()).unwrap();
+    let org = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let expected = json!(actor);
+    let router = Router::new().route(
+        "/hive/internal/directory/v1/project-content",
+        post(
+            move |Extension(cert): Extension<PeerClientCertificate>,
+                  headers: HeaderMap,
+                  Json(input): Json<Value>| async move {
+                if cert.der != material.leaf
+                    || headers
+                        .get("x-hive-project-custody")
+                        .is_none_or(|value| value != key.as_str())
+                    || [
+                        "x-hive-directory-decision",
+                        "cookie",
+                        "authorization",
+                        "origin",
+                    ]
+                    .iter()
+                    .any(|name| headers.contains_key(*name))
+                    || input["actor"] != expected
+                    || input["organization"] != json!(org)
+                    || input["project"] != json!(project)
+                {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                content_reply(&input, id)
+            },
+        ),
+    );
+    let ca = material.server.tls_client_ca_path.clone();
+    let mut server = start_router_owned(router, material.server).await.unwrap();
+    let origin = format!("https://{}", server.local_addrs()[0]);
+    let directory =
+        HttpOrganizationDirectory::new(&origin, &ca, &material.identity, &material.credential)
+            .unwrap();
+    assert!(directory.custody(&material.credential).is_err());
+    let client = directory.custody(path.to_str().unwrap()).unwrap();
+    let scope = |revision| ProjectScope {
+        organization: org,
+        project,
+        revision,
+        actor: &actor,
+    };
+    assert_eq!(
+        client.store(scope(1), "synthetic-content").await.unwrap(),
+        id
+    );
+    assert!(matches!(client.recover(scope(1), id).await, Ok(data) if data=="synthetic-content"));
+    for revision in 2..=6 {
+        assert!(client.recover(scope(revision), id).await.is_err());
+        assert!(client
+            .store(scope(revision), "synthetic-content")
+            .await
+            .is_err());
+    }
+    let now = Instant::now();
+    server.request_shutdown(
+        HttpShutdownBudget::new(now + Duration::from_secs(3), now + Duration::from_secs(5))
+            .unwrap(),
+    );
+    assert!(!server.join().await.unwrap().forced);
+    assert!(client.recover(scope(1), id).await.is_err());
 }

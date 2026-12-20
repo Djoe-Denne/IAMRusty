@@ -5,7 +5,8 @@ use axum::Router;
 
 // Manifesto
 use manifesto_application::{
-    ComponentUseCaseImpl, ManifestoCommandRegistryFactory, MemberUseCaseImpl, ProjectUseCaseImpl,
+    ComponentUseCaseImpl, ManifestoCommandRegistryFactory, MemberUseCaseImpl, ProjectAccess,
+    ProjectUseCaseImpl,
 };
 use manifesto_configuration::AppConfig;
 use manifesto_domain::service::{ComponentServiceImpl, MemberServiceImpl, ProjectServiceImpl};
@@ -223,7 +224,7 @@ impl Application {
             db,
             &config,
             event_publisher,
-            permission_checker.clone(),
+            project_access(&user_id_extractor, permission_checker.clone())?,
             peers,
         )
         .await?;
@@ -455,6 +456,17 @@ impl Application {
     }
 }
 
+fn project_access(
+    extractor: &UserIdExtractor,
+    checker: Arc<dyn PermissionChecker>,
+) -> Result<ProjectAccess, Error> {
+    let policy = extractor
+        .principal_policy()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("PRINCIPAL_POLICY_UNAVAILABLE"))?;
+    Ok(ProjectAccess { checker, policy })
+}
+
 fn project_checker(
     db: Arc<sea_orm::DatabaseConnection>,
     directory: Option<Arc<dyn OrganizationDirectory>>,
@@ -628,7 +640,7 @@ async fn setup_application(
     db: DbConnectionPool,
     config: &AppConfig,
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
-    org_permission_checker: Arc<dyn PermissionChecker>,
+    access: ProjectAccess,
     peers: ManifestoOutboundOverrides,
 ) -> Result<ApplicationUseCases, Error> {
     let ManifestoOutboundOverrides { directory, custody } = peers;
@@ -649,6 +661,7 @@ async fn setup_application(
             .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration for org scope: {e}"))?,
     ));
 
+    let org_permission_checker = access.checker.clone();
     let project_usecase = Arc::new(
         ProjectUseCaseImpl::new(
             project_service.clone(),
@@ -657,7 +670,7 @@ async fn setup_application(
             permission_service.clone(),
             event_publisher.clone(),
             config.service.business.clone(),
-            org_permission_checker.clone(),
+            access,
         )
         .with_project_authorization_uow(project_authorization_uow.clone())
         .with_directory(directory.clone())

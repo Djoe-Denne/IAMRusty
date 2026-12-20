@@ -119,6 +119,12 @@ static_resources:
                           route: {cluster: web}
                           request_headers_to_remove: *web_strip
                           typed_per_filter_config: *public_route
+                        - match:
+                            safe_regex: {google_re2: {}, regex: '^/organizations(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?$'}
+                            headers: [{name: ':method', string_match: {exact: GET}}]
+                          route: {cluster: web}
+                          request_headers_to_remove: *web_strip
+                          typed_per_filter_config: *public_route
                         # The isolated GitHub protocol case owns its own completion.
                         - match:
                             safe_regex: {google_re2: {}, regex: '^/(login|signup)/complete$'}

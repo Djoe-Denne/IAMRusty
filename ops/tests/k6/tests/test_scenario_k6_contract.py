@@ -240,15 +240,22 @@ class ShippedScenarioTests(unittest.TestCase):
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
                                  "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]
-            if case["id"] == "auth-work-organizations":
+            if case["id"] in {"auth-work-organizations", "auth-organization-custody"}:
                 fixture = directory / "work-organizations.json"
-                fixture.write_text(json.dumps({
+                tenant_input = {
                     "run_id": RUN, "organization": "00000000-0000-4000-8000-000000000003",
                     "owner": {"id": "00000000-0000-4000-8000-000000000001",
                               "email": f"{RUN}-auth-browser-logout@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
                     "other": {"id": "00000000-0000-4000-8000-000000000002",
                               "email": f"{RUN}-owner-attested@example.invalid", "password": "Synthetic-Inspect-Only-A9!"},
-                }), encoding="utf-8")
+                }
+                if case["id"] == "auth-organization-custody":
+                    tenant_input.pop("organization")
+                    tenant_input["organizations"] = [f"00000000-0000-4000-8000-00000000000{i}" for i in (3, 4, 5)]
+                    tenant_input["references"] = {name: f"00000000-0000-4000-8000-00000000000{i}" for i, name in
+                                                  enumerate(("shared", "dedicated", "enterprise"), 6)}
+                    tenant_input["phases"] = {"port": 18452, "tickets": [letter * 43 for letter in "abcd"]}
+                fixture.write_text(json.dumps(tenant_input), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",
                                  "-e", f"K6_SUMMARY_PATH={directory / 'summary.json'}"]

@@ -309,7 +309,9 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
             )
             .await?;
 
-        Ok(Self::organization_to_response(&saved_org))
+        let mut response = Self::organization_to_response(&saved_org);
+        response.is_owner = Some(true);
+        Ok(response)
     }
 
     async fn get_organization(

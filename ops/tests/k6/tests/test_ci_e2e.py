@@ -368,6 +368,11 @@ class RestorationTests(unittest.TestCase):
 
         parent.run_work_connect = Mock(side_effect=bridge)
         parent.run_work_organizations = Mock(side_effect=lambda _: order.append(c.WORK_ORGANIZATIONS))
+        def custody(owner):
+            self.assertEqual(owner, {"email": "auth-browser-logout"})
+            order.append(c.evidence.CUSTODY_CASE)
+            return c.evidence.CUSTODY_CORRELATION
+        parent.run_custody = Mock(side_effect=custody)
         def ldap(owner):
             self.assertEqual(owner, {"email": "auth-browser-logout"})
             order.append(c.evidence.LDAP_CASE)
@@ -392,6 +397,8 @@ class RestorationTests(unittest.TestCase):
         parent.run_oauth.assert_called_once()
         parent.run_work_connect.assert_called_once()
         parent.run_work_organizations.assert_called_once()
+        parent.run_custody.assert_called_once()
+        self.assertEqual(parent.publish.call_args.args[1]["custody"], c.evidence.CUSTODY_CORRELATION)
         parent.run_link_email.assert_called_once()
         self.assertEqual([call.kwargs["confirmed"] for call in parent.verify_address_record.call_args_list],
                          [False, True])

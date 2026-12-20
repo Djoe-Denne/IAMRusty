@@ -20,7 +20,9 @@ use manifesto_events::{
 };
 use rustycog::core::error::DomainError;
 use rustycog::events::{DomainEvent, EventPublisher};
-use rustycog::permission::{Permission, PermissionChecker, PrincipalRef, ResourceRef, Subject};
+use rustycog::permission::{
+    Permission, PermissionChecker, PrincipalPolicy, PrincipalRef, ResourceRef, Subject,
+};
 
 use crate::{
     dto::{
@@ -319,6 +321,23 @@ pub trait ProjectUseCase: Send + Sync {
     ) -> Result<ProjectResponse, ApplicationError>;
 }
 
+/// The same authority policy is used by HTTP admission and by the project
+/// membership, permission and organization-list decisions.
+pub struct ProjectAccess {
+    pub policy: Arc<PrincipalPolicy>,
+    pub checker: Arc<dyn PermissionChecker>,
+}
+
+impl ProjectAccess {
+    fn subject(&self, actor: &PrincipalRef) -> Result<Subject, ApplicationError> {
+        // Local memberships and owner columns have platform UUID semantics.
+        // Reject an incompatible authority before either lookup or projection.
+        let denied = |_| ProjectUseCaseImpl::permission_denied("Platform membership required");
+        self.policy.platform_user_id(actor).map_err(denied)?;
+        Subject::from_principal(actor.clone(), &self.policy).map_err(denied)
+    }
+}
+
 /// Default [`ProjectUseCase`] implementation.
 pub struct ProjectUseCaseImpl {
     project_service: Arc<dyn ProjectService>,
@@ -328,7 +347,7 @@ pub struct ProjectUseCaseImpl {
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     business_config: BusinessConfig,
     project_authorization_uow: Option<Arc<dyn ProjectAuthorizationUnitOfWork>>,
-    org_permission_checker: Arc<dyn PermissionChecker>,
+    access: ProjectAccess,
     org_scope: Arc<dyn OrgScopeLookup>,
     directory: Option<Arc<dyn OrganizationDirectory>>,
     custody: Option<Arc<dyn manifesto_domain::ProjectCustody>>,
@@ -343,7 +362,7 @@ impl ProjectUseCaseImpl {
         permission_service: Arc<dyn PermissionService>,
         event_publisher: Arc<dyn EventPublisher<DomainError>>,
         business_config: BusinessConfig,
-        org_permission_checker: Arc<dyn PermissionChecker>,
+        access: ProjectAccess,
     ) -> Self {
         Self {
             project_service,
@@ -353,7 +372,7 @@ impl ProjectUseCaseImpl {
             event_publisher,
             business_config,
             project_authorization_uow: None,
-            org_permission_checker,
+            access,
             org_scope: Arc::new(NoopOrgScopeLookup),
             directory: None,
             custody: None,
@@ -393,6 +412,7 @@ impl ProjectUseCaseImpl {
         project: &Project,
         actor: Option<&PrincipalRef>,
     ) -> Result<(), ApplicationError> {
+        let subject = actor.map(|p| self.access.subject(p)).transpose()?;
         match self.decision(project, actor, Permission::Read).await? {
             DirectoryVerdict::Denied => {
                 Err(Self::permission_denied("Organization access withdrawn"))
@@ -401,9 +421,9 @@ impl ProjectUseCaseImpl {
             DirectoryVerdict::Independent => {
                 enforce_world_read_or_principal(
                     project,
-                    actor.map(|p| p.subject),
+                    subject.as_ref(),
                     &self.member_service,
-                    &self.org_permission_checker,
+                    &self.access.checker,
                 )
                 .await
             }
@@ -542,6 +562,7 @@ impl ProjectUseCaseImpl {
         project: &Project,
         actor: &PrincipalRef,
     ) -> Result<(), ApplicationError> {
+        let subject = self.access.subject(actor)?;
         match self
             .decision(project, Some(actor), Permission::Write)
             .await?
@@ -553,9 +574,9 @@ impl ProjectUseCaseImpl {
             DirectoryVerdict::Independent => {
                 require_project_mutation_actor(
                     project,
-                    actor.subject,
+                    &subject,
                     &self.member_service,
-                    &self.org_permission_checker,
+                    &self.access.checker,
                 )
                 .await
             }
@@ -567,6 +588,7 @@ impl ProjectUseCaseImpl {
         actor: &PrincipalRef,
         request: &CreateProjectRequest,
     ) -> Result<(OwnerType, Uuid), ApplicationError> {
+        let subject = self.access.subject(actor)?;
         let kind = OwnerType::from_str(&request.owner_type)?;
         if kind == OwnerType::Personal {
             return Ok((kind, actor.subject));
@@ -574,7 +596,7 @@ impl ProjectUseCaseImpl {
         let owner = request.owner_id.ok_or_else(|| {
             ApplicationError::Validation("owner_id required for organization projects".into())
         })?;
-        if !self.organization_write(actor, owner).await? {
+        if !self.organization_write(actor, subject, owner).await? {
             return Err(Self::permission_denied(
                 "Not a writer on the target organization",
             ));
@@ -585,6 +607,7 @@ impl ProjectUseCaseImpl {
     async fn organization_write(
         &self,
         actor: &PrincipalRef,
+        subject: Subject,
         org: Uuid,
     ) -> Result<bool, ApplicationError> {
         if let Some(directory) = &self.directory {
@@ -597,9 +620,10 @@ impl ProjectUseCaseImpl {
                 DirectoryVerdict::Independent => (),
             }
         }
-        self.org_permission_checker
+        self.access
+            .checker
             .check(
-                Subject::new(actor.subject),
+                subject,
                 Permission::Write,
                 ResourceRef::new("organization", org),
             )
@@ -609,13 +633,14 @@ impl ProjectUseCaseImpl {
 
     async fn require_admin_on_project(
         &self,
-        user_id: Uuid,
+        actor: &PrincipalRef,
         project_id: Uuid,
     ) -> Result<(), ApplicationError> {
         let allowed = self
-            .org_permission_checker
+            .access
+            .checker
             .check(
-                Subject::new(user_id),
+                self.access.subject(actor)?,
                 Permission::Admin,
                 ResourceRef::new("project", project_id),
             )
@@ -738,7 +763,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
     ) -> Result<ProjectDetailResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
         let response = self.readable(&project, actor).await?;
-        let user_id = actor.map(|p| p.subject);
+        let subject = actor.map(|p| self.access.subject(p)).transpose()?;
 
         // Get components from component service
         let domain_components = self.component_service.list_components(&project_id).await?;
@@ -747,9 +772,9 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             if caller_can_read_component(
                 &project,
                 c.id,
-                user_id,
+                subject.as_ref(),
                 &self.member_service,
-                &self.org_permission_checker,
+                &self.access.checker,
             )
             .await?
             {
@@ -800,7 +825,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             if old_visibility != new_visibility
                 && Self::visibility_involves_public(old_visibility, new_visibility)
             {
-                self.require_admin_on_project(user_id, project_id).await?;
+                self.require_admin_on_project(actor, project_id).await?;
             }
         }
 
@@ -911,14 +936,14 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         actor: Option<&PrincipalRef>,
         pagination: &PaginationRequest,
     ) -> Result<ProjectListResponse, ApplicationError> {
-        let user_id = actor.map(|p| p.subject);
+        let subject = actor.map(|p| self.access.subject(p)).transpose()?;
         let page = pagination.page();
         let page_size = self.configured_page_size(pagination).max(1);
 
-        let (org_viewer_ids, org_admin_ids) = if let Some(uid) = user_id {
+        let (org_viewer_ids, org_admin_ids) = if let Some(ref subject) = subject {
             let (viewer, admin) = tokio::try_join!(
-                self.org_scope.org_ids_where_viewer(uid),
-                self.org_scope.org_ids_where_admin(uid),
+                self.org_scope.org_ids_where_viewer(subject),
+                self.org_scope.org_ids_where_admin(subject),
             )?;
             (viewer, admin)
         } else {
@@ -930,7 +955,7 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             owner_id,
             status,
             search: None,
-            viewer_user_id: user_id,
+            viewer_user_id: subject.map(|s| s.user_id),
             org_viewer_ids,
             org_admin_ids,
             page,

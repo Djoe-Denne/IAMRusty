@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   browserAccount, browserBeginTotp, browserCancelTotp, browserChangePassword, browserConfirmTotp,
-  browserLogout, browserPatchProfile, browserRenew, browserSignup, browserTotpStatus, browserWorkConnections,
+  browserLogout, browserPatchProfile, browserProtectionRequest, browserRenew, browserSignup, browserTotpStatus, browserWorkConnections,
   browserWorkRequest, browserWorkTest, cancelApp, cancelWorkLink, cancelWorkSignup, confirmAddressLink,
   confirmApp, confirmGithubLink, confirmProviderSignup, confirmWorkLink, consumeRecommendation,
   hasReplacementSessionHint, hasRecommendation, hasSessionHint, passwordChangeError, prepareApp,
@@ -86,6 +86,41 @@ describe("browserClient session hints and error mappers", () => {
 });
 
 describe("browserClient bound endpoints", () => {
+  it("binds organization operations to the reviewed account and exact target, refusing cacheable responses", async () => {
+    vi.spyOn(browserKey, "browserBinding").mockResolvedValue(await testBinding());
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const signal = new AbortController().signal;
+    for (const id of [null, ORG_ID.toUpperCase(), "00000000-0000-0000-0000-000000000000", `${ORG_ID}?q`, "../admin"]) {
+      await expect(browserProtectionRequest(KEY_ID, id, signal)).rejects.toMatchObject({ code: "invalid_response" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    const root = "/hive/api/organizations";
+    const path = `${root}/${ORG_ID}/protection`;
+    for (const [id, method, target, body] of [
+      [null, "POST", root, { name: "Synthetic", slug: "example", protection: { mode: "shared", intent: ATTEMPT_ID } }],
+      [ORG_ID, "GET", path, undefined],
+      [ORG_ID, "POST", path, { action: "restore", generation: 3 }],
+    ] as const) {
+      fetch.mockClear().mockResolvedValueOnce(challengeResp(true)).mockResolvedValueOnce(jsonResp(200, { ok: true }));
+      await expect(browserProtectionRequest(KEY_ID, id, signal, body)).resolves.toMatchObject({ status: 200 });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ operation: "request", method, target }));
+      expect(fetch.mock.calls[1]?.[0]).toBe(target);
+      const options = fetch.mock.calls[1]?.[1];
+      expect(options).toMatchObject({ method, credentials: "same-origin", redirect: "error", cache: "no-store" });
+      expect(options?.body).toBe(JSON.stringify(body));
+      const headers = new Headers(options?.headers);
+      expect(headers.get("DPoP")).toBeTruthy();
+      expect(headers.has("Authorization")).toBe(false);
+    }
+    fetch.mockResolvedValueOnce(challengeResp(true)).mockResolvedValueOnce(jsonResp(200, {}, { "cache-control": "public" }));
+    await expect(browserProtectionRequest(KEY_ID, ORG_ID, signal)).rejects.toMatchObject({ code: "invalid_response" });
+    fetch.mockClear().mockResolvedValueOnce(challengeResp(true, "L".repeat(43)));
+    await expect(browserProtectionRequest(KEY_ID, ORG_ID, signal, { action: "withdraw", generation: 1 }))
+      .rejects.toMatchObject({ code: "session_changed" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("covers signup, provider signup, GitHub/work links, resend, account, profile, password, addresses, TOTP, app change, work admin, renew, and logout", async () => {
     const binding = await testBinding();
     vi.spyOn(browserKey, "newBrowserBinding").mockResolvedValue(binding);

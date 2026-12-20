@@ -19,6 +19,7 @@ class DirectoryMaterial:
         self.link = secrets.token_urlsafe(32)
         self.control = secrets.token_urlsafe(32)
         self.access = secrets.token_urlsafe(32)
+        self.content = secrets.token_urlsafe(32)
 
     def pin(self, name):
         leaf = ssl.PEM_cert_to_DER_cert((self.root / (name + ".crt")).read_text(encoding="ascii"))
@@ -62,6 +63,7 @@ token_file = "/app/config/control-token"
 [directory_enrollment.project_peer]
 client_leaf_sha256 = {list(self.pin("manifesto-access"))}
 token_sha256 = {list(sha256(self.access.encode("ascii")).digest())}
+custody_token_sha256 = {list(sha256(self.content.encode("ascii")).digest())}
 """
         return {"k6.toml": base + config, "close-token": self.close, "link-token": self.link,
                 "control-token": self.control, "fence.pem": self.identity("hive-fence"),
@@ -74,6 +76,7 @@ origin = "https://{mesh_hostname(self.run, "hive")}:8443"
 identity_file = "/app/config/decision.pem"
 ca_file = "/app/certs/ca.crt"
 token_file = "/app/config/decision-token"
+custody_token_file = "/app/config/content-token"
 """
-        return {"k6.toml": base + config, "decision-token": self.access,
+        return {"k6.toml": base + config, "decision-token": self.access, "content-token": self.content,
                 "decision.pem": self.identity("manifesto-access")}

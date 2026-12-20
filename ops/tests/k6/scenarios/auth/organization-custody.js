@@ -1,0 +1,236 @@
+// Real organization owners and a separate, one-use operator channel. The
+// browser-bound clients never receive provider credentials or a provider URL.
+import http from 'k6/http';
+import { scenarioContract } from '../../lib/case-contract.js';
+import { campaignTarget } from '../../lib/campaign-target.js';
+import { browserSession, identity, json, logoutConfirmed, noStore, record, tokenless } from '../../lib/browser-session.js';
+
+const CASE = 'auth-organization-custody';
+const contract = scenarioContract(CASE);
+const target = campaignTarget();
+const projectRoot = '/manifesto/api/projects';
+const modes = ['shared', 'dedicated', 'enterprise'];
+const phases = ['project', 'rotate', 'refuse', 'allow'];
+const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
+  && value !== '00000000-0000-0000-0000-000000000000';
+
+function inputs() {
+  try {
+    const raw = open(__ENV.K6_BROWSER_FIXTURE_FILE);
+    if (!raw || raw.length > 4096 || __ENV.K6_ORIGIN !== target.origin
+        || __ENV.K6_RUN_ID !== target.run_id || !__ENV.K6_SUMMARY_PATH) throw new Error();
+    const value = JSON.parse(raw);
+    if (value.run_id !== target.run_id || Object.keys(value).sort().join(',') !== 'organizations,other,owner,phases,references,run_id'
+        || !Array.isArray(value.organizations) || value.organizations.length !== 3
+        || Object.keys(value.references).sort().join(',') !== 'dedicated,enterprise,shared') throw new Error();
+    const ids = [...value.organizations, ...modes.map(mode => value.references[mode]), value.owner.id, value.other.id];
+    if (!ids.every(uuid) || new Set(ids).size !== ids.length) throw new Error();
+    for (const [user, source] of [[value.owner, 'auth-browser-logout'], [value.other, 'owner-attested']]) {
+      if (Object.keys(user).sort().join(',') !== 'email,id,password'
+          || user.email !== `${target.run_id}-${source}@example.invalid`
+          || typeof user.password !== 'string' || user.password.length < 1 || user.password.length > 256) throw new Error();
+    }
+    const { port, tickets } = value.phases;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535
+        || !Array.isArray(tickets) || tickets.length !== phases.length || new Set(tickets).size !== tickets.length
+        || !tickets.every(item => typeof item === 'string' && /^[\w-]{43}$/.test(item))) throw new Error();
+    return value;
+  } catch { throw new Error('CUSTODY_FIXTURE_INVALID'); }
+}
+
+const fixture = inputs();
+const [shared, dedicated, enterprise] = fixture.organizations;
+const title = `private-sentinel-${target.run_id}`;
+const revised = `updated-${title}`;
+const endpoint = org => `/hive/api/organizations/${org}/protection`;
+const expect = (name, value) => record(contract, name, value, true);
+
+export const options = {
+  scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
+    maxDuration: '225s', gracefulStop: '2s' } },
+  maxRedirects: 0,
+  thresholds: contract.thresholds,
+  systemTags: ['name', 'check', 'scenario', 'group'],
+};
+
+function advance(phase) {
+  const { port, tickets } = fixture.phases;
+  const result = http.post(`http://127.0.0.1:${port}/phase`, tickets[phases.indexOf(phase)], {
+    jar: new http.CookieJar(), redirects: 0, timeout: '85s', responseType: 'none',
+    headers: { 'Content-Type': 'application/octet-stream' }, tags: { name: 'custody-operator' },
+  });
+  expect(`operator-${phase}`, result.status === 204);
+}
+
+async function login(account, name) {
+  const client = await browserSession(target.origin);
+  expect(name, identity(await client.password(account, name), account, true) && client.sessionCookie());
+  return client;
+}
+
+function admin(client, organization, mode) {
+  let generation = 0;
+  return async (action, fields = {}) => {
+    const response = await client.resource(action ? 'POST' : 'GET', endpoint(organization),
+      action ? { action, generation, ...fields } : undefined, `custody-${action || 'report'}`);
+    const body = json(response);
+    if (response.status !== 200 || !tokenless(response) || !noStore(response)
+        || body?.organization !== organization || body.mode !== mode
+        || !Number.isSafeInteger(body.generation) || body.generation < 1 || body.generation < generation
+        || (action && body.generation !== generation + 1)
+        || /private-sentinel|vault:v|bao:v|https?:|wrapped|ciphertext|token_file|ca_file|probe/.test(response.body)) {
+      throw new Error('CUSTODY_RECEIPT_INVALID');
+    }
+    generation = body.generation;
+    return body;
+  };
+}
+
+function create(client, org, name) {
+  return client.resource('POST', projectRoot, org ? {
+    owner_type: 'organization', owner_id: org, name, description: `${name}-description`, visibility: 'private',
+  } : { owner_type: 'personal', name, visibility: 'private' }, 'custody-project-create');
+}
+
+async function setup(first, second, external) {
+  const clients = [admin(first, shared, 'shared'), admin(second, dedicated, 'dedicated'), external];
+  for (const [index, call] of clients.entries()) {
+    const state = await call();
+    expect(`${modes[index]}-setup-required`, state.phase === 'setup_required' && state.reference === null
+      && state.generation === 1 && state.verified_at === null && state.dependencies.length === 0);
+  }
+  const foreign = await first.resource('GET', endpoint(enterprise), undefined, 'foreign-report');
+  const change = await first.resource('POST', endpoint(enterprise),
+    { action: 'verify', generation: 1, reference: fixture.references.enterprise }, 'foreign-change');
+  expect('foreign-admin-denied', foreign.status === 403 && change.status === 403
+    && !foreign.body.includes(fixture.references.enterprise));
+  const early = await create(second, enterprise, title);
+  expect('setup-blocks-project', early.status === 503 && !early.body.includes(title));
+  for (const [index, call] of clients.slice(0, 2).entries()) {
+    const state = await call('verify');
+    expect(`${modes[index]}-ready`, state.phase === 'ready' && state.reference === fixture.references[modes[index]]
+      && state.version === 1 && state.last_outcome === 'passed');
+  }
+  const wrong = await external('verify', { reference: fixture.references.dedicated });
+  expect('wrong-scope-stays-closed', wrong.phase === 'setup_required' && wrong.last_outcome === 'binding_required');
+  const active = await external('verify', { reference: fixture.references.enterprise });
+  expect('enterprise-verified', active.phase === 'ready' && active.reference === fixture.references.enterprise
+    && active.verified_at && active.version === 1 && active.last_outcome === 'passed');
+  const retained = await external('verify', { reference: fixture.references.shared });
+  expect('failed-selection-preserves-key', retained.last_outcome === 'binding_required'
+    && retained.phase === 'ready' && retained.reference === active.reference && retained.version === 1);
+}
+
+function reads(client, id) {
+  const path = `${projectRoot}/${id}`;
+  return {
+    read: () => client.resource('GET', path, undefined, 'custody-read'),
+    find: () => client.resource('GET', `${projectRoot}?owner_id=${enterprise}&search=private-sentinel`,
+      undefined, 'custody-search'),
+    edit: () => client.resource('PUT', path, { name: revised }, 'custody-edit'),
+  };
+}
+
+async function project(first, second) {
+  const created = await create(second, enterprise, title);
+  const id = json(created)?.id;
+  expect('protected-project-created', created.status === 201 && uuid(id) && json(created).name === title
+    && noStore(created) && json(created).owner_id === enterprise);
+  advance('project');
+  const access = reads(second, id);
+  const result = await access.read();
+  expect('owner-protected-read', result.status === 200 && noStore(result) && json(result)?.name === title);
+  const denied = await reads(first, id).read();
+  expect('foreign-content-denied', denied.status === 403 && !denied.body.includes(title));
+  const list = await access.find();
+  expect('authorized-search', list.status === 200 && noStore(list) && json(list)?.data?.length === 1
+    && json(list).data[0].id === id && json(list).data[0].name === title);
+  return access;
+}
+
+function checked(report, snapshot) {
+  return report.last_outcome === 'passed' && report.snapshots.some(s => s.id === snapshot && s.verified_at);
+}
+
+async function rotation(external, access) {
+  const before = crypto.randomUUID();
+  const after = crypto.randomUUID();
+  const saved = await external('backup', { snapshot: before });
+  expect('backup-before-switch', saved.snapshots.some(s => s.id === before && s.records === 1));
+  advance('rotate');
+  const switched = await external('rotate', { version: 2 });
+  expect('new-version-with-old-dependencies', switched.version === 2 && switched.phase === 'ready'
+    && switched.dependencies.some(d => d.version === 1 && d.live === 1 && d.backups === 2));
+  const update = await access.edit();
+  expect('new-write-preserves-description', update.status === 200 && json(update)?.name === revised
+    && json(update).description === `${title}-description`);
+  const current = await external('backup', { snapshot: after });
+  expect('distinct-current-and-history', current.dependencies.some(d => d.version === 2 && d.live === 1)
+    && current.dependencies.some(d => d.version === 1 && d.historical === 1)
+    && current.snapshots.some(s => s.id === after && s.records === 2));
+  expect('restore-before-switch', checked(await external('check_backup', { snapshot: before }), before));
+  expect('restore-after-switch', checked(await external('check_backup', { snapshot: after }), after));
+  return { before, after };
+}
+
+async function withdrawal(second, external, access, before) {
+  const withdrawn = await external('withdraw');
+  expect('explicit-withdrawal', withdrawn.phase === 'withdrawn' && withdrawn.last_outcome === 'passed');
+  for (const name of ['read', 'edit', 'find']) {
+    const result = await access[name]();
+    expect(`withdrawal-${name}`, result.status === 503 && !result.body.includes(title));
+  }
+  const restore = await second.resource('POST', endpoint(enterprise), {
+    action: 'check_backup', generation: withdrawn.generation, snapshot: before,
+  }, 'custody-refuse-backup');
+  expect('withdrawal-refuses-backup', restore.status === 409);
+  const restored = await external('restore');
+  expect('verified-restoration', restored.phase === 'ready' && restored.last_outcome === 'passed');
+  const advanced = await external('advance');
+  expect('resumed-rewrap-retains-backups', advanced.dependencies.some(d =>
+    d.version === 1 && !d.live && !d.historical && d.backups === 3));
+  expect('recovered-live-version', json(await access.read())?.name === revised);
+}
+
+async function externalCutoff(second, external, access) {
+  advance('refuse');
+  const blocked = await access.read();
+  expect('provider-denial-immediate', blocked.status === 503 && !blocked.body.includes(title));
+  const status = await external();
+  expect('recovery-only', status.phase === 'unavailable' && status.last_outcome === 'provider_refused');
+  const refused = await external('restore');
+  expect('revalidation-required', refused.phase === 'unavailable' && refused.last_outcome === 'provider_refused');
+  const independent = await create(second, dedicated, 'Independent scope');
+  const personal = await create(second, null, 'Independent personal project');
+  expect('dedicated-still-usable', independent.status === 201 && json(independent)?.owner_id === dedicated);
+  expect('personal-still-usable', personal.status === 201 && json(personal)?.owner_id === fixture.other.id);
+  advance('allow');
+  expect('no-automatic-reopen', (await access.read()).status === 503);
+  const resumed = await external('restore');
+  expect('positive-test-reopens', resumed.phase === 'ready' && resumed.last_outcome === 'passed');
+  expect('original-access-restored', json(await access.read())?.name === revised);
+}
+
+export default async function () {
+  contract.start();
+  const first = await login(fixture.owner, 'first-administrator');
+  const second = await login(fixture.other, 'second-administrator');
+  const external = admin(second, enterprise, 'enterprise');
+  await setup(first, second, external);
+  const access = await project(first, second);
+  const { before, after } = await rotation(external, access);
+  await withdrawal(second, external, access, before);
+  await externalCutoff(second, external, access);
+  const moved = await external('rewrap_backup', { snapshot: after });
+  expect('one-archive-still-depends-on-old-key', moved.dependencies.some(d => d.version === 1 && d.backups === 2));
+  expect('rewrapped-snapshot-verified', checked(await external('check_backup', { snapshot: after }), after));
+  expect('retained-snapshot-verified', checked(await external('check_backup', { snapshot: before }), before));
+  const final = await external();
+  expect('dated-audit', ['verify', 'rotate', 'withdraw', 'restore', 'advance', 'read'].every(action =>
+    final.history.some(row => row.operation === action && row.at && row.outcome)));
+  expect('first-session-ended', logoutConfirmed(await first.logout('first-custody-end')));
+  expect('second-session-ended', logoutConfirmed(await second.logout('second-custody-end')));
+  contract.finish();
+}
+
+export function handleSummary(data) { return contract.summary(data); }

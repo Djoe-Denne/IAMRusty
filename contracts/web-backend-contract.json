@@ -21,6 +21,136 @@
     "SafePositiveInt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "SafeCasExpectedVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740990 },
     "SafeNonNegativeInt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "ProtectionMode": { "enum": ["shared", "dedicated", "enterprise"] },
+    "OrganizationName": { "type": "string", "format": "trimmed-noncontrol", "minLength": 1, "maxLength": 255, "maxUtf8Bytes": 255 },
+    "OrganizationSlug": { "type": "string", "format": "trimmed-noncontrol", "minLength": 1, "maxLength": 100, "maxUtf8Bytes": 100 },
+    "OrganizationCreation": {
+      "type": "object", "additionalProperties": false, "required": ["name", "slug", "protection"],
+      "properties": {
+        "name": { "$ref": "#/definitions/OrganizationName" },
+        "slug": { "$ref": "#/definitions/OrganizationSlug" },
+        "protection": {
+          "type": "object", "additionalProperties": false, "required": ["mode", "intent"],
+          "properties": {
+            "mode": { "$ref": "#/definitions/ProtectionMode" },
+            "intent": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        }
+      }
+    },
+    "OrganizationCreated": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "name", "slug", "description", "avatar_url", "owner_user_id", "settings", "created_at", "updated_at", "member_count", "role_count", "is_owner", "user_role"],
+      "properties": {
+        "id": { "$ref": "#/definitions/NonNilUuid" },
+        "name": { "$ref": "#/definitions/OrganizationName" },
+        "slug": { "$ref": "#/definitions/OrganizationSlug" },
+        "description": { "type": "null" },
+        "avatar_url": { "type": "null" },
+        "owner_user_id": { "$ref": "#/definitions/NonNilUuid" },
+        "settings": {
+          "type": "object", "additionalProperties": false, "required": ["visibility", "protection"],
+          "properties": { "visibility": { "const": "Private" }, "protection": { "$ref": "#/definitions/ProtectionMode" } }
+        },
+        "created_at": { "$ref": "#/definitions/DateTime" },
+        "updated_at": { "$ref": "#/definitions/DateTime" },
+        "member_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
+        "role_count": { "$ref": "#/definitions/SafeNonNegativeInt" },
+        "is_owner": { "const": true },
+        "user_role": { "type": "null" }
+      }
+    },
+    "ProtectionVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "ProtectionReference": { "oneOf": [{ "$ref": "#/definitions/NonNilUuid" }, { "type": "null" }] },
+    "ProtectionBindingVersion": { "oneOf": [{ "$ref": "#/definitions/ProtectionVersion" }, { "type": "null" }] },
+    "ProtectionVerificationTime": { "oneOf": [{ "$ref": "#/definitions/DateTime" }, { "type": "null" }] },
+    "ProtectionOutcome": {
+      "enum": ["setup_required", "passed", "denied", "conflict", "binding_required", "provider_refused", "provider_unavailable", "version_destroyed", "verification_failed", "writer_unavailable", "scope_limit"]
+    },
+    "ProtectionChange": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "generation"],
+          "properties": {
+            "action": { "const": "verify" },
+            "generation": { "$ref": "#/definitions/SafeCasExpectedVersion" },
+            "reference": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "generation"],
+          "properties": {
+            "action": { "enum": ["withdraw", "restore", "advance"] },
+            "generation": { "$ref": "#/definitions/SafeCasExpectedVersion" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "generation", "version"],
+          "properties": {
+            "action": { "const": "rotate" },
+            "generation": { "$ref": "#/definitions/SafeCasExpectedVersion" },
+            "version": { "$ref": "#/definitions/ProtectionVersion" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "generation", "snapshot"],
+          "properties": {
+            "action": { "enum": ["backup", "check_backup", "rewrap_backup"] },
+            "generation": { "$ref": "#/definitions/SafeCasExpectedVersion" },
+            "snapshot": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        }
+      ]
+    },
+    "ProtectionReport": {
+      "type": "object", "additionalProperties": false,
+      "required": ["organization", "generation", "mode", "phase", "reference", "version", "verified_at", "last_outcome", "dependencies", "snapshots", "history"],
+      "properties": {
+        "organization": { "$ref": "#/definitions/NonNilUuid" },
+        "generation": { "$ref": "#/definitions/SafePositiveInt" },
+        "mode": { "$ref": "#/definitions/ProtectionMode" },
+        "phase": { "enum": ["setup_required", "ready", "withdrawn", "unavailable", "lost"] },
+        "reference": { "$ref": "#/definitions/ProtectionReference" },
+        "version": { "$ref": "#/definitions/ProtectionBindingVersion" },
+        "verified_at": { "$ref": "#/definitions/ProtectionVerificationTime" },
+        "last_outcome": { "$ref": "#/definitions/ProtectionOutcome" },
+        "dependencies": {
+          "type": "array", "items": {
+            "type": "object", "additionalProperties": false, "required": ["version", "live", "historical", "backups", "destroyed"],
+            "properties": {
+              "version": { "$ref": "#/definitions/ProtectionVersion" },
+              "live": { "$ref": "#/definitions/SafeNonNegativeInt" },
+              "historical": { "$ref": "#/definitions/SafeNonNegativeInt" },
+              "backups": { "$ref": "#/definitions/SafeNonNegativeInt" },
+              "destroyed": { "type": "boolean" }
+            }
+          }
+        },
+        "snapshots": {
+          "type": "array", "maxItems": 32, "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "records", "created_at", "verified_at"],
+            "properties": {
+              "id": { "$ref": "#/definitions/NonNilUuid" },
+              "records": { "type": "integer", "minimum": 1, "maximum": 64 },
+              "created_at": { "$ref": "#/definitions/DateTime" },
+              "verified_at": { "$ref": "#/definitions/ProtectionVerificationTime" }
+            }
+          }
+        },
+        "history": {
+          "type": "array", "maxItems": 32, "items": {
+            "type": "object", "additionalProperties": false, "required": ["at", "operation", "outcome", "reference", "version"],
+            "properties": {
+              "at": { "$ref": "#/definitions/DateTime" },
+              "operation": { "enum": ["created", "verify", "rotate", "advance", "withdraw", "restore", "backup", "check_backup", "rewrap_backup", "read", "write"] },
+              "outcome": { "$ref": "#/definitions/ProtectionOutcome" },
+              "reference": { "$ref": "#/definitions/ProtectionReference" },
+              "version": { "$ref": "#/definitions/ProtectionBindingVersion" }
+            }
+          }
+        }
+      }
+    },
     "DirectoryReservation": {
       "type": "object", "additionalProperties": false,
       "required": ["enrollment_id", "profile_id", "binding_id"],
@@ -952,6 +1082,53 @@
             "otpauth_uri": { "$ref": "#/definitions/OtpAuthTotpUri" }
           }
         }
+      }
+    },
+    {
+      "id": "hive.organizations.create",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/OrganizationCreation" },
+        "backend_consumer_schema": { "$ref": "#/definitions/OrganizationCreation" }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/OrganizationCreated" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/OrganizationCreated" }
+      }
+    },
+    {
+      "id": "hive.protection.status",
+      "service": "hive",
+      "method": "GET",
+      "path_template": "/hive/api/organizations/{organizationId}/protection",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/ProtectionReport" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/ProtectionReport" }
+      }
+    },
+    {
+      "id": "hive.protection.change",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/protection",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/ProtectionChange" },
+        "backend_consumer_schema": { "$ref": "#/definitions/ProtectionChange" }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/ProtectionReport" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/ProtectionReport" }
       }
     },
     {

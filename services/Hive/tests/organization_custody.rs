@@ -34,9 +34,15 @@ async fn create(
     let second = b.unwrap();
     assert_eq!(first.status(), StatusCode::OK);
     assert_eq!(second.status(), StatusCode::OK);
+    for response in [&first, &second] {
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
     let org: Value = first.json().await.unwrap();
     let id: Uuid = serde_json::from_value(org["id"].clone()).unwrap();
-    assert_eq!(second.json::<Value>().await.unwrap()["id"], org["id"]);
+    assert_eq!(second.json::<Value>().await.unwrap(), org);
+    assert_eq!(org["owner_user_id"], owner.to_string());
+    assert_eq!(org["is_owner"], true);
+    assert_eq!(org["settings"]["visibility"], "Private");
     assert_eq!(org["settings"]["protection"], mode);
     assert_eq!(
         post(Uuid::new_v4(), &body).send().await.unwrap().status(),
@@ -392,6 +398,14 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
     let (fixture, _, _, fga) = common::setup_direct_test_server().await.unwrap();
     let result = AssertUnwindSafe(async {
         let db = fixture.db();
+        let schema = db.query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT to_regclass('public.hive_creation_intents') IS NOT NULL
+             AND to_regclass('public.hive_custody') IS NOT NULL
+             AND to_regclass('public.hive_protected_records') IS NOT NULL AS ready",
+        )).await.unwrap().unwrap();
+        assert!(schema.try_get::<bool>("", "ready").unwrap(),
+            "Hive custody schema missing: check the migration build for this worktree");
         let owner = Uuid::new_v4();
         let (initial, base, client) = common::browser_listener_for(&fixture).await.unwrap();
         let shared = create(&base, &client, owner, "shared", &db).await;

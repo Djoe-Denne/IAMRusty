@@ -1,0 +1,126 @@
+"""Verify the hosted KMS fixture's ownership and credential boundaries offline."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "ops/tests/k6/ci"))
+from binaries import Refused
+import custody_lab as lab
+import evidence
+import pki
+
+
+class CustodyTests(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        run = "a" * 32
+        self.parent = Mock(root=Path(private.name))
+        self.parent.state = {"name": "k6-" + run, "run_id": run, "values": {"database": "k6_" + run}}
+        self.parent.custody_source = {"k6.toml": "[server]\nport=0\n", "other-file": b"private"}
+        self.parent.work_tenants = tuple(str(UUID(int=index)) for index in (1, 2, 3))
+        self.parent.archive_admin = {"id": str(UUID(int=4))}
+        self.name = self.parent.state["name"]
+        self.origin = "https://" + self.name + "-transit." + lab.NS + ".svc.cluster.local:8443"
+        self.authority = Mock()
+        self.authority.provision.side_effect = lambda name: "restricted-" + name
+        self.metadata = {"type": "aes256-gcm96", "latest_version": 1, "derived": True,
+                         "exportable": False, "allow_plaintext_backup": False,
+                         "deletion_allowed": False, "convergent_encryption": False}
+        self.authority.metadata.side_effect = lambda name, _: dict(self.metadata, name=name)
+        self.parent.r.k.side_effect = lambda args: (b"specific-uid" if args[:2] == ["get", "secret"] else
+                                                    b'[{"name":"tls"},{"name":"config"}]')
+        self.parent.receipt.side_effect = lambda kind, name: {"name": name, "uid": "specific-uid"}
+        self.parent.pod.return_value = {"spec": {"volumes": [
+            {"name": "config", "secret": {"secretName": self.name + "-companions-hive-kms"}}]}}
+
+    def test_isolated_listener_has_no_root_material_and_only_hive_ingress(self):
+        root = self.parent.root / "private/pki"
+        root.mkdir(parents=True)
+        for suffix in ("key", "crt"):
+            (root / ("transit." + suffix)).write_bytes(b"fixture")
+        with patch.object(lab, "Authority", return_value=self.authority):
+            provider, origin = lab._deploy(self.parent)
+        self.assertIs(provider, self.authority)
+        self.assertEqual(origin, self.origin)
+        self.authority.initialize.assert_called_once_with()
+        self.parent.forward.assert_called_once_with("transit", lab.PORT, 8443)
+        files = self.parent.secret.call_args.args[1]
+        self.assertEqual(set(files), {"server.json", "transit.crt", "transit.key"})
+        self.assertEqual(json.loads(files["server.json"])["storage"], {"inmem": {}})
+        resources = {call.args[0]["kind"]: call.args[0]["spec"] for call in self.parent.create.call_args_list}
+        ingress, = resources["NetworkPolicy"]["ingress"]
+        self.assertEqual(ingress["from"][0]["podSelector"]["matchLabels"]["aiforall.dev/k6-role"], "mesh-hive")
+        self.assertEqual(resources["NetworkPolicy"]["egress"], [])
+        spec = resources["Deployment"]["template"]["spec"]
+        self.assertFalse(spec["automountServiceAccountToken"])
+        self.assertEqual(spec["containers"][0]["image"], lab.IMAGE)
+        self.assertRegex(lab.IMAGE, r"^openbao/openbao:2\.6\.2@sha256:[0-9a-f]{64}$")
+        sans = pki.identities(self.parent.state["run_id"], companion_mesh=True)["transit"]
+        self.assertEqual(sans, ["DNS:" + self.origin[8:-5], "IP:127.0.0.1"])
+
+    def test_only_the_approved_receiver_gets_exactly_scoped_profiles(self):
+        tenants = self.parent.work_tenants
+        references = lab._activate(self.parent, self.authority, self.origin, tenants)
+        self.assertEqual(set(references), set(lab.MODES))
+        self.assertEqual(len(set(references.values())), 3)
+        name, files = self.parent.secret.call_args.args
+        config = tomllib.loads(files["k6.toml"])
+        self.assertEqual(config["server"]["port"], 0)
+        self.assertEqual(files["other-file"], b"private")
+        for mode, org, item in zip(lab.MODES, tenants, config["custody"], strict=True):
+            self.assertEqual(item["reference"], references[mode])
+            self.assertEqual(item["origin"], self.origin)
+            self.assertEqual(item.get("organization"), None if mode == "shared" else org)
+            self.assertEqual(files["wrap-" + mode], "restricted-test-" + mode)
+        args, = [call.args[0] for call in self.parent.r.k.call_args_list if call.args[0][0] == "patch"]
+        operations = json.loads(args[args.index("-p") + 1])
+        self.assertEqual(operations[0], {"op": "test", "path": "/metadata/uid", "value": "specific-uid"})
+        self.assertEqual(operations[2]["value"], self.name + "-companions-hive")
+        self.assertEqual(operations[3]["value"]["secret"]["secretName"], name)
+        self.assertNotIn("restricted-", json.dumps([references, self.parent.state, operations]))
+
+    def test_wrong_profile_or_receiver_never_yields_an_admitted_fixture(self):
+        self.metadata["exportable"] = True
+        with self.assertRaisesRegex(Refused, "KEY_POLICY"):
+            lab._activate(self.parent, self.authority, self.origin, self.parent.work_tenants)
+        self.parent.secret.assert_not_called()
+        self.metadata["exportable"] = False
+        self.parent.pod.return_value = {"spec": {"volumes": []}}
+        with self.assertRaisesRegex(Refused, "RECEIVER"):
+            lab._activate(self.parent, self.authority, self.origin, self.parent.work_tenants)
+        self.parent.work_tenants = self.parent.work_tenants[:2]
+        with self.assertRaisesRegex(Refused, "SCOPE"):
+            lab.run(self.parent, {}, evidence.CUSTODY_CASE, evidence.CUSTODY_CORRELATION)
+        self.parent.scenario.assert_not_called()
+
+    def test_replaced_secret_never_admits_a_rollout_or_a_browser(self):
+        for stage in ("existing", "replacement", "after-rollout"):
+            with self.subTest(stage=stage):
+                def responses():
+                    yield b"replaced" if stage == "existing" else b"specific-uid"
+                    yield b"replaced" if stage == "replacement" else b"specific-uid"
+                    yield b'[{"name":"config"}]'
+                    yield b"deployment"
+                    yield b"replaced"
+
+                self.parent.reset_mock()
+                self.parent.r.k.side_effect = responses()
+                with self.assertRaisesRegex(Refused, "SECRET_CHANGED"):
+                    lab._activate(self.parent, self.authority, self.origin, self.parent.work_tenants)
+                self.assertEqual(self.parent.rollout.call_count, int(stage == "after-rollout"))
+                self.parent.pod.assert_not_called()
+
+    def test_catalogue_orders_provider_setup_before_any_directory_grant(self):
+        cases = list(evidence.CATALOG)
+        self.assertLess(cases.index("auth-work-organizations"), cases.index(evidence.CUSTODY_CASE))
+        self.assertLess(cases.index(evidence.CUSTODY_CASE), cases.index(evidence.LDAP_CASE))
+        entry = evidence.CATALOG[evidence.CUSTODY_CASE]
+        self.assertEqual(len(entry["checks"]), 48)
+        self.assertEqual(entry["requests"], 45 * 2 + len(lab.PHASES))

@@ -28,8 +28,9 @@ protected object is unsupported.
    archived projects and suspended projects. The
    [mapper and list filters](../../services/Manifesto/infra/src/repository/project_repository.rs)
    and [transactional writer](../../services/Manifesto/infra/src/transaction.rs)
-   currently use clear fields. Resolve the real owner from the project
-   writer. Bind the payload to that organization, project and version.
+   now retain the placeholder `Protected project`, an opaque record ID
+   and its revision. Resolve the real owner from the project writer.
+   Bind the payload to that organization, project and version.
    Refuse unsupported ownership transfers or publications before moving
    content across boundaries. Keep personal projects independent.
 3. **Events, history and asynchronous copies — producing service.** The
@@ -142,3 +143,57 @@ its remaining dependent records unrecoverable.
 storage, search, job start, rotation, interruption, restoration and denial.
 Keep simulated, native provider and deployed evidence separate. This
 inventory is the design deliverable for STORY-032.01.
+
+## Operating the implemented paths
+
+The browser entry point is **Account settings → Organisations et chiffrement**.
+Choose `shared`, `dedicated` or `enterprise` explicitly. A retry of the
+confirmed form reuses the same intent. A successful creation returns the
+effective mode; it does not authorize storage. Open the organization and
+verify the selected key. Platform modes select the corresponding operator
+profile. For enterprise mode, supply the approved reference UUID. An
+incorrect alternative cannot displace an existing binding. Reopen an
+organization using its administration UUID. Each read and action requires
+a fresh browser proof; the action also carries the generation reviewed.
+
+Hive loads `[[custody]]` entries from its service configuration. Each entry
+contains a distinct `reference`, `mode`, HTTPS `origin`, Transit `key`,
+`ca_file` and restricted `token_file`. Supply `organization` for dedicated
+and enterprise profiles only. Provision the key before verification. Limit
+the application identity to reading its own key metadata and using
+`encrypt`, `decrypt` and `rewrap` on that exact key. Keep provisioning,
+policy changes, rotation and retirement outside this identity. The
+Manifesto adapter requires the approved Hive CA and client certificate
+plus distinct files for `token_file` and `custody_token_file`. Hive pins
+the corresponding client leaf and separate credential digests. Network
+destinations, tokens and key bytes are never browser inputs.
+
+Access is checked on each use. A ready-state read makes two provider
+requests (metadata and unwrap). A new write makes four (metadata, continuity
+check, wrapping and round-trip verification). These are request counts from
+the adapter, not monetary estimates. The isolated Windows test with OpenBao
+2.6.2 over TLS and PostgreSQL on 2026-12-20 measured median write/read times
+of 9.855/8.238 ms for 11 sequential synthetic records in each direction
+(`it-0b0af1ff3db44d88a57752577a84318d`). This excludes external network
+latency, provider billing, saturation, and production availability. The
+self-hosted fixture used no metered KMS. Reads, writes and scheduled work
+must stop when denied; removing the denial alone does not reopen a blocked
+organization. Restore explicitly and verify the resulting state.
+
+Create a new key version with the operator identity, then verify and select
+it in Hive. Repeat `advance` for live and historical records and
+`rewrap_backup` per snapshot, in batches of at most four. The dependency
+counts include each snapshot's encrypted manifest. Test restoration again
+after a rewrap. Snapshot limits are 64 records and 32 snapshots per
+organization. The test verifies a copy in isolated memory and never
+replaces the live database. Review infrastructure backups separately before
+retiring any version. When the provider confirms destruction, the affected
+copies cannot be recovered.
+
+The active business integration is private organization project names and
+descriptions, including historical versions, authorized in-memory search
+over at most 256 candidates and application snapshots. Generic record tests
+use synthetic messages, attachment chunks and manifests, drafts, indexes,
+embeddings, prompts and generated output. They establish the storage
+primitive's behavior only. They do not qualify independent applications,
+physical backups, third-party inference or a production job queue.
