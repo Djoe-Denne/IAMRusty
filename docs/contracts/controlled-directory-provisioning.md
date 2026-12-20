@@ -225,6 +225,16 @@ does not substitute for this evidence. Microsoft AD DS qualification requires
 a real isolated Microsoft environment. Existing AD DS sign-in code is
 independent of this profile.
 
+The [scripted LDAPS exporter](../../services/WorkConnect/infra/src/directory/openldap_export/ad/tests/ldaps.rs)
+checks each operation tag: one bind, then searches. The first generation
+contains a ranged membership and a primary group. The next one changes the
+user's DN and label, removes a direct membership and sets `ACCOUNTDISABLE`
+without changing the GUID. A disconnect after the users page yields no
+publishable result. A new connection restarts from the same seal, then the
+reconciler attributes the withdrawal to the prior target. A separate case
+rejects a group GUID change during range continuation. These tests exercise
+TLS, the export reader and the reconciliation decision with a scripted peer.
+
 ## Publication and reporting
 
 Show incomplete progress separately from the last published revision and
