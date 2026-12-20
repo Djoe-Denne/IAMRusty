@@ -21,6 +21,9 @@ use work_connect_domain::{
 
 const TOKEN: &str = "x-work-directory-control";
 
+#[cfg(test)]
+mod tests;
+
 /// Hashes only. The client certificate must also verify against the private CA.
 pub struct Peer {
     leaf: [u8; 32],

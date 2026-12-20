@@ -304,6 +304,7 @@ export function WorkAdminPage({ actor, transport, organization, callback, select
 }>) {
   const [screen] = useState(() => resolveScreen(actor, transport, organization, callback));
   const [directory, setDirectory] = useState(false);
+  const sectionName = directory ? "Annuaire et accès" : "Connexions professionnelles";
   return (
     <Container maxWidth="md" sx={{ py: 4, overflowWrap: "anywhere" }}>
       <Stack spacing={3}>
@@ -315,7 +316,7 @@ export function WorkAdminPage({ actor, transport, organization, callback, select
           </Button>}
         </Box>
         <Typography variant="h4" component="h1" sx={{ fontFamily: "h2.fontFamily", fontWeight: "h2.fontWeight" }}>
-          {callback ? "Résultat du test" : directory ? "Annuaire et accès" : "Connexions professionnelles"}
+          {callback ? "Résultat du test" : sectionName}
         </Typography>
         {screen.kind === "picker" && <OrganizationPicker />}
         {screen.kind === "error" && <>

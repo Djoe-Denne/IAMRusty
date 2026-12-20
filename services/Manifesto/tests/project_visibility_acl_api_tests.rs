@@ -7,6 +7,8 @@
 //! wildcard once the project is no longer world-readable.
 
 mod common;
+#[path = "project_visibility_acl_api_tests/directory.rs"]
+mod directory;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
 

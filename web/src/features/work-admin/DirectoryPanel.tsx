@@ -9,7 +9,7 @@ import { uuid } from "./contract";
 import {
   changeDirectory, loadDirectory, sourceNames, stateLabels,
   type Account, type Change, type Directory, type Enrollment, type Publication, type Review, type Rule,
-  type Withdrawal,
+  type Response, type Withdrawal,
 } from "./directory";
 
 type Submit = (change: Change) => void;
@@ -19,6 +19,13 @@ type Decision =
   | { kind: "withdrawal"; account: Account; status: Withdrawal }
   | { kind: "recovery"; account: Account; review: Review }
   | { kind: "empty"; review: Review };
+
+function receiptMessage(result: Extract<Response, { result: "resolution" | "rule" | "managed" }>) {
+  if (result.result === "managed") return "Source enregistrée.";
+  if (result.result === "rule") return result.rule.confirmed ? "Règle activée." : "Règle retirée.";
+  return result.applied_revision === null ? "Demande retirée sans modification." :
+    `Décision appliquée à la révision ${String(result.applied_revision)}.`;
+}
 
 function useDirectory(scope: Scope) {
   const [current, setCurrent] = useState<Directory>();
@@ -77,7 +84,8 @@ function useDirectory(scope: Scope) {
         setCurrent(result);
         return;
       }
-      if (result.result === "withdrawal" && change.action === "check_withdrawal") {
+      if (result.result === "withdrawal") {
+        if (change.action !== "check_withdrawal") throw new Error("Unexpected withdrawal response");
         setDecision({ kind: "withdrawal", account: { issuer: change.issuer, subject: change.subject }, status: result });
         return;
       }
@@ -97,14 +105,7 @@ function useDirectory(scope: Scope) {
       const next = await loadDirectory(scope, signal);
       signal.throwIfAborted();
       setCurrent(next);
-      if (result.result === "resolution") {
-        setMessage(result.applied_revision === null ? "Demande retirée sans modification." :
-          `Décision appliquée à la révision ${String(result.applied_revision)}.`);
-      } else if (result.result === "rule") {
-        setMessage(result.rule.confirmed ? "Règle activée." : "Règle retirée.");
-      } else {
-        setMessage("Source enregistrée.");
-      }
+      setMessage(receiptMessage(result));
     });
   };
   return { current, decision, setDecision, busy, error, message, panel, refresh, submit };
@@ -255,6 +256,11 @@ function WithdrawalForm({ submit }: Readonly<{ submit: Submit }>) {
   );
 }
 
+function withdrawalLabel(status: Withdrawal) {
+  if (status.effective) return "Retrait effectif";
+  return status.associated ? "Aucun retrait confirmé" : "Compte sans liaison confirmée";
+}
+
 function Confirmation({ decision, state, submit, cancel }: Readonly<{
   decision: Decision; state: Publication; submit: Submit; cancel: () => void;
 }>) {
@@ -268,7 +274,7 @@ function Confirmation({ decision, state, submit, cancel }: Readonly<{
     const { effective, active, associated } = decision.status;
     return <Stack spacing={2}>
       <Typography variant="h5" component="h2" tabIndex={-1} data-directory-focus>
-        {effective ? "Retrait effectif" : associated ? "Aucun retrait confirmé" : "Compte sans liaison confirmée"}
+        {withdrawalLabel(decision.status)}
       </Typography>
       <Typography>{decision.account.subject} · {decision.account.issuer}</Typography>
       {effective && active && associated
