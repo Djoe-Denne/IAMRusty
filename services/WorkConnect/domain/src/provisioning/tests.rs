@@ -30,6 +30,48 @@ const fn binding() -> Binding {
     }
 }
 
+#[test]
+fn sealed_export_matches_both_independent_campaign_manifests() {
+    use std::fmt::Write as _;
+    let binding = Binding {
+        kind: SourceKind::Ldap,
+        epoch: Epoch(1),
+        config: ConfigRevision(1),
+        ..binding()
+    };
+    let person = PersonKey(binding.scope, Key::Ldap(id(7)));
+    let group = GroupKey(binding.scope, Key::Ldap(id(8)));
+    for (position, name, active, expected) in [
+        (
+            1,
+            "Alex",
+            true,
+            "6738b87515e82f337d3128f58e1b614bf4b088e5246e7a5c1de1e3248454497e",
+        ),
+        (
+            2,
+            "Alex Renamed",
+            false,
+            "eef58283c80b0b3d8b594d93b4dce22774330cbb439d269c7368d3c7b87f8074",
+        ),
+    ] {
+        let entry = Entry {
+            attributes: Attributes::new(name.as_bytes()).unwrap(),
+            active: Some(active),
+        };
+        let data = Snapshot {
+            people: BTreeMap::from([(person.clone(), entry)]),
+            groups: BTreeMap::from([(group.clone(), Attributes::new(b"Research").unwrap())]),
+            edges: BTreeSet::from([Edge(group.clone(), person.clone())]),
+        };
+        let mut actual = String::new();
+        for byte in super::export_fingerprint(binding, Position(position), &data) {
+            write!(actual, "{byte:02x}").unwrap();
+        }
+        assert_eq!(actual, expected);
+    }
+}
+
 fn admin() -> Admin {
     Admin {
         organization: id(1),

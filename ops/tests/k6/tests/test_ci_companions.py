@@ -15,6 +15,7 @@ import artifacts
 import campaign as c
 import inputs
 import recovery_mesh
+from directory_material import DirectoryMaterial
 from binaries import Refused
 from pki import COMPANIONS, mesh_hostname
 
@@ -53,6 +54,9 @@ class CompanionTests(unittest.TestCase):
         original = copy.deepcopy(config)
         recovery_mesh.add_companions(config, "a" * 32)
         routes = recovery_mesh.routes(config, "ci_browser")
+        for prefix in ("/iam/internal/directory-enrollment/", "/hive/internal/directory/"):
+            matches = [r for r in routes if prefix.startswith(r["match"].get("prefix", "no-prefix"))]
+            self.assertEqual(matches[0].get("direct_response"), {"status": 404})
         for cluster in COMPANIONS:
             protected, = [r for r in routes if r.get("route", {}).get("cluster") == cluster
                           and r["match"].get("prefix")]
@@ -83,6 +87,10 @@ class CompanionTests(unittest.TestCase):
                     (pki / f"mesh-{role}.{suffix}").write_text("fixture")
             for name in ("ca.crt", "ca-bundle.crt"):
                 (pki / name).write_text("fixture")
+            for role in ("hive-fence", "hive-provisioning", "manifesto-access"):
+                (pki / f"{role}.key").write_text("fixture")
+                (pki / f"{role}.crt").write_text("-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n")
+            campaign.directory_material = DirectoryMaterial(pki, values["run_id"])
             recovery_mesh.create_companions(campaign)
             self.assertEqual(campaign.sql.call_count, 3)
             self.assertEqual(campaign.rollout.call_count, 3)
@@ -108,6 +116,12 @@ class CompanionTests(unittest.TestCase):
             hive_name, hive_files = campaign.secret.call_args_list[1].args
             hive_config = tomllib.loads(hive_files["k6.toml"])
             self.assertTrue(hive_config["work_administration_enabled"])
+            self.assertTrue(hive_config["directory_enrollment"]["provisioning"])
+            self.assertEqual(len({hive_files[name] for name in ("close-token", "link-token", "control-token")}), 3)
+            self.assertNotIn("decision-token", hive_files)
+            manifesto_name, manifesto_files = campaign.secret.call_args_list[2].args
+            self.assertEqual(set(manifesto_files), {"k6.toml", "decision-token", "decision.pem"})
+            self.assertIn("directory_access", tomllib.loads(manifesto_files["k6.toml"]))
             self.assertEqual(hive_config["queue"]["queues"]["organization_created"], ["sentinel-sync-events"])
             self.assertNotIn("platform-signing.pem", common)
             self.assertEqual(config["iam_service"]["base_url"],
@@ -118,6 +132,7 @@ class CompanionTests(unittest.TestCase):
                 service = main["name"]
                 mounted = next(v for v in spec["volumes"] if v["name"] == "config")
                 self.assertEqual(mounted["secret"]["secretName"] == hive_name, service == "hive")
+                self.assertEqual(mounted["secret"]["secretName"] == manifesto_name, service == "manifesto")
                 self.assertEqual(main["image"], "verified-recovery")
                 self.assertEqual(main["command"], [f"/app/bin/{service}-service"])
                 self.assertFalse(spec["automountServiceAccountToken"])

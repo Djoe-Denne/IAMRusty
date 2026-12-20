@@ -67,6 +67,12 @@ export default async function () {
   const org = json(created);
   record(contract, 'separate-organization-created', created.status === 200 && tokenless(created)
     && uuid.test(org?.id) && org.id !== organization && org.owner_user_id === other.id && org.slug === slug, true);
+  const archiveSlug = `k6-archive-${target.run_id}`;
+  const archiveReply = await second.resource('POST', orgs, { name: archiveSlug, slug: archiveSlug }, 'create-archive');
+  const archive = json(archiveReply);
+  record(contract, 'sealed-population-created', archiveReply.status === 200 && tokenless(archiveReply)
+    && uuid.test(archive?.id) && ![organization, org.id].includes(archive.id)
+    && archive.owner_user_id === other.id && archive.slug === archiveSlug, true);
   record(contract, 'second-owner-logout', logoutConfirmed(await second.logout('second-end')), true);
 
   const first = await browserSession(target.origin);

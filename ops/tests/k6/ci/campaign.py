@@ -370,7 +370,7 @@ class Campaign:
         writer = self.state["values"]["database"]
         allowed = ("postgres", "openfga_dev", writer, writer + "_admission")
         if RECOVERY_ROLE in self.state.get("images", {}).get("roles", {}):
-            allowed += (writer + "_manifesto", writer + "_work", writer + "_hive", writer + "_orion",
+            allowed += (writer + "_manifesto", writer + "_work", writer + "_hive", writer + "_orion", writer + "_directory",
                         writer + "_sentinel")
         require(database in allowed, "E2E_SQL_DATABASE")
         if record_stage:
@@ -838,6 +838,9 @@ class Campaign:
                       "platform-signing.pub": (root / "platform-signing.pub").read_bytes()}
         if companion_mesh:
             iam_secret["organization-signing.pem"] = (root / "organization-signing.pem").read_bytes()
+            from directory_material import DirectoryMaterial
+            self.directory_material = DirectoryMaterial(root, self.state["run_id"])
+            self.directory_material.iam(iam_secret)
         self.secret(self.state["name"] + "-iam-config", iam_secret)
         database_url = "postgresql://postgres:" + values["database_password"] + "@postgres." + NS + ".svc.cluster.local:5432/" + values["database"] + "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt"
         self.secret(self.state["name"] + "-iam-env", {"DATABASE_URL": database_url, **replica.iam_secret()})
@@ -985,7 +988,8 @@ class Campaign:
 
     def work_organization(self, account, slug):
         run = self.state["run_id"]
-        require(re.fullmatch(r"[a-f0-9]{32}", run) and slug in (f"k6-browser-{run}-live", f"k6-work-{run}"),
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and slug in (
+                f"k6-browser-{run}-live", f"k6-work-{run}", f"k6-archive-{run}"),
                 "E2E_WORK_ORGANIZATION_SCOPE")
         subject = str(uuid.UUID(account["id"]))
         # Observe the actual API result; never insert memberships, roles or FGA tuples.
@@ -1029,8 +1033,10 @@ class Campaign:
             "run_id": run, "owner": owner, "other": other, "organization": first,
         })
         second = self.work_organization(other, f"k6-work-{run}")
-        require(first != second, "E2E_WORK_ORGANIZATION_ISOLATION")
-        self.work_tenants = (first, second)
+        archive = self.work_organization(other, f"k6-archive-{run}")
+        require(len({first, second, archive}) == 3, "E2E_WORK_ORGANIZATION_ISOLATION")
+        self.work_tenants = (first, second, archive)
+        self.archive_admin = other
 
     def run_work_connect(self):
         """Qualify the bridge and its peers independently of IAM account issuance."""
@@ -1065,17 +1071,19 @@ class Campaign:
         return observed
 
     def run_work_ldap(self, owner):
+        from directory_lab import DirectoryLab
         from work_connect_bridge import create_enterprise
         from work_connect_peers import directory_phases
 
-        organization, other = self.work_tenants
+        organization, other, archive = self.work_tenants
         peers, password = self.work_directory
         run = self.state["run_id"]
         database = self.state["values"]["database"]
         subject = str(uuid.UUID(owner["id"]))
         require(owner["email"] == f"{run}-auth-browser-logout@example.invalid"
                 and database == "k6_" + run, "E2E_WORK_OWNER")
-        slot = create_enterprise(self, peers, organization, *self.enterprise_config)
+        slot = create_enterprise(self, peers, organization, archive, *self.enterprise_config)
+        lab = DirectoryLab(self, self.work_tenants, slot)
         path = self.root / "private/work-ldap-fixture.json"
         require(not path.exists() and not path.is_symlink(), "E2E_WORK_LDAP_REPLAY")
         grants = ("SELECT count(*) FROM organization_member_role_permissions g JOIN organization_members m "
@@ -1092,7 +1100,7 @@ class Campaign:
             observe = partial(self.sql, record_stage=False)
             effects = strict_json(observe(f"""SELECT json_build_object(
                 'users', (SELECT count(*) FROM users),
-                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
+                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega','altair')),
                 'sessions', count(*),
                 'administrator', count(*) FILTER (WHERE user_id='{subject}' AND terminated))
                 FROM iam_browser_states WHERE kind='session'
@@ -1114,8 +1122,13 @@ class Campaign:
             require(grant == "organization:read", "E2E_WORK_NOVA_PERMISSION")
             self.require_projection(organization, "member_joined")
 
-        with directory_phases(self, verify_test_only, verify_membership) as phases:
+        def advance():
+            self.require_projection(other, "member_joined")
+            lab.advance()
+
+        with directory_phases(self, verify_test_only, verify_membership, advance) as phases:
             write_json(path, dict(run_id=run, owner=owner, organization=organization, other=other,
+                                  archive_org=archive, archive_admin=self.archive_admin, managed=lab.inputs(),
                                   directory_password=password, directory_phases=phases, **slot))
             self.scenario(evidence.LDAP_CASE)
         observed = strict_json(self.sql(f"""SELECT json_build_object(
@@ -1129,8 +1142,12 @@ class Campaign:
                            AND work_connection_id='{slot["saml"]["connection"]}' AND user_id='{subject}'),
             'oidc_links', (SELECT count(*) FROM provider_tokens WHERE provider='vega'
                            AND work_connection_id='{slot["oidc"]["connection"]}' AND user_id='{subject}'),
-            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
-            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')
+            'archive_links', (SELECT count(*) FROM provider_tokens a JOIN provider_tokens n USING(user_id)
+                              WHERE a.provider='altair' AND n.provider='nova' AND a.provider_user_id<>n.provider_user_id
+                              AND a.work_connection_id='{slot["archive"]["connection"]}'
+                              AND n.work_connection_id='{slot["second"]["connection"]}'),
+            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega','altair')),
+            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega','altair')
                              AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
             'federated_tests', (SELECT count(DISTINCT h.connection_id) FROM iam_work_connection_test_results r
                                 JOIN iam_work_connection_history h USING(test_id)
@@ -1147,9 +1164,10 @@ class Campaign:
                              WHERE h.connection_id='{slot["connection"]}' AND NOT r.passed),
             'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL),
             'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE kind='session' AND NOT terminated
-                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega'))),
+                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega','altair'))),
             'users_delta', (SELECT count(*) FROM users) - {users})""", database))
         observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
+        observed.update(lab.effects())
         observed["outstanding"] = int(self.sql(
             "SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL", database + "_orion"))
         require(observed == evidence.LDAP_CORRELATION and all(evidence.integer(v) for v in observed.values()),

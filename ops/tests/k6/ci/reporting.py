@@ -37,7 +37,8 @@ CASE_STORIES = {
     "auth-work-organizations": ("Enterprise Identity & Directory", ("STORY-024.02",)),
     "auth-work-ldap": ("Enterprise Identity & Directory", (
         "STORY-024", "STORY-025", "STORY-025.01", "STORY-026", "STORY-026.01",
-        "STORY-027", "STORY-027.01")),
+        "STORY-027", "STORY-027.01", "STORY-029", "STORY-029.02", "STORY-029.03",
+        "STORY-030", "STORY-030.01", "STORY-031", "STORY-031.01")),
 }
 CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
                      browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,

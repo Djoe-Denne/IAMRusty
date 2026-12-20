@@ -200,7 +200,21 @@ class ShippedScenarioTests(unittest.TestCase):
                 fixture = directory / "work-ldap-fixture.json"
                 fixture.write_text(json.dumps({
                     "run_id": RUN, "directory_password": "a" * 43,
-                    "directory_phases": {"port": 40000, "tickets": [key * 43 for key in "bcdefhi"]},
+                    "directory_phases": {"port": 40000, "tickets": [key * 43 for key in "bcdefhij"]},
+                    "archive": {
+                        "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/altair",
+                        "connection": "00000000-0000-4000-8000-000000000012",
+                        "registration": "00000000-0000-4000-8000-000000000013",
+                    },
+                    "archive_org": "00000000-0000-4000-8000-000000000014",
+                    "archive_admin": {"id": "00000000-0000-4000-8000-000000000015",
+                                      "email": f"{RUN}-owner-attested@example.invalid",
+                                      "password": "Synthetic-Inspect-Only-A9!"},
+                    "managed": {
+                        "sources": [{"binding_id": f"00000000-0000-4000-8000-00{n:010d}",
+                                     "profile_id": f"00000000-0000-4000-8000-01{n:010d}"} for n in range(16, 19)],
+                        "scim": ["k" * 43, "l" * 43],
+                    },
                     "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion",
                     "saml": {
                         "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/lyra",

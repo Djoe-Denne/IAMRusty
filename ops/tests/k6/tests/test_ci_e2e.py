@@ -43,7 +43,7 @@ class EnvoyIngressTests(unittest.TestCase):
             return False
 
         for action in ("callback", "test-callback", "signup-callback"):
-            for slug in ("orion", "nova", "lyra", "vega"):
+            for slug in ("orion", "nova", "lyra", "vega", "altair"):
                 path = f"/iam/api/auth/{slug}/{action}"
                 self.assertTrue(admitted("GET", path), path)
                 for method in ("HEAD", "POST", "PUT"):

@@ -224,7 +224,12 @@ max_retries = 0
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
             "organization_created", "organization_updated", "organization_deleted",
             "member_joined", "member_removed", "member_roles_updated"))
-    campaign.secret(name + "-hive", {"k6.toml": hive_config})
+    application_files = {
+        "hive": campaign.directory_material.hive(hive_config),
+        "manifesto": campaign.directory_material.manifesto(data["k6.toml"]),
+    }
+    for service, config_files in application_files.items():
+        campaign.secret(name + "-" + service, config_files)
     root = campaign.root / "private/pki"
     for service in COMPANIONS:
         role = "mesh-" + service
@@ -268,6 +273,8 @@ max_retries = 0
                               [TLS_MOUNT])
         labels = {"aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": role}
         deployment = campaign.state["name"] + "-" + role
+        config_name = name + "-" + service if service in application_files else name
+        config_keys = sorted(application_files.get(service, {"k6.toml": None}))
         campaign.create({
             "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": deployment},
             "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": {
@@ -277,7 +284,7 @@ max_retries = 0
                     "seccompProfile": {"type": "RuntimeDefault"}},
                     "initContainers": [migration], "containers": [main],
                     "volumes": [secret_volume("tls", tls_name, files),
-                                 secret_volume("config", name + "-hive" if service == "hive" else name, ["k6.toml"])]},
+                                 secret_volume("config", config_name, config_keys)]},
             }},
         })
         campaign.rollout(deployment)

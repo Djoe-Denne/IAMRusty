@@ -137,8 +137,8 @@ class DirectoryPhaseTests(unittest.TestCase):
     @patch.object(peers, "_Directory")
     def test_only_ordered_one_use_tickets_can_advance_the_peer(self, directory):
         self.observe(directory)
-        checked, verified = Mock(), Mock()
-        with peers.directory_phases(None, checked, verified) as fixture:
+        checked, verified, advanced = Mock(), Mock(), Mock()
+        with peers.directory_phases(None, checked, verified, advanced) as fixture:
             self.assertEqual(self.post(fixture, 1), 403)
             self.assertEqual(self.post(fixture, 0, Origin="https://example.invalid"), 403)
             for index in range(len(peers.DIRECTORY_PHASES)):
@@ -146,12 +146,13 @@ class DirectoryPhaseTests(unittest.TestCase):
                 self.assertEqual(self.post(fixture, index), 403)
         checked.assert_called_once_with()
         verified.assert_called_once_with()
+        advanced.assert_called_once_with()
 
     @patch.object(peers, "_Directory")
     def test_outage_without_verified_restoration_is_not_complete(self, directory):
         self.observe(directory)
         with self.assertRaisesRegex(Refused, "DIRECTORY_INCOMPLETE"):
-            with peers.directory_phases(None, Mock(), Mock()) as fixture:
+            with peers.directory_phases(None, Mock(), Mock(), Mock()) as fixture:
                 for index in range(len(peers.DIRECTORY_PHASES) - 1):
                     self.assertEqual(self.post(fixture, index), 204)
 
@@ -161,7 +162,7 @@ class DirectoryPhaseTests(unittest.TestCase):
         primary.apply.side_effect = [Refused("E2E_DIRECTORY_SUBJECT_CHANGED"), None]
         primary.restore.side_effect = Refused("E2E_DIRECTORY_RESTORE_UNPROVEN")
         with self.assertRaisesRegex(Refused, "SUBJECT_CHANGED") as raised:
-            with peers.directory_phases(None, Mock(), Mock()) as fixture:
+            with peers.directory_phases(None, Mock(), Mock(), Mock()) as fixture:
                 self.assertEqual(self.post(fixture, 0), 204)
                 self.assertEqual(self.post(fixture, 1), 204)
                 self.assertEqual(self.post(fixture, 2), 503)
@@ -239,7 +240,7 @@ class DirectoryPhaseTests(unittest.TestCase):
     def test_equal_uuid_across_distinct_backends_is_not_the_requested_fixture(self, directory):
         directory.side_effect = [Mock(subject="same"), Mock(subject="same")]
         with self.assertRaisesRegex(Refused, "DIRECTORY_NOT_DISTINCT"):
-            with peers.directory_phases(None, Mock(), Mock()):
+            with peers.directory_phases(None, Mock(), Mock(), Mock()):
                 self.fail("admitted an ambiguous directory fixture")
 
     def test_same_name_replacement_backend_is_not_the_owned_directory(self):
@@ -254,7 +255,7 @@ class DirectoryPhaseTests(unittest.TestCase):
                                  "conditions": {"ready": True}, "addresses": ["10.0.0.1"]}]}]}
         campaign.r.k.side_effect = [json.dumps(service).encode(), json.dumps(slices).encode()]
         with self.assertRaisesRegex(Refused, "DIRECTORY_BACKEND"):
-            with peers.directory_phases(campaign, Mock(), Mock()):
+            with peers.directory_phases(campaign, Mock(), Mock(), Mock()):
                 self.fail("admitted a replacement")
 
 
