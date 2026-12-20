@@ -34,7 +34,8 @@ function Resolve-ItTestBinary {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'hive' -and
-        $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests', 'organization_custody')) {
+        $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
+                        'organization_custody', 'sqs_event_routing_tests')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'lazaret' -and $Binary -ceq 'redis_tls') {

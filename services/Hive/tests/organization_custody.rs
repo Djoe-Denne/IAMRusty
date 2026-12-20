@@ -373,6 +373,49 @@ impl TestScope {
     }
 }
 
+async fn unavailable_after_warm_read(
+    test: &TestScope,
+    dedicated: Uuid,
+    authority: transit::Authority,
+) {
+    let scope = project(dedicated);
+    let record = test.store.store(scope, PRIVATE).await.unwrap();
+    assert!(
+        matches!(test.store.recover(scope, record).await, Ok(data) if data.as_slice() == PRIVATE)
+    );
+    let store = test.store.clone();
+    let (release, queued) = tokio::sync::oneshot::channel::<()>();
+    let work = tokio::spawn(async move {
+        queued.await.unwrap();
+        store.recover(scope, record).await
+    });
+    // Close only the fixture-owned in-memory provider and its credential
+    // directory. The store, connection pool and previously read record stay live.
+    drop(authority);
+    release.send(()).unwrap();
+    assert!(matches!(work.await.unwrap(), Err(Fault::Unavailable)));
+    assert!(matches!(
+        test.store.store(scope, PRIVATE).await,
+        Err(Fault::Denied)
+    ));
+    let recovery = TestScope {
+        store: test.store.clone(),
+        actor: test.actor.clone(),
+        org: dedicated,
+    };
+    let status = recovery.run(Action::Report).await;
+    assert_eq!(status.phase, Phase::Unavailable);
+    assert_eq!(status.last_outcome, "provider_unavailable");
+    assert!(status.dependencies.iter().all(|entry| !entry.destroyed));
+    let refused = recovery
+        .run(Action::Restore {
+            generation: status.generation,
+        })
+        .await;
+    assert_eq!(refused.phase, Phase::Unavailable);
+    assert_eq!(refused.last_outcome, "provider_unavailable");
+}
+
 async fn check_storage(db: &DatabaseConnection, scope: Scope) {
     let row = db
         .query_one_raw(Statement::from_sql_and_values(
@@ -475,6 +518,7 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
             let record = test.store.store(other, PRIVATE).await.unwrap();
             assert!(matches!(test.store.recover(other, record).await, Ok(data) if data.as_slice() == PRIVATE));
         }
+        unavailable_after_warm_read(&test, dedicated, authority).await;
         drop(initial);
     })
     .catch_unwind()

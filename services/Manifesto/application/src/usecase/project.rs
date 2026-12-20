@@ -321,8 +321,8 @@ pub trait ProjectUseCase: Send + Sync {
     ) -> Result<ProjectResponse, ApplicationError>;
 }
 
-/// The same authority policy is used by HTTP admission and by the project
-/// membership, permission and organization-list decisions.
+/// Project memberships, permissions and organization lists share the
+/// HTTP verifier's exact issuer policy.
 pub struct ProjectAccess {
     pub policy: Arc<PrincipalPolicy>,
     pub checker: Arc<dyn PermissionChecker>,
