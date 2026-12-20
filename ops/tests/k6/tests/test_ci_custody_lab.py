@@ -100,6 +100,39 @@ class CustodyTests(unittest.TestCase):
             lab.run(self.parent, {}, evidence.CUSTODY_CASE, evidence.CUSTODY_CORRELATION)
         self.parent.scenario.assert_not_called()
 
+    def test_only_the_reconfigured_hive_pod_can_witness_the_transit_tls_endpoint(self):
+        pod = {"metadata": {"name": "hive-fixture", "uid": "original"}}
+        self.parent.pod.return_value = pod
+        self.parent.r.k.side_effect = None
+        self.parent.r.k.return_value = b"200"
+        lab._transport(self.parent, self.origin)
+        args = self.parent.r.k.call_args.args[0]
+        self.assertEqual(args[:5], ["exec", "hive-fixture", "-c", "hive", "--"])
+        self.assertEqual(args[-1], self.origin + "/v1/sys/health")
+        self.assertIn("/app/certs/ca.crt", args)
+        self.assertNotIn("--insecure", args)
+        self.assertNotIn("--location", args)
+        self.assertNotIn("token", " ".join(args))
+        with self.assertRaisesRegex(Refused, "ORIGIN"):
+            lab._transport(self.parent, self.origin + "/other")
+        self.parent.r.k.return_value = b"503"
+        with self.assertRaisesRegex(Refused, "HEALTH"):
+            lab._transport(self.parent, self.origin)
+        self.parent.r.k.return_value = b"200"
+        self.parent.pod.side_effect = [pod, {"metadata": {"name": "hive-fixture", "uid": "replacement"}}]
+        with self.assertRaisesRegex(Refused, "RECEIVER"):
+            lab._transport(self.parent, self.origin)
+
+    def test_failed_checks_only_export_closed_operator_outcomes(self):
+        self.parent.sql.return_value = "shared|verify|provider_unavailable"
+        self.assertEqual(lab.failure_observation(self.parent), "shared|verify|provider_unavailable")
+        for item in ("shared|verify|private-sentinel", "shared|unexpected|passed",
+                     "not-a-mode|verify|passed", "shared|verify|passed\nleak", ""):
+            self.parent.sql.return_value = item
+            self.assertEqual(lab.failure_observation(self.parent), "unavailable")
+        self.parent.sql.side_effect = Refused("private-sentinel")
+        self.assertEqual(lab.failure_observation(self.parent), "unavailable")
+
     def test_replaced_secret_never_admits_a_rollout_or_a_browser(self):
         for stage in ("existing", "replacement", "after-rollout"):
             with self.subTest(stage=stage):
@@ -122,5 +155,6 @@ class CustodyTests(unittest.TestCase):
         self.assertLess(cases.index("auth-work-organizations"), cases.index(evidence.CUSTODY_CASE))
         self.assertLess(cases.index(evidence.CUSTODY_CASE), cases.index(evidence.LDAP_CASE))
         entry = evidence.CATALOG[evidence.CUSTODY_CASE]
-        self.assertEqual(len(entry["checks"]), 48)
-        self.assertEqual(entry["requests"], 45 * 2 + len(lab.PHASES))
+        self.assertEqual(len(entry["checks"]), 52)
+        self.assertEqual(entry["requests"], 48 * 2 + len(lab.PHASES))
+        self.assertEqual(lab.PHASES, ("project", "rotate", "refuse", "allow", "refuse-job", "allow-job"))

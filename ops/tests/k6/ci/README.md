@@ -154,6 +154,10 @@ using the two actual administrators and a separate disposable OpenBao
 receives the three restricted workload credentials. The operator initializes
 the in-memory instance and supplies opaque references to the scenario.
 The deployment update checks the expected UID and prior configuration.
+The disposable Hive deployment uses `Recreate` to retire the initial
+process before activating the configured one. The parent verifies the
+provider health endpoint from this Hive Pod using its mounted CA and
+checks the receiver UID again. No provider credential is used by this probe.
 
 The scenario verifies that missing setup, cross-organization administration,
 an unapproved key and a failed replacement cannot admit a private write or
@@ -163,7 +167,13 @@ rotation across two backups, interrupted work, explicit withdrawal, provider
 refusal and reauthorization, and separate personal and dedicated projects.
 The operator can perform only the fixed sequence of single-use actions via
 the loopback channel. It observes version, copy, audit and opaque-reference
-counts on the writers. Never publish project text or provider material.
+counts on the writers. A separate refusal occurs after k6 queues an archive
+reference and before it requests a fresh proof for verification. The writer
+must record the refused operation, preserve the prior verification time and
+require explicit restoration. This models deferred submission by a client;
+the native test also defers a task inside the process. A failed campaign
+may report the last committed mode, operation and outcome from a closed list.
+Never publish project text or provider material.
 This scenario covers application snapshots and project metadata; physical
 backup recovery and independent messaging or AI systems require separate
 qualification. See [the coverage matrix](../../../../docs/contracts/organization-custody.md).

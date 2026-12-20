@@ -19,7 +19,7 @@ WORK_CONNECT_CASE = "work-connect-browser"
 WORK_CONNECT_CORRELATION = dict(outstanding=0, reservations=2)
 CUSTODY_CASE = "auth-organization-custody"
 CUSTODY_CORRELATION = dict(policies=3, versions=2, fresh_keys=2, nonces=2, rewrapped=2,
-                           snapshots=2, retained=2, restores=2, refusals=1, reference_only=1)
+                           snapshots=2, retained=2, restores=3, refusals=1, refused_checks=1, reference_only=1)
 LDAP_CASE = "auth-work-ldap"
 LDAP_CORRELATION = dict(links=1, nova_links=1, saml_links=1, oidc_links=1, archive_links=1, total_links=5, credentials=0,
                         managed_sources=3, confirmed_targets=2, sealed_publications=2, withdrawals=3,

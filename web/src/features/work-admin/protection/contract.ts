@@ -57,7 +57,9 @@ export function named<T extends object>(labels: T, key: unknown): key is keyof T
 }
 
 function fields(value: unknown, keys: string): asserts value is Record<string, unknown> {
-  check(record(value) && Object.keys(value).sort().join(" ") === keys);
+  const expected = keys.split(" ");
+  check(record(value) && Object.keys(value).length === expected.length
+    && expected.every(key => Object.hasOwn(value, key)));
 }
 
 function time(value: unknown): value is string {

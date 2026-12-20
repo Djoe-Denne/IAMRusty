@@ -29,9 +29,12 @@ describe("organization and protection receipts", () => {
     expect(publicSlug("a-1")).toBe(true);
     for (const slug of ["", "-a", "foo-", "a--b", "a/b", "a".repeat(101)]) expect(publicSlug(slug)).toBe(false);
     expect(createdOrganization(created, actor, creation)).toBe(organization);
+    const reversed = Object.fromEntries(Object.entries(created).reverse());
+    expect(createdOrganization(reversed, actor, creation)).toBe(organization);
     for (const mismatch of [
       { id: "" }, { slug: "changed" }, { name: "changed" }, { owner_user_id: id }, { is_owner: false },
       { settings: { ...created.settings, protection: "dedicated" } }, { settings: { ...created.settings, visibility: "Public" } },
+      { settings: { protection: "enterprise", visibility_label: "Private" } },
       { avatar_url: "unexpected" }, { role_count: -1 }, { extra: "unexpected" }, { updated_at: "invalid" },
     ]) expect(() => createdOrganization({ ...created, ...mismatch }, actor, creation)).toThrow();
   });

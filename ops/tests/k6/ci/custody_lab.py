@@ -1,6 +1,7 @@
 """Disposable TLS Transit authority and writer observations for organization custody."""
 import json
 import re
+import subprocess
 import sys
 import uuid
 
@@ -14,7 +15,7 @@ from custody.openbao import Authority, FixtureError
 
 IMAGE = "openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641"
 PORT = 18451
-PHASES = ("project", "rotate", "refuse", "allow")
+PHASES = ("project", "rotate", "refuse", "allow", "refuse-job", "allow-job")
 MODES = ("shared", "dedicated", "enterprise")
 
 
@@ -124,6 +125,37 @@ token_file = "/app/config/{filename}"
     return references
 
 
+def _transport(campaign, origin):
+    """Verify the new Hive receiver can reach its own unsealed provider over trusted TLS."""
+    require(origin == f'https://{campaign.state["name"]}-transit.{NS}.svc.cluster.local:8443',
+            "E2E_CUSTODY_ORIGIN")
+    pod = campaign.pod("mesh-hive")["metadata"]
+    status = campaign.r.k([
+        "exec", pod["name"], "-c", "hive", "--", "curl", "--disable", "--silent",
+        "--noproxy", "*", "--cacert", "/app/certs/ca.crt", "--max-time", "5",
+        "--output", "/dev/null", "--write-out", "%{http_code}", origin + "/v1/sys/health",
+    ], timeout=10)
+    require(status == b"200", "E2E_CUSTODY_HEALTH")
+    require(campaign.pod("mesh-hive")["metadata"]["uid"] == pod["uid"], "E2E_CUSTODY_RECEIVER")
+
+
+def failure_observation(campaign):
+    """Expose only the closed mode, operation and outcome of the last committed action."""
+    try:
+        value = campaign.sql(
+            "SELECT i.choice,a.operation,a.outcome FROM hive_custody_audit a "
+            "JOIN hive_creation_intents i USING (organization_id) ORDER BY a.sequence DESC LIMIT 1",
+            campaign.state["values"]["database"] + "_hive", record_stage=False)
+        if re.fullmatch(r"(shared|dedicated|enterprise)\|"
+                        r"(created|verify|withdraw|restore|rotate|advance|backup|check_backup|rewrap_backup|read|write)\|"
+                        r"(setup_required|passed|denied|conflict|binding_required|provider_refused|provider_unavailable|"
+                        r"version_destroyed|verification_failed|writer_unavailable|scope_limit)", value):
+            return value
+    except (OSError, Refused, subprocess.SubprocessError):
+        pass
+    return "unavailable"
+
+
 def _effects(campaign, project, organization):
     database = campaign.state["values"]["database"]
     org = _uuid(organization)
@@ -139,6 +171,8 @@ def _effects(campaign, project, organization):
         'retained',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{org}' AND key_version=1),
         'restores',(SELECT count(*) FROM hive_custody_audit WHERE organization_id='{org}'
                     AND operation='restore' AND outcome='passed'),
+        'refused_checks',(SELECT count(*) FROM hive_custody_audit WHERE organization_id='{org}'
+                    AND operation='check_backup' AND outcome='provider_refused'),
         'refusals',(SELECT count(*) FROM hive_custody_audit WHERE organization_id='{org}'
                     AND operation='read' AND outcome='provider_refused')
         ) FROM hive_protected_records WHERE organization_id='{org}' AND object_id='{resource}' AND purpose='project'
@@ -160,6 +194,7 @@ def run(campaign, owner, case, expected):
     try:
         authority, origin = _deploy(campaign)
         references = _activate(campaign, authority, origin, tenants)
+        _transport(campaign, origin)
         project = None
 
         def apply(phase):
@@ -171,8 +206,8 @@ def run(campaign, owner, case, expected):
             elif phase == "rotate":
                 authority.rotate("test-enterprise")
             else:
-                require(phase in ("allow", "refuse"), "E2E_CUSTODY_ACTION")
-                authority.authorize("test-enterprise", phase == "allow")
+                require(phase in ("allow", "refuse", "allow-job", "refuse-job"), "E2E_CUSTODY_ACTION")
+                authority.authorize("test-enterprise", phase in ("allow", "allow-job"))
 
         with operator_phases(PHASES, apply, "E2E_CUSTODY_INCOMPLETE") as phases:
             campaign.scenario(case, browser_account={

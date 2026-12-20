@@ -281,7 +281,10 @@ max_retries = 0
         config_keys = sorted(application_files.get(service, {"k6.toml": None}))
         campaign.create({
             "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": deployment},
-            "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": {
+            # Hive restarts with a different custody configuration after
+            # creation. Do not serve old and new profiles concurrently.
+            "spec": {"replicas": 1, **({"strategy": {"type": "Recreate"}} if service == "hive" else {}),
+                     "selector": {"matchLabels": labels}, "template": {
                 "metadata": {"labels": labels | {"aiforall.dev/kind-minimal": "true"}},
                 "spec": {"automountServiceAccountToken": False, "securityContext": {
                     "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,

@@ -715,7 +715,10 @@ class Campaign:
                 "sandbox": child.sandbox if is_browser else None, "renderer_observed": child.renderer_observed if is_browser else None}
             if case not in self.state["completed_cases"]:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
-                                if child.cleanup is True else {"summary_status": "not_collected"})
+                               if child.cleanup is True else {"summary_status": "not_collected"})
+                if case == evidence.CUSTODY_CASE and child.cleanup is True:
+                    from custody_lab import failure_observation
+                    process["custody_observation"] = failure_observation(self)
                 if record["lifecycle"] == "san" and child.cleanup is True:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:

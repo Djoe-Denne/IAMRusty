@@ -10,7 +10,7 @@ const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const projectRoot = '/manifesto/api/projects';
 const modes = ['shared', 'dedicated', 'enterprise'];
-const phases = ['project', 'rotate', 'refuse', 'allow'];
+const phases = ['project', 'rotate', 'refuse', 'allow', 'refuse-job', 'allow-job'];
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
   && value !== '00000000-0000-0000-0000-000000000000';
 
@@ -211,6 +211,27 @@ async function externalCutoff(second, external, access) {
   expect('original-access-restored', json(await access.read())?.name === revised);
 }
 
+async function queuedVerification(external, snapshot) {
+  const ready = await external();
+  const verified = ready.snapshots.find(item => item.id === snapshot)?.verified_at;
+  // Hold only the snapshot reference until the operator's independent
+  // withdrawal has committed. Obtain the operation proof when the job runs.
+  let release;
+  const pending = new Promise(resolve => { release = resolve; })
+    .then(() => external('check_backup', { snapshot }));
+  advance('refuse-job');
+  release();
+  const blocked = await pending;
+  expect('queued-backup-refused', ready.phase === 'ready' && verified
+    && blocked.phase === 'unavailable' && blocked.last_outcome === 'provider_refused'
+    && blocked.history[0]?.operation === 'check_backup'
+    && blocked.snapshots.some(item => item.id === snapshot && item.verified_at === verified));
+  advance('allow-job');
+  const restored = await external('restore');
+  expect('queued-recovery-verified', restored.phase === 'ready' && restored.last_outcome === 'passed'
+    && restored.history[0]?.operation === 'restore' && restored.reference === ready.reference);
+}
+
 export default async function () {
   contract.start();
   const first = await login(fixture.owner, 'first-administrator');
@@ -221,6 +242,7 @@ export default async function () {
   const { before, after } = await rotation(external, access);
   await withdrawal(second, external, access, before);
   await externalCutoff(second, external, access);
+  await queuedVerification(external, after);
   const moved = await external('rewrap_backup', { snapshot: after });
   expect('one-archive-still-depends-on-old-key', moved.dependencies.some(d => d.version === 1 && d.backups === 2));
   expect('rewrapped-snapshot-verified', checked(await external('check_backup', { snapshot: after }), after));

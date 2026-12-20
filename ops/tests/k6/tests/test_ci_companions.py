@@ -143,6 +143,7 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(main["command"], [f"/app/bin/{service}-service"])
                 self.assertFalse(spec["automountServiceAccountToken"])
                 if service == "hive":
+                    self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
                     self.assertEqual(main["readinessProbe"]["tcpSocket"], {"port": "https"})
                     self.assertNotIn("httpGet", main["readinessProbe"])
                 else:
