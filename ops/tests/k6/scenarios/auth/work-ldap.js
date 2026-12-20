@@ -36,6 +36,7 @@ const revokedMfaGauges = observationGauges('ldap_test_revoked_mfa', [
 const federationGauges = observationGauges('work_test_federation', [
   'oidc', 'authorize', 'provider', 'post', 'status', 'callbacks', 'navigation',
   'code', 'returned', 'account', 'finish', 'enabled', 'landing', 'page', 'test', 'start',
+  'challenge', 'guard', 'review',
 ]);
 const refusalAttempts = { cancel: 1, unlinked: 2, 'same-name': 3, 'wrong-password': 4, disabled: 5 };
 const refusalAttemptNames = Object.fromEntries(
@@ -352,7 +353,13 @@ async function activate(page, context) {
   const activated = await change(page, `${admin}/${fixture.second.connection}/enable`, { revision: 1 }, tested.etag);
   expect('separate-authorities', tested.status === 200 && tested.value?.status === 'verified'
     && activated.status === 200 && activated.value?.fact === 'enabled' && await visible(page, reference.value.entry, true, true));
-  for (const profile of federated) await activateFederated(page, profile);
+  for (const profile of federated) {
+    // The operator owns the login. Each provider owns a new tab, with no
+    // outstanding confirmation, old return page or listener from a predecessor.
+    const tab = await context.newPage();
+    try { await activateFederated(page, tab, profile); }
+    finally { await tab.close(); }
+  }
   return reference.value;
 }
 
@@ -371,7 +378,49 @@ async function providerReturn(page, profile, destination, selector) {
     }, { expected: destination, approval: `${dexIssuer}/approval` });
     if (!arrived) return false;
   }
-  return ready(page, destination, selector);
+  // SAML crosses several renderer processes. Wait for the final document
+  // before spending the DOM readiness budget on the framework's route.
+  const landed = await page.waitForURL(destination, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    .then(() => true).catch(() => false);
+  return landed && ready(page, destination, selector);
+}
+
+// Compare the single public connection label in the VU, using the same
+// identifier as the draft and the finish endpoint. Only state codes enter
+// the receipt. No arbitrary DOM text, URL or browser storage leaves the page.
+function reviewState(expected) {
+  if (location.href !== expected) return 0;
+  const main = document.querySelector('main');
+  if (!main) return 2;
+  const finish = Array.from(main.querySelectorAll('button'))
+    .filter(node => node.textContent.trim() === 'Terminer le test' && !node.matches(':disabled'));
+  if (finish.length === 1) {
+    const ids = Array.from(main.querySelectorAll('p'))
+      .map(node => /^Connexion\s*:\s*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(node.textContent.trim())?.[1])
+      .filter(Boolean);
+    return ids.length === 1 ? ids[0] : 3;
+  }
+  if (main.textContent.includes('Session indisponible')) return 4;
+  if (main.textContent.includes('autre session')) return 5;
+  if (main.textContent.includes('expiré')) return 6;
+  if (main.querySelector('[role=alert]')) return 7;
+  return 8;
+}
+
+async function reviewReturn(page, destination, profile, observed) {
+  const rendered = await providerReturn(page, profile, destination, 'main');
+  if (rendered) {
+    await until(page, () => Boolean(document.querySelector('main [role=alert]'))
+      || Array.from(document.querySelectorAll('main button')).some(node =>
+        node.textContent.trim() === 'Terminer le test' && !node.matches(':disabled')));
+  }
+  const result = await page.evaluate(reviewState, destination).catch(() => 0);
+  if (typeof result === 'string') {
+    observed.review = result === profile.connection ? 1 : 9;
+  } else {
+    observed.review = result;
+  }
+  return rendered && observed.review === 1;
 }
 
 function observeFederatedTest(page, profile, endpoint) {
@@ -379,7 +428,7 @@ function observeFederatedTest(page, profile, endpoint) {
   const observed = {
     oidc: profile.protocol === 'oidc', authorize: 0, provider: 0, post: 0, status: 0,
     callbacks: 0, navigation: false, code: false, returned: false, account: false, finish: 0, enabled: 0,
-    landing: 0, page: 0, test: 0, start: 0,
+    landing: 0, page: 0, test: 0, start: 0, challenge: 0, guard: 0, review: 0,
   };
   page.on('response', (res) => {
     const url = res.url();
@@ -387,6 +436,10 @@ function observeFederatedTest(page, profile, endpoint) {
     if (method === 'POST' && url === `${origin}${admin}/${profile.connection}/test`) observed.test = res.status();
     if (method === 'POST' && url === `${origin}/iam/api/browser/enterprise/test/start`) observed.start = res.status();
     if (method === 'GET' && url === `${origin}/work-connections/test/complete`) observed.landing = res.status();
+    if (observed.landing && !observed.review) {
+      if (method === 'POST' && url === `${origin}/iam/api/browser/session-challenge`) observed.challenge = res.status();
+      if (method === 'GET' && url === `${origin}/iam/api/browser/account`) observed.guard = res.status();
+    }
     if (method === 'POST' && url.startsWith(`${origin}${admin}/${profile.connection}/tests/`)
         && url.endsWith('/finish')) observed.finish = res.status();
     if (url.startsWith(endpoint) && method === 'GET') observed.authorize = res.status();
@@ -423,9 +476,9 @@ async function selectCandidate(page, profile) {
   }
 }
 
-async function activateFederated(page, profile) {
+async function activateFederated(operator, page, profile) {
   const path = `${admin}/${profile.connection}`;
-  const draft = await change(page, admin, { registration_id: profile.registration, label: profile.label });
+  const draft = await change(operator, admin, { registration_id: profile.registration, label: profile.label });
   if (draft.status !== 201 || draft.value?.connection_id !== profile.connection
       || draft.value.fact !== 'created' || draft.value.generation !== 0) throw new Error('WORK_DRAFT');
   await selectCandidate(page, profile);
@@ -436,8 +489,7 @@ async function activateFederated(page, profile) {
     // review step, and it must still identify the requested connection.
     await press(page, 'Tester la connexion');
     const destination = `${origin}/work-connections/test/complete`;
-    observed.returned = await providerReturn(page, profile, destination, 'main button[data-admin-focus]')
-      && await until(page, id => document.querySelector('main')?.textContent.includes(id), profile.connection);
+    observed.returned = await reviewReturn(page, destination, profile, observed);
     observed.page = await page.evaluate(({ base, expected }) => {
       if (location.href === expected) return 1;
       if (location.origin !== base) return 2;
@@ -448,9 +500,12 @@ async function activateFederated(page, profile) {
     }, { base: origin, expected: destination }).catch(() => 0);
     expect(`${profile.protocol}-start`, observed.test === 202 && observed.start === 200
       && [200, 302, 303, 307].includes(observed.authorize));
-    observed.account = observed.returned && await account(page);
+    observed.account = observed.page === 1 && await account(page).catch(() => false);
+    const pending = await bound(operator, 'GET', path, null);
     expect(`${profile.protocol}-callback`, observed.callbacks === 1 && observed.status === 303
-      && observed.navigation && observed.code && observed.landing === 200 && observed.account);
+      && observed.navigation && observed.code && observed.landing === 200 && observed.returned && observed.account
+      && pending.status === 200 && pending.value?.connection_id === profile.connection
+      && pending.value.test_status === 'pending' && pending.value.active_revision === null);
     await press(page, 'Terminer le test');
     const passed = await until(page, (text) =>
       document.querySelector('main [role=status]')?.textContent.includes(text), 'Test réussi');

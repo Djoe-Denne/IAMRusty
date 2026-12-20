@@ -322,13 +322,14 @@ class LaunchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "summary.json.federation.json"
             observed = dict(oidc=False, authorize=303, provider=200, post=303, status=303, callbacks=1,
-                            landing=200, page=1, test=202, start=200,
+                            landing=200, page=1, test=202, start=200, challenge=200, guard=200, review=1,
                             navigation=True, code=True, returned=True, account=True, finish=200, enabled=200)
             valid = dict(observed, case=c.LDAP, run_id=RUN)
             path.write_text(json.dumps(valid), encoding="utf-8")
             self.assertEqual(campaign.read_federation_observation(path, RUN, c.LDAP), observed)
             for invalid in (dict(url="private"), dict(code="private"), dict(run_id="stale"),
-                            dict(post=True), dict(authorize=600), dict(callbacks=11), dict(oidc=0), dict(page=7)):
+                             dict(post=True), dict(authorize=600), dict(callbacks=11), dict(oidc=0), dict(page=7),
+                             dict(challenge=99), dict(guard="private"), dict(review=True), dict(review=10)):
                 path.write_text(json.dumps(valid | invalid), encoding="utf-8")
                 self.assertIsNone(campaign.read_federation_observation(path, RUN, c.LDAP))
 
@@ -341,7 +342,7 @@ class LaunchTests(unittest.TestCase):
                 path = output / f"private/summary.json.ldap-{hop}.json"
                 path.write_text(json.dumps(dict(case=c.LDAP, run_id=run, status=400)), encoding="utf-8")
             observation = dict(oidc=False, authorize=303, provider=200, post=303, status=303, callbacks=1,
-                               landing=0, page=5, test=202, start=200,
+                               landing=0, page=5, test=202, start=200, challenge=0, guard=0, review=0,
                                navigation=True, code=True, returned=False, account=False, finish=0, enabled=0)
             (output / "private/summary.json.federation.json").write_text(
                 json.dumps(dict(observation, case=c.LDAP, run_id=RUN)), encoding="utf-8")

@@ -199,13 +199,15 @@ def read_revoked_mfa_observation(path, run_id, case):
 def read_federation_observation(path, run_id, case):
     """Keep only closed observations of the latest federated Test navigation."""
     flags = {"oidc", "navigation", "code", "returned", "account"}
-    statuses = {"authorize", "provider", "post", "finish", "enabled", "landing", "test", "start"}
-    value = read_response_receipt(path, run_id, case, flags | statuses | {"callbacks", "page"})
+    statuses = {"authorize", "provider", "post", "finish", "enabled", "landing", "test", "start", "challenge", "guard"}
+    value = read_response_receipt(path, run_id, case, flags | statuses | {"callbacks", "page", "review"})
     if value is None or any(type(value[key]) is not bool for key in flags):
         return None
     if type(value["callbacks"]) is not int or not 0 <= value["callbacks"] <= 10:
         return None
     if type(value["page"]) is not int or not 0 <= value["page"] <= 6:
+        return None
+    if type(value["review"]) is not int or not 0 <= value["review"] <= 9:
         return None
     if any(type(value[key]) is not int or (value[key] != 0 and not 100 <= value[key] <= 599)
            for key in statuses):
