@@ -63,7 +63,7 @@ function inputs() {
         || !target.secureCookie || __ENV.K6_RUN_ID !== target.run_id) throw new Error();
     const data = JSON.parse(raw);
     if (adContract) {
-      if (!validAdFixture(data, target.run_id, issuer, secondIssuer)) throw new Error();
+      if (!validAdFixture(data, target.run_id, issuer, secondIssuer, dexIssuer)) throw new Error();
       return data;
     }
     const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
@@ -93,7 +93,7 @@ const connection = `${admin}/${fixture.connection}`;
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: adContract ? '405s' : '525s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
+    maxDuration: '525s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
@@ -375,7 +375,7 @@ async function activate(page, context) {
 // SimpleSAMLphp posts a signed assertion. Dex can remember consent across
 // visits; only interact with its own exact approval page.
 async function providerReturn(page, profile, destination, selector) {
-  if (profile.protocol === 'oidc') {
+  if (profile.protocol === 'oidc' && !profile.automatic) {
     const arrived = await until(page, ({ expected, approval }) => {
       if (location.href === expected) return true;
       if (location.origin + location.pathname !== approval) return false;
@@ -485,7 +485,7 @@ async function selectCandidate(page, profile) {
   }
 }
 
-async function activateFederated(operator, page, profile) {
+async function activateFederated(operator, page, profile, owner = fixture.owner) {
   const path = `${admin}/${profile.connection}`;
   const draft = await change(operator, admin, { registration_id: profile.registration, label: profile.label });
   if (draft.status !== 201 || draft.value?.connection_id !== profile.connection
@@ -509,7 +509,7 @@ async function activateFederated(operator, page, profile) {
     }, { base: origin, expected: destination }).catch(() => 0);
     expect(`${profile.protocol}-start`, observed.test === 202 && observed.start === 200
       && [200, 302, 303, 307].includes(observed.authorize));
-    observed.account = observed.page === 1 && await account(page).catch(() => false);
+    observed.account = observed.page === 1 && await account(page, owner).catch(() => false);
     const pending = await bound(operator, 'GET', path, null);
     expect(`${profile.protocol}-callback`, observed.callbacks === 1 && observed.status === 303
       && observed.navigation && observed.code && observed.landing === 200 && observed.returned && observed.account
@@ -558,6 +558,11 @@ async function interruptedLogin(profile, entry, reason) {
       .some(button => !button.disabled && button.textContent.trim() === label), profile.label);
     const outcome = reason === 'aborted' ? 'cancelled' : 'unreachable';
     expect(`${profile.protocol}-navigation-${outcome}`, anonymous && retry && witnessed() && await signedOut(context));
+    if (profile.automatic) {
+      expect('oidc-independent-password', await passwordPage(page) && await account(page));
+      const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+      expect('oidc-password-end', await confirmedBrowserLogout(page, context, origin, ended));
+    }
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -579,7 +584,8 @@ async function loginFederated(profile, entry, factor) {
     expect(`${profile.protocol}-local-factor`, returned && await signedOut(context));
     await submitFactor(page, factor);
     expect(`${profile.protocol}-return-account`, await ready(page, settings, 'main h1') && await account(page));
-    const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
+    const unrelated = profile.automatic ? fixture.organization : fixture.other;
+    const denied = await bound(page, 'GET', `/hive/api/organizations/${unrelated}`, null);
     expect(`${profile.protocol}-no-foreign-grant`, denied.status === 403 && !denied.value?.id);
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect(`${profile.protocol}-logout`, await confirmedBrowserLogout(page, context, origin, ended));
@@ -1005,7 +1011,8 @@ export default async function () {
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   if (adContract) {
     await adJourney(fixture, { origin, admin, settings, account, associate, bound, change, directory, expect,
-      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor });
+      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor,
+      activateFederated, interruptedLogin, loginFederated, linkFederated });
     contract.finish();
     return;
   }

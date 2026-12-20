@@ -87,10 +87,14 @@ impl ProjectProtection {
             actor: scope.actor.clone(),
             operation,
         });
-        self.0
-            .execute_once(command, rustycog::command::CommandContext::new())
-            .await
-            .map_err(|_| unavailable_content())
+        tokio::time::timeout(
+            manifesto_setup::PROJECT_CUSTODY_TIMEOUT,
+            self.0
+                .execute_once(command, rustycog::command::CommandContext::new()),
+        )
+        .await
+        .map_err(|_| unavailable_content())?
+        .map_err(|_| unavailable_content())
     }
 }
 

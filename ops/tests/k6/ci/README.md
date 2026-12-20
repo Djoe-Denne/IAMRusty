@@ -206,12 +206,23 @@ and three. It verifies the active writer version and both prior dependencies
 before retiring version one on this disposable key. The scenario requires
 version two's surviving record and backup copies to move to version three,
 preserves the permanent loss in the report, and refuses a complete restore.
-The case declares 102 checks and 195 HTTP requests. It exercises private
+The case declares 108 checks and 206 HTTP requests. It exercises private
 project messages, attachment chunks, drafts, term indexes, embeddings,
 deferred summary execution and authorized retrieval. The operator revokes
 provider access after the first summary and before the next job starts.
-The writer checks the eight purposes, record and key counts, and snapshot
-copies. Never publish project text or provider material.
+An initially unauthorized peer joins through the project membership API.
+After Sentinel Sync confirms the projection, that editor can read the message
+and attachment. The draft, deferred job and result remain exclusive to their
+author. The writer checks the eight purposes, record and key counts, and
+snapshot copies. Never publish project text or provider material.
+
+For this shard, the RustyCog command registry emits informational events.
+The parent pins the Hive and Manifesto containers, requires a completion
+event for each protected command and checks their logs in memory for the
+synthetic text, attachment and credential markers. Missing events or a
+restarted container invalidate the check. The public result contains only
+the number of verified services. This covers the two application log streams
+at the selected levels and excludes infrastructure and third-party logs.
 
 On `enterprise-custody` only, the disposable PostgreSQL pod permits
 [local peer authentication for physical replication](https://www.postgresql.org/docs/15/auth-pg-hba-conf.html)
@@ -519,9 +530,11 @@ Only `push/master` calls the E2E automatically after the builds. Coverage and
 Sonar remain independent of this campaign. The PR comment is separate and
 opt-in; forks are not admitted.
 
-The automatic and PR-comment campaigns acquire all non-instrumented bundles in
-parallel (`artifacts.py:save_bundles` via `ThreadPoolExecutor`) from the **same
-CI run, attempt, and SHA**, including `recovery` from **Build (Monolith)** and
+The automatic and PR-comment campaigns acquire all non-instrumented bundles
+from the **same CI run, attempt, and SHA**. Each runner serializes
+[REST transfers](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#avoid-concurrent-requests)
+and overlaps local extraction of verified bundles with the next download.
+The inputs include `recovery` from **Build (Monolith)** and
 `web` from **Web (build and Envoy smoke)**. Each archive's GitHub API `sha256:`
 digest is verified before unzipping, followed by closed `aiforall.k6-binaries/v2`
 manifest and ELF checks. `package.py` builds the four role container images
@@ -571,11 +584,15 @@ bridge test does not qualify the IAM enterprise sign-in journey.
 - `enterprise-ldap`: `auth-work-ldap` with independent OpenLDAP, SAML, OIDC,
   sealed LDAP imports and SCIM provisioning.
 - `enterprise-ad`: `auth-work-ad-contract` with a disposable LDAPS protocol
-  peer (`ad_peer.py`) and an independent OpenLDAP authority. The parent
+  peer (`ad_peer.py`), an independent OpenLDAP authority and a separate Dex
+  issuer configured for automatic return from a synthetic upstream. The parent
   supplies only synthetic accounts. The reader bind, GUID bind, SID response,
   recheck, explicit linking, local factor, imports, interrupted read, restart,
   effective withdrawal and unrelated organization control all have separate
-  observations. Only the operator can change the peer phase. The AD and
+  observations. The automatic return case requires an explicit link, local
+  MFA and a denial of unrelated access. An interrupted redirect preserves the
+  independent password option. The LDAP shard retains interactive Dex consent.
+  Only the operator can change the peer phase. The AD and
   OpenLDAP jobs require independent clusters and must have distinct browser
   receipts. This campaign supplies no Windows device or Microsoft DC verdict.
 

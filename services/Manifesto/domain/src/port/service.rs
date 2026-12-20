@@ -4,6 +4,9 @@ use rustycog::permission::PrincipalRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Total budget for one private custody call in either deployment mode.
+pub const PROJECT_CUSTODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// Taken from the authorized project, never a caller-provided decryption scope.
 #[derive(Clone, Copy, Serialize)]
 pub struct ProjectScope<'a> {

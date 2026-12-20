@@ -500,7 +500,10 @@ def create_dex(campaign, client_secret, callbacks):
         "frontend": {"dir": "/srv/dex/web"},
         "logger": {"level": "error"},
         "oauth2": {"grantTypes": ["authorization_code"], "responseTypes": ["code"],
-                   "skipApprovalScreen": False, "pkce": {"enforce": True, "codeChallengeMethodsSupported": ["S256"]}},
+                   # The independently provisioned AD shard models an automatic
+                   # upstream return. Keep the LDAP shard's interactive control.
+                   "skipApprovalScreen": campaign.state.get("shard") == "enterprise-ad",
+                   "pkce": {"enforce": True, "codeChallengeMethodsSupported": ["S256"]}},
         "connectors": [{"type": "mockCallback", "id": "test", "name": "Test workforce"}],
         "staticClients": [{"id": "vega", "name": "Vega", "secret": client_secret, "redirectURIs": callbacks}],
     }

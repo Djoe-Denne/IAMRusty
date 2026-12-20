@@ -22,7 +22,7 @@ PORT = 18451
 VERIFIER_PORT = 18453
 PHASES = ("project", "rotate", "pause-settlement", "resume-settlement",
           "refuse", "allow", "refuse-job", "allow-job",
-          "dedicated-v2", "dedicated-v3", "dedicated-loss", "refuse-summary", "allow-summary")
+          "dedicated-v2", "dedicated-v3", "dedicated-loss", "editor-grant", "refuse-summary", "allow-summary")
 MODES = ("shared", "dedicated", "enterprise")
 
 
@@ -249,6 +249,35 @@ def failure_observation(campaign):
     return "unavailable"
 
 
+def _trace_sources(campaign):
+    """Pin each run-owned service instance across the entire custody exercise."""
+    run = campaign.state["run_id"]
+    require(campaign.state.get("shard") == "enterprise-custody" and re.fullmatch(r"[a-f0-9]{32}", run)
+            and campaign.state["name"] == "k6-" + run, "E2E_CUSTODY_TRACE_SCOPE")
+    sources = {}
+    for service in ("hive", "manifesto"):
+        pod = campaign.pod("mesh-" + service)
+        status, = pod["status"]["containerStatuses"]
+        require(status["name"] == service and status["ready"] is True and status["restartCount"] == 0,
+                "E2E_CUSTODY_TRACE_RECEIVER")
+        sources[service] = (pod["metadata"]["name"], pod["metadata"]["uid"], status["containerID"])
+    return sources
+
+
+def _verify_traces(campaign, before):
+    """Keep raw logs in memory. Publish only the number of witnessed services."""
+    require(_trace_sources(campaign) == before, "E2E_CUSTODY_TRACE_CHANGED")
+    forbidden = (b"private-sentinel", b"Blue flowers", b"Birds left.", b"YWJjYWJj", b"vault:v",
+                 campaign.directory_material.access.encode("ascii"), campaign.directory_material.content.encode("ascii"))
+    for service, command in (("hive", b"protect_project"), ("manifesto", b"private_project_content")):
+        raw = campaign.r.k(["logs", before[service][0], "-c", service, "--tail=-1"])
+        require(not any(marker in raw for marker in forbidden), "E2E_CUSTODY_TRACE_PRIVATE")
+        require(any(command in line and b"One-shot command completed" in line for line in raw.splitlines()),
+                "E2E_CUSTODY_TRACE_MISSING")
+    require(_trace_sources(campaign) == before, "E2E_CUSTODY_TRACE_CHANGED")
+    return len(before)
+
+
 def _effects(campaign, project, organization):
     database = campaign.state["values"]["database"]
     org = _uuid(organization)
@@ -399,6 +428,7 @@ def run(campaign, owner, case, expected):
         authority, origin = _deploy(campaign)
         references = _activate(campaign, authority, origin, tenants)
         _transport(campaign, origin)
+        traces = _trace_sources(campaign)
         project = None
 
         def apply(phase):
@@ -423,6 +453,8 @@ def run(campaign, owner, case, expected):
                 authority.rotate("test-dedicated")
             elif phase == "dedicated-loss":
                 _dedicated_loss(campaign, authority, tenants[1])
+            elif phase == "editor-grant":
+                campaign.require_projection(project, "member_added")
             else:
                 require(phase in ("allow", "refuse", "allow-job", "refuse-job", "refuse-summary", "allow-summary"),
                         "E2E_CUSTODY_ACTION")
@@ -433,6 +465,7 @@ def run(campaign, owner, case, expected):
                 "run_id": run_id, "owner": owner, "other": campaign.archive_admin,
                 "organizations": tenants, "references": references, "phases": phases})
         observed = _effects(campaign, project, tenants[2])
+        observed["redacted_services"] = _verify_traces(campaign, traces)
         observed["physical_restore"] = verify_physical_backup(campaign, tenants[2])
         require(observed == expected and all(type(value) is int for value in observed.values()),
                 "E2E_CUSTODY_WRITER_EFFECTS")

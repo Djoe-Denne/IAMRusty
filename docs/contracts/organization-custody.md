@@ -242,7 +242,10 @@ The [private project API](private-project-materials.md) extends the project
 integration with a distinct read and write purpose for each material.
 Each append uses one generation fence after all wrapping calls and checks
 the current published parent revision. It refuses incomplete batches or
-a group that would exceed the 64-record snapshot limit. The record primitive,
+a group that would exceed the 64-record snapshot limit. Pending project
+versions reserve space alongside committed records. Confirmation consumes
+the reservation, and cancellation releases it. Superseding a project revision
+does not supersede the messages or derivatives created under it. The record primitive,
 project API, isolated PostgreSQL restore and provider tests have different
 evidence boundaries. The physical test compares the recovered ciphertext
 inventory with the original on a private socket. It does not import historical

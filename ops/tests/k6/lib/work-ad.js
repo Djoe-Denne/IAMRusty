@@ -1,4 +1,5 @@
-// Real Web, IAM, OAuthConnect, WorkConnect and Hive. Only the AD peer is scripted.
+// Real Web, IAM, OAuthConnect, WorkConnect and Hive. The AD peer is scripted;
+// Dex uses a synthetic upstream account for the automatic OIDC return.
 import { browser } from 'k6/browser';
 import { browserSession, identity, logoutConfirmed } from './browser-session.js';
 import { adPhase } from './directory-phase.js';
@@ -7,10 +8,12 @@ import { access, grant } from './managed-directory.js';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const secret = (value) => typeof value === 'string' && /^[\w-]{43}$/.test(value);
 
-export function validAdFixture(data, run, issuer, secondIssuer) {
+export function validAdFixture(data, run, issuer, secondIssuer, dexIssuer) {
   const ids = [data.owner.id, data.administrator.id, data.organization, data.other, data.registration,
-    data.connection, data.second.registration, data.second.connection, data.source.profile_id, data.source.binding_id];
+    data.connection, data.second.registration, data.second.connection, data.source.profile_id, data.source.binding_id,
+    data.oidc.registration, data.oidc.connection];
   return data.run_id === run && data.issuer === issuer && data.second.issuer === secondIssuer
+    && data.oidc.issuer === dexIssuer
     && data.owner.email === `${run}-owner-attested@example.invalid`
     && data.administrator.email === `${run}-auth-browser-logout@example.invalid`
     && [data.owner, data.administrator].every(a => typeof a.password === 'string' && a.password.length && a.password.length <= 256)
@@ -21,14 +24,19 @@ export function validAdFixture(data, run, issuer, secondIssuer) {
 
 async function inBrowser(run) {
   const context = await browser.newContext();
-  try { return await run(await context.newPage(), context); }
-  finally { await context.close(); }
+  try {
+    const page = await context.newPage();
+    // Close the page and its event subscriptions before disposing the context.
+    // An outstanding browser callback can keep the k6 iteration alive.
+    try { return await run(page, context); }
+    finally { await page.close(); }
+  } finally { await context.close(); }
 }
 
-async function configure(fixture, h) {
+async function configure(fixture, h, provider) {
   const { expect, passwordPage, account, change, admin, retest, bound } = h;
   const actor = fixture.administrator;
-  return inBrowser(async page => {
+  return inBrowser(async (page, context) => {
     expect('admin-session', await passwordPage(page, false, actor) && await account(page, actor));
     const list = await bound(page, 'GET', admin, null);
     for (const [profile, label, protocol] of [[fixture, 'Annuaire Orion', 'ad'], [fixture.second, 'Annuaire Nova', 'ldap']]) {
@@ -43,6 +51,9 @@ async function configure(fixture, h) {
     }
     const ref = await change(page, `${admin}/references`, { expires_at: Math.floor(Date.now() / 1000) + 600 });
     expect('organization-entry', ref.status === 201 && ref.private && secret(ref.value?.entry));
+    const tab = await context.newPage();
+    try { await h.activateFederated(page, tab, provider, actor); }
+    finally { await tab.close(); }
     expect('admin-end', (await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout')).status === 204);
     return ref.value.entry;
   });
@@ -52,14 +63,14 @@ async function rejected(fixture, h, entry, name, user, unlinked = false) {
   const { origin, press, directory, ready, signedOut, observeFailure, observePost, expect } = h;
   await inBrowser(async (page, context) => {
     const control = name === 'same-name-other-authority';
-    const result = observeFailure(page, 'complete');
-    const post = observePost(page, [`${fixture.issuer}/ldap`]);
+    const outage = name === 'outage';
+    const result = outage ? observePost(page, [`${fixture.issuer}/ldap`]) : observeFailure(page, 'complete');
     await page.goto(`${origin}/login?entry=${entry}`);
     await press(page, control ? 'Annuaire Nova' : 'Annuaire Orion');
     await directory(page, name, user, control ? fixture.second : fixture);
-    if (name === 'outage') {
+    if (outage) {
       const returned = await ready(page, `${fixture.issuer}/ldap`, 'body');
-      const response = await post();
+      const response = await result();
       expect(name, returned && response.single && response.status === 503
         && response.body?.error === 'temporarily_unavailable' && await signedOut(context));
       return;
@@ -129,16 +140,21 @@ async function synchronize(fixture, h, page, advance) {
 export async function adJourney(fixture, h) {
   const { account, associate, bound, expect, passwordPage } = h;
   const advance = phase => expect(`phase-${phase}`, adPhase(fixture, phase));
-  const entry = await configure(fixture, h);
+  const provider = { ...fixture.oidc, label: 'Vega OIDC', slug: 'vega', protocol: 'oidc', automatic: true };
+  const entry = await configure(fixture, h, provider);
+  await h.interruptedLogin(provider, entry, 'addressunreachable');
+  await h.loginFederated(provider, entry);
   await rejected(fixture, h, entry, 'first-use-unlinked', 'alex@example.org', true);
   const factor = await inBrowser(async page => {
     expect('employee-session', await passwordPage(page) && await account(page));
+    await h.linkFederated(page, provider, entry);
     const enrolled = await associate(page, entry);
     expect('employee-end', (await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout')).status === 204);
     return enrolled;
   });
   await rejected(fixture, h, entry, 'same-name-other-authority', 'alex', true);
   await rejected(fixture, h, entry, 'wrong-password', 'alex');
+  await h.loginFederated(provider, entry, factor);
   advance('renamed');
   await authenticate(fixture, h, entry, factor, 'sam@example.org', 'same-account-after-rename');
   for (const [phase, assertion] of [['disabled', 'disabled-denied'], ['mutable', 'mutable-name-denied'],

@@ -7,6 +7,25 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../scenarios/auth/organization-custody.js'), 'utf8');
 const job = source.slice(source.indexOf('async function queuedVerification('), source.indexOf('export default'));
+const editorSource = source.slice(source.indexOf('function editor('), source.indexOf('async function materials('));
+
+test('only the foreign project permission guard may return an empty 403', async () => {
+  const editor = vm.runInNewContext(`${editorSource}\neditor`, {
+    projectRoot: '/manifesto/api/projects',
+    noStore: response => response.private,
+    json: response => { try { return JSON.parse(response.body); } catch { return null; } },
+    tokenless: response => response.body === '{"error":"denied"}',
+    expect: (name, value) => assert.ok(value, name),
+  });
+  const check = (name, response) => editor({ resource: async () => response }, 'project')(name, {}, 403);
+  const denied = { status: 403, body: '', private: true };
+  await check('foreign-editor-denied', denied);
+  await check('second-editor-denied-draft', { ...denied, body: '{"error":"denied"}' });
+  await assert.rejects(check('second-editor-denied-draft', denied));
+  for (const change of [{ status: 401 }, { private: false }, { body: 'invalid' }, { body: '{"token":"synthetic"}' }]) {
+    await assert.rejects(check('foreign-editor-denied', { ...denied, ...change }));
+  }
+});
 
 async function exercise(denial = {}, restoration = {}) {
   const events = [];

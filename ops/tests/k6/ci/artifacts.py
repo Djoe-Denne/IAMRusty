@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -102,7 +103,15 @@ class GitHub:
                                                  "Accept": "application/vnd.github+json",
                                                  "X-GitHub-Api-Version": "2022-11-28",
                                                  "User-Agent": "aiforall-k6-binary-seam"})
-        return self.opener.open(request, timeout=60)
+        try:
+            return self.opener.open(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            # Never render an exception, redirect target, signed URL or body.
+            status = error.code if error.code in (401, 403, 404, 408, 429, 500, 502, 503, 504) else "OTHER"
+            error.close()
+            raise Refused(f"API_HTTP_{status}") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            raise Refused("API_TRANSPORT_UNAVAILABLE") from None
 
     def json(self, suffix):
         with self.open(suffix) as response:
@@ -220,15 +229,19 @@ def save_bundles(output, api, repo, repo_id, workflow_id, run_id, attempt, sourc
     web = selected.pop("web")
     require(web["size_in_bytes"] <= 64 * 1024 ** 2, "WEB_ARTIFACT_SIZE")
 
-    def fetch_role(role, item):
-        path = output / (role + ".zip")
-        api.download(item, path)
+    def unpack(role, path):
         unwrap_zip(path, output / (role + ".tar.gz"))
         path.unlink()
 
-    with ThreadPoolExecutor(max_workers=len(selected) + 1) as pool:
-        futures = [pool.submit(api.download, web, output / "web.zip")]
-        futures.extend(pool.submit(fetch_role, role, item) for role, item in selected.items())
+    # Six independent runners read the same producer. Limit each to one API
+    # transfer at a time, overlapping only local extraction of verified bytes.
+    api.download(web, output / "web.zip")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = []
+        for role, item in selected.items():
+            path = output / (role + ".zip")
+            api.download(item, path)
+            futures.append(pool.submit(unpack, role, path))
         for future in futures:
             future.result()
     selection = dict(schema="aiforall.k6-selection/v1", repository=repo, repository_id=repo_id,

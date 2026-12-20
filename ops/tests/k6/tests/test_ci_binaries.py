@@ -374,6 +374,21 @@ class ArtifactTrustTests(unittest.TestCase):
             with self.assertRaises(b.Refused):
                 github.download({"id": 1, "digest": "sha256:" + "0" * 64}, Path(directory) / "file")
 
+    def test_api_diagnostic_is_closed_and_does_not_repeat_an_admission(self):
+        from urllib.error import HTTPError, URLError
+        github = a.GitHub("owner/repo", "test-token-not-exported")
+        for failure, expected in (
+            (HTTPError("private-url", 503, "private-reason", {}, io.BytesIO(b"private")), "API_HTTP_503"),
+            (HTTPError("private-url", 403, "private-reason", {}, io.BytesIO(b"private")), "API_HTTP_403"),
+            (HTTPError("private-url", 418, "private-reason", {}, io.BytesIO(b"private")), "API_HTTP_OTHER"),
+            (URLError("private-reason"), "API_TRANSPORT_UNAVAILABLE"),
+        ):
+            with patch.object(github.opener, "open", side_effect=failure) as attempted:
+                with self.assertRaises(b.Refused) as refused:
+                    github.json("actions/workflows/ci.yml")
+                self.assertEqual(str(refused.exception), expected)
+                attempted.assert_called_once()
+
     def test_signed_redirect_strips_api_authorization(self):
         import urllib.request
         request = urllib.request.Request("https://api.github.com/repos/owner/repo/actions/artifacts/1/zip",

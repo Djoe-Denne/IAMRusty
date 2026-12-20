@@ -1,6 +1,6 @@
 use super::{
-    browser_subject, create_personal_project, custody, grant_creator, platform_subject,
-    setup_with_peers, BrowserSessionRequest as _, ResourceRef,
+    browser_subject, create_personal_project, custody, grant_creator, grant_write,
+    platform_subject, setup_with_peers, BrowserSessionRequest as _, Permission, ResourceRef,
 };
 use manifesto_setup::ManifestoOutboundOverrides;
 use reqwest::{Client, StatusCode};
@@ -29,7 +29,12 @@ impl Editor {
         assert_eq!(response.headers()["cache-control"], "no-store");
         let body = response.text().await.unwrap();
         if status != StatusCode::OK {
-            assert!(!body.contains("sentinel"));
+            for marker in ["sentinel", "Blue flowers", "YWJj", "ciphertext", "wrapped"] {
+                assert!(!body.contains(marker), "private content in error response");
+            }
+            if status == StatusCode::FORBIDDEN && !body.is_empty() {
+                return serde_json::from_str(&body).unwrap();
+            }
             return Value::Null;
         }
         serde_json::from_str(&body).unwrap()
@@ -51,7 +56,7 @@ impl Editor {
 #[serial]
 async fn every_editor_operation_rechecks_current_project_access_and_key_authority() {
     let records = Arc::new(custody::Records::default());
-    let (_fixture, base, client, fga, _) = Box::pin(setup_with_peers(ManifestoOutboundOverrides {
+    let (fixture, base, client, fga, _) = Box::pin(setup_with_peers(ManifestoOutboundOverrides {
         custody: Some(records.clone()),
         ..Default::default()
     }))
@@ -74,9 +79,10 @@ async fn every_editor_operation_rechecks_current_project_access_and_key_authorit
         serde_json::from_value(created.json::<Value>().await.unwrap()["id"].clone()).unwrap();
     grant_creator(&fga, owner, id).await;
     let path = format!("{base}/api/projects/{id}/private-content");
-    let stranger = Editor {
+    let collaborator = Uuid::new_v4();
+    let second = Editor {
         client: client.clone(),
-        session: browser_subject(Uuid::new_v4()),
+        session: browser_subject(collaborator),
         path: path.clone(),
     };
     let editor = Editor {
@@ -91,8 +97,40 @@ async fn every_editor_operation_rechecks_current_project_access_and_key_authorit
     let restored = editor.post(read.clone(), StatusCode::OK).await;
     assert!(matches!(restored["text"].as_str(), Some("Draft sentinel")));
     let reads = records.reads.load(Ordering::SeqCst);
-    stranger.post(read.clone(), StatusCode::FORBIDDEN).await;
+    let (_direct, direct_url) = fixture.direct_server().await.unwrap();
+    for request in [
+        client.post(&editor.path),
+        Client::new()
+            .post(format!("{direct_url}/api/projects/{id}/private-content"))
+            .header("x-principal-iss", crate::common::PLATFORM_ISSUER)
+            .header("x-principal-sub", owner.to_string()),
+    ] {
+        let refusal = request.json(&read).send().await.unwrap();
+        assert_eq!(refusal.status(), StatusCode::UNAUTHORIZED);
+        assert!(!refusal.text().await.unwrap().contains("sentinel"));
+    }
+    let foreign = second.post(read.clone(), StatusCode::FORBIDDEN).await;
+    assert!(
+        foreign.is_null(),
+        "project guard must reject before the handler"
+    );
     assert_eq!(records.reads.load(Ordering::SeqCst), reads);
+    let added = client
+        .post(format!("{base}/api/projects/{id}/members"))
+        .browser_session(&editor.session)
+        .json(&json!({"user_id":collaborator,"resource":"project","permission":"write"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(added.status(), StatusCode::CREATED);
+    grant_write(&fga, collaborator, id).await;
+    fga.allow(
+        platform_subject(collaborator),
+        Permission::Read,
+        ResourceRef::new("project", id),
+    )
+    .await
+    .unwrap();
     let personal = create_personal_project(&client, &base, &editor.session, "private").await;
     let personal_id = serde_json::from_value::<Uuid>(personal["id"].clone()).unwrap();
     grant_creator(&fga, owner, personal_id).await;
@@ -102,11 +140,12 @@ async fn every_editor_operation_rechecks_current_project_access_and_key_authorit
         path: format!("{base}/api/projects/{personal_id}/private-content"),
     };
     personal.post(read.clone(), StatusCode::FORBIDDEN).await;
-    exercise_materials(&editor, &records, read, draft, org).await;
+    exercise_materials(&editor, &second, &records, read, draft, org).await;
 }
 
 async fn exercise_materials(
     editor: &Editor,
+    second: &Editor,
     records: &custody::Records,
     read: Value,
     draft: Value,
@@ -141,6 +180,19 @@ async fn exercise_materials(
     let generated = editor.post(answer.clone(), StatusCode::OK).await;
     assert!(matches!(
         generated["text"].as_str(),
+        Some("Blue flowers opened.")
+    ));
+    let shared = second.post(fetch.clone(), StatusCode::OK).await;
+    assert!(shared["text"] == text && shared["attachment"] == attachment);
+    for action in [&read, &run, &answer] {
+        let denial = second.post(action.clone(), StatusCode::FORBIDDEN).await;
+        assert!(denial["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("Author required")));
+    }
+    let after = editor.post(answer.clone(), StatusCode::OK).await;
+    assert!(matches!(
+        after["text"].as_str(),
         Some("Blue flowers opened.")
     ));
     editor

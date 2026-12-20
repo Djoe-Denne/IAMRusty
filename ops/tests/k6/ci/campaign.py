@@ -1193,9 +1193,9 @@ class Campaign:
 
     def require_projection(self, organization, event_type="organization_created"):
         database = self.state["values"]["database"]
-        require(event_type in ("organization_created", "member_joined", "project_created"), "E2E_WORK_EVENT_TYPE")
+        require(event_type in ("organization_created", "member_joined", "project_created", "member_added"), "E2E_WORK_EVENT_TYPE")
         require(str(uuid.UUID(organization)) == organization, "E2E_PROJECTION_AGGREGATE")
-        writer = database + ("_manifesto" if event_type == "project_created" else "_hive")
+        writer = database + ("_manifesto" if event_type in ("project_created", "member_added") else "_hive")
         # A browser phase may observe the event while the campaign owns its
         # publication stage. Do not write to the parent's state from that thread.
         observe = partial(self.sql, record_stage=False)

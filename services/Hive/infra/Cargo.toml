@@ -19,6 +19,7 @@ rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["ful
 
 # Async traits
 async-trait = { workspace = true }
+futures.workspace = true
 
 # ORM & Database
 sea-orm = { workspace = true }
@@ -57,6 +58,7 @@ lettre = { workspace = true }
 test-utils = []
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 wiremock = { workspace = true }

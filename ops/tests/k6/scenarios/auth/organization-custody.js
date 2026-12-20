@@ -12,7 +12,7 @@ const projectRoot = '/manifesto/api/projects';
 const modes = ['shared', 'dedicated', 'enterprise'];
 const phases = ['project', 'rotate', 'pause-settlement', 'resume-settlement',
   'refuse', 'allow', 'refuse-job', 'allow-job',
-  'dedicated-v2', 'dedicated-v3', 'dedicated-loss', 'refuse-summary', 'allow-summary'];
+  'dedicated-v2', 'dedicated-v3', 'dedicated-loss', 'editor-grant', 'refuse-summary', 'allow-summary'];
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
   && value !== '00000000-0000-0000-0000-000000000000';
 
@@ -274,7 +274,10 @@ function editor(client, projectId) {
   return async (name, body, status, verify = () => true) => {
     const response = await client.resource('POST', path, body, name);
     const data = json(response);
-    expect(name, response.status === status && noStore(response) && tokenless(response)
+    // RustyCog permission middleware returns an empty 403 before the handler.
+    // A project-author denial reaches the handler and must have its JSON error.
+    const emptyDenial = name === 'foreign-editor-denied' && response.status === 403 && response.body === '';
+    expect(name, response.status === status && noStore(response) && (emptyDenial || tokenless(response))
       && (status === 200 ? verify(data) : !/private-sentinel|flowers|YWJj|wrapped|ciphertext/.test(response.body)));
     return data;
   };
@@ -307,6 +310,17 @@ async function materials(first, second, external, id, unrelated) {
   const output = { action: 'read_summary', reference: answer };
   const correct = v => v?.result === 'summary' && v.text === 'Blue flowers opened.';
   await call('summary-authorized', output, 200, correct);
+  const member = await second.resource('POST', `${projectRoot}/${id}/members`,
+    { user_id: fixture.owner.id, permission: 'write', resource: 'project' }, 'second-editor');
+  expect('second-editor-added', member.status === 201 && json(member)?.user_id === fixture.owner.id);
+  advance('editor-grant');
+  const collaborator = editor(first, id);
+  await collaborator('second-editor-can-read-message', read, 200,
+    v => v?.result === 'message' && v.text === post.text && v.attachment?.data === post.attachment.data);
+  for (const [name, action] of [['draft', draftRead], ['job', { action: 'run_summary', reference: prompt }], ['answer', output]]) {
+    const receipt = await collaborator(`second-editor-denied-${name}`, action, 403);
+    if (!receipt?.error?.includes('Author required')) throw new Error('EXPECTED_AUTHOR_DENIAL');
+  }
   const pending = await save('distinct-pending-summary', { ...prepare, question: 'birds' });
   const job = { action: 'run_summary', reference: pending };
   const snapshot = crypto.randomUUID();

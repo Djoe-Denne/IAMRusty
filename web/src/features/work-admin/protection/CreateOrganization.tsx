@@ -71,8 +71,8 @@ function Review({ creation }: Readonly<{ creation: Creation }>) {
       </Paper>
       <Typography>La clé doit être vérifiée avant tout enregistrement privé. Elle protège les noms et descriptions
         des projets, leurs messages, pièces jointes et brouillons, ainsi que l’historique et les sauvegardes applicatives.</Typography>
-      <Typography>Sur votre demande, les services autorisés peuvent lire ces données en mémoire pour une recherche
-        ou un résumé local. Les index, les données de calcul, les demandes et les résumés dépendent aussi de la clé choisie.
+      <Typography>À votre demande, les services autorisés peuvent lire en mémoire le texte d’un message pour y
+        effectuer une recherche ou en produire un résumé local. Les index, les données de calcul, les demandes et les résumés dépendent aussi de la clé choisie.
         Ce choix n’autorise aucun partage externe.</Typography>
       <Typography>En cas de retrait, les nouveaux accès sont bloqués. Les informations publiques, la référence,
         les versions et le journal d’administration restent accessibles pour le rétablissement.

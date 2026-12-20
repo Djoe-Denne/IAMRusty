@@ -24,6 +24,36 @@ pub(super) fn field<T: TryGetable>(row: &QueryResult, column: &str) -> Result<T,
     row.try_get("", column).map_err(storage)
 }
 
+/// A pending project version already occupies a slot: its owner can commit
+/// before settlement reaches Hive. The authoritative check runs while holding
+/// the same organization lock as settlement and snapshot capture.
+pub(super) async fn admit_records(
+    db: &impl ConnectionTrait,
+    organization: Uuid,
+    additional: usize,
+) -> Result<(), Fault> {
+    let remaining = super::maintenance::MAX_SNAPSHOT
+        .checked_sub(additional)
+        .ok_or(Fault::Limit)?;
+    db.query_one_raw(sql(
+        "SELECT 1 WHERE NOT EXISTS (
+           SELECT 1 FROM (
+             SELECT 1 FROM hive_protected_records WHERE organization_id=$1
+             UNION ALL
+             SELECT 1 FROM hive_project_preparations WHERE organization_id=$1
+           ) inventory OFFSET $2 LIMIT 1
+         )",
+        [
+            organization.into(),
+            i64::try_from(remaining).map_err(storage)?.into(),
+        ],
+    ))
+    .await
+    .map_err(storage)?
+    .ok_or(Fault::Limit)?;
+    Ok(())
+}
+
 impl Current {
     pub fn from_row(org: Uuid, row: &QueryResult) -> Result<Self, Fault> {
         let policy: Policy = serde_json::from_value(field(row, "policy")?).map_err(storage)?;
@@ -142,19 +172,14 @@ impl ProtectedStore {
         // All provider calls finished outside the transaction. Recheck the
         // generation, latest published parent and available snapshot capacity.
         let tx = self.fence(state, None).await?;
-        let remaining = super::maintenance::MAX_SNAPSHOT
-            .checked_sub(records.len())
-            .ok_or(Fault::Limit)?;
+        admit_records(&tx, project.organization, records.len()).await?;
         tx.query_one_raw(sql(
             "SELECT 1 WHERE (SELECT max(revision) FROM hive_protected_records
-                WHERE organization_id=$1 AND object_id=$2 AND purpose='project')=$3
-             AND (SELECT count(*) FROM (SELECT 1 FROM hive_protected_records
-                WHERE organization_id=$1 LIMIT 65) AS inventory)<=$4",
+                WHERE organization_id=$1 AND object_id=$2 AND purpose='project')=$3",
             [
                 project.organization.into(),
                 project.object.into(),
                 project.revision.into(),
-                i64::try_from(remaining).map_err(storage)?.into(),
             ],
         ))
         .await

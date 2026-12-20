@@ -20,10 +20,10 @@ use maintenance::Change;
 use rustycog::permission::PrincipalRef;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
 use transit::{Metadata, Registry, Transit};
 use uuid::Uuid;
-use writer::storage;
+use writer::{admit_records, storage};
 use zeroize::Zeroizing;
 
 /// State persisted in the custody table, inaccessible to organization updates.
@@ -47,6 +47,16 @@ struct Current {
 pub struct ProtectedStore {
     db: Arc<DatabaseConnection>,
     registry: Registry,
+}
+
+/// Bound the entire provider sequence, including the last batch. Dropping
+/// the future cancels outstanding work before any publication can start.
+async fn bounded_seal(
+    work: impl Future<Output = Result<Vec<Record>, Fault>>,
+) -> Result<Vec<Record>, Fault> {
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .unwrap_or(Err(Fault::Unavailable))
 }
 
 impl ProtectedStore {
@@ -130,12 +140,14 @@ impl ProtectedStore {
         id: Uuid,
         project_actor: Option<&PrincipalRef>,
     ) -> Result<(), Fault> {
+        admit_records(self.db.as_ref(), scope.organization, 1).await?;
         let (provider, meta) = self.data_provider(state).await?;
         let key = state.active()?;
         meta.require(key.version, true)?;
         key.continuity(scope.organization, provider).await?;
         let record = Record::seal_record(scope, id, clear, provider, key).await?;
         let tx = self.fence(state, None).await?;
+        admit_records(&tx, scope.organization, 1).await?;
         if let Some(actor) = project_actor {
             publication::reserve(&tx, scope, actor, id).await?;
         }
@@ -148,23 +160,31 @@ impl ProtectedStore {
         state: &mut Current,
         project: Scope,
         parts: &[MaterialPart],
-    ) -> Result<(), Fault> {
+    ) -> Result<Vec<Record>, Fault> {
         let mut records = Vec::with_capacity(parts.len());
-        for part in parts {
-            let (provider, meta) = self.data_provider(state).await?;
+        // Keep version observations ordered. Each record still requires its
+        // own provider authorization, continuity check, wrap and round trip.
+        // Cancel outstanding work on the first failure; never spawn a task.
+        for batch in parts.chunks(4) {
+            for _ in batch {
+                let (_, meta) = self.data_provider(state).await?;
+                meta.require(state.active()?.version, true)?;
+            }
+            let provider = self.provider(state, None)?;
             let key = state.active()?;
-            meta.require(key.version, true)?;
-            key.continuity(project.organization, provider).await?;
-            let scope = Scope {
-                purpose: part.purpose,
-                ..project
-            };
-            records.push(
+            let sealed = futures::future::try_join_all(batch.iter().map(|part| async move {
+                let scope = Scope {
+                    purpose: part.purpose,
+                    ..project
+                };
+                key.continuity(project.organization, provider).await?;
                 Record::seal_record(scope, part.record, part.payload.as_bytes(), provider, key)
-                    .await?,
-            );
+                    .await
+            }))
+            .await?;
+            records.extend(sealed);
         }
-        self.publish_materials(state, project, records).await
+        Ok(records)
     }
 
     async fn read(
@@ -276,11 +296,17 @@ impl Custody for ProtectedStore {
         }
         let mut state = self.current(project.organization).await?;
         state.active()?;
-        let result = self.seal_materials(&mut state, project, parts).await;
-        if let Err(fault) = result {
-            self.fail_use(&mut state, "write", fault).await?;
+        admit_records(self.db.as_ref(), project.organization, parts.len()).await?;
+        // Leave time for the writer fence and receipt within the peer's
+        // eight-second budget. No insertion starts after a sealing timeout.
+        let sealed = bounded_seal(self.seal_materials(&mut state, project, parts)).await;
+        match sealed {
+            Ok(records) => self.publish_materials(&state, project, records).await,
+            Err(fault) => {
+                self.fail_use(&mut state, "write", fault).await?;
+                Err(fault)
+            }
         }
-        result
     }
 
     async fn prepare_project(

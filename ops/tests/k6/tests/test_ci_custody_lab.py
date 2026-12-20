@@ -215,12 +215,49 @@ class CustodyTests(unittest.TestCase):
         self.assertLess(cases.index("auth-work-organizations"), cases.index(evidence.CUSTODY_CASE))
         self.assertLess(cases.index(evidence.CUSTODY_CASE), cases.index(evidence.LDAP_CASE))
         entry = evidence.CATALOG[evidence.CUSTODY_CASE]
-        self.assertEqual(len(entry["checks"]), 102)
-        self.assertEqual(entry["requests"], (62 + 29) * 2 + len(lab.PHASES))
+        self.assertEqual(len(entry["checks"]), 108)
+        self.assertEqual(entry["requests"], (62 + 29 + 5) * 2 + len(lab.PHASES))
         self.assertEqual(lab.PHASES, ("project", "rotate", "pause-settlement", "resume-settlement",
                                       "refuse", "allow", "refuse-job", "allow-job",
                                       "dedicated-v2", "dedicated-v3", "dedicated-loss",
-                                      "refuse-summary", "allow-summary"))
+                                      "editor-grant", "refuse-summary", "allow-summary"))
+
+    def test_custody_traces_require_both_command_witnesses_and_never_report_raw_data(self):
+        with self.assertRaisesRegex(Refused, "TRACE_SCOPE"):
+            lab._trace_sources(self.parent)
+        self.parent.state["shard"] = "enterprise-custody"
+        self.parent.directory_material.access = "test-access-authority"
+        self.parent.directory_material.content = "test-content-authority"
+
+        def pod(role):
+            return {"metadata": {"name": role, "uid": role + "-id"},
+                    "status": {"containerStatuses": [{"name": role.removeprefix("mesh-"), "ready": True,
+                                                      "restartCount": 0, "containerID": role + "-process"}]}}
+
+        self.parent.pod.side_effect = pod
+        pinned = lab._trace_sources(self.parent)
+        hive = b"One-shot command completed command_type=protect_project"
+        manifesto = b"One-shot command completed command_type=private_project_content"
+        self.parent.r.k.side_effect = [hive, manifesto]
+        self.assertEqual(lab._verify_traces(self.parent, pinned), 2)
+        for marker in (b"private-sentinel", b"Blue flowers", b"Birds left.", b"YWJjYWJj", b"vault:v2",
+                       b"test-access-authority", b"test-content-authority"):
+            for events in ([hive + marker, manifesto], [hive, manifesto + marker]):
+                self.parent.r.k.side_effect = events
+                with self.assertRaises(Refused) as refused:
+                    lab._verify_traces(self.parent, pinned)
+                self.assertEqual(str(refused.exception), "E2E_CUSTODY_TRACE_PRIVATE")
+        for events in ([b"", manifesto], [hive, hive], [hive, b"private_project_content"]):
+            self.parent.r.k.side_effect = events
+            with self.assertRaisesRegex(Refused, "TRACE_MISSING"):
+                lab._verify_traces(self.parent, pinned)
+        with self.assertRaisesRegex(Refused, "TRACE_CHANGED"):
+            lab._verify_traces(self.parent, {**pinned, "hive": ("mesh-hive", "previous", "process")})
+        restarted = pod("mesh-hive")
+        restarted["status"]["containerStatuses"][0]["restartCount"] = 1
+        self.parent.pod.side_effect = [restarted]
+        with self.assertRaisesRegex(Refused, "TRACE_RECEIVER"):
+            lab._verify_traces(self.parent, pinned)
 
     def test_physical_restore_requires_the_owned_database_pod_and_a_closed_receipt(self):
         org = self.parent.work_tenants[2]

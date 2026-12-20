@@ -261,7 +261,7 @@ class ShippedScenarioTests(unittest.TestCase):
                     tenant_input["organizations"] = [f"00000000-0000-4000-8000-00000000000{i}" for i in (3, 4, 5)]
                     tenant_input["references"] = {name: f"00000000-0000-4000-8000-00000000000{i}" for i, name in
                                                   enumerate(("shared", "dedicated", "enterprise"), 6)}
-                    tenant_input["phases"] = {"port": 18452, "tickets": [letter * 43 for letter in "abcdefghijklm"]}
+                    tenant_input["phases"] = {"port": 18452, "tickets": [letter * 43 for letter in "abcdefghijklmn"]}
                 fixture.write_text(json.dumps(tenant_input), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",

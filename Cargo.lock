@@ -3910,6 +3910,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
+ "futures",
  "hive-application",
  "hive-configuration",
  "hive-domain",

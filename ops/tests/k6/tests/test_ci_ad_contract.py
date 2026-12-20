@@ -9,6 +9,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import ad_peer as peer
 import ad_lab
+import campaign_browser
 import evidence
 
 
@@ -74,11 +75,13 @@ class DirectoryContract(unittest.TestCase):
         case = evidence.CATALOG[evidence.AD_CASE]
         self.assertEqual(case["lifecycle"], "work-ad-contract")
         self.assertEqual(case["phase"], "Chromium")
+        self.assertEqual(case["timeout_seconds"], campaign_browser.DIRECTORY_TIMEOUTS[evidence.AD_CASE])
         # Ten independent administrator operations each take a challenge and a request.
         self.assertEqual(case["requests"], len(ad_lab.PHASES) + 2 * 10)
         self.assertEqual(len(set(ad_lab.PHASES)), len(ad_lab.PHASES))
         for name in ("sid-mismatch-denied", "mutable-name-denied", "same-account-after-rename",
-                     "ad-incomplete-preserves-access", "ad-withdrawal-on-resume"):
+                     "ad-incomplete-preserves-access", "ad-withdrawal-on-resume", "oidc-navigation-unreachable",
+                     "oidc-independent-password", "oidc-unlinked", "oidc-local-factor", "oidc-no-foreign-grant"):
             self.assertEqual(case["checks"][name], "functional")
 
 

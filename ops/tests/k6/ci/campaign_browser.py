@@ -27,7 +27,7 @@ WORK = "work-connect-browser"
 LDAP = "auth-work-ldap"
 AD = "auth-work-ad-contract"
 DIRECTORY_FILES = {LDAP: "work-ldap-fixture.json", AD: "work-ad-fixture.json"}
-DIRECTORY_TIMEOUTS = {LDAP: 540, AD: 420}
+DIRECTORY_TIMEOUTS = {LDAP: 540, AD: 540}
 
 
 class BrowserCase(NamedTuple):

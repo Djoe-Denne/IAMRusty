@@ -31,6 +31,8 @@ All successful responses are HTTP 200 with `Cache-Control: no-store`.
   reference reauthorizes the submitting actor, opens the source, index and
   embeddings, runs the local extractive model and returns `saved` with
   the answer's `reference`. `read_summary` returns `summary` and `text`.
+  Only the author may execute a saved request or read its result. Another
+  authorized editor can read the original message and its attachment.
   A request can be executed again with fresh authorization; this is a new
   use. No background worker or bearer credential is created by submission.
 
@@ -38,9 +40,18 @@ Text is limited to 1,024 UTF-8 bytes, 24 sentences and 128 terms per
 message; a query or question is limited to 256 bytes. An attachment has a
 single bounded filename and at most 3,072 decoded bytes, split into up to
 four chunks. The private peer accepts at most eight related records in one
-append. Reserve enough capacity for the entire set in the existing 64-record
-snapshot envelope. Keep encryption and remote provider calls outside the
-writer transaction. Validate the current generation at commit.
+append. The 64-record organization limit counts committed records and pending
+project preparations. Check space before contacting the provider and again
+under the organization lock. Cancellation frees a reserved slot; confirming
+a prepared version requires no additional space. Only prior versions of the
+project itself are historical. Messages and their derivatives remain live
+when the parent project changes.
+
+The HTTP and in-process peers each allow eight seconds per custody call.
+Hive allows five seconds for sealing a full append, with at most four records
+in flight. Each record requires a current provider check. A timeout cancels
+preparation before publication. Keep provider calls outside the transaction,
+then verify the generation and parent revision before inserting the batch.
 
 Reject malformed JSON and undeclared fields with 400, invalid contents with
 422, insufficient permission with 403 and unavailable protection with 503.

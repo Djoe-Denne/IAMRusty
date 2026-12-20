@@ -1,6 +1,6 @@
 pub use manifesto_domain::{
     DirectoryVerdict, MaterialPart, MaterialPurpose, OrganizationDirectory, ProjectCustody,
-    ProjectScope,
+    ProjectScope, PROJECT_CUSTODY_TIMEOUT,
 };
 use std::sync::Arc;
 

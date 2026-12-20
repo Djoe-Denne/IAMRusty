@@ -197,7 +197,7 @@ impl HttpOrganizationDirectory {
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(8))
+            .timeout(manifesto_domain::PROJECT_CUSTODY_TIMEOUT)
             .identity(identity);
         for root in roots {
             builder = builder.add_root_certificate(root);

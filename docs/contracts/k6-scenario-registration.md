@@ -75,7 +75,11 @@ one-use phase tickets, `AD_CONTRACT_BROWSER_EXECUTION` receipt and writer
 observations. Its run-owned synthetic LDAPS peer serves an AD-shaped sign-in
 and two independently sealed exports. The application, gateway, database
 writers, local factor, unrelated OpenLDAP authority and permission checks
-are live. A successful result qualifies this protocol fixture only. Record
+are live. The independent Dex issuer exercises an automatic return with a
+synthetic upstream. Require the exact AD and OIDC account links, zero stored
+provider credentials and zero additional accounts. Close each browser page
+before its context and require one completed iteration in addition to the
+named checks. A successful result qualifies this protocol fixture only. Record
 real Microsoft domain controller and managed Windows evidence separately.
 
 ## Standard scenario interface

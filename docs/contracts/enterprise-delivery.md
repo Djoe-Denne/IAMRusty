@@ -40,6 +40,14 @@ Hive. In particular, the mutable `DOMAIN\name` form of
 [Who Am I](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715)
 cannot substitute for the selected SID.
 
+On the AD shard, a separate Dex instance uses its synthetic upstream and
+skips the consent screen. The browser must complete the normal OIDC flow
+without entering a provider password. The exercise includes an unreachable
+provider, a separate password login, first-use refusal, explicit linking,
+local MFA and an organization access check. The OpenLDAP shard keeps
+interactive consent enabled. Neither environment supplies a Microsoft device
+identity or a managed Windows session.
+
 The [Playwright work-session journeys](../../web/e2e-login/work-session.spec.ts)
 simulate an automatic or interactive provider return, local MFA, first-use
 guidance and cancellation followed by password sign-in. The loopback Twin

@@ -325,6 +325,143 @@ impl TestScope {
             .any(|s| s.id == copy && s.verified_at.is_some()));
     }
 
+    async fn independent_messages(&self) -> Scope {
+        let parent = project(self.org);
+        self.write(parent).await.unwrap();
+        let part = |purpose| MaterialPart {
+            record: Uuid::new_v4(),
+            purpose,
+            payload: "private-application-sentinel".into(),
+        };
+        let post = || {
+            [
+                part(Purpose::SearchIndex),
+                part(Purpose::Embedding),
+                part(Purpose::Message),
+            ]
+        };
+        let before = post();
+        self.store.append_materials(parent, &before).await.unwrap();
+        let updated = Scope {
+            revision: 1,
+            ..parent
+        };
+        self.write(updated).await.unwrap();
+        let after = post();
+        self.store.append_materials(updated, &after).await.unwrap();
+        for (project, message) in [(parent, &before[2]), (updated, &after[2])] {
+            let scope = Scope {
+                purpose: Purpose::Message,
+                ..project
+            };
+            assert!(
+                matches!(self.store.recover(scope,message.record).await, Ok(data) if data.as_slice() == PRIVATE)
+            );
+        }
+        let report = self.run(Action::Report).await;
+        // Two independent messages and their four derivatives are current.
+        // Only the original project record has been superseded.
+        assert_eq!(report.dependencies[0].live, 7);
+        assert_eq!(report.dependencies[0].historical, 1);
+        updated
+    }
+
+    async fn reserve_snapshot_space(&self) {
+        let updated = self.independent_messages().await;
+        let full_message = [
+            Purpose::AttachmentChunk,
+            Purpose::AttachmentChunk,
+            Purpose::AttachmentChunk,
+            Purpose::AttachmentChunk,
+            Purpose::AttachmentManifest,
+            Purpose::SearchIndex,
+            Purpose::Embedding,
+            Purpose::Message,
+        ]
+        .map(|purpose| MaterialPart {
+            record: Uuid::new_v4(),
+            purpose,
+            payload: "A".repeat(1024),
+        });
+        self.store
+            .append_materials(updated, &full_message)
+            .await
+            .unwrap();
+        let draft = || MaterialPart {
+            record: Uuid::new_v4(),
+            purpose: Purpose::Draft,
+            payload: "private-application-sentinel".into(),
+        };
+        for _ in 16..63 {
+            self.store
+                .append_materials(updated, &[draft()])
+                .await
+                .unwrap();
+        }
+        let next = Scope {
+            revision: 2,
+            ..updated
+        };
+        let pending = Uuid::new_v4();
+        self.store
+            .prepare_project(next, &self.actor, pending, PRIVATE)
+            .await
+            .unwrap();
+        assert_eq!(
+            self.store.append_materials(updated, &[draft()]).await,
+            Err(Fault::Limit)
+        );
+        assert_eq!(
+            self.store
+                .prepare_project(next, &self.actor, Uuid::new_v4(), PRIVATE)
+                .await,
+            Err(Fault::Limit)
+        );
+        self.store
+            .settle_project(next, &self.actor, pending, false)
+            .await
+            .unwrap();
+        // Cancellation releases the reservation; settlement must never need a second slot.
+        self.write(next).await.unwrap();
+        let full = Scope {
+            revision: 3,
+            ..updated
+        };
+        assert_eq!(
+            self.store
+                .prepare_project(full, &self.actor, Uuid::new_v4(), PRIVATE)
+                .await,
+            Err(Fault::Limit)
+        );
+        assert_eq!(
+            self.store
+                .store(
+                    Scope {
+                        purpose: Purpose::Draft,
+                        ..next
+                    },
+                    PRIVATE
+                )
+                .await,
+            Err(Fault::Limit)
+        );
+        let snapshot = Uuid::new_v4();
+        let captured = self
+            .apply(|generation| Action::Backup {
+                generation,
+                snapshot,
+            })
+            .await;
+        assert_eq!(captured.snapshots[0].records, 64);
+        let checked = self
+            .apply(|generation| Action::CheckBackup {
+                generation,
+                snapshot,
+            })
+            .await;
+        assert!(checked.snapshots[0].verified_at.is_some());
+    }
+
     async fn run(&self, action: Action) -> Report {
         self.store
             .administer(self.org, &self.actor, action)
@@ -696,6 +833,7 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
         let owner = Uuid::new_v4();
         let (initial, base, client) = common::browser_listener_for(&fixture).await.unwrap();
         let shared = create(&base, &client, owner, "shared", &db).await;
+        let capacity = create(&base, &client, owner, "shared", &db).await;
         let dedicated = create(&base, &client, owner, "dedicated", &db).await;
         let org = create(&base, &client, owner, "enterprise", &db).await;
         let actor = PrincipalRef::new(PLATFORM_ISSUER, owner).unwrap();
@@ -724,7 +862,7 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
                 .await
                 .unwrap();
         browser_setup(&url, &client, owner, organization, reference).await;
-        for id in [shared, dedicated] {
+        for id in [shared, dedicated, capacity] {
             let state = store
                 .administer(
                     id,
@@ -739,6 +877,7 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
             assert_eq!(state.phase, Phase::Ready);
         }
         let test = TestScope { store, actor, org };
+        TestScope { store: test.store.clone(), actor: test.actor.clone(), org: capacity }.reserve_snapshot_space().await;
         TestScope { store: test.store.clone(), actor: test.actor.clone(), org: dedicated }.check_publication().await;
         let records = test.populate().await;
         let (scope, id) = records[0];

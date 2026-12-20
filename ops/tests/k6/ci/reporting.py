@@ -37,8 +37,8 @@ CASE_STORIES = {
     "auth-browser-logout": ("Account & Authentication", ("STORY-011",)),
     "work-connect-browser": ("Enterprise Identity & Directory", ("STORY-024.01",)),
     "auth-work-organizations": ("Enterprise Identity & Directory", ("STORY-024.02",)),
-    "auth-work-ad-contract": ("AD protocol fixture (simulated directory)", (
-        "STORY-025", "STORY-025.01", "STORY-029", "STORY-029.02")),
+    "auth-work-ad-contract": ("AD protocol and automatic OIDC return (synthetic identities)", (
+        "STORY-025", "STORY-025.01", "STORY-028", "STORY-028.01", "STORY-029", "STORY-029.02")),
     "auth-organization-custody": ("Organization data protection", (
         "STORY-032", "STORY-032.02", "STORY-032.03", "STORY-033", "STORY-033.01",
         "STORY-034", "STORY-034.01", "STORY-035", "STORY-035.01")),
