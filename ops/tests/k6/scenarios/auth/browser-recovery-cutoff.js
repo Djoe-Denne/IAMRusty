@@ -75,7 +75,12 @@ export default async function () {
   record(contract, 'old-renewal-refused',
     Date.now() < renewal.validUntil
     && iamSessionRefused(first.submit(renewal, {}, 'old-renewal')), true);
-  waitUntil(beforeConfirmation + 4_000);
+  // Hashing precedes the writer commit. Allow a pre-commit replica proof
+  // its three-second lifetime when the original five-second budget permits.
+  // Leave 250 ms for the edge response. Never restart the deadline.
+  const proofExpiry = confirmationReceived + 3_000;
+  const probeAt = Math.max(beforeConfirmation + 4_000, proofExpiry);
+  waitUntil(Math.min(probeAt, beforeConfirmation + 4_750));
   const firstProbe = Date.now();
   const cutoffResponse = first.submit(cutoff, undefined, 'old-cutoff');
   const firstRefusal = Date.now();

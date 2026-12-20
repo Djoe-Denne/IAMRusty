@@ -51,12 +51,19 @@ def counters(child):
     return {"cpu_ns": ticks * 1_000_000_000 // os.sysconf("SC_CLK_TCK"), "peak_rss_bytes": peak}
 
 
-def sample(executable, args):
+def sample(executable, args, *, fixture=None):
     start = time.perf_counter_ns()
     with subprocess.Popen([str(executable), *map(str, args)], cwd=ROOT, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env={**os.environ, "OODHIVE_QUALIFY_PIPE": "1"}) as child:
         try:
+            if fixture is not None:
+                # The session lab accepts exactly eleven public-width lookup
+                # results over its own pipe. Never put them into argv or logs.
+                if executable.stem != "sessions" or len(fixture) != 11 * 64:
+                    raise ValueError("unexpected private input")
+                child.stdin.write(fixture)
+                child.stdin.flush()
             line = child.stdout.readline(1048576)
             elapsed = time.perf_counter_ns() - start
             if not line.endswith(b"\n"):

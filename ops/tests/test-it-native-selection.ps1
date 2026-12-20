@@ -82,7 +82,7 @@ foreach ($name in $telegraphBinaries) {
 if ((Resolve-ItTestBinary -Suites @('iam') -Binary $oauthBinary) -cne $oauthBinary) { throw 'Valid IAM OAuth selection rejected' }
 $iamBinaries = @(
     $oauthBinary, 'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
-    'auth_totp', 'auth_password_authority',
+    'auth_totp', 'auth_password_authority', 'auth_login_capacity',
     'auth_email_password', 'auth_complete_registration',
     'auth_password_reset', 'browser_recovery_race', 'jwks', 'sqs_event_routing_tests',
     'user', 'internal_provider_token', 'password_reset_cooldown',
@@ -167,7 +167,14 @@ foreach ($selected in @('manifesto', 'iam', 'hive', 'lazaret', 'telegraph')) {
         $script:seen = @()
         . ([scriptblock]::Create($providerSelection.Extent.Text))
         . ([scriptblock]::Create($branch.Extent.Text))
-        $expected = if ($testBinary -cin @('organization_custody', 'auth_password_authority')) {
+        if ($usesTransit -ne ($testBinary -cin @('organization_custody','auth_password_authority','auth_login_capacity'))) {
+            throw 'Isolated provider preflight mismatched the named binary'
+        }
+        $expected = if ($testBinary -ceq 'auth_login_capacity') {
+                        @('test','--locked','--release','-p','iam-service','--test','auth_login_capacity',
+                          'authenticated_read_and_login_capacity','--','--ignored','--exact','--nocapture')
+                    }
+                    elseif ($testBinary -cin @('organization_custody', 'auth_password_authority')) {
                         @('test','--locked','-p',$packages[$selected],'--test',$testBinary,'--','--include-ignored','--nocapture')
                     }
                     elseif ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }

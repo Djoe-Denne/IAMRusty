@@ -59,7 +59,8 @@ tower-http = { workspace = true }
 [dev-dependencies]
 iam-configuration = { path = "../IAMRusty/configuration" }
 iam-domain = { path = "../IAMRusty/domain" }
-iam-infra = { path = "../IAMRusty/infra" }
+# The composed reset test boots IAM with its explicit isolated verifier.
+iam-infra = { path = "../IAMRusty/infra", features = ["test-utils"] }
 iam-migration = { path = "../IAMRusty/migration" }
 iam-setup = { path = "../IAMRusty/setup" }
 toml = { workspace = true }

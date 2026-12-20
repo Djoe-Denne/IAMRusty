@@ -62,6 +62,13 @@ paused logical apply worker and its catch-up, and an isolated interval when the
 authoritative read is unavailable. The k6 scenario checks the five-second
 cutoff against independent sessions. The first refusal must arrive within
 five seconds of starting confirmation, a conservative bound on the commit.
+The first probe starts at four seconds or, for a slower reset, three seconds
+after confirmation returns, capped at 4.75 seconds from the request start.
+This accounts for hashing before commit and the
+[three-second replica proof lifetime](../../../../docs/contracts/password-recovery-replica-admission.md).
+The cap reserves 250 ms for the edge. An admission, expired proof or refusal
+received after the original five-second deadline still fails. A separate
+device must also be refused at least five seconds after confirmation returns.
 On failure, the parent can retain the status, elapsed confirmation and
 probe times, and flags for proof lifetime and edge refusal. These fields
 cannot turn a failing check into a pass. The SAN case restores the good

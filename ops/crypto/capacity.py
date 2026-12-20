@@ -12,6 +12,7 @@ from measure import counters, ROOT
 
 def observe(executable, phase):
     env = {**os.environ, "OODHIVE_QUALIFY_PASSWORD": phase}
+    report = None
     with subprocess.Popen([executable, "--ignored", "--exact", "isolated_password_component",
                            "--nocapture", "--test-threads=1"], cwd=ROOT, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
@@ -30,24 +31,31 @@ def observe(executable, phase):
         finally:
             child.stdin.close()
         tail = child.stdout.read(16384)
-        if child.wait() or b"1 passed; 0 failed" not in tail:
+        if child.wait() or report is None or b"1 passed; 0 failed" not in tail:
             raise ValueError("component test failed or incomplete")
-    if (report["workers"] != int(phase[-1]) or report["memory_kib"] != 524288
+    return {**validate(report, phase), **resources}
+
+
+def validate(report, phase):
+    if (type(report["workers"]) is not int or report["workers"] != int(phase[-1])
+            or report["memory_kib"] != 524288 or report["kind"] != "iam-password-component"
             or report["provider_denied"] is not True or report["scheduler"] != "native-deadline-v2"):
         raise ValueError("different component or worker policy")
     seconds = (120, 600, 10) if phase == "steady-2" else (3, 12, 2)
     for window, duration, rate in zip(("warmup", "measured", "overload"), seconds, (60, 60, 120), strict=True):
         row = report[window]
         fields = ("completed", "shed", "scheduler_missed", "unavailable", "timeout", "mismatch")
+        counters_to_check = (*fields, "offered", "seconds", "rate", "within_window", "peak_in_flight", "through_drain_ns")
         if (row["offered"] != rate * duration or row["seconds"] != duration or row["rate"] != rate
-                or any(type(row[k]) is not int or row[k] < 0 for k in fields)
+                or any(type(row[k]) is not int or row[k] < 0 for k in counters_to_check)
                 or sum(row[k] for k in fields) != row["offered"]
+                or row["through_drain_ns"] < duration * 1_000_000_000
                 or not 0 <= row["within_window"] <= row["completed"] or row["mismatch"]
                 or not 0 < row["peak_in_flight"] <= report["workers"]):
             raise ValueError("invalid accounting")
         row["in_window_per_second"] = row["within_window"] / duration
         row["through_drain_per_second"] = row["completed"] * 1_000_000_000 / row["through_drain_ns"]
-    return {**report, **resources}
+    return report
 
 
 def main():
