@@ -6,6 +6,7 @@ import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
 import { codeAt } from '../../lib/totp.js';
+import { confirmedBrowserLogout } from '../../lib/browser-oauth.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
@@ -549,7 +550,7 @@ async function loginFederated(profile, entry, factor) {
     const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
     expect(`${profile.protocol}-no-foreign-grant`, denied.status === 403 && !denied.value?.id);
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
-    expect(`${profile.protocol}-logout`, ended.status === 204 && ended.private && await signedOut(context));
+    expect(`${profile.protocol}-logout`, await confirmedBrowserLogout(page, context, origin, ended));
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 

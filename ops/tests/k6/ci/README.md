@@ -175,7 +175,11 @@ ended, with no new user, work identity or owner grant. Terminal revocation
 removes only the Orion choice and preserves the established account session.
 Both federated journeys require refusal before linking, explicit confirmation,
 a local factor before admission, the exact account at the requested destination,
-denial at the foreign organization and logout. The parent correlates all four
+denial at the foreign organization and logout. Each logout requires the
+confirmed `204`, the retained secure HttpOnly reference and a fresh account
+challenge refused with `403` and `no-store`. This matches the
+[session termination contract](../../../../docs/contracts/iam-browser-session.md).
+The parent correlates all four
 provider links with their expected connection IDs and checks for zero retained
 vendor credentials. The scenario budget includes two additional TOTP steps.
 The sign-in checks cover
