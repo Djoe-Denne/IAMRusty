@@ -21,7 +21,7 @@ pub enum Evidence {
     Assertion {
         /// Raw form value passed to the SAML verifier.
         response: String,
-        /// Non-secret browser attempt selector returned by the IdP.
+        /// Non-secret browser attempt selector returned by the identity provider.
         relay_state: String,
     },
 }
