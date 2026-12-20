@@ -1,9 +1,10 @@
 ---
 id: STORY-027.01
 title: Bind enterprise OIDC sign-in to the organization connection
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
+updated_date: '2026-12-20T00:42:24Z'
 labels:
   - enterprise
   - technical
@@ -13,6 +14,7 @@ documentation:
   - https://openid.net/specs/openid-connect-core-1_0.html
   - docs/contracts/oauthconnect-multi-instances.md
   - docs/adr/0417-browser-only-platform-user-access.md
+  - docs/contracts/enterprise-delivery.md
 parent_task_id: STORY-027
 type: task
 ordinal: 61000
@@ -36,3 +38,9 @@ References: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1
 - [ ] #1 E1 - Confirm the exact issuer and subject are used within the selected connection. Verify rename continuity, different issuers with equal subjects and explicit first-use linking.
 - [ ] #2 E2 - Qualify the browser return, required local checks and failed or cancelled sign-in using an independent OIDC provider fixture. No organization grant follows from authentication alone.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+<!-- SECTION:NOTES:END -->

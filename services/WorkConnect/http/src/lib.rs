@@ -171,22 +171,15 @@ async fn authorize(
         BeginOutcome::Started(start) => start,
         BeginOutcome::Redirect(url) => return Ok(Redirect::to(url.as_str()).into_response()),
     };
-    let (page, name, same_site) = match start.location {
+    let attempt = digest(&start.handle);
+    let name = format!("{}.{attempt}", state.cookie);
+    let (page, same_site) = match start.location {
         None => {
             // Only a one-way selector goes in the page. The random handle stays HttpOnly.
-            let attempt = digest(&start.handle);
             let html = state.form.replace("{{attempt}}", &attempt);
-            (
-                directory_form(html, &start.callback)?,
-                format!("{}.{attempt}", state.cookie),
-                "Strict",
-            )
+            (directory_form(html, &start.callback)?, "Strict")
         }
-        Some(location) => (
-            Redirect::to(&location).into_response(),
-            state.cookie.clone(),
-            "None",
-        ),
+        Some(location) => (Redirect::to(&location).into_response(), "None"),
     };
     let cookie = format!(
         "{name}={}; HttpOnly; Secure; Path=/; Max-Age=300; SameSite={same_site}",
@@ -254,7 +247,7 @@ async fn ldap(
         )),
         _ => return Err(Failure::Denied.into()),
     };
-    finish(&state, &headers, Some(&data.attempt), proof).await
+    finish(&state, &headers, &data.attempt, proof).await
 }
 
 #[derive(Deserialize)]
@@ -262,6 +255,8 @@ async fn ldap(
 struct PostBinding {
     #[serde(rename = "SAMLResponse")]
     response: String,
+    #[serde(rename = "RelayState")]
+    relay_state: String,
 }
 
 async fn acs(
@@ -270,20 +265,30 @@ async fn acs(
     form: Result<Form<PostBinding>, axum::extract::rejection::FormRejection>,
 ) -> Result<Response, Rejection> {
     let Form(data) = form.map_err(|_| Failure::Denied)?;
-    let proof = Evidence::Assertion(data.response);
-    finish(&state, &headers, None, Some(proof)).await
+    if !is_digest(&data.relay_state) {
+        return Err(Failure::Denied.into());
+    }
+    let proof = Evidence::Assertion {
+        response: data.response,
+        relay_state: data.relay_state.clone(),
+    };
+    finish(&state, &headers, &data.relay_state, Some(proof)).await
 }
 
 async fn finish(
     state: &Endpoints,
     headers: &HeaderMap,
-    attempt: Option<&str>,
+    attempt: &str,
     proof: Option<Evidence>,
 ) -> Result<Response, Rejection> {
-    let (cookie, same_site) = match attempt {
-        Some(selector) if is_digest(selector) => (format!("{}.{selector}", state.cookie), "Strict"),
-        Some(_) => return Err(Failure::Denied.into()),
-        None => (state.cookie.clone(), "None"),
+    if !is_digest(attempt) {
+        return Err(Failure::Denied.into());
+    }
+    let cookie = format!("{}.{attempt}", state.cookie);
+    let same_site = if matches!(&proof, Some(Evidence::Assertion { .. })) {
+        "None"
+    } else {
+        "Strict"
     };
     let mut handles = headers
         .get_all(header::COOKIE)
@@ -294,7 +299,7 @@ async fn finish(
         .filter_map(|(name, value)| (name == cookie).then_some(value));
     let handle = handles.next().ok_or(Failure::Denied)?;
     // Reject a relabelled cookie before the command consumes its transaction.
-    if handles.next().is_some() || attempt.is_some_and(|selector| digest(handle) != selector) {
+    if handles.next().is_some() || digest(handle) != attempt {
         return Err(Failure::Denied.into());
     }
     let command = CompleteAuthenticationCommand::new(state.slug.clone(), handle.to_owned(), proof);

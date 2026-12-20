@@ -147,6 +147,7 @@ def create_arguments(runtime, output, inputs, *, case=OAUTH):
         args += ["--label", key + "=" + value]
     if case == LDAP:
         args += ["--add-host", "work-orion.aiforall-local-full.svc.cluster.local:127.0.0.1"]
+        args += ["--add-host", "work-dex.aiforall-local-full.svc.cluster.local:127.0.0.1"]
     args += ["--entrypoint", "python3"]
     for key in ("GITHUB_ACTIONS", "GITHUB_JOB", "GITHUB_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
         args += ["--env", key + "=" + os.environ[key]]
@@ -260,7 +261,7 @@ def execute(runtime, output, case=OAUTH):
         validate_mounts(inspected.get("Mounts", []), output, inputs)
         runtime.save()
         runtime.docker(["start", identity])
-        status = runtime.docker(["wait", identity], timeout=260 if case == LDAP else 160).decode().strip()
+        status = runtime.docker(["wait", identity], timeout=380 if case == LDAP else 160).decode().strip()
         require(re.fullmatch(r"[0-9]{1,3}", status), "E2E_BROWSER_CONTAINER_EXIT")
         require(path.is_file() and not path.parent.is_symlink() and not path.is_symlink()
                 and path.stat().st_size <= 65536, "E2E_BROWSER_RESULT_MISSING")
@@ -390,7 +391,7 @@ def in_container(output, run_id, *, case=OAUTH):
                 "E2E_BROWSER_PROCESS_SECURITY")
         code = child.execute([pins["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address", "127.0.0.1:0",
                               "--config", str(inputs / "options.json"), str(HERE.parent / spec.script)],
-                             output=output, env=env, timeout=240 if case == LDAP else 140, browser=True)
+                             output=output, env=env, timeout=360 if case == LDAP else 140, browser=True)
         require(code == 0 and child.cleanup and child.sandbox and child.renderer_observed, "E2E_BROWSER_CHILD_EVIDENCE")
     except Rejected as error:
         result["diagnostic"] = error.code

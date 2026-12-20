@@ -411,7 +411,11 @@ fn setup_iam_identity_stack(
             .by_slug
             .get_mut(&provider)
             .ok_or_else(|| anyhow::anyhow!("missing fixture provider"))?;
-        *configured = Arc::new(client);
+        *configured = Arc::new(bind_work_client(
+            client,
+            &provider,
+            &config.work_connections,
+        )?);
     }
     let password_service = Arc::new(PasswordService::new());
     let password_service_adapter = Arc::new(PasswordServiceAdapter::new(password_service.clone()));
@@ -816,12 +820,7 @@ fn setup_browser_http_security(
         limiter.clone(),
     )
     .map_err(anyhow::Error::msg)?
-    .with_enterprise_sign_in(
-        config
-            .work_connections
-            .iter()
-            .any(|entry| entry.protocol.is_directory()),
-    );
+    .with_enterprise_sign_in(!config.work_connections.is_empty());
     let browser = if edge {
         browser.with_replicated_account()
     } else {
@@ -1712,7 +1711,8 @@ async fn setup_jwt(
 }
 
 fn setup_oauth_clients(config: &AppConfig) -> Result<OauthClients> {
-    let by_slug = setup_http_idp_clients(&config.idp, config.security.mode)?;
+    let by_slug =
+        setup_http_idp_clients(&config.idp, config.security.mode, &config.work_connections)?;
     Ok(OauthClients { by_slug })
 }
 
@@ -2009,9 +2009,24 @@ fn resolve_transit_client_config(
     }))
 }
 
+fn bind_work_client(
+    client: HttpIdpConnector,
+    provider: &Provider,
+    registrations: &[iam_configuration::WorkConnectionConfig],
+) -> Result<HttpIdpConnector> {
+    let Some(work) = registrations
+        .iter()
+        .find(|item| item.slug == provider.as_str())
+    else {
+        return Ok(client);
+    };
+    Ok(client.for_work_authority(&work.slug, &work.issuer, &work.client_id)?)
+}
+
 fn setup_http_idp_clients(
     idp: &IdpConfig,
     security_mode: SecurityMode,
+    registrations: &[iam_configuration::WorkConnectionConfig],
 ) -> Result<HashMap<Provider, Arc<dyn FederatedOAuthClient>>> {
     idp.validate().map_err(DomainError::OAuth2Error)?;
     let mut by_slug = HashMap::new();
@@ -2024,6 +2039,7 @@ fn setup_http_idp_clients(
             &connector.hmac_secret,
             security_mode,
         )?;
+        let client = bind_work_client(client, &provider, registrations)?;
         by_slug.insert(provider, Arc::new(client) as Arc<dyn FederatedOAuthClient>);
     }
     Ok(by_slug)
@@ -2160,8 +2176,9 @@ mod tests {
         let idp = IdpConfig {
             connectors: vec![complete_connector("huggingface")],
         };
-        let by_slug = setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest)
-            .expect("complete huggingface line boots");
+        let by_slug =
+            setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest, &[])
+                .expect("complete huggingface line boots");
         let expected = Provider::parse_slug("huggingface").expect("slug");
         assert!(by_slug.contains_key(&expected));
         assert_eq!(by_slug.len(), 1);
@@ -2172,8 +2189,9 @@ mod tests {
         let idp = IdpConfig {
             connectors: vec![complete_connector("github"), complete_connector("gitlab")],
         };
-        let by_slug = setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest)
-            .expect("github+gitlab boot");
+        let by_slug =
+            setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest, &[])
+                .expect("github+gitlab boot");
         assert!(by_slug.contains_key(&Provider::parse_slug("github").expect("github")));
         assert!(by_slug.contains_key(&Provider::parse_slug("gitlab").expect("gitlab")));
         assert_eq!(by_slug.len(), 2);
@@ -2184,7 +2202,7 @@ mod tests {
         let idp = IdpConfig {
             connectors: vec![complete_connector("hugging-face")],
         };
-        match setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest) {
+        match setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest, &[]) {
             Ok(_) => panic!("expected fail-closed boot"),
             Err(err) => assert!(
                 err.to_string().contains("illegal IdP connector id"),
@@ -2200,7 +2218,7 @@ mod tests {
         let idp = IdpConfig {
             connectors: vec![connector],
         };
-        match setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest) {
+        match setup_http_idp_clients(&idp, iam_configuration::SecurityMode::IsolatedTest, &[]) {
             Ok(_) => panic!("expected fail-closed boot"),
             Err(err) => assert!(
                 err.to_string().contains("at least 16"),
@@ -2214,6 +2232,7 @@ mod tests {
         match setup_http_idp_clients(
             &IdpConfig::default(),
             iam_configuration::SecurityMode::IsolatedTest,
+            &[],
         ) {
             Ok(_) => panic!("expected fail-closed boot"),
             Err(err) => assert!(

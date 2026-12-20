@@ -16,9 +16,11 @@ server = ["dep:axum"]
 [dependencies]
 async-trait = { workspace = true }
 hex = { workspace = true }
+hkdf = "0.13"
 hmac = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
+sha2-kdf = { package = "sha2", version = "0.11" }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 

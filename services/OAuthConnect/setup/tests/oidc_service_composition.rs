@@ -383,6 +383,47 @@ async fn d7_duplicate_catalogue_is_rejected_before_oidc_acquisition() {
 }
 
 #[tokio::test]
+async fn work_discovery_and_iam_must_agree_before_dispatch() {
+    let vendors = Vendors::new().await;
+    let mut config = vendors.config();
+    let provider = &mut config.providers[1];
+    provider
+        .redirect_uris
+        .push("https://iam.example/iam/api/auth/authority/test-callback".into());
+    let ProviderProfile::Oidc(profile) = &provider.profile else {
+        panic!("OIDC fixture required");
+    };
+    let issuer = profile.issuer.clone();
+    let root = idp_connect_contract::HmacKey::new(KEY_OIDC);
+    let clients = must(build_clients(&config).await, "work authority");
+    let receiver = &selected(&clients, "authority").hmac_key;
+    let key = |issuer: &str, client: &str| {
+        must(
+            root.for_work_authority("authority", issuer, client),
+            "work authority key",
+        )
+    };
+    let path = "/oauth-connect/authority/v2/complete";
+    let payload = body(true);
+    let at = must(idp_connect_contract::unix_timestamp_secs(), "request time");
+    let accepts = |sender: &idp_connect_contract::HmacKey| {
+        let tag = must(
+            idp_connect_contract::sign(sender.as_bytes(), "POST", path, at, &payload),
+            "fixture signature",
+        );
+        verify(receiver.as_bytes(), "POST", path, at, &payload, &tag, at).is_ok()
+    };
+    assert!(accepts(&key(&issuer, "public-authority")));
+    assert!(!accepts(&root));
+    assert!(!accepts(&key(&format!("{issuer}/"), "public-authority")));
+    assert!(!accepts(&key(&issuer, "other")));
+    config.providers[0]
+        .redirect_uris
+        .push("https://iam.example/iam/api/auth/forge/test-callback".into());
+    assert!(build_clients(&config).await.is_err());
+}
+
+#[tokio::test]
 async fn d7_composed_oidc_decodes_real_gzip_discovery_jwks_and_signed_token() {
     let vendors = Vendors::new().await;
     vendors.oidc.reset().await;

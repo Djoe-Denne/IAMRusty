@@ -64,7 +64,7 @@ fn ldap_tls(ca: &[u8]) -> Result<Arc<ClientConfig>, Failure> {
 
 #[async_trait]
 impl Authenticator for Directory {
-    async fn start(&self) -> Result<Option<Redirect>, Failure> {
+    async fn start(&self, _: &str) -> Result<Option<Redirect>, Failure> {
         Ok(None)
     }
 

@@ -1,10 +1,10 @@
 ---
 id: STORY-026
 title: Sign in through my organization's SAML provider
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-12T16:00:12Z'
+updated_date: '2026-12-20T00:41:43Z'
 labels:
   - enterprise
   - business
@@ -15,6 +15,7 @@ references:
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
   - https://www.oasis-open.org/standard/saml/
+  - docs/contracts/enterprise-delivery.md
 ordinal: 47000
 ---
 
@@ -36,3 +37,9 @@ References: [SAML 2.0](https://www.oasis-open.org/standard/saml/)
 - [ ] #2 E2 - The same stable identity returns to my linked account after a name or email change. A first-time identity follows explicit signup or linking. An email match alone never links, moves or merges accounts.
 - [ ] #3 E3 - Cancellation, an unavailable provider or a response that cannot be verified for this connection and attempt opens no session. I can retry or choose another available method.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8: reuse the SP and issuer-scoped IAM flow. Backend k6 E2E: required for E1–E3 through auth-work-ldap with an independent SimpleSAMLphp IdP. Unverified until the deployed journey passes.
+<!-- SECTION:NOTES:END -->

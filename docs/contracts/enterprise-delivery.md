@@ -1,0 +1,74 @@
+# Enterprise access and custody delivery
+
+Baseline: `17a686b8f0bf778bbad2ea08c54c3ed41d2e8b33`. This comparison uses
+the published stories at that revision. The intended behavior is unchanged.
+An observation about code or a previous run is separate from acceptance on
+the candidate revision.
+
+## Sign-in
+
+- **024 E1 differs, E2–3 match the existing directory slice.** IAM's
+  `WorkConnectionCatalogue` only offers directory slots. Reuse its writer,
+  exact callbacks, reference, separate test intent, activation and suspension.
+  Preserve the previous working revision until activation.
+- **025 E1–2 match the OpenLDAP slice, E3 unverified** across alternate
+  login after withdrawal. The deployed `auth-work-ldap` case on the baseline
+  does not qualify Microsoft AD DS. Keep the two independent controls in
+  [WorkConnect](work-connect.md).
+- **026 and 027 E1–3 differ.** Both registrations exist. The SAML bridge
+  already validates correlated signed responses and persistent NameID;
+  OAuthConnect validates OIDC discovery, PKCE, nonce, issuer, audience and
+  subject. Neither protocol can complete an IAM organization test. Reuse
+  these clients and a single purpose-bound flow. Keep ADR 0413's exact v2
+  DTOs and request authentication. Both peers bind the connector key
+  to the canonical slug, exact issuer and client ID before dispatch
+  (HKDF-SHA-512, salt `oodhive/idp-connect/work-oidc/v1`, each field prefixed
+  by its eight-byte big-endian byte length, 32 output bytes). The dedicated
+  `test-callback` identifies the work profile in OAuthConnect. IAM selects
+  it from the validated work registration. Mismatched configurations fail
+  request authentication with no second key. An OAuth-only completion cannot satisfy a
+  work registration. Do not copy upstream tokens, attributes, authority
+  evidence or assertions to the browser. Provider and subject remain the
+  lookup key under the immutable authority registration. A different slug,
+  protocol, namespace, issuer or client requires separate authority history.
+- **028 E1–3 unverified.** Use provider-managed integrated sign-in in the
+  ordinary authorization-code flow. No workstation identity header or local
+  device claim is an authenticator. Require a managed browser and provider
+  for acceptance, plus an interactive control.
+
+**Backend k6 E2E: required** for 024–028 E1–3. Exercise the registered gateway,
+real Web application, IAM, OAuthConnect, bridge where applicable, independent
+providers, organization selection, first use, cancellation, local factors,
+and protected actions. Keep the standalone bridge pilot separate.
+
+## Provisioning and access
+
+- **029 E1–3 partial, E4 unverified.** Reuse the ordered WorkConnect
+  publisher and its receipts, [snapshot evidence](controlled-directory-provisioning.md)
+  and [ADR 0420](../adr/0420-enterprise-provisioning-authority.md). Add
+  conditional SCIM writes to the same authority and withdrawal rules.
+- **030 E1–3 and 031 E1–4 unverified.** Require IAM's issuer-qualified
+  association, exact organization administration, explicit preview and
+  confirmation, independent support for grants and a current deny decision
+  before using any projection. A receipt is not a completed withdrawal.
+
+**Backend k6 E2E: required** for all examples of 029–031. Observe actual
+authorization after directory and SCIM changes, including pre-existing
+sessions, delayed delivery and unrelated organization controls.
+
+## Organization keys
+
+**032 E1–4, 033 E1–3, 034 E1–3 and 035 E1–4 unverified.** Inventory the
+real writers and recovery paths before enabling a mode. Require explicit
+selection and verified readiness, current authorization per operation, and
+separate switch, rewrap and retirement evidence. Include backups and queued
+jobs. **Backend k6 E2E: required** for all four stories through the actual
+creation, access and recovery paths, with an isolated provider.
+
+## Final cryptography work
+
+**022 E1–9 unverified.** Evaluate after the enterprise changes, with the
+owner-selected Argon2id memory parameter of 524288 KiB. No production
+backfill or legacy acceptance window. **Backend k6 E2E: required** for the
+deployed login, renewal, retirement, revocation and transport outcomes in
+E2–9. Inventory and offline vectors have separate evidence.

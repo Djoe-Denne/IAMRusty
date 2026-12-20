@@ -54,7 +54,7 @@ struct TestPeer;
 
 #[async_trait]
 impl Authenticator for TestPeer {
-    async fn start(&self) -> Result<Option<Upstream>, Failure> {
+    async fn start(&self, _: &str) -> Result<Option<Upstream>, Failure> {
         Ok(None)
     }
     async fn authenticate(&self, _: Option<String>, evidence: Evidence) -> Result<String, Failure> {
@@ -204,7 +204,7 @@ struct FailingProvider(AtomicUsize);
 
 #[async_trait]
 impl Authenticator for FailingProvider {
-    async fn start(&self) -> Result<Option<Upstream>, Failure> {
+    async fn start(&self, _: &str) -> Result<Option<Upstream>, Failure> {
         Ok(None)
     }
 
@@ -399,7 +399,13 @@ async fn mismatched_proof_and_reused_verifier_never_issue_tokens() -> Result<(),
         .await
         .map_err(|error| erased_begin_failure(&error))?;
     assert!(a
-        .finish(&start.handle, Some(Evidence::Assertion(String::new())))
+        .finish(
+            &start.handle,
+            Some(Evidence::Assertion {
+                response: String::new(),
+                relay_state: digest(&start.handle),
+            })
+        )
         .await
         .is_err());
     let login = code(&a, "alex").await?;

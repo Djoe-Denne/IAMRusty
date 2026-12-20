@@ -196,6 +196,21 @@ def read_revoked_mfa_observation(path, run_id, case):
     return value
 
 
+def read_federation_observation(path, run_id, case):
+    """Keep only closed observations of the latest federated Test navigation."""
+    flags = {"oidc", "navigation", "code", "returned", "account"}
+    statuses = {"authorize", "provider", "post", "finish", "enabled"}
+    value = read_response_receipt(path, run_id, case, flags | statuses | {"callbacks"})
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    if type(value["callbacks"]) is not int or not 0 <= value["callbacks"] <= 10:
+        return None
+    if any(type(value[key]) is not int or (value[key] != 0 and not 100 <= value[key] <= 599)
+           for key in statuses):
+        return None
+    return value
+
+
 def read_refusal_observation(path, run_id, case):
     """Project the bounded challenge/complete diagnostic, never request data."""
     fields = {
@@ -692,6 +707,26 @@ class Campaign:
                     if observation is not None:
                         process["logout_observation"] = observation
                 if case == evidence.LDAP_CASE and child.cleanup is True:
+                    observation = read_federation_observation(
+                        output / "private/summary.json.federation.json", self.state["run_id"], case)
+                    if observation is not None:
+                        process["federation_observation"] = observation
+                        try:
+                            # The fixture has one Test per federated slug. Only
+                            # its closed writer outcome may leave the database.
+                            slug = "vega" if observation["oidc"] else "lyra"
+                            outcome = self.sql(
+                                "SELECT CASE WHEN count(*)=0 THEN 'missing' "
+                                "WHEN count(*)<>1 THEN 'multiple' WHEN bool_and(r.passed) THEN 'passed' "
+                                "ELSE 'failed' END FROM iam_work_connection_test_results r "
+                                "JOIN iam_work_connection_history h USING(test_id) "
+                                "JOIN iam_work_connections c ON c.connection_id=h.connection_id "
+                                f"WHERE c.slug_hash=sha256('{slug}'::bytea)",
+                                self.state["values"]["database"], record_stage=False)
+                            if outcome in ("missing", "multiple", "passed", "failed"):
+                                process["federated_test_result"] = outcome
+                        except (OSError, Refused, subprocess.SubprocessError):
+                            process["federated_test_result"] = "unavailable"
                     for hop in ("directory", "callback"):
                         receipt = read_response_receipt(output / f"private/summary.json.ldap-{hop}.json",
                                                         self.state["run_id"], case, set())
@@ -1057,7 +1092,7 @@ class Campaign:
             observe = partial(self.sql, record_stage=False)
             effects = strict_json(observe(f"""SELECT json_build_object(
                 'users', (SELECT count(*) FROM users),
-                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
+                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
                 'sessions', count(*),
                 'administrator', count(*) FILTER (WHERE user_id='{subject}' AND terminated))
                 FROM iam_browser_states WHERE kind='session'
@@ -1090,9 +1125,17 @@ class Campaign:
                            WHERE p.provider='nova' AND p.work_connection_id='{slot["second"]["connection"]}'
                            AND p.user_id<>'{subject}' AND e.email='{run}-nova@example.invalid'
                            AND e.is_primary AND NOT e.is_verified),
-            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
-            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')
+            'saml_links', (SELECT count(*) FROM provider_tokens WHERE provider='lyra'
+                           AND work_connection_id='{slot["saml"]["connection"]}' AND user_id='{subject}'),
+            'oidc_links', (SELECT count(*) FROM provider_tokens WHERE provider='vega'
+                           AND work_connection_id='{slot["oidc"]["connection"]}' AND user_id='{subject}'),
+            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
+            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')
                              AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
+            'federated_tests', (SELECT count(DISTINCT h.connection_id) FROM iam_work_connection_test_results r
+                                JOIN iam_work_connection_history h USING(test_id)
+                                WHERE h.connection_id IN ('{slot["saml"]["connection"]}',
+                                                          '{slot["oidc"]["connection"]}') AND r.passed),
             'nova_tests', (SELECT count(*) FROM iam_work_connection_test_results r
                            JOIN iam_work_connection_history h USING(test_id)
                            WHERE h.connection_id='{slot["second"]["connection"]}' AND r.passed),
@@ -1104,7 +1147,7 @@ class Campaign:
                              WHERE h.connection_id='{slot["connection"]}' AND NOT r.passed),
             'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL),
             'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE kind='session' AND NOT terminated
-                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova'))),
+                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega'))),
             'users_delta', (SELECT count(*) FROM users) - {users})""", database))
         observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
         observed["outstanding"] = int(self.sql(

@@ -37,7 +37,7 @@ impl WorkConnectionCatalogue {
             .is_some_and(|slot| slot.signup)
     }
 
-    /// Only directory slots with the exact additional callback support Signup.
+    /// Only slots with the exact additional callback support Signup.
     #[must_use]
     pub fn signup_provider(&self, provider: &Provider) -> bool {
         self.slots
@@ -46,10 +46,8 @@ impl WorkConnectionCatalogue {
     }
 
     #[must_use]
-    pub fn directory_provider(&self, provider: &Provider) -> bool {
-        self.slots
-            .values()
-            .any(|slot| slot.protocol.is_directory() && slot.provider == *provider)
+    pub fn work_provider(&self, provider: &Provider) -> bool {
+        self.slots.values().any(|slot| slot.provider == *provider)
     }
 
     /// Select the approved authority under the organization found by the writer.
@@ -63,9 +61,6 @@ impl WorkConnectionCatalogue {
     ) -> Result<(ApprovedSlot<'_>, &Provider), Refusal> {
         let approved = self.resolve(organization, WorkConnectionTarget::Connection(connection))?;
         let slot = &self.slots[&approved.registration.registration_id];
-        if !slot.protocol.is_directory() {
-            return Err(Refusal::WrongRegistration);
-        }
         let provider = &slot.provider;
         Ok((approved, provider))
     }
@@ -280,8 +275,7 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
         return Err(Refusal::InvalidConfiguration);
     }
     let prefix = format!("{}iam/api/auth/{id}", origin.as_str());
-    let directory = entry.protocol.is_directory();
-    let callbacks: &[&str] = if directory && connector.redirect_uris.len() == 2 {
+    let callbacks: &[&str] = if connector.redirect_uris.len() == 2 {
         &["callback", "test-callback"]
     } else {
         &["callback", "signup-callback", "test-callback"]
@@ -295,5 +289,5 @@ fn validate_connector(config: &AppConfig, entry: &WorkConnectionConfig) -> Resul
     {
         return Err(Refusal::InvalidConfiguration);
     }
-    Ok(directory && callbacks.len() == 3)
+    Ok(callbacks.len() == 3)
 }

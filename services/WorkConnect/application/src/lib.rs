@@ -147,7 +147,7 @@ impl Bridge {
             .try_acquire()
             .map_err(|_| BeginFailure::Unavailable)?;
         let handle = random()?;
-        let (location, saml) = match self.upstream.start().await? {
+        let (location, saml) = match self.upstream.start(&digest(&handle)).await? {
             None => (None, None),
             Some(start) => (Some(start.location), Some(start.pending)),
         };
@@ -209,6 +209,10 @@ impl Bridge {
         if !is_digest(handle) {
             return Err(Failure::Denied);
         }
+        if matches!(&evidence, Some(Evidence::Assertion { relay_state, .. }) if *relay_state != digest(handle))
+        {
+            return Err(Failure::Denied);
+        }
         let _slot = self
             .capacity
             .try_acquire()
@@ -228,7 +232,7 @@ impl Bridge {
         let Some(proof) = evidence else {
             return Ok(denied(target));
         };
-        if matches!(&proof, Evidence::Assertion(_)) != saml.is_some() {
+        if matches!(&proof, Evidence::Assertion { .. }) != saml.is_some() {
             return Err(Failure::Denied);
         }
         let identity = timeout(

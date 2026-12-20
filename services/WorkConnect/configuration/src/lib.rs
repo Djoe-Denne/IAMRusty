@@ -195,9 +195,9 @@ pub struct Instance {
     pub signing_key_file: PathBuf,
     /// Exact, absolute IAM callback.
     pub redirect_uri: String,
-    /// Dedicated, exact IAM Test callback for LDAP registrations.
+    /// Dedicated, exact IAM Test callback for work registrations.
     pub test_redirect_uri: Option<String>,
-    /// Dedicated IAM Signup callback for LDAP registrations that also support Test.
+    /// Dedicated IAM Signup callback for registrations that also support Test.
     pub signup_redirect_uri: Option<String>,
     /// Upstream protocol, never supplied by a browser.
     pub provider: Provider,
@@ -256,8 +256,7 @@ impl Instance {
             callback.origin().ascii_serialization(),
             self.slug
         );
-        if !matches!(self.provider, Provider::Ldap { .. } | Provider::AdDs { .. })
-            || self.redirect_uri != format!("{expected}callback")
+        if self.redirect_uri != format!("{expected}callback")
             || self
                 .test_redirect_uri
                 .as_deref()
@@ -491,7 +490,29 @@ search_password_file = "directory-reader""#,
         config.connections[0].test_redirect_uri = None;
         config.connections[1].test_redirect_uri =
             Some(expected.replace("northwind", "northwindsso"));
-        assert!(config.validate().is_err());
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn saml_enterprise_callbacks_require_the_exact_origin_slug_and_intent() {
+        let mut config: Config = toml::from_str(include_str!("../../config/example.toml")).unwrap();
+        let base = "https://work.example.org/iam/api/auth/northwindsso";
+        config.connections[1].test_redirect_uri = Some(format!("{base}/test-callback"));
+        config.connections[1].signup_redirect_uri = Some(format!("{base}/signup-callback"));
+        assert!(config.validate().is_ok());
+        for invalid in [
+            format!("{base}/callback"),
+            format!("{base}/signup-callback"),
+            format!("{base}/test-callback?other=1"),
+            format!(
+                "{}/test-callback",
+                base.replace("northwindsso", "northwind")
+            ),
+            format!("{}/test-callback", base.replace("work.", "another.")),
+        ] {
+            config.connections[1].test_redirect_uri = Some(invalid);
+            assert!(config.validate().is_err());
+        }
     }
 
     #[test]

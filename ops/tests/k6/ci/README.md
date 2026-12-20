@@ -139,7 +139,7 @@ run-specific Hive certificate identity and service credential. The reference
 is never part of a public report. This HTTP case qualifies the prerequisites;
 it does not assert an LDAP-authenticated IAM session.
 
-### LDAP session qualification
+### LDAP, SAML and native OIDC session qualification
 
 After the independent bridge pilot, `auth-work-ldap` binds an operator
 registration to the actual Hive organization returned by the earlier API
@@ -147,6 +147,10 @@ case. Orion uses the existing disposable OpenLDAP user. Its ingress
 policy permits LDAPS on TCP 6360 only from the same run's two bridge roles:
 `work-connect` for the pilot and `work-orion` for the IAM journey. Nova
 uses an independent OpenLDAP instance and CA, admitting only `work-orion`.
+Lyra uses a separate SP registration at the signed SimpleSAMLphp peer.
+Vega connects directly to [Dex](https://github.com/dexidp/dex/tree/v2.46.1)
+with a synthetic `mockCallback` upstream and an independent issuer, client
+and TLS endpoint. These fixtures cannot demonstrate managed Windows sign-in.
 The bridge
 has a separate issuer, cookie host and PostgreSQL writer. OAuthConnect uses
 the in-cluster HTTPS authority; the browser resolves the same authority to a
@@ -160,10 +164,16 @@ foreign mutation denial, stale version rejection, receipt recovery, failed
 candidate isolation, restoration as an untested draft and suspension. A
 successful Test before suspension cannot authorize resumption. A fresh Test
 must restore the choice. The parent requires three successful Orion Test results,
-one Orion failure and one successful Nova Test. Before any Link or Signup,
+one Orion failure, one successful Nova Test and successful Tests for both
+federated registrations. Before any Link or Signup,
 the parent verifies that only the administrator session was created and
 ended, with no new user, work identity or owner grant. Terminal revocation
 removes only the Orion choice and preserves the established account session.
+Both federated journeys require refusal before linking, explicit confirmation,
+a local factor before admission, the exact account at the requested destination,
+denial at the foreign organization and logout. The parent correlates all four
+provider links with their expected connection IDs and checks for zero retained
+vendor credentials. The scenario budget includes two additional TOTP steps.
 The sign-in checks cover
 cancelled and unlinked sign-in, explicit Link, actual TOTP enrollment, LDAP
 return through MFA and current account identity. Chromium also submits a
