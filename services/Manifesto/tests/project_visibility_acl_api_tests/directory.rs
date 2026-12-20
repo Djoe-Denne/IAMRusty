@@ -31,6 +31,87 @@ use std::{
 use tokio::time::Instant;
 use uuid::Uuid;
 
+#[tokio::test]
+#[serial]
+async fn project_pages_count_independent_and_mapped_reasons_only_after_current_owner_admission() {
+    use super::fixtures::DbFixtures;
+    use manifesto_domain::{ProjectListFilters, ProjectReadRepository, ProjectReadScope};
+    use manifesto_infra::repository::ProjectReadRepositoryImpl;
+    use std::collections::BTreeSet;
+
+    let (fixture, _, _, _, _) = Box::pin(setup_test_server()).await.unwrap();
+    let db = fixture.db();
+    let repository = ProjectReadRepositoryImpl::new(db.clone());
+    let [a, b, withdrawn, viewer, creator] = std::array::from_fn(|_| Uuid::new_v4());
+    let mapped = seed_org_project(db.clone(), a, creator, "private", "Scope mapped").await;
+    let direct = seed_org_project(db.clone(), b, creator, "private", "Scope direct").await;
+    let foreign = seed_org_project(db.clone(), b, creator, "private", "Scope foreign").await;
+    let blocked =
+        seed_org_project(db.clone(), withdrawn, creator, "private", "Scope blocked").await;
+    for id in [direct, blocked] {
+        DbFixtures::member()
+            .direct(id, viewer, creator)
+            .commit(db.clone())
+            .await
+            .unwrap();
+    }
+    let suspended = DbFixtures::project()
+        .organization(a, creator)
+        .status("suspended")
+        .name("Scope suspended")
+        .commit(db.clone())
+        .await
+        .unwrap()
+        .id();
+    let mut filters = ProjectListFilters {
+        search: Some("Scope".into()),
+        viewer_user_id: Some(viewer),
+        org_admin_ids: vec![withdrawn],
+        page_size: 1,
+        ..Default::default()
+    };
+    let owners = repository
+        .organization_owners(&filters, None)
+        .await
+        .unwrap();
+    let expected = BTreeSet::from([a, b, withdrawn]);
+    assert_eq!(owners, expected.iter().copied().collect::<Vec<_>>());
+    assert_eq!(
+        repository
+            .organization_owners(&filters, Some(owners[0]))
+            .await
+            .unwrap(),
+        owners[1..]
+    );
+    filters.directory = Some(Arc::new(ProjectReadScope::from([
+        (a, BTreeSet::from([mapped, foreign, suspended])),
+        (b, BTreeSet::new()),
+    ])));
+    assert_eq!(
+        repository
+            .count_with_filters(filters.clone())
+            .await
+            .unwrap(),
+        2
+    );
+    let mut ids = BTreeSet::new();
+    for page in 0..2 {
+        filters.page = page;
+        let rows = repository.list_with_filters(filters.clone()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        ids.insert(rows[0].id);
+    }
+    assert_eq!(ids, BTreeSet::from([mapped, direct]));
+    filters.page = 2;
+    assert!(repository
+        .list_with_filters(filters.clone())
+        .await
+        .unwrap()
+        .is_empty());
+    filters.directory = Some(Arc::default());
+    assert_eq!(repository.count_with_filters(filters).await.unwrap(), 0);
+}
+
 struct Certificates {
     server: ServerConfig,
     identity: String,

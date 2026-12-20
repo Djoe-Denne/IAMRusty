@@ -1,6 +1,7 @@
 use chrono::Utc;
 use std::sync::Arc;
 use uuid::Uuid;
+use validator::Validate;
 
 use hive_domain::{
     service::{MemberService, OrganizationService},
@@ -153,21 +154,77 @@ impl OrganizationUseCaseImpl {
         self
     }
 
-    async fn visible(
+    // Both endpoints are zero-based. Count only admitted rows, stopping at
+    // the first actual continuation. Never expose a raw membership count.
+    async fn visible_page(
         &self,
-        rows: Vec<Organization>,
         principal: Option<&rustycog::permission::PrincipalRef>,
-    ) -> Vec<Organization> {
-        let (Some(directory), Some(actor)) = (&self.directory, principal) else {
-            return rows;
-        };
-        let mut visible = Vec::with_capacity(rows.len());
-        for org in rows {
-            if directory.admitted(org.id, actor).await {
-                visible.push(org);
-            }
+        search: Option<&str>,
+        page: u32,
+        size: u32,
+    ) -> Result<OrganizationListResponse, ApplicationError> {
+        const BATCH: u32 = 100;
+        if !(1..=BATCH).contains(&size) {
+            return Err(ApplicationError::single_validation_error(
+                "page_size",
+                "Page size must be between 1 and 100",
+            ));
         }
-        visible
+        let offset = u64::from(page) * u64::from(size);
+        let mut seen = 0_u64;
+        let mut organizations = Vec::new();
+        let mut batch = 0_u32;
+        let more = 'pages: loop {
+            let rows = match (search, principal) {
+                (Some(query), actor) => {
+                    self.organization_service
+                        .search_organizations(query, actor.cloned(), batch, BATCH)
+                        .await
+                }
+                (None, Some(actor)) => {
+                    self.organization_service
+                        .list_user_organizations(&actor.subject, &actor.issuer, batch, BATCH)
+                        .await
+                }
+                (None, None) => {
+                    return Err(ApplicationError::Domain(DomainError::invalid_input(
+                        "PRINCIPAL_REQUIRED",
+                    )))
+                }
+            }
+            .map_err(ApplicationError::Domain)?;
+            let last = rows.len() < BATCH as usize;
+            for org in rows {
+                if let (Some(directory), Some(actor)) = (&self.directory, principal) {
+                    if !directory.admitted(org.id, actor).await {
+                        continue;
+                    }
+                }
+                if seen >= offset {
+                    if organizations.len() == size as usize {
+                        break 'pages true;
+                    }
+                    organizations.push(Self::organization_to_response(&org));
+                }
+                seen += 1;
+            }
+            if last {
+                break false;
+            }
+            batch = batch
+                .checked_add(1)
+                .ok_or_else(|| ApplicationError::internal_error("Organization page overflow"))?;
+        };
+        let total = (!more).then(|| i64::try_from(seen).unwrap_or(i64::MAX));
+        let mut pagination = PaginationResponse::new(page, size, total);
+        pagination.has_next = more && page < u32::MAX;
+        pagination.has_previous = page > 0 && seen > 0;
+        pagination.next_cursor = pagination.has_next.then(|| (page + 1).to_string());
+        pagination.previous_cursor = pagination.has_previous.then(|| (page - 1).to_string());
+        Ok(OrganizationListResponse {
+            organizations,
+            pagination,
+        })
     }
 
     async fn record_or_publish_event(
@@ -451,33 +508,13 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
         let actor = rustycog::permission::PrincipalRef::new(issuer, user_id).map_err(|_| {
             ApplicationError::Domain(DomainError::invalid_input("PRINCIPAL_INVALID"))
         })?;
-        let organizations = self
-            .organization_service
-            .list_user_organizations(&user_id, issuer, pagination.page(), pagination.page_size())
-            .await
-            .map_err(ApplicationError::Domain)?;
-        let organizations = self.visible(organizations, Some(&actor)).await;
-
-        let total_count = i64::try_from(organizations.len()).unwrap_or(i64::MAX);
-        let page = pagination.page();
-        let mut pagination_response =
-            PaginationResponse::new(page, pagination.page_size(), Some(total_count));
-        if pagination_response.has_next {
-            pagination_response.next_cursor = Some((page + 1).to_string());
-        }
-        if pagination_response.has_previous {
-            pagination_response.previous_cursor = Some((page - 1).to_string());
-        }
-
-        let organizations: Vec<OrganizationResponse> = organizations
-            .iter()
-            .map(Self::organization_to_response)
-            .collect();
-
-        Ok(OrganizationListResponse {
-            organizations,
-            pagination: pagination_response,
-        })
+        self.visible_page(
+            Some(&actor),
+            None,
+            pagination.page.unwrap_or(0),
+            pagination.page_size(),
+        )
+        .await
     }
 
     async fn search_organizations(
@@ -485,36 +522,15 @@ impl OrganizationUseCase for OrganizationUseCaseImpl {
         request: &OrganizationSearchRequest,
         principal: Option<rustycog::permission::PrincipalRef>,
     ) -> Result<OrganizationListResponse, ApplicationError> {
-        let organizations = self
-            .organization_service
-            .search_organizations(
-                &request.query,
-                principal.clone(),
-                request.page.unwrap_or(1),
-                request.page_size.unwrap_or(10),
-            )
-            .await
-            .map_err(ApplicationError::Domain)?;
-
-        let organizations = self.visible(organizations, principal.as_ref()).await;
-        let total_count = i64::try_from(organizations.len()).unwrap_or(i64::MAX);
-        let page = request.page.unwrap_or(1);
-        let mut pagination_response =
-            PaginationResponse::new(page, request.page_size.unwrap_or(10), Some(total_count));
-        if pagination_response.has_next {
-            pagination_response.next_cursor = Some((page + 1).to_string());
-        }
-        if pagination_response.has_previous {
-            pagination_response.previous_cursor = Some((page - 1).to_string());
-        }
-        let organizations: Vec<OrganizationResponse> = organizations
-            .iter()
-            .map(Self::organization_to_response)
-            .collect();
-
-        Ok(OrganizationListResponse {
-            organizations,
-            pagination: pagination_response,
-        })
+        request.validate().map_err(|_| {
+            ApplicationError::single_validation_error("search", "Invalid search term or page size")
+        })?;
+        self.visible_page(
+            principal.as_ref(),
+            Some(&request.query),
+            request.page.unwrap_or(0),
+            request.page_size.unwrap_or(10),
+        )
+        .await
     }
 }

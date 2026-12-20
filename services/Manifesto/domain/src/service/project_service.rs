@@ -17,6 +17,12 @@ pub trait ProjectService: Send + Sync {
 
     async fn delete_project(&self, id: &Uuid) -> Result<(), DomainError>;
 
+    async fn organization_owners(
+        &self,
+        filters: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError>;
+
     async fn list_projects(&self, filters: ProjectListFilters)
         -> Result<Vec<Project>, DomainError>;
 
@@ -97,6 +103,14 @@ where
         }
 
         self.project_repo.delete_by_id(id).await
+    }
+
+    async fn organization_owners(
+        &self,
+        filters: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        self.project_repo.organization_owners(filters, after).await
     }
 
     async fn list_projects(

@@ -264,7 +264,11 @@ recovery against newer positive evidence and a new login through Altair.
 The parent correlates writer effects including blocks and consumed permits.
 This fixture does not establish Microsoft AD DS or managed-device behavior.
 
-The expanded case declares 209 checks and 131 k6 HTTP requests. It has a
+The browser also lists the private project before confirmation, with
+overlapping support, after the last removal, during withdrawal and after
+approval. The provisioner submits an invalid intermediate username and
+verifies that neither the ETag nor the current value changed.
+The expanded case declares 217 checks and 133 k6 HTTP requests. It has a
 540-second process deadline including the owned controller rollout. The
 previous 360-second envelope covered only the sign-in flow. The parent
 continues to require exactly one passing observation per declared check.
@@ -473,14 +477,12 @@ bridge test does not qualify the IAM enterprise sign-in journey.
 (`strategy.matrix.shard`, `fail-fast: false`), partitioning `catalog.json` via
 `campaign.py:shard_cases`:
 
-- `transport-oauth`: `iam-health`, `iam-mtls-san`, `auth-oauth-browser`, and
-  `auth-browser-signup-setup` (publishes the `auth-browser-signup-setup` case
-  receipt and SAN restoration proof).
-- `browser-account`: seeds its own run-scoped signup accounts locally via
-  `seed_browser_accounts_fixture` (`publish_case=False`), then runs
+- `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases
+  including restoration, `auth-oauth-browser` and any other unassigned cases.
+- `browser-account`: publishes `auth-browser-signup-setup`, then runs
   `auth-provider-link-email`, `auth-profile-email-request`,
   `auth-profile-email-confirm`, `auth-browser-password-binding`,
-  `auth-password-recovery-cutoff`, and `auth-browser-totp`.
+  `auth-browser-recovery-cutoff`, and `auth-browser-totp`.
 - `enterprise-work`: seeds its own run-scoped signup accounts
   (`publish_case=False`), runs the standalone `work-connect-browser` Chromium
   pilot, then `auth-browser-logout`, `auth-work-organizations`, and
@@ -496,10 +498,13 @@ verify-tree` before reading `.k6-pr-source` on PR runs) downloads all three
 shard artifacts with `digest-mismatch: error` and invokes `reporting.py
 merge-shards`:
 
-- Verifies that all three closed shards are present, carry valid 32-hex
-  `run_id`s and `selection.json` receipts, attest identical
-  `(harness_sha, target_sha, sdk_sha, packaging_sha, images, tools)` in
-  `provenance.json`, passed `cleanup.json` (`owned_running == 0`), passed SAN
+- Requires each shard exactly once with its own 32-hex `run_id` and matching
+  `selection.json`. The harness, target, SDK, packaging revision, tools, binary
+  producer run and attempt, five artifact IDs and digests, and the digest of
+  the packaging inputs must match. Each runner validates the image IDs it
+  actually loads. The merged provenance records them per shard in
+  `shard_images` because the runners package the same inputs independently.
+- Requires successful `cleanup.json` (`owned_running == 0`), passed SAN
   restoration on `transport-oauth`, and produced every catalogue `cases/*.json`
   file.
 - Preserves cryptographic run-binding **without mutating raw case or browser
@@ -511,8 +516,9 @@ merge-shards`:
 - Uploads the unified `k6-e2e-<run>-<attempt>` campaign artifact, projects
   `k6-e2e-report-<run>-<attempt>` (Allure site, `status.json`, `badge.json`,
   and sanitized results, even when a shard failed so diagnostic reports remain
-  inspectable), and enforces `exit 1` when `needs.e2e.result != 'success'`
-  before `verify-pr-current` or `e2e-pages-stage` can proceed. For a complete
+  inspectable), and fails the job if a shard fails or the unified status
+  is missing, incomplete or failed. Check the actual `status.json` when the
+  PR listener still uses an earlier workflow revision. For a complete
   overview of all CI artifact families, see
   [CI Test Orchestration Framework and Attested Artifact Pipeline](../../../../docs/guides/ci-test-framework-and-artifacts.md).
 

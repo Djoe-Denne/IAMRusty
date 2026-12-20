@@ -1,5 +1,7 @@
 # Manifesto Service - Test Configuration
 
+local_organizations_only = true
+
 [server]
 host = "127.0.0.1"
 port = 0

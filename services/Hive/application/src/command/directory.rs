@@ -6,7 +6,10 @@ use hive_domain::port::{
     repository::directory_enrollment::{EnrollmentError, EnrollmentRequest},
 };
 use rustycog::{
-    command::{Command, CommandError, CommandErrorMapper, CommandHandler},
+    command::{
+        Command, CommandContext, CommandError, CommandErrorMapper, CommandHandler,
+        GenericCommandService,
+    },
     permission::PrincipalRef,
 };
 use serde::{Deserialize, Serialize};
@@ -146,6 +149,97 @@ pub struct ProjectDecision {
     pub action: rustycog::permission::Permission,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectReadQuery {
+    pub organization: Uuid,
+    pub actor: PrincipalRef,
+}
+
+/// One private decision surface for the standalone listener and the monolith.
+#[derive(Clone)]
+pub struct ProjectAccess(Arc<GenericCommandService>);
+
+impl ProjectAccess {
+    #[must_use]
+    pub const fn new(commands: Arc<GenericCommandService>) -> Self {
+        Self(commands)
+    }
+
+    /// # Errors
+    /// Invalid scopes and unavailable evidence cannot authorize a project.
+    pub async fn resolve(
+        &self,
+        input: ProjectDecision,
+    ) -> Result<hive_domain::port::directory::Verdict, CommandError> {
+        self.0
+            .execute_once(ResolveDirectoryAccess::new(input), CommandContext::new())
+            .await
+    }
+
+    /// # Errors
+    /// The caller must supply a complete principal and an authoritative owner.
+    pub async fn reads(
+        &self,
+        input: ProjectReadQuery,
+    ) -> Result<hive_domain::port::directory::ProjectReads, CommandError> {
+        self.0
+            .execute_once(
+                ResolveProjectReads(Uuid::new_v4(), input),
+                CommandContext::new(),
+            )
+            .await
+    }
+}
+
+pub struct ResolveProjectReads(Uuid, ProjectReadQuery);
+
+impl ResolveProjectReads {
+    pub(super) const KEY: &str = "resolve_directory_project_reads";
+}
+
+impl fmt::Debug for ResolveProjectReads {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("ResolveProjectReads([redacted])")
+    }
+}
+
+fn validate_scope(org: Uuid, actor: &PrincipalRef) -> Result<(), CommandError> {
+    if org.is_nil() || actor.subject.is_nil() || actor.validate().is_err() {
+        return Err(CommandError::validation(
+            "directory_invalid",
+            "Invalid scope",
+        ));
+    }
+    Ok(())
+}
+
+impl Command for ResolveProjectReads {
+    type Result = hive_domain::port::directory::ProjectReads;
+    fn command_id(&self) -> Uuid {
+        self.0
+    }
+    fn command_type(&self) -> &'static str {
+        Self::KEY
+    }
+    fn validate(&self) -> Result<(), CommandError> {
+        validate_scope(self.1.organization, &self.1.actor)
+    }
+}
+
+#[async_trait]
+impl CommandHandler<ResolveProjectReads> for DirectoryHandler {
+    async fn handle(
+        &self,
+        command: ResolveProjectReads,
+    ) -> Result<hive_domain::port::directory::ProjectReads, CommandError> {
+        self.0
+            .project_reads(command.1.organization, &command.1.actor)
+            .await
+            .map_err(|_| unavailable())
+    }
+}
+
 /// The request identity is allocated by Hive independently of the caller.
 pub struct ResolveDirectoryAccess(Uuid, ProjectDecision);
 
@@ -173,17 +267,13 @@ impl Command for ResolveDirectoryAccess {
         Self::KEY
     }
     fn validate(&self) -> Result<(), CommandError> {
-        if self.1.organization.is_nil()
-            || self.1.project.is_some_and(|id| id.is_nil())
-            || self.1.actor.subject.is_nil()
-            || self.1.actor.validate().is_err()
-        {
+        if self.1.project.is_some_and(|id| id.is_nil()) {
             return Err(CommandError::validation(
                 "directory_invalid",
                 "Invalid scope",
             ));
         }
-        Ok(())
+        validate_scope(self.1.organization, &self.1.actor)
     }
 }
 

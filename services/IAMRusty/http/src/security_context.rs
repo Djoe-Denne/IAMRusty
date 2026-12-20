@@ -93,12 +93,13 @@ impl IamHttpSecurityContext {
     pub fn with_directory_enrollment(
         mut self,
         config: &iam_configuration::AppConfig,
-        fence: impl FnOnce()
-            -> Arc<dyn iam_domain::port::directory_enrollment::DirectoryEnrollmentFence>,
+        commands: Arc<rustycog::command::GenericCommandService>,
     ) -> Result<Self, &'static str> {
         if config.directory_enrollment.enabled {
+            let fence =
+                iam_application::command::directory_enrollment::DirectoryCommands::new(commands);
             self.directory_enrollment = Some(
-                crate::directory_enrollment::DirectoryEnrollment::new(config, fence())?,
+                crate::directory_enrollment::DirectoryEnrollment::new(config, Arc::new(fence))?,
             );
         }
         Ok(self)

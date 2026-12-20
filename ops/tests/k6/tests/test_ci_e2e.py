@@ -748,6 +748,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(report_steps[-2]["with"]["path"], "${{ runner.temp }}/k6-e2e-site/")
         self.assertEqual(report_steps[-1]["run"], "exit 1")
         self.assertIn("needs.e2e.result != 'success'", report_steps[-1]["if"])
+        self.assertIn("steps.report.outputs.e2e_status != 'passed'", report_steps[-1]["if"])
 
     def test_shard_cases_forms_disjoint_complete_partition_including_new_standard_cases(self):
         for extra in ({}, {"future-standard-api": {"execution": "standard", "timeout_seconds": 30}}):

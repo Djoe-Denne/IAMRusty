@@ -66,6 +66,10 @@ function createPopulation(api, foreign, expect) {
   const renamed = api('PUT', path, { ...identity, userName: 'alex-renamed' }, created.version);
   expect('scim-rename', renamed.status === 200 && renamed.id === created.id && renamed.data.userName === 'alex-renamed');
   expect('scim-stale-replacement', api('PUT', path, identity, created.version).status === 412);
+  const invalid = api('PATCH', path, body(replace('userName', ''), replace('userName', 'other')), renamed.version);
+  const unchanged = api('GET', path);
+  expect('scim-atomic-invalid-rename', invalid.status === 400 && unchanged.status === 200
+    && unchanged.version === renamed.version && unchanged.data.userName === 'alex-renamed');
   const group = { schemas: [groupSchema], displayName: 'Administrators', members: [{ value: created.id }] };
   const first = api('POST', 'Groups', group);
   expect('scim-group-created', first.status === 201 && first.data.members.length === 1);
@@ -173,6 +177,7 @@ async function assertSupport(api, population, primary, projectRead, directRead, 
   expect('unknown-group-refused', unknown.status === 409);
   const preview = await primary('preview', { mapping });
   expect('project-preview-inert', preview.result === 'rule' && !preview.rule.confirmed && await projectRead.denied());
+  expect('preview-missing-from-project-list', await projectRead.listed(false));
   const rename = api('PATCH', `Groups/${second.id}`, body(replace('displayName', 'R&D')), second.version);
   expect('scim-group-rename', rename.status === 200 && rename.id === second.id && rename.data.displayName === 'R&D');
   expect('stale-preview-refused', (await primary('confirm', { preview_id: preview.rule.id })).status === 409);
@@ -180,13 +185,17 @@ async function assertSupport(api, population, primary, projectRead, directRead, 
   expect('group-id-survives-rename', latest.groups.some(g => g.id === research.id && g.label === 'R&D'));
   const rule = await grant(primary, research.id, project, 'project-rule', expect);
   expect('project-rule-allows', await projectRead.allowed());
+  expect('project-rule-discoverable', await projectRead.listed(true));
+  expect('project-rule-terminal-page', await projectRead.listed(true, 1));
   await grant(primary, administrators.id, project, 'overlap-rule', expect);
+  expect('overlap-does-not-duplicate-project', await projectRead.listed(true));
   const withdrawn = await primary('revoke', { rule_id: rule });
   expect('one-support-retained', withdrawn.rule?.confirmed === false && await projectRead.allowed());
   const remove = body({ op: 'remove', path: `members[value eq "${id}"]` });
   const original = api('GET', `Groups/${first.id}`);
   const lost = api('PATCH', `Groups/${first.id}`, remove, original.version);
   expect('last-membership-withdrawn', lost.status === 200 && !lost.data.members.length && await projectRead.denied());
+  expect('unsupported-project-hidden', await projectRead.listed(false));
   expect('manual-grant-retained', await directRead());
   await grant(primary, research.id, project, 'restored-rule', expect);
   const current = api('GET', `Groups/${second.id}`);
@@ -248,7 +257,16 @@ async function lifecycle(owner, archiveOwner, user, fixture, archive, userId, he
   expect('project-owned-by-organization', project.status === 201 && json(project)?.owner_id === fixture.organization
     && uuid.test(id));
   const get = () => bound(user, 'GET', `${projects}/${id}`, null);
-  const projectRead = { id, allowed: async () => (await get()).value?.id === id,
+  const listed = async (granted, page = 0) => {
+    const path = `${projects}?owner_id=${fixture.organization}&limit=1&cursor=${page}`;
+    const { status, value } = await bound(user, 'GET', path, null);
+    const visible = granted && page === 0;
+    return status === 200 && Array.isArray(value?.data) && value.data.length === Number(visible)
+      && (!visible || value.data[0]?.id === id)
+      && value.pagination?.total_count === Number(granted)
+      && value.pagination.has_more === false && value.pagination.next_cursor === null;
+  };
+  const projectRead = { id, listed, allowed: async () => (await get()).value?.id === id,
     denied: async () => (await get()).status === 403 };
   const direct = () => read(fixture.organization);
   expect('directory-next-generation', directoryPhase(fixture, 'managed'));
@@ -277,6 +295,7 @@ async function lifecycle(owner, archiveOwner, user, fixture, archive, userId, he
   expect('scim-deactivated', inactive.status === 200 && inactive.data.active === false);
   expect('blocked-session-loses-direct-and-mapped', await denied(fixture.organization) && await projectRead.denied()
     && (await primary('check_withdrawal', account)).effective);
+  expect('withdrawal-hides-project-total-and-cursor', await projectRead.listed(false));
   expect('other-organization-usable', await read(fixture.other));
   const active = api('PATCH', population.path, body(replace('active', true)), inactive.version);
   const stale = api('PATCH', population.path, body(replace('active', false)), inactive.version);
@@ -287,6 +306,7 @@ async function lifecycle(owner, archiveOwner, user, fixture, archive, userId, he
   const approved = await primary('approve', { review_id: review.preview.id });
   expect('access-recomputed-after-approval', approved.applied_revision === review.preview.revision + 1
     && await projectRead.allowed() && await direct());
+  expect('approved-project-discoverable', await projectRead.listed(true));
   cleanup(api, foreign, population, expect);
   expect('removal-blocks-manual-grant', await denied(fixture.organization) && await projectRead.denied());
 }

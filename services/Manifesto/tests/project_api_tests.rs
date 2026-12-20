@@ -449,6 +449,21 @@ async fn test_list_projects_returns_paginated_results() {
     );
 }
 
+#[tokio::test]
+#[serial]
+async fn replicas_cannot_mix_managed_and_local_organization_authority() {
+    use manifesto_infra::directory::bind_directory_mode;
+    let (fixture, _, _, _, _) = setup_test_server().await.expect("local-only replica");
+    let writer = fixture.db();
+    bind_directory_mode(&writer, false)
+        .await
+        .expect("same authority");
+    assert!(bind_directory_mode(&writer, true).await.is_err());
+    bind_directory_mode(&writer, false)
+        .await
+        .expect("unchanged authority");
+}
+
 // =============================================================================
 // Project Update Tests
 // =============================================================================

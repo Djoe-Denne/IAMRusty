@@ -8,6 +8,15 @@ use crate::entity::{
 };
 use crate::value_objects::{MemberSource, OwnerType, ProjectStatus};
 
+/// Each entry admits independent grants for one owner and names only its
+/// additional directory reads.
+///
+/// Missing owners are denied, including new ones
+/// appearing between the owner scan and the final project query.
+pub type ProjectReadScope = std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>;
+
+pub const OWNER_BATCH: usize = 64;
+
 #[derive(Debug, Clone, Default)]
 pub struct ProjectListFilters {
     pub owner_type: Option<OwnerType>,
@@ -17,6 +26,7 @@ pub struct ProjectListFilters {
     pub viewer_user_id: Option<Uuid>,
     pub org_viewer_ids: Vec<Uuid>,
     pub org_admin_ids: Vec<Uuid>,
+    pub directory: Option<std::sync::Arc<ProjectReadScope>>,
     pub page: u32,
     pub page_size: u32,
 }
@@ -34,6 +44,13 @@ pub trait ProjectReadRepository: Send + Sync {
         owner_type: OwnerType,
         owner_id: &Uuid,
     ) -> Result<Vec<Project>, DomainError>;
+
+    /// Keyset page of distinct organization IDs only, without any grant or project content.
+    async fn organization_owners(
+        &self,
+        filters: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError>;
 
     async fn list_with_filters(
         &self,

@@ -14,6 +14,44 @@ fn unavailable<T>(_: T) -> DomainError {
     DomainError::internal_error("Organization directory decision unavailable")
 }
 
+/// Bind every replica on this writer to the same directory policy before serving requests.
+///
+/// # Errors
+/// Rejects a missing schema, writer failure or conflict with an established mode.
+pub async fn bind_directory_mode(
+    db: &DatabaseConnection,
+    uses_hive: bool,
+) -> Result<(), DomainError> {
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO manifesto_directory_mode(singleton, uses_hive) VALUES (true, $1)
+         ON CONFLICT (singleton) DO NOTHING",
+        [uses_hive.into()],
+    ))
+    .await
+    .map_err(unavailable)?;
+    // A separate statement observes the winner even when another replica
+    // initialized the row concurrently. No startup path changes its mode.
+    let current = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT uses_hive FROM manifesto_directory_mode WHERE singleton",
+        ))
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| unavailable(()))?;
+    if current
+        .try_get::<bool>("", "uses_hive")
+        .map_err(unavailable)?
+        != uses_hive
+    {
+        return Err(DomainError::invalid_input(
+            "Conflicting Manifesto directory mode",
+        ));
+    }
+    Ok(())
+}
+
 /// Authoritative project owner lookup for the HTTP authorization path.
 pub struct ProjectDirectoryChecker {
     /// Manifesto writer, independent of the permission projection.
@@ -25,12 +63,12 @@ pub struct ProjectDirectoryChecker {
 }
 
 impl ProjectDirectoryChecker {
-    async fn owner(&self, project: Uuid) -> Result<Option<Uuid>, DomainError> {
+    async fn owner(&self, project: Uuid) -> Result<Option<(Uuid, bool)>, DomainError> {
         let row = self
             .db
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "SELECT owner_type,owner_id FROM projects WHERE id=$1",
+                "SELECT owner_type,owner_id,status FROM projects WHERE id=$1",
                 [project.into()],
             ))
             .await
@@ -38,7 +76,13 @@ impl ProjectDirectoryChecker {
         let Some(row) = row else { return Ok(None) };
         let kind: String = row.try_get("", "owner_type").map_err(unavailable)?;
         match kind.as_str() {
-            "organization" => Ok(Some(row.try_get("", "owner_id").map_err(unavailable)?)),
+            "organization" => {
+                let status: String = row.try_get("", "status").map_err(unavailable)?;
+                Ok(Some((
+                    row.try_get("", "owner_id").map_err(unavailable)?,
+                    status == "suspended",
+                )))
+            }
             "personal" => Ok(None),
             _ => Err(unavailable(())),
         }
@@ -60,16 +104,16 @@ impl PermissionChecker for ProjectDirectoryChecker {
             if actor.subject != subject.user_id {
                 return Ok(false);
             }
-            if let Some(org) = self.owner(resource.object_id).await? {
+            if let Some((org, suspended)) = self.owner(resource.object_id).await? {
                 match self
                     .directory
                     .decision(org, actor, Some(resource.object_id), action)
                     .await
                 {
-                    Ok(DirectoryVerdict::Independent) => (),
-                    Ok(DirectoryVerdict::Mapped) => {
+                    Ok(DirectoryVerdict::Mapped) if !suspended => {
                         return Ok(matches!(action, Permission::Read | Permission::Write))
                     }
+                    Ok(DirectoryVerdict::Independent | DirectoryVerdict::Mapped) => (),
                     Ok(DirectoryVerdict::Denied) | Err(_) => return Ok(false),
                 }
             }
@@ -153,10 +197,56 @@ impl HttpOrganizationDirectory {
             token,
         })
     }
+    async fn resolve<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: Url,
+        input: serde_json::Value,
+        limit: usize,
+    ) -> Result<T, DomainError> {
+        let mut response = self
+            .client
+            .post(endpoint)
+            .header("x-hive-directory-decision", self.token.clone())
+            .json(&input)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(unavailable(()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(part) = response.chunk().await.map_err(unavailable)? {
+            if part.len() > limit - bytes.len() {
+                return Err(unavailable(()));
+            }
+            bytes.extend_from_slice(&part);
+        }
+        serde_json::from_slice(&bytes).map_err(unavailable)
+    }
 }
 
 #[async_trait]
 impl OrganizationDirectory for HttpOrganizationDirectory {
+    async fn project_reads(
+        &self,
+        organization: Uuid,
+        actor: &PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<Uuid>>, DomainError> {
+        actor.validate().map_err(unavailable)?;
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/hive/internal/directory/v1/project-reads");
+        let input = serde_json::json!({"organization":organization, "actor":actor});
+        // Hive permits at most 1024 confirmed rules per organization.
+        let ids: Option<Vec<Uuid>> = self.resolve(endpoint, input, 40 * 1024).await?;
+        ids.map(|ids| {
+            if ids.len() > 1024 || ids.iter().any(Uuid::is_nil) {
+                return Err(unavailable(()));
+            }
+            Ok(ids.into_iter().collect())
+        })
+        .transpose()
+    }
+
     async fn decision(
         &self,
         organization: Uuid,
@@ -165,20 +255,7 @@ impl OrganizationDirectory for HttpOrganizationDirectory {
         action: Permission,
     ) -> Result<DirectoryVerdict, DomainError> {
         actor.validate().map_err(unavailable)?;
-        let mut response = self.client.post(self.endpoint.clone())
-            .header("x-hive-directory-decision", self.token.clone())
-            .json(&serde_json::json!({"organization":organization,"actor":actor,"project":project,"action":action}))
-            .send().await.map_err(unavailable)?;
-        if response.status() != StatusCode::OK {
-            return Err(unavailable(()));
-        }
-        let mut bytes = Vec::new();
-        while let Some(part) = response.chunk().await.map_err(unavailable)? {
-            if part.len() > 64 - bytes.len() {
-                return Err(unavailable(()));
-            }
-            bytes.extend_from_slice(&part);
-        }
-        serde_json::from_slice(&bytes).map_err(unavailable)
+        let input = serde_json::json!({"organization":organization,"actor":actor,"project":project,"action":action});
+        self.resolve(self.endpoint.clone(), input, 64).await
     }
 }

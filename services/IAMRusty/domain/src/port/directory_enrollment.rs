@@ -39,6 +39,25 @@ pub struct LinkLookup {
     pub subject: Uuid,
 }
 
+impl LinkLookup {
+    /// Validate the complete scope before dispatch and at the writer boundary.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        ![
+            self.organization_id,
+            self.enrollment_id,
+            self.connection_id,
+            self.subject,
+        ]
+        .iter()
+        .any(Uuid::is_nil)
+            && (1..=256).contains(&self.issuer.len())
+            && self.issuer.trim() == self.issuer
+            && (1..=1024).contains(&self.provider_issuer.len())
+            && self.provider_issuer.trim() == self.provider_issuer
+    }
+}
+
 /// Private evidence for one explicitly confirmed work link.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

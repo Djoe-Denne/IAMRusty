@@ -6,7 +6,7 @@ use work_connect_domain::{
     is_digest,
     provisioning::{
         administration::{Action, Group, Person, Reply},
-        scim::{Collection, Kind, Record},
+        scim::group_display,
         Activity, Attributes, Facts, GroupKey, Key, PersonKey, Reason, Scope, TargetEvidence,
         MAX_RECORDS,
     },
@@ -33,15 +33,13 @@ fn correlation(source: &Source, proof: Option<&str>) -> Option<String> {
         .map(|item| item.key.to_string())
 }
 
-fn label(facts: &Facts, group: &GroupKey, attributes: &Attributes) -> Result<String, Reason> {
+fn label(group: &GroupKey, attributes: &Attributes) -> Result<String, Reason> {
     if let Key::Scim(id) = &group.1 {
-        let id = Uuid::parse_str(id.as_str()).map_err(unavailable)?;
-        let collection = Collection::new(&facts.directory, group.0);
-        let Record::Group { display, .. } = collection.get(Kind::Group, id).map_err(unavailable)?
-        else {
+        let parsed = Uuid::parse_str(id.as_str()).map_err(unavailable)?;
+        if parsed.is_nil() || parsed.to_string() != id.as_str() {
             return Err(Reason::Unavailable);
-        };
-        Ok(display)
+        }
+        group_display(attributes).map_err(unavailable)
     } else {
         String::from_utf8(attributes.as_bytes().to_vec()).map_err(unavailable)
     }
@@ -260,7 +258,7 @@ pub(super) async fn populate(
         let row = keys.get(&key.1).ok_or(Reason::Unavailable)?;
         reply.groups.push(Group {
             id: row.id,
-            label: label(facts, key, profile)?,
+            label: label(key, profile)?,
         });
     }
     Ok(())

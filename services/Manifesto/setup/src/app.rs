@@ -178,6 +178,7 @@ impl Application {
         // Setup database connection
         let db = setup_database(&config).await?;
         let db_write = db.get_write_connection();
+        manifesto_infra::directory::bind_directory_mode(&db_write, directory.is_some()).await?;
         // Refuse false-config/persistent-fence rollback BEFORE any legacy tick
         // or consumer is started, not after a background task has escaped.
         let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
@@ -519,8 +520,18 @@ async fn directory_client(
     if let Some(client) = overrides.directory {
         return Ok(Some(client));
     }
-    let Some(settings) = config.directory_access.clone() else {
-        return Ok(None);
+    let settings = match (
+        config.local_organizations_only,
+        config.directory_access.clone(),
+    ) {
+        (true, None) => return Ok(None),
+        (false, Some(settings)) => settings,
+        (false, None) => {
+            anyhow::bail!("Manifesto requires directory_access for managed organizations")
+        }
+        (true, Some(_)) => {
+            anyhow::bail!("local_organizations_only conflicts with directory_access")
+        }
     };
     let client = tokio::task::spawn_blocking(move || {
         manifesto_infra::directory::HttpOrganizationDirectory::new(
@@ -532,6 +543,43 @@ async fn directory_client(
     })
     .await??;
     Ok(Some(Arc::new(client)))
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn standalone_directory_is_required_unless_local_only_is_explicit() {
+        let mut config = AppConfig::default();
+        assert!(
+            directory_client(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+        config.local_organizations_only = true;
+        assert!(matches!(
+            directory_client(&config, ManifestoOutboundOverrides::default()).await,
+            Ok(None)
+        ));
+        config.directory_access = Some(manifesto_configuration::DirectoryAccessConfig {
+            origin: "http://invalid.example".into(),
+            ca_file: String::new(),
+            identity_file: String::new(),
+            token_file: String::new(),
+        });
+        assert!(
+            directory_client(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+        config.local_organizations_only = false;
+        assert!(
+            directory_client(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+    }
 }
 
 fn setup_permission_checker(config: &AppConfig) -> Result<Arc<dyn PermissionChecker>, Error> {
@@ -757,7 +805,8 @@ fn setup_domain(db: &DbConnectionPool, config: &AppConfig) -> Result<DomainServi
 }
 
 fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
-    let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_read_connection()));
+    // Project ownership and direct membership are authorization inputs.
+    let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_write_connection()));
     let project_write_repo = Arc::new(ProjectWriteRepositoryImpl::new(db.get_write_connection()));
     let project_repo = Arc::new(ProjectRepositoryImpl::new(
         project_read_repo,

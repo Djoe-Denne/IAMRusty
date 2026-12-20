@@ -1,6 +1,6 @@
 //! SCIM preconditions and idempotency share the existing publication lock.
 
-use super::{counter, locked, resources, step, Store};
+use super::{counter, locked, resources, step_with_view, Store};
 use sqlx::PgConnection;
 use uuid::Uuid;
 use work_connect_domain::{
@@ -152,7 +152,10 @@ async fn write_once(
         predecessor: Some(head.cursor),
         changes,
     });
-    let Committed::Source(receipt) = step(db, facts, &input, None).await.map_err(problem)? else {
+    let Committed::Source(receipt) = step_with_view(db, facts, &input, None)
+        .await
+        .map_err(problem)?
+    else {
         return Err(Problem::Unavailable);
     };
     let Outcome::Published(report) = receipt.outcome else {

@@ -1,6 +1,6 @@
 //! Durable Hive reservation before the independently committed IAM fence.
 
-use crate::port::directory::{Association, Managed, Management, Rule, RuleChange};
+use crate::port::directory::{Association, Managed, Management, RecoveryTarget, Rule, RuleChange};
 use async_trait::async_trait;
 use rustycog::permission::PrincipalRef;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,22 @@ pub trait DirectoryPolicyRepository: Send + Sync {
         receipt: &Managed,
     ) -> Result<(), EnrollmentError>;
     async fn admin(&self, actor: &PrincipalRef, organization: Uuid) -> Result<(), EnrollmentError>;
+    /// Keep a single current preview for each reviewer and organization.
+    async fn save_review(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        review: Uuid,
+        target: Option<RecoveryTarget>,
+    ) -> Result<(), EnrollmentError>;
+    /// Only an explicit empty-snapshot review returns `None`. A missing or
+    /// superseded review, or a changed association, is a conflict.
+    async fn review_target(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        review: Uuid,
+    ) -> Result<Option<(PrincipalRef, RecoveryTarget)>, EnrollmentError>;
     /// Pin exactly one current administrative grant until the source writer
     /// acknowledges consumption or irreversible retirement.
     async fn reserve_permit(

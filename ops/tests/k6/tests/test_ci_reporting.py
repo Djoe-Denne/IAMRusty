@@ -18,6 +18,7 @@ CI = Path(__file__).resolve().parents[1] / "ci"
 sys.path.insert(0, str(CI))
 import artifacts as a
 import binaries as b
+import campaign
 import evidence as e
 import image_input as images
 import reporting as r
@@ -84,6 +85,21 @@ def results(root):
     return {value["fullName"]: value for value in values}
 
 
+def packaged_images(shard):
+    images = provenance()
+    images.update(target_sha=SHA, harness_sha=H, producer_run_id=456, producer_attempt=1,
+                  entrypoint_sha256="e" * 64, runtime="ubuntu@sha256:" + "f" * 64)
+    def artifact(role, number):
+        return dict(id=100 + number, name=f"k6-binaries-{role}-456-1",
+                    digest="sha256:" + str(number) * 64, size_in_bytes=512)
+    for index, (role, data) in enumerate(images["roles"].items(), 1):
+        data.update(image_id="sha256:" + hashlib.sha256(f"{shard}/{role}".encode()).hexdigest(),
+                    artifact=artifact(role, index), dockerfile_sha256=str(index) * 64)
+        data["manifest"].update(source_sha=SHA, run_id=456, run_attempt=1)
+    images["roles"]["recovery"]["web"] = dict(artifact=artifact("web", 5), files={"aiforall-web": "a" * 64})
+    return images
+
+
 def shard_public_fixtures(shards_root):
     shards_root.mkdir()
     shard_runs = {
@@ -102,7 +118,13 @@ def shard_public_fixtures(shards_root):
             version=1, run_id=s_run, shard=shard_name, verdict="PASS",
             cleanup="PASS", restoration=restoration, completed_cases=assigned,
         ))
-        dump(s_dir, "provenance.json", dict(target_sha=SHA, harness_sha=H))
+        images = packaged_images(shard_name)
+        dump(s_dir, "provenance.json", dict(
+            target_sha=SHA, harness_sha=H, sdk_sha=images["sdk_sha"], packaging_sha=H,
+            images={role: item["image_id"] for role, item in images["roles"].items()},
+            tools={"k6": {"sha256": "9" * 64}},
+            inputs=campaign.packaging_inputs(images),
+        ))
         dump(s_dir, "cleanup.json", dict(status="PASS", owned_running=0, errors=[]))
         dump(s_dir, "correlation.json", r.CORRELATION)
         dump(s_dir, "processes.json", {case: dict(exit=0, cleanup=True) for case in assigned})
@@ -133,6 +155,21 @@ def shard_public_fixtures(shards_root):
 
 
 class ReportingTests(unittest.TestCase):
+    def test_project_publishes_the_parent_verdict_for_the_workflow_gate(self):
+        for expected in ("passed", "incomplete"):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                if expected == "passed":
+                    public_fixture(root / "source")
+                output = root / "github-output"
+                subprocess.run([
+                    sys.executable, "-B", str(CI / "reporting.py"), "project",
+                    "--source", str(root / "source"), "--directory", str(root / "site"),
+                    "--repository", "Djoe-Denne/IAMRusty", "--job-run", "123", "--attempt", "1",
+                    "--harness-sha", H, "--target-sha", SHA,
+                ], env={**os.environ, "GITHUB_OUTPUT": str(output)}, check=True)
+                self.assertEqual(output.read_text().strip(), f"e2e_status={expected}")
+
     def test_merge_shards_projects_three_independent_shard_runs_without_mutating_raw_case_receipts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -142,12 +179,55 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual(merged["cleanup"], "PASS")
             self.assertEqual(merged["restoration"], "PASS")
             self.assertEqual(merged["completed_cases"], list(e.CASES))
+            receipt = json.loads((root / "source/provenance.json").read_text())
+            self.assertEqual(set(receipt["shard_images"]), set(shard_runs))
+            self.assertNotIn("images", receipt)
             for shard_name, s_run in shard_runs.items():
+                self.assertEqual(receipt["shard_images"][shard_name]["iam"],
+                                 packaged_images(shard_name)["roles"]["iam"]["image_id"])
                 for case in r.shard_cases(e.CATALOG, shard_name):
                     raw_case = json.loads((root / "source/cases" / f"{case}.json").read_text(encoding="utf-8"))
                     self.assertEqual(raw_case["run_id"], s_run)
             metric = project(root)
             self.assertEqual((metric["status"], metric["passed"], metric["expected"]), ("passed", EXPECTED, EXPECTED))
+
+    def test_merge_requires_identical_binary_inputs_and_valid_per_shard_image_ids(self):
+        for failure in ("web", "binary", "runtime", "dockerfile", "missing-inputs", "image-id", "missing-role",
+                        "sdk", "duplicate-run", "duplicate-shard"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shard_public_fixtures(root / "shards")
+                path = root / "shards/k6-e2e-shard-browser-account-123-1"
+                value = json.loads((path / "provenance.json").read_text())
+                images = packaged_images("browser-account")
+                if failure == "web":
+                    images["roles"]["recovery"]["web"]["artifact"]["digest"] = "sha256:" + "e" * 64
+                elif failure == "binary":
+                    images["roles"]["iam"]["manifest"]["files"] = {"other": "e" * 64}
+                elif failure == "runtime":
+                    images["runtime"] = "ubuntu@sha256:" + "e" * 64
+                elif failure == "dockerfile":
+                    images["roles"]["oauth"]["dockerfile_sha256"] = "e" * 64
+                elif failure == "image-id":
+                    value["images"]["iam"] = "invalid"
+                elif failure == "missing-role":
+                    del value["images"]["oauth"]
+                elif failure == "sdk":
+                    value["sdk_sha"] = "9" * 40
+                elif failure == "duplicate-run":
+                    report = json.loads((path / "report.json").read_text())
+                    report["run_id"] = "1" * 32
+                    dump(path, "report.json", report)
+                    dump(path, "selection.json", e.selection_receipt("1" * 32, H, SHA))
+                elif failure == "duplicate-shard":
+                    shutil.copytree(path, root / "shards/other")
+                if failure == "missing-inputs":
+                    value.pop("inputs")
+                else:
+                    value["inputs"] = campaign.packaging_inputs(images)
+                dump(path, "provenance.json", value)
+                merged = r.merge_shards(root / "shards", root / "source", H, SHA)
+                self.assertEqual(merged["verdict"], "FAIL")
 
     def test_merge_shards_fails_closed_on_missing_shard_mismatched_sha_or_failed_cleanup(self):
         for failure in ("missing-shard", "target-sha-mismatch", "cleanup-fail", "case-fail"):

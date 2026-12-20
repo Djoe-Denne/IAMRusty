@@ -1,7 +1,7 @@
+pub use hive_application::command::directory::{ProjectAccess, ProjectDecision, ProjectReadQuery};
 use hive_application::command::work_connection::WorkAdministrationHandler;
 use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
-pub use hive_application::usecase::directory_policy::DirectoryPolicy;
-use hive_application::usecase::directory_policy::{DirectoryChecker, Peers};
+use hive_application::usecase::directory_policy::{DirectoryChecker, DirectoryPolicy, Peers};
 use hive_domain::port::directory::DirectoryClient;
 use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use hive_domain::port::work_connection::IamWorkConnectionClient;
@@ -123,7 +123,6 @@ pub struct Application {
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
     directory_enrollment: Option<Arc<DirectoryEnrollmentCoordinator>>,
-    directory_policy: Arc<DirectoryPolicy>,
 }
 
 impl Application {
@@ -208,7 +207,7 @@ impl Application {
 
         // A current withdrawal must override even a previously cached allow.
         let permission_checker = Arc::new(DirectoryChecker {
-            policy: directory_policy.clone(),
+            policy: directory_policy,
             independent: metered_checker(raw_checker, config.openfga.cache_ttl_seconds),
         });
 
@@ -228,7 +227,6 @@ impl Application {
             outbox_dispatcher,
             readiness,
             directory_enrollment,
-            directory_policy,
         })
     }
 
@@ -240,8 +238,8 @@ impl Application {
 
     /// Authoritative decision capability for the monolith's project boundary.
     #[must_use]
-    pub fn directory_policy(&self) -> Arc<DirectoryPolicy> {
-        self.directory_policy.clone()
+    pub fn project_access(&self) -> ProjectAccess {
+        ProjectAccess::new(self.state.command_service.clone())
     }
 
     /// Start the HTTP server.

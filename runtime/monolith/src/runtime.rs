@@ -129,7 +129,7 @@ async fn setup_manifesto(
 ) -> anyhow::Result<manifesto_setup::Application> {
     let outbound = manifesto_setup::ManifestoOutboundOverrides {
         directory: Some(Arc::new(
-            crate::in_process_directory_enrollment::ProjectDirectory(hive.directory_policy()),
+            crate::in_process_directory_enrollment::ProjectDirectory(hive.project_access()),
         )),
     };
     Box::pin(manifesto_setup::Application::with_outbound(

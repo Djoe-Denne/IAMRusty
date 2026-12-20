@@ -8,7 +8,8 @@ use hive_domain::port::repository::{
 use rustycog::core::error::DomainError;
 use sea_orm::{
     prelude::Expr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder,
+    DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    QueryTrait,
 };
 use std::sync::Arc;
 use tracing::debug;
@@ -92,6 +93,21 @@ impl OrganizationReadRepositoryImpl {
     }
 }
 
+// A public organization matches once, independently of its number of members.
+fn membership(user_id: Uuid, issuer: &str) -> Condition {
+    Condition::all().add(
+        organizations::Column::Id.in_subquery(
+            OrganizationMembers::find()
+                .filter(organization_members::Column::UserId.eq(user_id))
+                .filter(organization_members::Column::Issuer.eq(issuer))
+                .filter(Expr::cust("lower(organization_members.status) = 'active'"))
+                .select_only()
+                .column(organization_members::Column::OrganizationId)
+                .into_query(),
+        ),
+    )
+}
+
 #[async_trait]
 impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<Organization>, DomainError> {
@@ -140,11 +156,9 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
         );
 
         let organizations = Organizations::find()
-            .inner_join(OrganizationMembers)
-            .filter(organization_members::Column::UserId.eq(*user_id))
-            .filter(organization_members::Column::Issuer.eq(issuer))
-            .filter(Expr::cust("lower(organization_members.status) = 'active'"))
+            .filter(membership(*user_id, issuer))
             .order_by(organizations::Column::CreatedAt, Order::Desc)
+            .order_by(organizations::Column::Id, Order::Asc)
             .paginate(self.db.as_ref(), u64::from(page_size))
             .fetch_page(u64::from(page))
             .await
@@ -174,8 +188,6 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
                 .unwrap_or_default()
         );
 
-        let mut query = Organizations::find();
-
         let like_pattern = format!("%{name_pattern}%");
 
         // Filter public by default using settings JSON column
@@ -186,22 +198,19 @@ impl OrganizationReadRepository for OrganizationReadRepositoryImpl {
             principal
                 .validate()
                 .map_err(|_| DomainError::invalid_input("PRINCIPAL_INVALID"))?;
-            query = query.left_join(organization_members::Entity);
-            access_condition = Condition::any().add(access_condition).add(
-                Condition::all()
-                    .add(organization_members::Column::UserId.eq(principal.subject))
-                    .add(organization_members::Column::Issuer.eq(principal.issuer))
-                    .add(Expr::cust("lower(organization_members.status) = 'active'")),
-            );
+            access_condition = Condition::any()
+                .add(access_condition)
+                .add(membership(principal.subject, &principal.issuer));
         }
 
         let name_condition = organizations::Column::Name.like(&like_pattern);
 
         let full_condition = Condition::all().add(access_condition).add(name_condition);
 
-        let organizations = query
+        let organizations = Organizations::find()
             .filter(full_condition)
             .order_by(organizations::Column::CreatedAt, Order::Desc)
+            .order_by(organizations::Column::Id, Order::Asc)
             .paginate(self.db.as_ref(), u64::from(page_size))
             .fetch_page(u64::from(page))
             .await

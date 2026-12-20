@@ -97,6 +97,14 @@ impl ProjectReadRepository for RecordingProjectRepository {
         Ok(vec![])
     }
 
+    async fn organization_owners(
+        &self,
+        _: &ProjectListFilters,
+        _: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        Err(DomainError::internal_error("unexpected owner enumeration"))
+    }
+
     async fn list_with_filters(
         &self,
         filters: ProjectListFilters,
@@ -193,6 +201,7 @@ async fn project_service_forwards_search_and_viewer_filters_to_the_repository() 
             viewer_user_id: Some(viewer_user_id),
             org_viewer_ids: Vec::new(),
             org_admin_ids: Vec::new(),
+            directory: None,
             page: 2,
             page_size: 25,
         })
@@ -207,6 +216,7 @@ async fn project_service_forwards_search_and_viewer_filters_to_the_repository() 
             viewer_user_id: Some(viewer_user_id),
             org_viewer_ids: Vec::new(),
             org_admin_ids: Vec::new(),
+            directory: None,
             page: 0,
             page_size: 25,
         })

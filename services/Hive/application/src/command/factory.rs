@@ -1,5 +1,6 @@
 use super::directory::{
     DirectoryCommand, DirectoryHandler, DirectoryMapper, ResolveDirectoryAccess,
+    ResolveProjectReads,
 };
 use super::work_connection::{
     AdministerWorkConnections, WorkAdministrationHandler, WorkAdministrationMapper,
@@ -97,6 +98,11 @@ impl HiveCommandRegistryFactory {
         builder
             .register::<ResolveDirectoryAccess, _>(
                 ResolveDirectoryAccess::KEY.to_owned(),
+                Arc::new(DirectoryHandler(directory.clone())),
+                Arc::new(DirectoryMapper),
+            )
+            .register::<ResolveProjectReads, _>(
+                ResolveProjectReads::KEY.to_owned(),
                 Arc::new(DirectoryHandler(directory.clone())),
                 Arc::new(DirectoryMapper),
             )
