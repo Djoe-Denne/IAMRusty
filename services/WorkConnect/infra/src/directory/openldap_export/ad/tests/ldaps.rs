@@ -12,13 +12,22 @@ use tokio::{
 use tokio_rustls::{server::TlsStream, TlsAcceptor};
 use uuid::Uuid;
 use work_connect_domain::provisioning::{
-    export_fingerprint, Attributes, Binding, ConfigRevision, DirectoryRevision, Edge, Entry, Epoch,
-    GroupKey, Head, Issue, Key, PersonKey, Position, Snapshot, SourceKind,
+    decide, export_fingerprint, Activity, Attributes, Authority, Binding, Cause, ConfigRevision,
+    Coverage, Cut, Decision, DirectoryRevision, Edge, Entry, Epoch, Facts, GroupKey, Head, Input,
+    Issue, Key, PersonKey, Position, Publication, Snapshot, SourceKind, Stage, TargetEvidence,
 };
 use zeroize::Zeroizing;
 
 const BASE: &str = "DC=example";
 const TEAM: &str = "CN=Team,DC=example";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Export {
+    Original,
+    ChangedGuid,
+    Interrupted,
+    Revised,
+}
 
 fn tls() -> (String, TlsAcceptor) {
     let mut params = CertificateParams::new(Vec::new()).unwrap();
@@ -55,7 +64,12 @@ async fn request(connection: &mut TlsStream<TcpStream>, id: u8, matchers: &[&[u8
     assert!(length <= 4096);
     let mut data = Zeroizing::new(vec![0; length]);
     connection.read_exact(&mut data).await.unwrap();
-    assert!(data.starts_with(&[2, 1, id]));
+    // LDAP BindRequest, then SearchRequest only. Do not print the bind payload.
+    let tag = if id == 1 { 0x60 } else { 0x63 };
+    assert!(
+        data.starts_with(&[2, 1, id, tag]),
+        "unexpected operation at {id}"
+    );
     for matcher in matchers {
         assert!(
             data.windows(matcher.len()).any(|part| part == *matcher),
@@ -95,7 +109,7 @@ fn user(name: &str, id: u32, flag: &[u8]) -> Vec<u8> {
     )
 }
 
-async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, changed: bool) {
+async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, export: Export) {
     let mut tls = acceptor
         .accept(listener.accept().await.unwrap().0)
         .await
@@ -122,22 +136,38 @@ async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, ch
         ],
     )
     .await;
-    tls.write_all(
-        &[
-            user("Pat", 1024, b"512"),
-            user("Jo", 1025, b"514"),
-            done(3, true),
-        ]
-        .concat(),
-    )
-    .await
-    .unwrap();
+    let revised = matches!(export, Export::Interrupted | Export::Revised);
+    let renamed = if revised {
+        user("Patricia", 1024, b"514")
+    } else {
+        user("Pat", 1024, b"512")
+    };
+    tls.write_all(&[renamed, user("Jo", 1025, b"514"), done(3, true)].concat())
+        .await
+        .unwrap();
     request(
         &mut tls,
         4,
         &[b"objectClass", b"group", b"member;range=0-*"],
     )
     .await;
+    if export == Export::Interrupted {
+        tls.shutdown().await.unwrap();
+        return;
+    }
+    tls.write_all(&groups(revised)).await.unwrap();
+    if !revised {
+        continuation(&mut tls, export).await;
+        if export == Export::ChangedGuid {
+            return;
+        }
+    }
+    let final_id = if revised { 5 } else { 6 };
+    request(&mut tls, final_id, &[b"description"]).await;
+    tls.write_all(&seal(final_id)).await.unwrap();
+}
+
+fn groups(revised: bool) -> Vec<u8> {
     let primary = entry_with_id(
         4,
         "CN=Primary,DC=example",
@@ -147,6 +177,11 @@ async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, ch
             ("cn", b"Primary"),
         ],
     );
+    let membership: (&str, &[u8]) = if revised {
+        ("member;range=0-*", b"CN=Jo,DC=example")
+    } else {
+        ("member;range=0-0", b"CN=Pat,DC=example")
+    };
     let group = entry_with_id(
         4,
         TEAM,
@@ -154,14 +189,15 @@ async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, ch
             ("objectGUID", &Uuid::from_u128(22).to_bytes_le()),
             ("objectSid", &sid(514)),
             ("cn", b"Team"),
-            ("member;range=0-0", b"CN=Pat,DC=example"),
+            membership,
         ],
     );
-    tls.write_all(&[primary, group, done(4, true)].concat())
-        .await
-        .unwrap();
+    [primary, group, done(4, true)].concat()
+}
+
+async fn continuation(tls: &mut TlsStream<TcpStream>, export: Export) {
     request(
-        &mut tls,
+        tls,
         5,
         &[
             b"distinguishedName",
@@ -171,7 +207,11 @@ async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, ch
         ],
     )
     .await;
-    let guid = Uuid::from_u128(if changed { 23 } else { 22 });
+    let guid = Uuid::from_u128(if export == Export::ChangedGuid {
+        23
+    } else {
+        22
+    });
     let tail = entry_with_id(
         5,
         TEAM,
@@ -183,10 +223,6 @@ async fn exporter(listener: TcpListener, acceptor: TlsAcceptor, marker: Uuid, ch
     tls.write_all(&[tail, done(5, false)].concat())
         .await
         .unwrap();
-    if !changed {
-        request(&mut tls, 6, &[b"description"]).await;
-        tls.write_all(&seal(6)).await.unwrap();
-    }
 }
 
 fn expected() -> Snapshot {
@@ -213,8 +249,7 @@ fn expected() -> Snapshot {
     data
 }
 
-#[tokio::test]
-async fn ranged_groups_and_primary_membership_require_the_exact_sealed_guid() {
+fn initial() -> Head {
     let binding = Binding {
         scope: scope(),
         kind: SourceKind::Ad,
@@ -223,45 +258,122 @@ async fn ranged_groups_and_primary_membership_require_the_exact_sealed_guid() {
         config: ConfigRevision(1),
         enabled: true,
     };
-    let head = Head {
+    Head {
         binding,
         cursor: Position(0),
         revision: DirectoryRevision(0),
         needs_cut: true,
-    };
-    let data = expected();
-    let manifest = SealedExport {
-        binding,
+    }
+}
+
+fn manifest(head: Head, data: &Snapshot) -> SealedExport {
+    let position = Position(head.cursor.0 + 1);
+    SealedExport {
+        binding: head.binding,
         export_id: Uuid::new_v4(),
-        position: Position(1),
-        projection: export_fingerprint(binding, Position(1), &data),
-    };
-    for changed in [false, true] {
-        let (ca, acceptor) = tls();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("ldaps://{}", listener.local_addr().unwrap())
-            .parse()
-            .unwrap();
-        let reader = OpenLdapExport::new(
-            binding,
-            endpoint,
-            BASE.into(),
-            "CN=Reader,DC=example".into(),
-            Zeroizing::new(Uuid::new_v4().to_string()),
-            ca.as_bytes(),
-        )
+        position,
+        projection: export_fingerprint(head.binding, position, data),
+    }
+}
+
+async fn read(head: Head, seal: &SealedExport, export: Export) -> Result<Cut, Issue> {
+    let (ca, acceptor) = tls();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ldaps://{}", listener.local_addr().unwrap())
+        .parse()
         .unwrap();
-        let task = exporter(listener, acceptor, manifest.export_id, changed);
-        let result = tokio::time::timeout(Duration::from_secs(8), async {
-            let (result, ()) = tokio::join!(reader.read(head, &manifest), task);
-            result
-        })
+    let reader = OpenLdapExport::new(
+        head.binding,
+        endpoint,
+        BASE.into(),
+        "CN=Reader,DC=example".into(),
+        Zeroizing::new(Uuid::new_v4().to_string()),
+        ca.as_bytes(),
+    )
+    .unwrap();
+    let task = exporter(listener, acceptor, seal.export_id, export);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let (result, ()) = tokio::join!(reader.read(head, seal), task);
+        result
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ranged_groups_and_primary_membership_require_the_exact_sealed_guid() {
+    let head = initial();
+    let data = expected();
+    let seal = manifest(head, &data);
+    let original = read(head, &seal, Export::Original).await.unwrap();
+    assert_eq!(original.snapshot, data);
+    assert!(matches!(
+        read(head, &seal, Export::ChangedGuid).await,
+        Err(Issue::Proof)
+    ));
+}
+
+fn publish(facts: &mut Facts, cut: Cut) -> Box<Publication> {
+    facts.stage = Some(Stage::from_cut(&cut, Coverage::Complete));
+    let Decision::Publish(plan) = decide(facts, &Input::FinishCut(cut)) else {
+        panic!("sealed AD export must reconcile");
+    };
+    assert_eq!(plan.expected, facts.head);
+    plan
+}
+
+#[tokio::test]
+async fn interrupted_rename_restarts_from_the_seal_and_deactivates_the_same_guid() {
+    let head = initial();
+    let mut facts = Facts::new(head, Authority::Workload(head.binding));
+    let mut data = expected();
+    let original = read(head, &manifest(head, &data), Export::Original)
         .await
         .unwrap();
-        if changed {
-            assert!(matches!(result, Err(Issue::Proof)));
-        } else {
-            assert_eq!(result.unwrap().snapshot, data);
-        }
-    }
+    let first = publish(&mut facts, original);
+    facts.head = first.next;
+    facts.directory = first.directory;
+    facts.blocks = first.withdrawals;
+    let person = PersonKey(scope(), Key::Ad(Uuid::from_u128(1024)));
+    let direct = Edge(
+        GroupKey(scope(), Key::Ad(Uuid::from_u128(22))),
+        person.clone(),
+    );
+    let target = TargetEvidence {
+        reference: Uuid::new_v4(),
+        association_revision: 7,
+    };
+    facts.prior_targets.insert(person.clone(), target);
+    data.people.insert(
+        person.clone(),
+        Entry {
+            attributes: Attributes::new(b"Patricia").unwrap(),
+            active: Some(false),
+        },
+    );
+    assert!(data.edges.remove(&direct));
+    let seal = manifest(facts.head, &data);
+    assert!(matches!(
+        read(facts.head, &seal, Export::Interrupted).await,
+        Err(Issue::Interrupted)
+    ));
+    assert_eq!(facts.head.cursor, Position(1));
+    assert!(facts.directory.edges.contains(&direct));
+    assert!(!facts.blocks.contains_key(&person));
+    let revised = read(facts.head, &seal, Export::Revised).await.unwrap();
+    assert_eq!(revised.snapshot, data);
+    let second = publish(&mut facts, revised);
+    assert_eq!(second.next.cursor, Position(2));
+    assert_eq!(second.directory.people.len(), 2);
+    assert_eq!(
+        second.directory.people[&person].activity,
+        Activity::Inactive
+    );
+    assert_eq!(
+        second.directory.people[&person].attributes,
+        data.people[&person].attributes
+    );
+    assert_eq!(second.directory.edges, data.edges);
+    assert_eq!(second.withdrawals[&person].cause, Cause::Deactivated);
+    assert_eq!(second.withdrawals[&person].prior_target, Some(target));
 }

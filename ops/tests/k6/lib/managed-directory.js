@@ -252,6 +252,18 @@ async function lifecycle(owner, archiveOwner, user, fixture, archive, userId, he
     denied: async () => (await get()).status === 403 };
   const direct = () => read(fixture.organization);
   expect('directory-next-generation', directoryPhase(fixture, 'managed'));
+  const interrupted = await sealed('pull');
+  const retryAfter = Date.now() + 2050;
+  expect('sealed-incomplete', interrupted.state === 'incomplete' && interrupted.revision === before.revision
+    && interrupted.groups?.[0]?.id === before.groups[0].id && interrupted.report?.counts?.withdrawals === 0);
+  const retained = await sealed();
+  const effective = await sealed('check_withdrawal', account);
+  expect('sealed-prior-access-retained', retained.state === 'incomplete' && retained.revision === before.revision
+    && effective.associated && effective.active && !effective.effective && await read(fixture.archive_org));
+  expect('sealed-endpoint-restored', directoryPhase(fixture, 'resume'));
+  // The controller spaces starts by two seconds, even after a failed read.
+  const remaining = retryAfter - Date.now();
+  if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
   const ldap = await sealed('pull');
   expect('sealed-deactivation', ldap.state === 'complete' && ldap.revision === 2
     && ldap.groups[0].id === before.groups[0].id && ldap.report.counts.withdrawals === 1);

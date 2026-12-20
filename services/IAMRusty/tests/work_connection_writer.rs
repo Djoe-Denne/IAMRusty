@@ -1595,6 +1595,91 @@ async fn directory_link_lookup_requires_a_committed_latch_and_exact_issuer_pair(
 
 #[tokio::test]
 #[serial]
+async fn equal_oidc_subjects_follow_their_immutable_issuer_registrations() {
+    use iam_domain::port::repository::UserReadRepository as _;
+    use iam_infra::repository::user_read::UserReadRepositoryImpl;
+
+    let fixture = database().await;
+    let db = fixture.db();
+    let mut config = common::fixture_config(&fixture).unwrap();
+    let first = configure_registry(&mut config);
+    let second = Registration {
+        organization_id: first.organization_id,
+        ..registration(52)
+    };
+    add_slot(&mut config, "science", second);
+    let catalogue = WorkConnectionCatalogue::from_config(&config).unwrap();
+    let actor = PrincipalRef::new(config.jwt.platform_issuer(), Uuid::new_v4()).unwrap();
+    let writer = SeaOrmWorkConnectionRepository::new(db.clone());
+    let lookup = UserReadRepositoryImpl::new(db.clone());
+    let mut linked = Vec::new();
+    for target in [first, second] {
+        let (slot, provider) = catalogue
+            .browser_slot(target.organization_id, target.connection_id)
+            .unwrap();
+        let auth = admin(&actor, slot.registration);
+        let created = writer
+            .apply(slot, auth, operation(None), CREATE)
+            .await
+            .unwrap();
+        enable_fixture_connection(&db, &writer, slot, auth, created.audit.version).await;
+        // A confirmed link in the first issuer cannot serve the other one.
+        assert!(lookup
+            .find_by_provider_user_id(provider, WORK_SUBJECT)
+            .await
+            .unwrap()
+            .is_none());
+        let user = fixtures::DbFixtures::user()
+            .username(format!("oidc-{}", provider.as_str()))
+            .commit(db.clone())
+            .await
+            .unwrap();
+        db.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO provider_tokens (user_id, provider, provider_user_id, work_connection_id)
+             VALUES ($1, $2, $3, $4)",
+            [
+                user.id().into(),
+                provider.as_str().into(),
+                WORK_SUBJECT.into(),
+                target.connection_id.into(),
+            ],
+        ))
+        .await
+        .unwrap();
+        linked.push((provider, user.id()));
+    }
+    assert_ne!(linked[0].1, linked[1].1);
+    for (provider, id) in linked {
+        let selected = lookup
+            .find_by_provider_user_id(provider, WORK_SUBJECT)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.id, id);
+    }
+    // Issuer substitution with the original slug, client and slot IDs must
+    // not inherit either link after a configuration reload.
+    config.work_connections[0].issuer = "https://issuer.example/replacement".into();
+    let replaced = WorkConnectionCatalogue::from_config(&config).unwrap();
+    let (slot, _) = replaced
+        .browser_slot(first.organization_id, first.connection_id)
+        .unwrap();
+    refused(
+        &writer
+            .apply(
+                slot,
+                admin(&actor, slot.registration),
+                operation(None),
+                CREATE,
+            )
+            .await,
+        Refusal::WrongRegistration,
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn work_identity_is_readable_as_a_link_but_never_as_a_credential() {
     let fixture = database().await;
     let db = fixture.db();

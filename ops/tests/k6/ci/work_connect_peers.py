@@ -29,7 +29,7 @@ SAML_ORIGIN = f"https://localhost:{SAML_PORT}"
 BASE = "/simplesaml/"
 MAX_METADATA = 128 * 1024
 ATTEMPTS = 15
-DIRECTORY_PHASES = ("administration", "membership", "rename", "disable", "enable", "outage", "restore", "managed")
+DIRECTORY_PHASES = ("administration", "membership", "rename", "disable", "enable", "outage", "restore", "managed", "resume")
 NOVA = "nova-ldap"
 DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,),
                      "sealed-first": ("directory",), "sealed-next": ("directory",)}
@@ -261,7 +261,7 @@ def create_nova_directory(campaign):
     return {"ldap_endpoint": endpoint, "ldap_ca": ca}, password
 
 
-class _Directory:
+class _DirectoryEndpoint:
     """Operate only on the original disposable peer, never on a replacement."""
 
     def __init__(self, campaign, role="openldap"):
@@ -277,7 +277,6 @@ class _Directory:
         self.ip = pod["status"]["podIP"]
         self.offline = False
         self._endpoint(True)
-        self.subject = self._subject("alex")
 
     def _exec(self, *args, data=None, expected=0):
         # A name alone is not an ownership proof. Check the downward API UID
@@ -306,6 +305,15 @@ class _Directory:
                 return
             time.sleep(0.25)
         raise Refused("E2E_DIRECTORY_READINESS")
+
+
+class _Directory(_DirectoryEndpoint):
+    """Only the sign-in peers expose test accounts and the rename controls."""
+
+    def __init__(self, campaign, role="openldap"):
+        require(role in ("openldap", NOVA), "E2E_DIRECTORY_ROLE")
+        super().__init__(campaign, role)
+        self.subject = self._subject("alex")
 
     def _subject(self, user, *, disabled=False):
         dn = f"uid={user},dc=example,dc=org"
@@ -403,8 +411,8 @@ def directory_phases(campaign, verify_test_only, verify_membership, advance):
             verify_test_only()
         elif phase == "membership":
             verify_membership()
-        elif phase == "managed":
-            advance()
+        elif phase in ("managed", "resume"):
+            advance(phase)
         else:
             directory.apply(phase)
 

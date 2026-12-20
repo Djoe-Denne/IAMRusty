@@ -1,5 +1,6 @@
 """Disposable sealed exports, independent SCIM ingress and private directory controller."""
 from base64 import urlsafe_b64encode
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import re
@@ -10,7 +11,7 @@ from binaries import RECOVERY_ROLE, require, strict_json
 from recovery_mesh import container, secret_volume
 from runtime import NS
 from work_connect_bridge import BINARY, MOUNT, _writer
-from work_connect_peers import DIRECTORY_FILES, IMAGES, NOVA, _Directory, _deploy, _labels, _leaf
+from work_connect_peers import DIRECTORY_FILES, IMAGES, NOVA, _Directory, _DirectoryEndpoint, _deploy, _labels, _leaf
 
 SCIM_PORT = 18450
 SUFFIX = "dc=example,dc=org"
@@ -106,11 +107,12 @@ member: uid=person,{SUFFIX}
            "OPENLDAP_BOOTSTRAP_CONFIG_ROOT_PASSWORD_HASHED": "{CRYPT}!",
            "OPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED": "{CRYPT}!",
            "LDAPTLS_CACERT": DIRECTORY_FILES + "ca.crt", "LDAPTLS_REQCERT": "demand", "LDAPURI": f"ldaps://{name}:6360"}
-    probe = (f'ldapsearch -LLL -x -H "$LDAPURI" -D {READER} -y {DIRECTORY_FILES}reader '
+    probe = ('test ! -e /run/k6-offline; '
+             f'ldapsearch -LLL -x -H "$LDAPURI" -D {READER} -y {DIRECTORY_FILES}reader '
              f"-b {SUFFIX} -s base '(objectClass=*)' description | grep -Fx 'description: {marker}'")
     _deploy(campaign, role, 911, 6360, files, mounts,
             ["/run", "/tmp", "/etc/openldap/slapd.d", "/var/lib/openldap/openldap-data", "/var/lib/openldap/run"],
-            env, {"exec": {"command": ["/bin/sh", "-ec", probe]}})
+             env, {"exec": {"command": ["/bin/sh", "-ec", probe]}, "failureThreshold": 1})
     campaign.state["work_connect_peers"][role] = IMAGES["openldap"]
     campaign.r.save()
     return {"endpoint": "ldaps://" + host + ":6360", "password": password,
@@ -268,6 +270,28 @@ manifest_file = "{MOUNT}/manifest.json"
         campaign.rollout(name)
         require(campaign.pod("directory")["spec"]["volumes"][0]["secret"]["secretName"] == next_name,
                 "E2E_MANAGED_GENERATION")
+
+    @contextmanager
+    def withhold_next(self):
+        """Only change readiness on the owned second export. Its directory stays read-only."""
+        export = _uuid(self.generations[1]["manifest"]["export_id"])
+        org = _uuid(self.bindings[2]["scope"]["organization"])
+        peer = _DirectoryEndpoint(self.campaign, STAGES[1])
+        try:
+            peer._exec("mkdir", "/run/k6-offline")
+            peer._endpoint(False)
+            yield
+            observed = self.campaign.sql(
+                "SELECT count(*) FROM work_connect_openldap_runs "
+                f"WHERE organization_id='{org}' AND run='{export}' AND attempt IS NULL "
+                "AND lease_until IS NULL AND outcome::jsonb->>'Incomplete'='Interrupted'",
+                self.db, record_stage=False)
+            require(observed == "1", "E2E_DIRECTORY_INTERRUPTION")
+        finally:
+            # The acknowledgement of mkdir may have been lost. The exec and
+            # the EndpointSlice observation both require the original Pod UID.
+            peer._exec("/bin/sh", "-ec", "test ! -e /run/k6-offline || rmdir /run/k6-offline")
+            peer._endpoint(True)
 
     def effects(self):
         return strict_json(self.campaign.sql("""SELECT json_build_object(

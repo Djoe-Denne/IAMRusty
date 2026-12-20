@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-20T01:09:33Z'
+updated_date: '2026-12-20T06:12:01Z'
 labels:
   - enterprise
   - technical
@@ -56,4 +56,6 @@ Qualification update: head ef1aa49e aligns the story branch with master d7cc708;
 Delivery waiver: the user explicitly requested pushing this backlog update and merging PR #144 without waiting for a new check. The successful hosted campaign applies to head ef1aa49e and test merge 63045f1c, not to the new backlog-commit head. No admin bypass is authorized by this note.
 
 The sealed export reader now has a separate AD DS path for binary identity, explicit account status, member range continuation and primary group resolution. Representative BER fixtures are not a Microsoft qualification. See docs/contracts/controlled-directory-provisioning.md. Backend k6 E2E: required for E1–E2.
+
+2026-12-20 representative AD export: five native work-connect-infra AD tests passed, including interrupted read, restart at the original seal, same-GUID rename and explicit deactivation, removal of a direct membership, retained primary group, prior target and operation-tag checks. The LDAPS service is scripted. It does not qualify a Microsoft domain controller. See docs/contracts/controlled-directory-provisioning.md. The deployed OpenLDAP gate is tracked separately.
 <!-- SECTION:NOTES:END -->
