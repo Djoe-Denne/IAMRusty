@@ -4,6 +4,7 @@ title: >-
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
@@ -26,6 +27,8 @@ updated: 2026-12-20
 ---
 
 # Wiki Log
+
+- [2026-12-20] SCOPED_INGEST source="projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md" source_commit=a71ae9b2 pages_created=1 pages_updated=5 scope="PR #158 k6 5-shard rebalance, --local-daemon parallel packaging, standalone shared custody fixture, PR mergeable retry, ops/ci/budget_check.py mechanical CI budget gate, and hosted verification runs 50654046649 and 50654659815" taxonomy="reused existing tags"
 
 - [2026-12-19] SCOPED_INGEST source="projects/aiforall/references/session-workconnect-provisioning-20261219.md" inventory="_sources/opencode-workconnect-provisioning-20261219/inventory.json" source_commit=e0f92b26 root_sessions=1 direct_children=9 further_descendants=0 native_messages=2450 visible_records=299 pages_created=2 pages_updated=16 scope="STORY-029.02 dormant provisioning core, nine subagent handoffs, native OpenLDAP evidence, interactive k6 and admin-merge boundaries, user/developer documentation, and remaining LDAP/AD/SAML work" taxonomy="no local taxonomy; reused existing tags" private_projections_published=false hidden_reasoning_published=false raw_tool_logs_published=false full_project_sync=false
 

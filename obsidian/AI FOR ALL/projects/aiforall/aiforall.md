@@ -8,6 +8,7 @@ sources:
   - projects/iamrusty/concepts/password-verification-and-rotation.md
   - docs/contracts/enterprise-delivery.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
+  - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
   - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
@@ -59,7 +60,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 - [[projects/aiforall/concepts/organization-project-protection|Organization and KMS setup]] follows the owner, administrator and operator through key selection, protected project publication, backup verification and partial loss.
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in|Work sign-in and directory access]] explains when a verified identity becomes eligible for a group rule and how a departure blocks direct grants across sessions.
 - [[projects/iamrusty/concepts/password-verification-and-rotation|Password verification and rotation]] separates the account's verifier from the project key. Browser access requires a current session and a fresh proof.
-- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI test orchestration framework and attested artifact custody]] explains why oodhive avoids `actions/cache` `target/` sharing and `cargo-nextest`, how four immutable artifact families verify API `sha256:` digests before unzipping, and how [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|PR #157 (P1–P6)]] cut full 46-job CI + Sonar from ~28m to 17m28s (IAM max shard 14m36s → 6m33s).
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI test orchestration framework and attested artifact custody]] explains why oodhive avoids `actions/cache` `target/` sharing and `cargo-nextest`, how four immutable artifact families verify API `sha256:` digests before unzipping, how [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|PR #157 (P1–P6)]] cut full 46-job CI + Sonar from ~28m to 17m28s (IAM max shard 14m36s → 6m33s), and how [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|PR #158]] rebalanced k6 E2E into 5 `--local-daemon` shards with mechanical shard budget enforcement (`ops/ci/budget_check.py`).
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI flakiness and Sonar remediation (PR #149)]] documents why `auth-work-ldap`, `auth-oauth-browser`, Telegraph LocalStack SQS, and Web LCOV admission flaked or failed, and how they were fixed.
 - The workspace is a [[concepts/event-driven-microservice-platform]] with shared local infrastructure (Postgres, LocalStack, OpenFGA).
 - A top-level Docker Compose flow runs the services plus PostgreSQL, LocalStack, and OpenFGA.

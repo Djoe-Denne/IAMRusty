@@ -6,6 +6,7 @@ tags: [testing, ci, k6, security, ops]
 sources:
   - docs/guides/ci-test-framework-and-artifacts.md
   - docs/guides/ci-cache-and-service-lanes.md
+  - ops/ci/budget_check.py
   - ops/ci/pipeline.py
   - ops/ci/pr_scope.py
   - ops/ci/reports.py
@@ -23,12 +24,12 @@ provenance:
   inferred: 0.10
   ambiguous: 0.00
 created: 2026-12-20T10:30:00Z
-updated: 2026-12-20T10:30:00Z
+updated: 2026-12-20T18:45:00Z
 ---
 
 # CI Test Orchestration Framework and Attested Artifact Custody
 
-oodhive orchestrates Rust coverage shards, selective pull-request scopes, Clippy base-branch regression checks, and hosted 3-shard Kind E2E campaigns through a custom Python framework (`ops/ci/` and `ops/tests/k6/ci/`) rather than standard `actions/cache` `target/` sharing or `cargo-nextest` process-per-test splitting.
+oodhive orchestrates Rust coverage shards, selective pull-request scopes, Clippy base-branch regression checks, mechanical CI shard budget gates (`ops/ci/budget_check.py`), and hosted 5-shard Kind E2E campaigns through a custom Python framework (`ops/ci/` and `ops/tests/k6/ci/`) rather than standard `actions/cache` `target/` sharing or `cargo-nextest` process-per-test splitting.
 
 ## Why Not Standard Actions Caches or `cargo-nextest`?
 
@@ -59,18 +60,22 @@ oodhive orchestrates Rust coverage shards, selective pull-request scopes, Clippy
 ### 3. Non-Instrumented k6 Binary & Web Bundles (`k6-binaries-<role>-<run_id>-<attempt>`)
 
 - **Producers**: `build-iam` (`iam`), `build-oauth` (`oauth`), `build-ext-authz` (`ext-authz`), `build-monolith` (`recovery`, bundling `oodhive-monolith`, `hive-service`, `telegraph-service`, `manifesto-service`, `work-connect-service`, `sentinel-sync`, and migrations), plus `web` (`aiforall-web` + `dist/` + `source-revision`). On selective PRs, `pr_scope.py` prunes the five redundant non-producer service builds while retaining these four producer builds.
-- **Retrieval & parallel packaging**: `artifacts.py` (`push`) or `pr_qualification.py acquire` (`/k6-e2e`, after live collaborator write-permission and two-parent `verify-tree` checks) downloads all role zips in parallel (`ThreadPoolExecutor`), verifies API `sha256:` digests before extraction, and validates `aiforall.k6-binaries/v2` ELF headers (rejecting LLVM coverage instrumentation or forbidden `RUSTFLAGS`/`CARGO_PROFILE_*`). `package.py` builds the four Docker images and runs `--network none` `ldd -v` ABI probes concurrently, streams `images.tar.gz` via `gzip -1 -n`, and proves probe teardown (`cleanup.py`) before `campaign.py` loads all four images in one `kind load docker-image` call.
+- **Retrieval & parallel packaging**: `artifacts.py` (`push`) or `pr_qualification.py acquire` (`/k6-e2e`, after live collaborator write-permission, bounded transient `mergeable: null` retry, and two-parent `verify-tree` checks) downloads all role zips in parallel (`ThreadPoolExecutor`), verifies API `sha256:` digests before extraction, and validates `aiforall.k6-binaries/v2` ELF headers (rejecting LLVM coverage instrumentation or forbidden `RUSTFLAGS`/`CARGO_PROFILE_*`). `package.py` unpacks all 4 role bundles in parallel (`os.link` with `shutil.copyfile` fallback), builds the four Docker images and runs `--network none` `ldd -v` ABI probes concurrently, supports same-VM `--local-daemon` packaging (skipping the ~1.8 GB `images.tar.gz` export/load while still verifying exact `image_id`s and OCI labels via `docker image inspect`), and proves probe teardown (`cleanup.py`) before `campaign.py` loads all four images in one `kind load docker-image` call.
 
-### 4. Three-Shard Kind E2E Evidence (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
+### 4. Five-Shard Kind E2E Evidence (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
 
-- **Disjoint catalogue partition (`campaign.py:shard_cases`)**:
-  - `transport-oauth`: `iam-health`, `iam-mtls-san` (with TLS SAN restoration), `auth-oauth-browser` (Chromium), and `auth-browser-signup-setup` (publishes the signup case receipt).
-  - `browser-account`: seeds local signup accounts via `seed_browser_accounts_fixture(publish_case=False)` and runs `auth-provider-link-email`, `auth-profile-email-request`, `auth-profile-email-confirm`, `auth-browser-password-binding`, `auth-password-recovery-cutoff`, and `auth-browser-totp`.
-  - `enterprise-work`: seeds local signup accounts (`publish_case=False`), runs `work-connect-browser` (Chromium), `auth-browser-logout`, `auth-work-organizations`, and `auth-work-ldap` (Chromium across OpenLDAP Orion/Nova, SimpleSAMLphp Lyra, and Dex Vega).
-- **Non-mutating shard merge (`reporting.py merge-shards`)**: Each Kind VM generates its own unpredictable 128-bit `run_id`, embedded inside `cases/<case>.json` and Chromium sandbox witnesses (`browser.json`). In `jobs.report`, `merge_shards` verifies that all three shards are present, attest identical `(harness_sha, target_sha, sdk_sha, packaging_sha, images, tools)`, passed `cleanup.json` (`owned_running == 0`), and delivered every catalogue case file. Rather than rewriting raw `run_id` fields, `merge_shards` copies raw case receipts untouched and records `case_run_ids: {case: shard_run_id}` in the unified `report.json` so `reporting.py project` validates each summary and Chromium witness against its originating shard's `run_id`.
+- **Disjoint catalogue partition (`campaign.py:SHARD_ASSIGNMENTS`)**:
+  - `transport-oauth` (Chromium, no companions): `iam-health`, 3× `auth-envoy-san-*` (with TLS SAN restoration), `auth-oauth-browser`, and `work-connect-browser`.
+  - `browser-account` (HTTP-only, no companions): `auth-browser-signup-setup`, `auth-provider-link-email`, `auth-profile-email-request`, and `auth-profile-email-confirm`.
+  - `browser-protection` (HTTP-only, no companions): `auth-browser-totp`, `auth-browser-password-binding`, and `auth-browser-recovery-cutoff` (seeds accounts via `seed_browser_accounts_fixture`).
+  - `enterprise-custody` (HTTP-only, companions): `auth-browser-logout`, `auth-work-organizations`, and `auth-organization-custody`.
+  - `enterprise-ldap` (Chromium, companions): `auth-work-ldap` alone, with private fixtures seeding accounts, organizations, peers, and verified `shared` Hive custody (`seed_shared_custody_fixture` + `verify-shared-custody.js`) so exact scenario request cardinality stays unchanged.
+- **Non-mutating shard merge (`reporting.py merge-shards`)**: Each Kind VM generates its own unpredictable 128-bit `run_id`, embedded inside `cases/<case>.json` and Chromium sandbox witnesses (`browser.json`). In `jobs.report`, `merge_shards` verifies that all five shards are present, attest identical `(harness_sha, target_sha, sdk_sha, packaging_sha, images, tools)`, passed `cleanup.json` (`owned_running == 0`), and delivered every catalogue case file. Rather than rewriting raw `run_id` fields, `merge_shards` copies raw case receipts untouched and records `case_run_ids: {case: shard_run_id}` in the unified `report.json` so `reporting.py project` validates each summary and Chromium witness against its originating shard's `run_id`.
+- **Mechanical CI budget gate (`ops/ci/budget_check.py`)**: Enforced in `.githooks/pre-commit`, `ci.yml` (`plan` `--rust-only` + `infra-static` full), and `k6-e2e.yml` so future PRs cannot silently exceed k6 shard/case ceilings (`550s` / `225` checks per shard, `540s` / `220` per case), Rust LPT shard budgets (`320` weight / `18` targets), or workflow performance invariants (`CARGO_BUILD_JOBS <= 8`, flat DAG, `--local-daemon`).
 
 ## Related Pages
 
+- [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|k6 5-Shard Rebalance, Local-Daemon Packaging & Mechanical CI Budget Gate (PR #158)]]
 - [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|CI Acceleration P1–P6 & Hosted Benchmark (PR #157)]]
 - [[projects/aiforall/concepts/e2e-allure-pages-reporting|E2E Ubuntu — Allure et Pages sans faux vert]]
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI Flakiness Root Causes and Sonar Remediation (PR #149 & rustycog #9)]]
