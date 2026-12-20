@@ -1,10 +1,10 @@
 ---
 id: STORY-035.01
 title: Enforce immediate KMS withdrawal and verified restoration
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T07:57:43Z'
+updated_date: '2026-12-20T08:40:21Z'
 labels:
   - enterprise
   - technical
@@ -45,4 +45,12 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 Backend k6 E2E: required (E1-E3). Exercise current provider refusal, queued use, recovery-only availability, tenant isolation, and explicit verification with cost and timing evidence.
 
 The [deployed custody case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) denied new project operations and a deferred backup check after withdrawal. It observed refusal after positive use, recovery-only administration, independent organization and personal availability, no automatic reopening, positive revalidation and a redacted audit. Native OpenBao also stopped after a warm read. The published boundary covers each new admission and cannot recall previously delivered plaintext. The latency, per-operation request cost and limits are in docs/contracts/organization-custody.md. This covers the actual application paths and the storage primitive; there is no separate AI service or production scheduler qualification.
+
+Confirmed by [50600215599](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) on ad0a25c9. The queued backup check was refused after key withdrawal and succeeded only after a fresh positive revalidation. Both independent availability controls and the final revision check passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Provider refusal stops new uses at the real project and application-snapshot boundaries. Recovery requires an explicit positive check. No running work or previously disclosed plaintext is claimed to be recalled. Separate application integrations remain scoped under STORY-032.03.
+<!-- SECTION:FINAL_SUMMARY:END -->

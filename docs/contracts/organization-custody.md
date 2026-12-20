@@ -210,6 +210,12 @@ certificate restoration passed. The final GitHub revision check failed
 because `master` advanced during the campaign. These observations describe
 the tested tree, not the freshness of a later pull request.
 
+The [next run on `f09c7501`](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599)
+passed the hosted campaign and final revision check. The producer
+`50599394373`, attempt 1, supplied the binaries for merge `ad0a25c9`.
+All 52 custody controls and the same writer counts passed, along with
+the complete 17-case catalogue, SAN restoration and both cleanups.
+
 In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, median
 write and read latency for 11 records was 9.877 and 8.789 ms. Deliberate
 destruction of an old version made the dependent snapshot unrecoverable;
