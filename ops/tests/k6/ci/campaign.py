@@ -61,36 +61,66 @@ LINK_PROFILES = ("attested", "false", "omitted")
 BROWSER_SIGNUP_ACCOUNTS = BROWSER_PASSWORD_CASES | {
     f"owner-{profile}": f"link_{profile}" for profile in LINK_PROFILES
 }
-SHARDS = ("transport-oauth", "browser-account", "enterprise-work")
-BROWSER_ACCOUNT_SHARD_CASES = frozenset((
-    BROWSER_SIGNUP_CASE,
-    evidence.LINK_EMAIL_CASE,
-    *PROFILE_CASES,
-    "auth-browser-totp",
-    BROWSER_BINDING_CASE,
-    BROWSER_RECOVERY_CASE,
-))
-ENTERPRISE_WORK_SHARD_CASES = frozenset((
+SHARDS = (
+    "transport-oauth",
+    "browser-account",
+    "browser-protection",
+    "enterprise-custody",
+    "enterprise-ldap",
+)
+SHARD_ASSIGNMENTS = {
+    "transport-oauth": frozenset((
+        "iam-health",
+        "auth-envoy-san-good",
+        "auth-envoy-san-bad",
+        "auth-envoy-san-restored",
+        "auth-oauth-browser",
+        evidence.WORK_CONNECT_CASE,
+    )),
+    "browser-account": frozenset((
+        BROWSER_SIGNUP_CASE,
+        evidence.LINK_EMAIL_CASE,
+        *PROFILE_CASES,
+    )),
+    "browser-protection": frozenset((
+        "auth-browser-totp",
+        BROWSER_BINDING_CASE,
+        BROWSER_RECOVERY_CASE,
+    )),
+    "enterprise-custody": frozenset((
+        "auth-browser-logout",
+        WORK_ORGANIZATIONS,
+        evidence.CUSTODY_CASE,
+    )),
+    "enterprise-ldap": frozenset((
+        evidence.LDAP_CASE,
+    )),
+}
+COMPANION_MESH_CASES = frozenset((
     "auth-browser-logout",
     WORK_ORGANIZATIONS,
     evidence.CUSTODY_CASE,
-    evidence.WORK_CONNECT_CASE,
     evidence.LDAP_CASE,
 ))
+_ALL_ASSIGNED_CASES = frozenset().union(*SHARD_ASSIGNMENTS.values())
 
 
 def shard_cases(catalog, shard=None):
     if shard is None:
         return list(catalog)
     require(shard in SHARDS, "E2E_UNKNOWN_SHARD")
-    if shard == "browser-account":
-        return [case for case in catalog if case in BROWSER_ACCOUNT_SHARD_CASES]
-    if shard == "enterprise-work":
-        return [case for case in catalog if case in ENTERPRISE_WORK_SHARD_CASES]
-    return [
-        case for case in catalog
-        if case not in BROWSER_ACCOUNT_SHARD_CASES and case not in ENTERPRISE_WORK_SHARD_CASES
-    ]
+    assigned = SHARD_ASSIGNMENTS[shard]
+    if shard == "transport-oauth":
+        return [case for case in catalog if case in assigned or case not in _ALL_ASSIGNED_CASES]
+    return [case for case in catalog if case in assigned]
+
+
+def shard_needs_companions(catalog, shard=None):
+    return any(case in COMPANION_MESH_CASES for case in shard_cases(catalog, shard))
+
+
+def shard_needs_browser(catalog, shard=None):
+    return any(case in campaign_browser.CASES for case in shard_cases(catalog, shard))
 RESERVED_FALLBACK = """
 [session_fallback]
 token_env = "K6_IAM_FALLBACK_TOKEN"
@@ -574,6 +604,29 @@ class Campaign:
         self.state["certificate_phase"] = phase
         self.r.save()
 
+    def _run_private_fixture(self, case, payload, folder_name):
+        record = evidence.CATALOG[case]
+        require(sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256, "E2E_CATALOG_CHANGED")
+        require(sha(self.state["tools"]["k6"]["path"]) == self.state["tools"]["k6"]["sha256"],
+                "E2E_STIMULUS_TOOL_CHANGED")
+        output = new_output(str(self.root / "private" / folder_name))
+        env = stimulus_environment(output, self.root, self.state, False)
+        env["K6_CASE_ID"] = case
+        fixture = output / "private/browser-account.json"
+        write_json(fixture, payload)
+        env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
+        child = Child()
+        code = child.execute(
+            [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
+             "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
+             str(ROOT / "ops/tests/k6/scenarios" / record["script"])],
+            output=output, env=env, timeout=record["timeout_seconds"], browser=False,
+        )
+        summary_file = output / "private/summary.json"
+        require(summary_file.is_file() and not summary_file.is_symlink(), "E2E_CASE_SUMMARY_PATH")
+        evidence.accept_summary(summary_file.read_bytes(), self.state["run_id"], case, code)
+        require(child.cleanup is True, "E2E_CHILD_EVIDENCE")
+
     def _create_browser_accounts(self, cases, *, publish_case):
         require(cases == list(BROWSER_SIGNUP_ACCOUNTS)
                 and re.fullmatch(r"[a-f0-9]{32}", self.state["run_id"]), "E2E_BROWSER_FIXTURE_SELECTION")
@@ -586,27 +639,7 @@ class Campaign:
         if publish_case:
             self.scenario(BROWSER_SIGNUP_CASE, browser_account=payload)
         else:
-            record = evidence.CATALOG[BROWSER_SIGNUP_CASE]
-            require(sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256, "E2E_CATALOG_CHANGED")
-            require(sha(self.state["tools"]["k6"]["path"]) == self.state["tools"]["k6"]["sha256"],
-                    "E2E_STIMULUS_TOOL_CHANGED")
-            output = new_output(str(self.root / "private/fixture-browser-signup"))
-            env = stimulus_environment(output, self.root, self.state, False)
-            env["K6_CASE_ID"] = BROWSER_SIGNUP_CASE
-            fixture = output / "private/browser-account.json"
-            write_json(fixture, payload)
-            env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
-            child = Child()
-            code = child.execute(
-                [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
-                 "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
-                 str(ROOT / "ops/tests/k6/scenarios" / record["script"])],
-                output=output, env=env, timeout=record["timeout_seconds"], browser=False,
-            )
-            summary_file = output / "private/summary.json"
-            require(summary_file.is_file() and not summary_file.is_symlink(), "E2E_CASE_SUMMARY_PATH")
-            evidence.accept_summary(summary_file.read_bytes(), self.state["run_id"], BROWSER_SIGNUP_CASE, code)
-            require(child.cleanup is True, "E2E_CHILD_EVIDENCE")
+            self._run_private_fixture(BROWSER_SIGNUP_CASE, payload, "fixture-browser-signup")
         accounts = {}
         for item in account_inputs:
             # Observe only the writer's actual signup effects. Never seed credentials.
@@ -1008,8 +1041,9 @@ class Campaign:
             self.create(item)
         for role in ("idp", "oauth", "iam"):
             self.rollout(self.state["name"] + "-" + role)
-        recovery_mesh.create_companions(self)
-        recovery_mesh.create_projection(self)
+        if shard_needs_companions(evidence.CATALOG, self.state.get("shard")):
+            recovery_mesh.create_companions(self)
+            recovery_mesh.create_projection(self)
         replica.subscribe(self.sql)
         for role in ("ext-authz", "browser-check", "late-check", "envoy"):
             self.rollout(self.state["name"] + "-" + role)
@@ -1070,8 +1104,8 @@ class Campaign:
                  "E2E_BROWSER_SIGNUP_CASE_ORDER")
         browser_accounts = None
         if (BROWSER_SIGNUP_CASE not in selected_set
-                and selected_set.intersection({"auth-browser-logout", WORK_ORGANIZATIONS,
-                                               evidence.CUSTODY_CASE, evidence.LDAP_CASE})):
+                and selected_set.intersection({*BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE,
+                                               WORK_ORGANIZATIONS, evidence.CUSTODY_CASE, evidence.LDAP_CASE})):
             browser_accounts = self.seed_browser_accounts_fixture(list(BROWSER_SIGNUP_ACCOUNTS))
         for case, record in evidence.CATALOG.items():
             if case not in selected_set:
@@ -1118,8 +1152,13 @@ class Campaign:
             elif case == evidence.WORK_CONNECT_CASE:
                 correlation["work_connect"] = self.run_work_connect()
             elif case == evidence.LDAP_CASE:
-                require(browser_accounts is not None and WORK_ORGANIZATIONS in self.state["completed_cases"]
-                        and evidence.WORK_CONNECT_CASE in self.state["completed_cases"], "E2E_WORK_LDAP_ORDER")
+                require(browser_accounts is not None, "E2E_WORK_LDAP_ORDER")
+                if WORK_ORGANIZATIONS not in self.state["completed_cases"]:
+                    self.seed_work_organizations_fixture(browser_accounts)
+                if evidence.CUSTODY_CASE not in self.state["completed_cases"]:
+                    self.seed_shared_custody_fixture(browser_accounts["auth-browser-logout"])
+                if evidence.WORK_CONNECT_CASE not in self.state["completed_cases"]:
+                    self.seed_work_directory_fixture()
                 correlation["ldap"] = self.run_work_ldap(browser_accounts["auth-browser-logout"])
         require(self.state["completed_cases"] == selected_list, "E2E_INCOMPLETE_CASES")
         if "auth-envoy-san-good" in selected_set:
@@ -1167,6 +1206,58 @@ class Campaign:
             return state == "completed"
 
         wait_for(applied, "E2E_WORK_PROJECTION_NOT_OBSERVED", 45)
+
+    def seed_work_organizations_fixture(self, accounts):
+        run = self.state["run_id"]
+        owner, other = accounts["auth-browser-logout"], accounts["owner-attested"]
+        self._run_private_fixture("auth-browser-logout", owner, "fixture-work-logout")
+        first = self.work_organization(owner, f"k6-browser-{run}-live")
+        self._run_private_fixture(
+            WORK_ORGANIZATIONS,
+            {"run_id": run, "owner": owner, "other": other, "organization": first},
+            "fixture-work-orgs",
+        )
+        second = self.work_organization(other, f"k6-work-{run}")
+        archive = self.work_organization(other, f"k6-archive-{run}")
+        require(len({first, second, archive}) == 3, "E2E_WORK_ORGANIZATION_ISOLATION")
+        self.work_tenants = (first, second, archive)
+        self.archive_admin = other
+
+    def seed_shared_custody_fixture(self, owner):
+        from custody_lab import prepare_shared_custody
+
+        run = self.state["run_id"]
+        organization = self.work_tenants[0]
+        prepare_shared_custody(self)
+        require(sha(self.state["tools"]["k6"]["path"]) == self.state["tools"]["k6"]["sha256"],
+                "E2E_STIMULUS_TOOL_CHANGED")
+        output = new_output(str(self.root / "private/fixture-shared-custody"))
+        env = stimulus_environment(output, self.root, self.state, False)
+        fixture = output / "private/browser-account.json"
+        write_json(fixture, {"run_id": run, "owner": owner, "organization": organization})
+        env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
+        child = Child()
+        code = child.execute(
+            [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
+             "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
+             str(HERE / "verify-shared-custody.js")],
+            output=output, env=env, timeout=45, browser=False,
+        )
+        require(code == 0 and child.cleanup is True, "E2E_SHARED_CUSTODY_FIXTURE")
+        ready = self.sql(
+            f"SELECT count(*) FROM hive_custody WHERE organization_id='{organization}' "
+            "AND policy->>'mode'='shared' AND policy->>'phase'='ready'",
+            self.state["values"]["database"] + "_hive",
+        )
+        require(ready == "1", "E2E_SHARED_CUSTODY_READY")
+
+    def seed_work_directory_fixture(self):
+        from work_connect_peers import create_peers
+
+        password = secrets.token_urlsafe(32)
+        peers = create_peers(self, bridge_origin="https://127.0.0.1:18446",
+                             saml_origin="https://localhost:18447", password=password)
+        self.work_directory = (peers, password)
 
     def run_work_organizations(self, accounts):
         run = self.state["run_id"]
@@ -1501,7 +1592,11 @@ def prepare(directory, cli_directory, browser_directory, image_directory, *, sha
     images = strict_json((images_root / "verified/provenance.json").read_bytes())
     if premerge_job(os.environ):
         require(images["target_sha"] == harness, "E2E_PR_IMAGE_SHA")
-    require(sha(images_root / "verified/images.tar.gz") == images["archive_sha256"], "E2E_IMAGE_ARCHIVE_CHANGED")
+    local_daemon = images.get("archive_mode") == "local_daemon"
+    if local_daemon:
+        require(images.get("archive_sha256") is None, "E2E_IMAGE_ARCHIVE_CHANGED")
+    else:
+        require(sha(images_root / "verified/images.tar.gz") == images["archive_sha256"], "E2E_IMAGE_ARCHIVE_CHANGED")
     state = {"version": 1, "run_id": run, "name": "k6-" + run, "job_run_id": os.environ["GITHUB_RUN_ID"],
         "job_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "cluster": "k6-e2e-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"],
          "kubeconfig": str(root / "private/kubeconfig"), "tools": tools, "values": inputs.fresh(run), "images": images,
@@ -1520,11 +1615,13 @@ def prepare(directory, cli_directory, browser_directory, image_directory, *, sha
     runtime.save()
     state["browser_preflight"] = browser_profile.preflight(tools, runtime.cli)
     runtime.save()
-    campaign_browser.prepare(runtime, browser_directory)
-    try:
-        runtime.docker(["image", "load", "--input", str(images_root / "verified/images.tar.gz")], timeout=180)
-    finally:
-        runtime.observe_images()
+    if shard_needs_browser(evidence.CATALOG, shard):
+        campaign_browser.prepare(runtime, browser_directory)
+    if not local_daemon:
+        try:
+            runtime.docker(["image", "load", "--input", str(images_root / "verified/images.tar.gz")], timeout=180)
+        finally:
+            runtime.observe_images()
     for role, item in images["roles"].items():
         actual = strict_json(runtime.docker(["image", "inspect", item["tag"]]))[0]
         require(actual["Id"] == item["image_id"] and actual["Architecture"] == "amd64" and actual["Os"] == "linux", "E2E_LOADED_IMAGE_ID")

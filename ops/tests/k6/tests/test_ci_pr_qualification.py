@@ -147,6 +147,37 @@ class RevisionTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "PR_E2E_REVISION_MOVED"):
             pr.check_current(mock_api(), environment(), 42, NEXT)
 
+    def test_fetch_pull_retries_transient_null_mergeable_only(self):
+        pending = {**pull(), "mergeable": None}
+        ready = pull()
+        conflict = {**pull(), "mergeable": False}
+
+        api = Mock()
+        api.json.side_effect = [pending, pending, ready]
+        with patch.object(pr.time, "sleep") as sleep:
+            resolved = pr.fetch_pull(api, 42)
+        self.assertEqual(resolved["mergeable"], True)
+        self.assertEqual(api.json.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 4])
+
+        api = Mock()
+        api.json.side_effect = [conflict]
+        with patch.object(pr.time, "sleep") as sleep:
+            resolved = pr.fetch_pull(api, 42)
+        self.assertEqual(resolved["mergeable"], False)
+        self.assertEqual(api.json.call_count, 1)
+        sleep.assert_not_called()
+
+        api = Mock()
+        api.json.side_effect = [pending, pending, pending, pending]
+        with patch.object(pr.time, "sleep") as sleep:
+            resolved = pr.fetch_pull(api, 42)
+        self.assertIsNone(resolved["mergeable"])
+        self.assertEqual(api.json.call_count, 4)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 4, 6])
+        with self.assertRaisesRegex(Refused, "PR_E2E_MERGE_UNAVAILABLE"):
+            pr.revision(resolved, 42, REPO, 123)
+
 
 class ProducerTests(unittest.TestCase):
     def setUp(self):

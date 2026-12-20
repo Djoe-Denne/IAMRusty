@@ -12,7 +12,7 @@ description: Author, run, and diagnose oodhive functional k6 E2E tests. Load for
   fresh private summary path in the [scenario guide](../../../ops/tests/k6/scenarios/README.md).
   This command does not start a lab, rotate certificates, or prove full E2E.
 - **Complete pre-merge qualification:** After the ordinary PR builds have
-  published all three artifact bundles, an authorized repository writer
+  published all five artifact bundles, an authorized repository writer
   comments `/k6-e2e` on an internal PR targeting `master`. The separate GitHub
   Action runs the full catalogue and cleanup on a disposable Ubuntu Kind
   runner. It refuses stale, missing, expired, or incompatible artifacts; it
@@ -49,6 +49,15 @@ registration, Python or PowerShell verdict, or workflow edit.
   provisioning, owned process and resource custody, private inputs, evidence
   correlation, and cleanup. OAuth's sandbox and SAN rotation and restoration
   remain explicit lifecycles. Do not discover arbitrary JavaScript files.
+- **Enforce shard budgets mechanically:** Assign every new `catalog.json` case
+  explicitly in `ops/tests/k6/ci/campaign.py` (`SHARD_ASSIGNMENTS`) and
+  `ops/tests/k6/ci/reporting.py`, and run `python3 -B ops/ci/budget_check.py`
+  before opening a PR. Every shard must stay within the mechanical timeout
+  (`<= 550s`) and check-count (`<= 225`) ceilings, and no single scenario may
+  exceed `540s` or `220` checks. Never pile unrelated features onto an existing
+  heavy scenario (such as `auth-work-ldap`) or raise budget ceilings without
+  explicit user approval; split the scenario or add a Kind shard in
+  `.github/workflows/k6-e2e.yml` instead.
 
 ## Receive a verdict, not just an exit code
 

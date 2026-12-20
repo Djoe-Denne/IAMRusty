@@ -105,7 +105,9 @@ def shard_public_fixtures(shards_root):
     shard_runs = {
         "transport-oauth": "1" * 32,
         "browser-account": "2" * 32,
-        "enterprise-work": "3" * 32,
+        "browser-protection": "3" * 32,
+        "enterprise-custody": "4" * 32,
+        "enterprise-ldap": "5" * 32,
     }
     for shard_name, s_run in shard_runs.items():
         s_dir = shards_root / f"k6-e2e-shard-{shard_name}-123-1"
@@ -134,11 +136,11 @@ def shard_public_fixtures(shards_root):
         if shard_name == "transport-oauth":
             b_payload = dict(result=oauth_browser, container_exit=0, cleanup="PASS",
                              ldap=dict(result=None, container_exit=None, cleanup=None),
-                             work_connect=dict(result=None, container_exit=None, cleanup=None))
-        elif shard_name == "enterprise-work":
+                             work_connect=dict(result=bridge, container_exit=0, cleanup="PASS"))
+        elif shard_name == "enterprise-ldap":
             b_payload = dict(result=None, container_exit=None, cleanup=None,
                              ldap=dict(result=ldap, container_exit=0, cleanup="PASS"),
-                             work_connect=dict(result=bridge, container_exit=0, cleanup="PASS"))
+                             work_connect=dict(result=None, container_exit=None, cleanup=None))
         else:
             b_payload = dict(result=None, container_exit=None, cleanup=None,
                              ldap=dict(result=None, container_exit=None, cleanup=None),
@@ -207,7 +209,7 @@ class ReportingTests(unittest.TestCase):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 shard_public_fixtures(root / "shards")
-                path = root / "shards/k6-e2e-shard-enterprise-work-123-1"
+                path = root / "shards/k6-e2e-shard-enterprise-custody-123-1"
                 value = json.loads((path / "correlation.json").read_text())
                 if defect == "missing":
                     del value["custody"]
@@ -265,7 +267,7 @@ class ReportingTests(unittest.TestCase):
                 root = Path(directory)
                 shard_public_fixtures(root / "shards")
                 if failure == "missing-shard":
-                    shutil.rmtree(root / "shards/k6-e2e-shard-enterprise-work-123-1")
+                    shutil.rmtree(root / "shards/k6-e2e-shard-enterprise-ldap-123-1")
                 elif failure == "target-sha-mismatch":
                     prov_path = root / "shards/k6-e2e-shard-browser-account-123-1/provenance.json"
                     dump(prov_path.parent, "provenance.json", dict(target_sha="b" * 40, harness_sha=H))
@@ -273,7 +275,7 @@ class ReportingTests(unittest.TestCase):
                     c_path = root / "shards/k6-e2e-shard-transport-oauth-123-1"
                     dump(c_path, "cleanup.json", dict(status="FAIL", owned_running=1, errors=["LEAK"]))
                 else:
-                    case_path = root / "shards/k6-e2e-shard-browser-account-123-1/cases/auth-browser-totp.json"
+                    case_path = root / "shards/k6-e2e-shard-browser-protection-123-1/cases/auth-browser-totp.json"
                     case_path.unlink()
                 merged = r.merge_shards(root / "shards", root / "source", H, SHA)
                 self.assertEqual(merged["verdict"], "FAIL")
@@ -281,7 +283,7 @@ class ReportingTests(unittest.TestCase):
                 self.assertNotEqual(metric["status"], "passed")
 
     def test_shard_cannot_supply_another_shards_protection_evidence(self):
-        for owner, key in (("browser-account", "password_binding"), ("enterprise-work", "custody")):
+        for owner, key in (("browser-protection", "password_binding"), ("enterprise-custody", "custody")):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 shards = root / "shards"

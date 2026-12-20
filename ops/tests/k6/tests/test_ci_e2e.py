@@ -772,11 +772,63 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(set(flat), set(catalog))
             self.assertTrue(all(bucket for bucket in assigned))
             owners = dict(zip(c.SHARDS, assigned, strict=True))
-            self.assertIn(c.BROWSER_BINDING_CASE, owners["browser-account"])
-            self.assertEqual(owners["enterprise-work"], [
+            self.assertIn(c.BROWSER_BINDING_CASE, owners["browser-protection"])
+            self.assertIn(c.evidence.WORK_CONNECT_CASE, owners["transport-oauth"])
+            self.assertEqual(owners["enterprise-custody"], [
                 "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE,
-                c.evidence.WORK_CONNECT_CASE, c.evidence.LDAP_CASE,
             ])
+            self.assertEqual(owners["enterprise-ldap"], [c.evidence.LDAP_CASE])
+            self.assertFalse(c.shard_needs_companions(catalog, "transport-oauth"))
+            self.assertFalse(c.shard_needs_companions(catalog, "browser-account"))
+            self.assertFalse(c.shard_needs_companions(catalog, "browser-protection"))
+            self.assertTrue(c.shard_needs_companions(catalog, "enterprise-custody"))
+            self.assertTrue(c.shard_needs_companions(catalog, "enterprise-ldap"))
+            self.assertTrue(c.shard_needs_browser(catalog, "transport-oauth"))
+            self.assertFalse(c.shard_needs_browser(catalog, "browser-account"))
+            self.assertFalse(c.shard_needs_browser(catalog, "browser-protection"))
+            self.assertFalse(c.shard_needs_browser(catalog, "enterprise-custody"))
+            self.assertTrue(c.shard_needs_browser(catalog, "enterprise-ldap"))
+
+    def test_local_daemon_mode_verifies_docker_image_ids_without_tar_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "packaged"
+            source.mkdir()
+            prov = {**provenance(), "target_sha": H, "harness_sha": H, "archive_mode": "local_daemon", "archive_sha256": None}
+            for item in prov["roles"].values():
+                item["manifest"]["source_sha"] = H
+            (source / "provenance.json").write_text(json.dumps(prov), encoding="utf-8")
+            (source / "cleanup.json").write_text(json.dumps({
+                "schema": "aiforall.k6-packaging-cleanup/v1", "status": "PASS",
+                "owned_running": 0, "run_id": "123", "run_attempt": "1",
+            }), encoding="utf-8")
+            (source / "docker-resources.jsonl").write_text("{}\n", encoding="utf-8")
+            env = {
+                "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/master",
+                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": H,
+                "GITHUB_JOB": "e2e", "GITHUB_REPOSITORY": "Djoe-Denne/IAMRusty", "GITHUB_REPOSITORY_ID": "1",
+            }
+
+            def fake_inspect(argv, **_kwargs):
+                tag = argv[-1]
+                role = tag.removeprefix("local/k6-").split(":")[0]
+                return json.dumps([{
+                    "Id": prov["roles"][role]["image_id"], "Architecture": "amd64", "Os": "linux",
+                    "Config": {"Labels": {
+                        "org.opencontainers.image.revision": H,
+                        "aiforall.dev.sdk-revision": prov["sdk_sha"],
+                    }},
+                }])
+
+            with patch.object(i, "command", side_effect=fake_inspect):
+                admitted = i.from_packaging(source, root / "admitted", "123", "1", H, environment=env)
+            self.assertEqual(admitted["archive_mode"], "local_daemon")
+            self.assertFalse((root / "admitted/verified/images.tar.gz").exists())
+            with patch.object(i, "command", return_value=json.dumps([{"Id": "sha256:" + "0" * 64, "Architecture": "amd64", "Os": "linux"}])):
+                with self.assertRaisesRegex(b.Refused, "IMAGE_DAEMON_ID"):
+                    i.from_packaging(source, root / "tampered", "123", "1", H, environment=env)
+            with self.assertRaisesRegex(b.Refused, "IMAGE_ARCHIVE_HASH"):
+                i.provenance(prov, {"schema": "aiforall.k6-packaging-cleanup/v1", "status": "PASS", "owned_running": 0}, H, H)
 
     def test_private_hosted_cluster_only(self):
         with self.assertRaises(b.Refused):

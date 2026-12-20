@@ -9,10 +9,11 @@ import stat
 import zipfile
 
 from artifacts import GitHub, MAX_DOWNLOAD, positive, validate_artifact, current_ci_source, premerge_job, qualification_roles
-from binaries import ROLES, Refused, require, sha, strict_json
+from binaries import ROLES, Refused, command, require, sha, strict_json
 from package import runtime_paths
 
 FILES = {"images.tar.gz", "provenance.json", "cleanup.json", "docker-resources.jsonl"}
+LOCAL_DAEMON_FILES = {"provenance.json", "cleanup.json", "docker-resources.jsonl"}
 
 
 def admit(run, workflow_id, repository, repository_id, run_id, attempt):
@@ -25,7 +26,7 @@ def admit(run, workflow_id, repository, repository_id, run_id, attempt):
                 and run[field].get("full_name") == repository, "IMAGE_RUN_REPOSITORY")
 
 
-def provenance(value, cleanup, source_sha, packaging_sha, *, roles=ROLES):
+def provenance(value, cleanup, source_sha, packaging_sha, *, roles=ROLES, allow_local_daemon=False):
     require(value.get("schema") == "aiforall.k6-images/v1" and value.get("target_sha") == source_sha
             and value.get("harness_sha") == packaging_sha, "IMAGE_PROVENANCE")
     require(value.get("cargo_profile") == "dev" and value.get("instrumentation") == "none"
@@ -42,7 +43,11 @@ def provenance(value, cleanup, source_sha, packaging_sha, *, roles=ROLES):
         manifest = item.get("manifest", {})
         require(manifest.get("source_sha") == source_sha and manifest.get("sdk_sha") == value["sdk_sha"]
                 and manifest.get("instrumentation") == "none" and manifest.get("role") == role, "IMAGE_BINARY_PROVENANCE")
-    require(re.fullmatch(r"[a-f0-9]{64}", value.get("archive_sha256", "")), "IMAGE_ARCHIVE_HASH")
+    if allow_local_daemon and value.get("archive_mode") == "local_daemon":
+        require(value.get("archive_sha256") is None, "IMAGE_LOCAL_DAEMON_HASH")
+    else:
+        archive_hash = value.get("archive_sha256")
+        require(isinstance(archive_hash, str) and re.fullmatch(r"[a-f0-9]{64}", archive_hash), "IMAGE_ARCHIVE_HASH")
     return value
 
 
@@ -102,6 +107,18 @@ def acquire_saved(directory, run_id, attempt, source_sha, env):
     return value
 
 
+def _verify_local_daemon_images(value, source_sha):
+    for item in value["roles"].values():
+        inspected = strict_json(command(["docker", "image", "inspect", item["tag"]]).encode("utf-8"))
+        require(isinstance(inspected, list) and len(inspected) == 1, "IMAGE_DAEMON_MISSING")
+        actual = inspected[0]
+        labels = actual.get("Config", {}).get("Labels") or {}
+        require(actual.get("Id") == item["image_id"] and actual.get("Architecture") == "amd64"
+                and actual.get("Os") == "linux", "IMAGE_DAEMON_ID")
+        require(labels.get("org.opencontainers.image.revision") == source_sha
+                and labels.get("aiforall.dev.sdk-revision") == value["sdk_sha"], "IMAGE_DAEMON_PROVENANCE")
+
+
 def from_packaging(source, directory, run_id, attempt, source_sha, environment=None):
     """Same hosted job/attempt only; never admit unrelated local/saved images."""
     env = dict(os.environ if environment is None else environment)
@@ -112,22 +129,32 @@ def from_packaging(source, directory, run_id, attempt, source_sha, environment=N
     run_id, attempt = positive(run_id), positive(attempt)
     source, directory = Path(source), Path(directory)
     require(source.is_absolute() and directory.is_absolute() and not directory.exists(), "IMAGE_ACQUISITION_COLLISION")
-    for name in FILES:
+    prov_path = source / "provenance.json"
+    require(prov_path.is_file() and not prov_path.is_symlink() and 0 < prov_path.stat().st_size <= 1024**2,
+            "IMAGE_LOCAL_FILE")
+    raw_provenance = strict_json(prov_path.read_bytes())
+    local_daemon = raw_provenance.get("archive_mode") == "local_daemon"
+    required_files = LOCAL_DAEMON_FILES if local_daemon else FILES
+    for name in required_files:
         path = source / name
         require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= (MAX_DOWNLOAD if name == "images.tar.gz" else 1024**2),
                 "IMAGE_LOCAL_FILE")
     closure = strict_json((source / "cleanup.json").read_bytes())
-    value = provenance(strict_json((source / "provenance.json").read_bytes()), closure, source_sha, env["GITHUB_SHA"],
-                       roles=qualification_roles(env))
+    value = provenance(raw_provenance, closure, source_sha, env["GITHUB_SHA"],
+                       roles=qualification_roles(env), allow_local_daemon=local_daemon)
     require(closure.get("run_id") == str(run_id) and closure.get("run_attempt") == str(attempt), "IMAGE_CLEANUP_ORIGIN")
     require(all(item["tag"] == f"local/k6-{role}:k6-{run_id}-{attempt}" for role, item in value["roles"].items()), "IMAGE_TAG_ORIGIN")
-    require(sha(source / "images.tar.gz") == value["archive_sha256"], "IMAGE_PAYLOAD_HASH")
+    if local_daemon:
+        _verify_local_daemon_images(value, source_sha)
+    else:
+        require(sha(source / "images.tar.gz") == value["archive_sha256"], "IMAGE_PAYLOAD_HASH")
     directory.mkdir(mode=0o700)
     verified = directory / "verified"
     verified.mkdir(mode=0o700)
-    for name in FILES:
+    for name in required_files:
         shutil.copyfile(source / name, verified / name)
-    require(sha(verified / "images.tar.gz") == value["archive_sha256"], "IMAGE_PAYLOAD_HASH")
+    if not local_daemon:
+        require(sha(verified / "images.tar.gz") == value["archive_sha256"], "IMAGE_PAYLOAD_HASH")
     (directory / "admission.json").write_text(json.dumps(dict(mode="pr-ci-binaries" if pr else "same-ci-job", run_id=run_id,
         run_attempt=attempt, target_sha=source_sha, packaging_sha=env["GITHUB_SHA"], sdk_sha=value["sdk_sha"]), sort_keys=True), encoding="utf-8")
     return value

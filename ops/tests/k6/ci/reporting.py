@@ -417,7 +417,7 @@ def valid_shard_provenance(value):
 
 
 def merge_shards(shards_root, destination, harness_sha, target_sha):
-    """Aggregate public outputs from the closed 3-shard Kind campaign without mutating raw receipts."""
+    """Aggregate public outputs from the closed sharded Kind campaign without mutating raw receipts."""
     require(all(re.fullmatch(r"[a-f0-9]{40}", value or "") for value in (harness_sha, target_sha)),
             "MERGE_SOURCE_SHA")
     shards_root, destination = Path(shards_root), Path(destination)
@@ -538,25 +538,33 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
 
         s_corr = read(s_dir / "correlation.json") or {}
         if shard_name == "transport-oauth":
-            for key in ("san_delta", "restoration", *evidence.OAUTH_CORRELATION):
+            for key in ("san_delta", "restoration", *evidence.OAUTH_CORRELATION, "work_connect"):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
         elif shard_name == "browser-account":
-            for key in ("browser_recovery", "link_email", "password_binding"):
+            for key in ("link_email",):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
-        elif shard_name == "enterprise-work":
-            for key in ("browser_logout", "work_connect", "ldap", "custody"):
+        elif shard_name == "browser-protection":
+            for key in ("browser_recovery", "password_binding"):
+                if key in s_corr:
+                    merged_correlation[key] = s_corr[key]
+        elif shard_name == "enterprise-custody":
+            for key in ("browser_logout", "custody"):
+                if key in s_corr:
+                    merged_correlation[key] = s_corr[key]
+        elif shard_name == "enterprise-ldap":
+            for key in ("ldap",):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
 
         s_browser = read(s_dir / "browser.json") or {}
         if shard_name == "transport-oauth":
-            for key in ("launcher", "image_id", "profile", "policy", "cleanup", "container_exit", "result"):
+            for key in ("launcher", "image_id", "profile", "policy", "cleanup", "container_exit", "result", "work_connect"):
                 if key in s_browser:
                     merged_browser[key] = s_browser[key]
-        elif shard_name == "enterprise-work":
-            for key in ("work_connect", "ldap"):
+        elif shard_name == "enterprise-ldap":
+            for key in ("ldap",):
                 if key in s_browser:
                     merged_browser[key] = s_browser[key]
 

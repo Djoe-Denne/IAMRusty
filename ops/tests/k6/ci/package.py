@@ -101,24 +101,44 @@ def prepare(acquired, source, context, harness=ROOT, environment=None):
     harness_inventory = strict_json((harness / "ops/deploy/build/targets.json").read_bytes())["variable"]["inventory"]["default"]["targets"]
     roles = qualification_roles(os.environ if environment is None else environment)
     require(set(selected["artifacts"]) == set(roles), "PACKAGING_BINARY_ROLES")
+    role_specs = []
     for role in roles:
         outputs = inventory(source, role)
         dockerfile = RECOVERY_DOCKERFILE if role == RECOVERY_ROLE else target_inventory[role]["dockerfile"]
         expected_recipe = RECOVERY_DOCKERFILE if role == RECOVERY_ROLE else harness_inventory[role]["dockerfile"]
         require(outputs == inventory(harness, role) and dockerfile == expected_recipe, "HARNESS_TARGET_SEAM_MISMATCH")
+        # Only these closed packaging recipes come from the trusted harness.
+        require(dockerfile in ("services/IAMRusty/Dockerfile", "services/OAuthConnect/Dockerfile",
+                                "ops/deploy/build/Dockerfile.ext-authz", RECOVERY_DOCKERFILE), "PACKAGING_DOCKERFILE")
+        role_specs.append((role, outputs, dockerfile))
+    with ThreadPoolExecutor(max_workers=len(role_specs) or 1) as pool:
+        manifests = dict(zip(
+            (role for role, _, _ in role_specs),
+            pool.map(
+                lambda spec: unpack(
+                    acquired / (spec[0] + ".tar.gz"),
+                    context / (spec[0] + "-verified"),
+                    {**base, "role": spec[0]},
+                    spec[1],
+                ),
+                role_specs,
+            ),
+        ))
+    for role, outputs, dockerfile in role_specs:
         directory = context / (role + "-verified")
-        manifest = unpack(acquired / (role + ".tar.gz"), directory, {**base, "role": role}, outputs)
+        manifest = manifests[role]
         binaries = release
         if role == RECOVERY_ROLE:
             binaries = release / "recovery"
             binaries.mkdir()
         for name in outputs.values():
-            require(not (binaries / name).exists(), "DUPLICATE_DELIVERY_BINARY")
-            shutil.copyfile(directory / name, binaries / name)
-            (binaries / name).chmod(0o755)
-        # Only these closed packaging recipes come from the trusted harness.
-        require(dockerfile in ("services/IAMRusty/Dockerfile", "services/OAuthConnect/Dockerfile",
-                                "ops/deploy/build/Dockerfile.ext-authz", RECOVERY_DOCKERFILE), "PACKAGING_DOCKERFILE")
+            dest = binaries / name
+            require(not dest.exists(), "DUPLICATE_DELIVERY_BINARY")
+            try:
+                os.link(directory / name, dest)
+            except OSError:
+                shutil.copyfile(directory / name, dest)
+            dest.chmod(0o755)
         target = context / dockerfile
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(harness / dockerfile, target)
@@ -249,7 +269,7 @@ def save_images(tags, path):
                     child.wait(timeout=10)
 
 
-def package(acquired, source, output):
+def package(acquired, source, output, *, local_daemon=False):
     output = Path(output)
     require(output.is_absolute() and not output.exists(), "PACKAGING_OUTPUT_EXISTS")
     output.mkdir(mode=0o700)
@@ -283,9 +303,13 @@ def package(acquired, source, output):
             tag, identity, abi_receipt = results[role]
             record.update(image_id=identity, tag=tag, abi=abi_receipt)
             tags.append(tag)
-        archive = output / "images.tar.gz"
-        save_images(tags, archive)
-        provenance["archive_sha256"] = sha(archive)
+        if local_daemon:
+            provenance["archive_mode"] = "local_daemon"
+            provenance["archive_sha256"] = None
+        else:
+            archive = output / "images.tar.gz"
+            save_images(tags, archive)
+            provenance["archive_sha256"] = sha(archive)
         provenance["qualification"] = "PACKAGING_AND_ABI_ONLY_NOT_E2E"
     except Refused as error:
         provenance["failure"] = str(error)
@@ -306,9 +330,11 @@ def main():
     parser.add_argument("--acquired", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--local-daemon", action="store_true",
+                        help="Keep verified images in the local Docker daemon without writing images.tar.gz")
     args = parser.parse_args()
     try:
-        package(args.acquired, args.source, args.output)
+        package(args.acquired, args.source, args.output, local_daemon=args.local_daemon)
     except Refused as error:
         raise SystemExit("Verified image packaging failed: " + str(error)) from None
     except Exception:
