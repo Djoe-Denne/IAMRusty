@@ -58,7 +58,7 @@ static_resources:
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route
                         - match:
-                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/(orion|nova)/(callback|test-callback|signup-callback)$'}
+                            safe_regex: {google_re2: {}, regex: '^/iam/api/auth/(orion|nova|lyra|vega)/(callback|test-callback|signup-callback)$'}
                             headers: [{name: ':method', string_match: {exact: GET}}]
                           route: {cluster: iam}
                           typed_per_filter_config: *public_route

@@ -70,8 +70,8 @@ function inputs() {
 
 const fixture = inputs();
 const federated = [
-  { ...fixture.saml, protocol: 'saml', label: 'Lyra SAML' },
-  { ...fixture.oidc, protocol: 'oidc', label: 'Vega OIDC' },
+  { ...fixture.saml, protocol: 'saml', slug: 'lyra', label: 'Lyra SAML' },
+  { ...fixture.oidc, protocol: 'oidc', slug: 'vega', label: 'Vega OIDC' },
 ];
 const scope = `/hive/api/organizations/${fixture.organization}`;
 const admin = `${scope}/work-connections`;
@@ -370,19 +370,29 @@ async function providerReturn(page, profile, destination, selector) {
 async function activateFederated(page, profile) {
   const path = `${admin}/${profile.connection}`;
   const draft = await change(page, admin, { registration_id: profile.registration, label: profile.label });
-  if (draft.status !== 201 || draft.value?.connection_id !== profile.connection) throw new Error('WORK_DRAFT');
+  if (draft.status !== 201 || draft.value?.connection_id !== profile.connection
+      || draft.value.fact !== 'created' || draft.value.generation !== 0) throw new Error('WORK_DRAFT');
   const test = await change(page, `${path}/test`, { revision: 1 }, draft.etag);
   if (test.status !== 202 || !uuid.test(test.value?.test_id)) throw new Error('WORK_TEST');
   const start = await bound(page, 'POST', '/iam/api/browser/enterprise/test/start',
     { test_id: test.value.test_id }, 'enterprise_test_start');
   const endpoint = profile.protocol === 'oidc' ? `${dexIssuer}/auth?` : `${samlIssuer}/authorize?`;
-  if (start.status !== 200 || !start.value?.authorization_url?.startsWith(endpoint)) throw new Error('WORK_START');
+  expect(`${profile.protocol}-start`, start.status === 200 && start.value?.authorization_url?.startsWith(endpoint));
+  const callback = `${origin}/iam/api/auth/${profile.slug}/test-callback?`;
+  const statuses = [];
+  page.on('response', (res) => {
+    if (res.url().startsWith(callback) && res.request().method() === 'GET'
+        && res.request().isNavigationRequest()) statuses.push(res.status());
+  });
   await page.goto(start.value.authorization_url);
-  if (!await providerReturn(page, profile, settings, 'main h1') || !await account(page)) throw new Error('WORK_RETURN');
+  const returned = await providerReturn(page, profile, settings, 'main h1');
+  expect(`${profile.protocol}-callback`, statuses.length === 1 && statuses[0] === 303
+    && returned && await account(page));
   const finish = await change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
+  if (finish.status !== 200 || finish.value?.status !== 'verified') throw new Error('WORK_TEST_RESULT');
   const enable = await change(page, `${path}/enable`, { revision: 1 }, finish.etag);
-  expect(`${profile.protocol}-verified`, finish.status === 200 && finish.value?.status === 'verified'
-    && enable.status === 200 && enable.value?.fact === 'enabled');
+  expect(`${profile.protocol}-verified`, enable.status === 200 && enable.value?.fact === 'enabled'
+    && enable.value.connection_id === profile.connection && enable.value.revision === 1);
 }
 
 async function linkFederated(page, profile, entry) {
