@@ -16,6 +16,8 @@ const origin = target.origin;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const issuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion';
 const secondIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/nova';
+const samlIssuer = 'https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/lyra';
+const dexIssuer = 'https://work-dex.aiforall-local-full.svc.cluster.local:18449/dex';
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
@@ -52,8 +54,10 @@ function inputs() {
         || !target.secureCookie || __ENV.K6_RUN_ID !== target.run_id) throw new Error();
     const data = JSON.parse(raw);
     const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
-      data.second.registration, data.second.connection];
+      data.second.registration, data.second.connection, data.saml.registration, data.saml.connection,
+      data.oidc.registration, data.oidc.connection];
     if (data.run_id !== target.run_id || data.issuer !== issuer
+        || data.saml.issuer !== samlIssuer || data.oidc.issuer !== dexIssuer
         || data.second.issuer !== secondIssuer || !/^[\w-]{43}$/.test(data.second.directory_password)
         || data.second.directory_password === data.directory_password
         || data.owner.email !== `${target.run_id}-auth-browser-logout@example.invalid`
@@ -65,13 +69,17 @@ function inputs() {
 }
 
 const fixture = inputs();
+const federated = [
+  { ...fixture.saml, protocol: 'saml', label: 'Lyra SAML' },
+  { ...fixture.oidc, protocol: 'oidc', label: 'Vega OIDC' },
+];
 const scope = `/hive/api/organizations/${fixture.organization}`;
 const admin = `${scope}/work-connections`;
 const connection = `${admin}/${fixture.connection}`;
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: '225s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
+    maxDuration: '345s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
@@ -191,7 +199,7 @@ function change(page, path, body, etag, id = crypto.randomUUID()) {
   });
 }
 
-async function visible(page, entry, enabled, nova = false) {
+async function visible(page, entry, enabled, nova = false, federation = false) {
   const choices = await page.evaluate(async (entry) => {
     const response = await fetch('/iam/api/browser/enterprise/connections', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
@@ -199,7 +207,8 @@ async function visible(page, entry, enabled, nova = false) {
     });
     return response.status === 200 ? (await response.json()).connections : null;
   }, entry);
-  return Array.isArray(choices) && choices.length === Number(enabled) + Number(nova)
+  return Array.isArray(choices) && choices.length === Number(enabled) + Number(nova) + (federation ? 2 : 0)
+    && (!federation || federated.every((p) => choices.some((c) => c.connection_id === p.connection && c.label === p.label)))
     && (!enabled || choices.some((c) => c.connection_id === fixture.connection && c.label === 'Annuaire Orion'))
     && (!nova || choices.some((c) => c.connection_id === fixture.second.connection && c.label === 'Annuaire Nova'));
 }
@@ -275,8 +284,9 @@ async function suspendAndResume(page, entry, draft) {
 
 async function activate(page, context) {
   const list = await bound(page, 'GET', admin, null);
-  expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 2
-    && [fixture, fixture.second].every((p) => list.value.registrations.some((r) => r.registration_id === p.registration))
+  expect('approved-registration', list.status === 200 && list.value?.registrations?.length === 4
+    && [fixture, fixture.second, ...federated].every((p) => list.value.registrations.some((r) =>
+      r.registration_id === p.registration && r.protocol === (p.protocol || 'ldap')))
     && list.value.connections.length === 0);
   const draft = await change(page, admin, { registration_id: fixture.registration, label: 'Annuaire Orion' });
   expect('inactive-draft', draft.status === 201 && draft.etag === '"1"' && draft.value?.connection_id === fixture.connection
@@ -335,7 +345,79 @@ async function activate(page, context) {
   const activated = await change(page, `${admin}/${fixture.second.connection}/enable`, { revision: 1 }, tested.etag);
   expect('separate-authorities', tested.status === 200 && tested.value?.status === 'verified'
     && activated.status === 200 && activated.value?.fact === 'enabled' && await visible(page, reference.value.entry, true, true));
+  for (const profile of federated) await activateFederated(page, profile);
   return reference.value;
+}
+
+// SimpleSAMLphp posts a signed assertion. Dex can remember consent across
+// visits; only interact with its own exact approval page.
+async function providerReturn(page, profile, destination, selector) {
+  if (profile.protocol === 'oidc') {
+    const arrived = await until(page, ({ expected, approval }) => {
+      if (location.href === expected) return true;
+      if (location.origin + location.pathname !== approval) return false;
+      const approve = document.querySelector('input[name=approval][value=approve]');
+      const button = approve?.form?.querySelector('button[type=submit]');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    }, { expected: destination, approval: `${dexIssuer}/approval` });
+    if (!arrived) return false;
+  }
+  return ready(page, destination, selector);
+}
+
+async function activateFederated(page, profile) {
+  const path = `${admin}/${profile.connection}`;
+  const draft = await change(page, admin, { registration_id: profile.registration, label: profile.label });
+  if (draft.status !== 201 || draft.value?.connection_id !== profile.connection) throw new Error('WORK_DRAFT');
+  const test = await change(page, `${path}/test`, { revision: 1 }, draft.etag);
+  if (test.status !== 202 || !uuid.test(test.value?.test_id)) throw new Error('WORK_TEST');
+  const start = await bound(page, 'POST', '/iam/api/browser/enterprise/test/start',
+    { test_id: test.value.test_id }, 'enterprise_test_start');
+  const endpoint = profile.protocol === 'oidc' ? `${dexIssuer}/auth?` : `${samlIssuer}/authorize?`;
+  if (start.status !== 200 || !start.value?.authorization_url?.startsWith(endpoint)) throw new Error('WORK_START');
+  await page.goto(start.value.authorization_url);
+  if (!await providerReturn(page, profile, settings, 'main h1') || !await account(page)) throw new Error('WORK_RETURN');
+  const finish = await change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
+  const enable = await change(page, `${path}/enable`, { revision: 1 }, finish.etag);
+  expect(`${profile.protocol}-verified`, finish.status === 200 && finish.value?.status === 'verified'
+    && enable.status === 200 && enable.value?.fact === 'enabled');
+}
+
+async function linkFederated(page, profile, entry) {
+  await page.goto(`${settings}#work=${entry}`);
+  await press(page, `Lier ${profile.label}`);
+  expect(`${profile.protocol}-confirmation`, await providerReturn(page, profile, `${settings}?link=work`, 'main h1')
+    && await until(page, (text) => document.querySelector('main')?.textContent.includes(text), 'Confirmer la liaison'));
+  await press(page, 'Confirmer la liaison');
+  expect(`${profile.protocol}-linked`, await until(page, (text) =>
+    document.querySelector('main')?.textContent.includes(text), 'Compte professionnel lié.') && await account(page));
+}
+
+async function loginFederated(profile, entry, factor) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    const failure = factor ? null : observeFailure(page, 'complete');
+    await page.goto(`${origin}/login?entry=${entry}&return_to=%2Faccount%2Fsettings`);
+    await press(page, profile.label);
+    const returned = await providerReturn(page, profile, `${origin}/login/complete?method=work`,
+      factor ? 'main input[name=code]' : 'main [role=alert]');
+    if (!factor) {
+      const result = await failure(400, 'provider_authentication_failed');
+      expect(`${profile.protocol}-unlinked`, returned && result.single && result.status && result.envelope
+        && result.reason && await signedOut(context));
+      return;
+    }
+    expect(`${profile.protocol}-local-factor`, returned && await signedOut(context));
+    await submitFactor(page, factor);
+    expect(`${profile.protocol}-return-account`, await ready(page, settings, 'main h1') && await account(page));
+    const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
+    expect(`${profile.protocol}-no-foreign-grant`, denied.status === 403 && !denied.value?.id);
+    const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+    expect(`${profile.protocol}-logout`, ended.status === 204 && ended.private && await signedOut(context));
+  } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
 // Response headers and a rendered alert do not establish that the body is
@@ -590,7 +672,7 @@ async function explicitSignup(entry, operator) {
     const forbidden = await change(page, `${connection}/suspend`, {}, `"${version}"`);
     const after = await operator.resource('GET', connection, undefined, 'after-forbidden-write');
     expect('member-cannot-suspend', forbidden.status === 403 && after.status === 200
-      && json(after)?.version === version && json(after).state === 'enabled' && await visible(page, entry, true, true));
+      && json(after)?.version === version && json(after).state === 'enabled' && await visible(page, entry, true, true, true));
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('signup-session-ended', ended.status === 204 && ended.private);
   } finally { try { await page.close(); } finally { await context.close(); } }
@@ -650,6 +732,7 @@ async function prepare(reference) {
   const page = await context.newPage();
   try {
     expect('link-owner-reauthenticated', await passwordPage(page) && await account(page));
+    for (const profile of federated) await linkFederated(page, profile, reference.entry);
     const factor = await associate(page, reference.entry);
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('prior-session-ended', ended.status === 204 && ended.private);
@@ -757,6 +840,7 @@ export default async function () {
   expect('test-only-writer-effects', directoryPhase(fixture, 'administration'));
   await refusal(reference.entry, 'cancel');
   await refusal(reference.entry, 'unlinked');
+  for (const profile of federated) await loginFederated(profile, reference.entry);
   // Independent, real password login in the existing k6 API client. Never
   // import its session into the browser under test.
   const operator = await browserSession(origin);
@@ -769,6 +853,7 @@ export default async function () {
   await revokeDuringMfa(operator, factor);
   await exerciseDirectory(reference.entry, factor);
   expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
+  for (const profile of federated) await loginFederated(profile, reference.entry, factor);
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -782,7 +867,7 @@ export default async function () {
     const detail = await bound(page, 'GET', connection, null);
     const retired = await change(page, `${connection}/revoke`, {}, detail.etag);
     expect('terminal-revocation', detail.status === 200 && detail.value?.active_revision === 3
-      && retired.status === 200 && retired.value?.fact === 'revoked' && await visible(page, reference.entry, false, true)
+      && retired.status === 200 && retired.value?.fact === 'revoked' && await visible(page, reference.entry, false, true, true)
       && (await change(page, `${connection}/test`, { revision: 3 }, retired.etag)).status === 409
       && await account(page));
     const revoked = await bound(page, 'POST', `${admin}/references/${reference.reference_id}/revoke`, {},

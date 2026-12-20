@@ -17,7 +17,7 @@ pub struct ConfiguredClient {
     pub id: String,
     /// Existing vendor-neutral v2 port, implemented by the selected profile.
     pub client: Arc<dyn FederatedOAuthClient>,
-    /// Existing key wrapper containing exactly the once-normalized secret bytes.
+    /// Work providers bind the normalized secret to their verified OIDC authority.
     pub hmac_key: HmacKey,
 }
 
@@ -55,11 +55,23 @@ pub async fn build_clients(config: &AppConfig) -> Result<Vec<ConfiguredClient>, 
                     .map_err(|_| invalid())?,
             ),
         };
+        let mut hmac_key = HmacKey::new(credentials.hmac_secret.into_inner().into_bytes());
+        if provider
+            .redirect_uris
+            .iter()
+            .any(|uri| uri.ends_with("/test-callback"))
+        {
+            let ProviderProfile::Oidc(profile) = &provider.profile else {
+                return Err(invalid());
+            };
+            hmac_key = hmac_key
+                .for_work_authority(&credentials.id, &profile.issuer, &provider.client_id)
+                .map_err(|_| invalid())?;
+        }
         clients.push(ConfiguredClient {
             id: credentials.id,
             client,
-            // The resolver already trimmed and validated these exact bytes.
-            hmac_key: HmacKey::new(credentials.hmac_secret.into_inner().into_bytes()),
+            hmac_key,
         });
     }
     Ok(clients)

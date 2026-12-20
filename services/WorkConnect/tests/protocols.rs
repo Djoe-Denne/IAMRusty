@@ -397,16 +397,19 @@ async fn ad_reader_rotation_requires_a_fresh_registration() -> Result<()> {
         catalogue.reserve(&initial).is_err(),
         "client reused a reader password"
     );
-    ensure!(first.start().await?.is_none());
+    ensure!(first.start("first").await?.is_none());
     fs::write(&path, " ")?;
     ensure!(
         register(&mut catalogue).is_err(),
         "empty reader credential accepted"
     );
     fs::write(&path, Uuid::new_v4().simple().to_string())?;
-    ensure!(matches!(first.start().await, Err(Failure::Unavailable)));
+    ensure!(matches!(
+        first.start("second").await,
+        Err(Failure::Unavailable)
+    ));
     let next = register(&mut RegistrationSecrets::new()?)?;
-    ensure!(next.start().await?.is_none());
+    ensure!(next.start("third").await?.is_none());
     fs::write(&path, vec![b'x'; 4099])?;
     ensure!(
         register(&mut catalogue).is_err(),
@@ -600,11 +603,22 @@ async fn signed_response_reservations(
     peer: &Client,
     writer: &str,
 ) -> Result<()> {
-    let original = sp.start().await?.context("SAML request")?;
-    let other = sp.start().await?.context("second SAML request")?;
+    let selector = digest("first browser");
+    let original = sp.start(&selector).await?.context("SAML request")?;
+    let other = sp
+        .start(&digest("second browser"))
+        .await?
+        .context("second SAML request")?;
     ensure!(original.pending != other.pending, "distinct SAML requests");
-    let signed = saml_post(peer, &original.location).await?;
-    let evidence = || Evidence::Assertion(signed.clone());
+    let (signed, relay_state) = saml_post(peer, &original.location).await?;
+    ensure!(
+        relay_state == selector,
+        "IdP did not preserve the request selector"
+    );
+    let evidence = || Evidence::Assertion {
+        response: signed.clone(),
+        relay_state: relay_state.clone(),
+    };
     ensure!(
         matches!(
             sp.authenticate(Some(other.pending), evidence()).await,
@@ -959,10 +973,11 @@ impl RelyingParty {
             let attempt = directory_attempt(start).await?;
             self.directory_login(&self.origin, password, &attempt)
         } else {
-            let response = saml_post(peer, start.headers()[header::LOCATION].to_str()?).await?;
+            let (response, relay_state) =
+                saml_post(peer, start.headers()[header::LOCATION].to_str()?).await?;
             self.client
                 .post(format!("{issuer}/acs"))
-                .form(&[("SAMLResponse", response)])
+                .form(&[("SAMLResponse", response), ("RelayState", relay_state)])
         };
         let submitted = submitted.header(header::COOKIE, cookie);
         let done = submitted.try_clone().context("form copy")?.send().await?;
@@ -1046,7 +1061,7 @@ async fn expect_error(request: reqwest::RequestBuilder, expected: &str) -> Resul
     Ok(())
 }
 
-async fn saml_post(client: &Client, target: &str) -> Result<String> {
+async fn saml_post(client: &Client, target: &str) -> Result<(String, String)> {
     ensure!(
         target.starts_with("https://127.0.0.1:"),
         "unexpected fixture IdP"
@@ -1065,17 +1080,21 @@ async fn saml_post(client: &Client, target: &str) -> Result<String> {
         .text()
         .await
         .map_err(|_| anyhow!("SAML form transport"))?;
-    let input = html
-        .split("<input")
-        .find(|s| s.contains("name=\"SAMLResponse\""))
-        .context("SAML form")?;
-    let value = input
-        .split_once("value=\"")
-        .and_then(|(_, s)| s.split_once('"'))
-        .context("SAML field")?
-        .0;
-    Ok(value
-        .replace("&#x2B;", "+")
-        .replace("&#x2F;", "/")
-        .replace("&#x3D;", "="))
+    let field = |name: &str| -> Result<String> {
+        let attribute = format!("name=\"{name}\"");
+        let value = html
+            .split("<input")
+            .find(|s| s.contains(&attribute))
+            .and_then(|s| s.split_once("value=\""))
+            .and_then(|(_, s)| s.split_once('"'))
+            .context("SAML form field")?
+            .0;
+        Ok(value
+            .replace("&#x2B;", "+")
+            .replace("&#x2F;", "/")
+            .replace("&#x3D;", "=")
+            .replace("&#x2D;", "-")
+            .replace("&#x5F;", "_"))
+    };
+    Ok((field("SAMLResponse")?, field("RelayState")?))
 }

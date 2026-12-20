@@ -75,7 +75,7 @@ fn directory_profiles_share_the_callback_contract_but_never_the_authority() {
         let (slot, provider) = catalogue
             .browser_slot(target.organization_id, target.connection_id)
             .unwrap();
-        assert!(catalogue.directory_provider(provider));
+        assert!(catalogue.work_provider(provider));
         assert!(catalogue.signup_provider(provider));
         slot.registration
     };
@@ -97,7 +97,35 @@ fn directory_profiles_share_the_callback_contract_but_never_the_authority() {
 }
 
 #[test]
-fn signup_requires_exact_third_ldap_callback_without_changing_login_only_profiles() {
+fn enterprise_browser_selection_is_scoped_and_protocol_bound() {
+    let mut profile = config();
+    let target = target(&profile);
+    let mut fingerprints = std::collections::HashSet::new();
+    for protocol in [
+        WorkProtocol::Oidc,
+        WorkProtocol::Saml,
+        WorkProtocol::Ldap,
+        WorkProtocol::ActiveDirectory,
+    ] {
+        profile.work_connections[0].protocol = protocol;
+        let catalogue = WorkConnectionCatalogue::from_config(&profile).unwrap();
+        let (slot, provider) = catalogue
+            .browser_slot(target.organization_id, target.connection_id)
+            .expect("approved work registration");
+        assert!(fingerprints.insert(slot.registration.authority_fingerprint));
+        assert!(catalogue.work_provider(provider));
+        assert!(catalogue.signup_provider(provider));
+        assert!(catalogue
+            .browser_slot(Uuid::new_v4(), target.connection_id)
+            .is_err());
+        assert!(catalogue
+            .browser_slot(target.organization_id, Uuid::new_v4())
+            .is_err());
+    }
+}
+
+#[test]
+fn signup_requires_exact_third_callback_without_changing_login_only_profiles() {
     let mut profile = config();
     let provider = iam_domain::entity::provider::Provider::parse_slug("research").unwrap();
     let enabled = |config: &AppConfig| {
@@ -105,7 +133,7 @@ fn signup_requires_exact_third_ldap_callback_without_changing_login_only_profile
             .unwrap()
             .signup_provider(&provider)
     };
-    assert!(!enabled(&profile));
+    assert!(enabled(&profile));
     profile.work_connections[0].protocol = WorkProtocol::Ldap;
     assert!(enabled(&profile));
     let callbacks = &mut profile.idp.connectors[0].redirect_uris;

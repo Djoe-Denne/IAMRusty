@@ -123,6 +123,23 @@ impl HttpIdpConnector {
         })
     }
 
+    /// Restrict this instance to the registered OIDC issuer and client.
+    ///
+    /// # Errors
+    /// Refuses invalid authority material before any request is sent.
+    pub fn for_work_authority(
+        mut self,
+        slug: &str,
+        issuer: &str,
+        client_id: &str,
+    ) -> Result<Self, DomainError> {
+        self.hmac_key = self
+            .hmac_key
+            .for_work_authority(slug, issuer, client_id)
+            .map_err(|_| DomainError::OAuth2Error("invalid work authority".into()))?;
+        Ok(self)
+    }
+
     async fn signed_post<B, R>(
         &self,
         path_suffix: &str,

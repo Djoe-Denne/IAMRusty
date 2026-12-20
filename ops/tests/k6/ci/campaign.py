@@ -1057,7 +1057,7 @@ class Campaign:
             observe = partial(self.sql, record_stage=False)
             effects = strict_json(observe(f"""SELECT json_build_object(
                 'users', (SELECT count(*) FROM users),
-                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
+                'work_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
                 'sessions', count(*),
                 'administrator', count(*) FILTER (WHERE user_id='{subject}' AND terminated))
                 FROM iam_browser_states WHERE kind='session'
@@ -1090,9 +1090,17 @@ class Campaign:
                            WHERE p.provider='nova' AND p.work_connection_id='{slot["second"]["connection"]}'
                            AND p.user_id<>'{subject}' AND e.email='{run}-nova@example.invalid'
                            AND e.is_primary AND NOT e.is_verified),
-            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')),
-            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova')
+            'saml_links', (SELECT count(*) FROM provider_tokens WHERE provider='lyra'
+                           AND work_connection_id='{slot["saml"]["connection"]}' AND user_id='{subject}'),
+            'oidc_links', (SELECT count(*) FROM provider_tokens WHERE provider='vega'
+                           AND work_connection_id='{slot["oidc"]["connection"]}' AND user_id='{subject}'),
+            'total_links', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')),
+            'credentials', (SELECT count(*) FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega')
                              AND (access_token IS NOT NULL OR refresh_token IS NOT NULL)),
+            'federated_tests', (SELECT count(DISTINCT h.connection_id) FROM iam_work_connection_test_results r
+                                JOIN iam_work_connection_history h USING(test_id)
+                                WHERE h.connection_id IN ('{slot["saml"]["connection"]}',
+                                                          '{slot["oidc"]["connection"]}') AND r.passed),
             'nova_tests', (SELECT count(*) FROM iam_work_connection_test_results r
                            JOIN iam_work_connection_history h USING(test_id)
                            WHERE h.connection_id='{slot["second"]["connection"]}' AND r.passed),
@@ -1104,7 +1112,7 @@ class Campaign:
                              WHERE h.connection_id='{slot["connection"]}' AND NOT r.passed),
             'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL),
             'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE kind='session' AND NOT terminated
-                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova'))),
+                              AND user_id IN (SELECT user_id FROM provider_tokens WHERE provider IN ('orion','nova','lyra','vega'))),
             'users_delta', (SELECT count(*) FROM users) - {users})""", database))
         observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
         observed["outstanding"] = int(self.sql(

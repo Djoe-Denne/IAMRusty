@@ -1,10 +1,10 @@
 ---
 id: STORY-028
 title: Reuse my managed Windows session for work sign-in
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-12T16:00:13Z'
+updated_date: '2026-12-20T00:42:24Z'
 labels:
   - enterprise
   - business
@@ -16,6 +16,7 @@ references:
 documentation:
   - >-
     https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-identity
+  - docs/contracts/enterprise-delivery.md
 ordinal: 49000
 ---
 
@@ -37,3 +38,9 @@ References: [Windows work sign-in](https://learn.microsoft.com/en-us/deployedge/
 - [ ] #2 E2 - If silent SSO is unavailable, I can use interactive provider sign-in or another available method. A Windows username or device membership alone never opens a session.
 - [ ] #3 E3 - First use still requires explicit linking or signup. Successful Windows SSO alone never merges accounts or grants organization access.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+<!-- SECTION:NOTES:END -->

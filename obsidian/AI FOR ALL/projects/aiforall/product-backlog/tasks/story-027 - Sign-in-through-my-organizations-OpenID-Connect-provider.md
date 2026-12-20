@@ -1,10 +1,10 @@
 ---
 id: STORY-027
 title: Sign in through my organization's OpenID Connect provider
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-12T16:00:13Z'
+updated_date: '2026-12-20T00:42:24Z'
 labels:
   - enterprise
   - business
@@ -16,6 +16,7 @@ references:
 documentation:
   - https://openid.net/specs/openid-connect-core-1_0.html
   - docs/contracts/oauthconnect-multi-instances.md
+  - docs/contracts/enterprise-delivery.md
 ordinal: 48000
 ---
 
@@ -37,3 +38,9 @@ References: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1
 - [ ] #2 E2 - A changed email does not change my linked account. Identical subject identifiers from different issuers do not link accounts. First use offers explicit signup or linking.
 - [ ] #3 E3 - Cancellation, provider failure or an unconfirmed response opens no session. Signing in alone grants no organization membership, project access or administrative role.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+<!-- SECTION:NOTES:END -->

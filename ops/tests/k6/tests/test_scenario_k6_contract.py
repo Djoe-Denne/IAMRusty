@@ -202,6 +202,16 @@ class ShippedScenarioTests(unittest.TestCase):
                     "run_id": RUN, "directory_password": "a" * 43,
                     "directory_phases": {"port": 40000, "tickets": [key * 43 for key in "bcdefhi"]},
                     "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/orion",
+                    "saml": {
+                        "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/lyra",
+                        "connection": "00000000-0000-4000-8000-000000000008",
+                        "registration": "00000000-0000-4000-8000-000000000009",
+                    },
+                    "oidc": {
+                        "issuer": "https://work-dex.aiforall-local-full.svc.cluster.local:18449/dex",
+                        "connection": "00000000-0000-4000-8000-000000000010",
+                        "registration": "00000000-0000-4000-8000-000000000011",
+                    },
                     "second": {
                         "issuer": "https://work-orion.aiforall-local-full.svc.cluster.local:18448/work-connect/nova",
                         "directory_password": "g" * 43,

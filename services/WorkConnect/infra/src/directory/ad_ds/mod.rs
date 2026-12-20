@@ -168,7 +168,7 @@ impl ActiveDirectory {
 
 #[async_trait]
 impl Authenticator for ActiveDirectory {
-    async fn start(&self) -> Result<Option<Redirect>, Failure> {
+    async fn start(&self, _: &str) -> Result<Option<Redirect>, Failure> {
         // Do not prompt for a user's password under stale reader material.
         // Recheck at bind as well: the form can outlive a rotation.
         drop(self.search_password().await?);

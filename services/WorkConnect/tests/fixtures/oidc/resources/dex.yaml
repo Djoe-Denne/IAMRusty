@@ -5,7 +5,17 @@ web:
   https: 0.0.0.0:5554
   tlsCert: /etc/dex/tls.crt
   tlsKey: /etc/dex/tls.key
-enablePasswordDB: true
+oauth2:
+  grantTypes: ["authorization_code"]
+  responseTypes: ["code"]
+  skipApprovalScreen: true
+  pkce:
+    enforce: true
+    codeChallengeMethodsSupported: ["S256"]
+connectors:
+  - type: mockCallback
+    id: test
+    name: Test workforce
 staticClients:
   - id: control
     name: OAuthConnect

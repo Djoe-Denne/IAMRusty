@@ -1,10 +1,10 @@
 ---
 id: STORY-023
 title: Enterprise sign-in, directory access and organization encryption
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-12T16:00:11Z'
+updated_date: '2026-12-20T00:42:23Z'
 labels:
   - enterprise
   - epic
@@ -13,6 +13,7 @@ documentation:
   - docs/adr/0305-account-identity-trust-domain.md
   - docs/adr/0314-principal-authority-through-openfga.md
   - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/enterprise-delivery.md
 ordinal: 44000
 ---
 
@@ -60,3 +61,9 @@ Sign-in, provisioning, authorization and data encryption are separate decisions.
 
 References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+<!-- SECTION:NOTES:END -->
