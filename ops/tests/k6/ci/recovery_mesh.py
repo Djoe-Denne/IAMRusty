@@ -226,6 +226,7 @@ max_retries = 0
             "member_joined", "member_removed", "member_roles_updated"))
     campaign.secret(name + "-hive", {"k6.toml": hive_config})
     root = campaign.root / "private/pki"
+    deployments = []
     for service in COMPANIONS:
         role = "mesh-" + service
         prefix = service.upper()
@@ -280,4 +281,6 @@ max_retries = 0
                                  secret_volume("config", name + "-hive" if service == "hive" else name, ["k6.toml"])]},
             }},
         })
+        deployments.append(deployment)
+    for deployment in deployments:
         campaign.rollout(deployment)

@@ -9,6 +9,9 @@ on:
       scope:
         required: true
         type: string
+      matrix:
+        required: true
+        type: string
     secrets:
       IAMRUSTY_TEST_RSA8192_PEM_B64:
         required: false
@@ -19,36 +22,19 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_BUILD_JOBS: "6"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   RUST_BACKTRACE: "1"
   RUN_ENV: test
 
 jobs:
-  plan:
-    name: Discover complete test-target partitions
-    runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.partitions.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
-          persist-credentials: false
-      - uses: ./.github/actions/setup-rust
-      - name: Partition whole Cargo targets
-        id: partitions
-        env:
-          CI_SERVICE: ${{ inputs.service }}
-        run: python3 -B ops/ci/pipeline.py matrix --service "$CI_SERVICE"
-
   coverage:
     name: ${{ inputs.service }} / ${{ matrix.lane }} / ${{ matrix.shard }}
-    needs: [plan]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(inputs.matrix) }}
     env:
       RUSTYCOG_TEST_RUNNER_MODE: local
       RUSTYCOG_TEST_RUN_ID: fi-${{ inputs.service }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
@@ -58,6 +44,17 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+      - name: Start background LocalStack pull for SQS-capable service lanes
+        if: >-
+          matrix.lane == 'tests' &&
+          (inputs.service == 'iam' || inputs.service == 'telegraph' ||
+           inputs.service == 'hive' || inputs.service == 'manifesto')
+        run: |
+          set -euo pipefail
+          docker version >/dev/null
+          nohup docker pull --quiet localstack/localstack:3.0.2 \
+            >"$RUNNER_TEMP/localstack-pull.log" 2>&1 &
+          printf 'LOCALSTACK_PULL_PID=%s\n' "$!" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
         with:
           components: llvm-tools-preview
@@ -88,12 +85,18 @@ jobs:
           umask 077
           mkdir -p -- "$ledger"
           printf 'RUSTYCOG_TEST_LEDGER_DIR=%s\n' "$ledger" >> "$GITHUB_ENV"
-      - name: Check fixture daemon
-        if: matrix.lane == 'tests' && inputs.service != 'shared'
-        run: docker version
-      - name: Pull LocalStack only for fixture-bearing service targets
-        if: matrix.lane == 'tests' && inputs.service != 'shared'
-        run: docker pull localstack/localstack:3.0.2
+      - name: Wait for background LocalStack pull before fixture execution
+        if: >-
+          matrix.lane == 'tests' &&
+          (inputs.service == 'iam' || inputs.service == 'telegraph' ||
+           inputs.service == 'hive' || inputs.service == 'manifesto')
+        run: |
+          set -euo pipefail
+          while kill -0 "$LOCALSTACK_PULL_PID" 2>/dev/null; do sleep 1; done
+          docker image inspect localstack/localstack:3.0.2 >/dev/null || {
+            cat "$RUNNER_TEMP/localstack-pull.log" >&2 || true
+            docker pull localstack/localstack:3.0.2
+          }
       - name: Run disjoint whole-target coverage and write outcome receipt
         env:
           CI_SERVICE: ${{ inputs.service }}

@@ -188,6 +188,9 @@ class PlannerTests(unittest.TestCase):
     def test_whole_targets_are_complete_disjoint_stable_and_live_features_stay_off(self):
         for group in p.INVENTORY["coverage"]:
             targets = p.test_targets(self.data, group, self.root)
+            defined = {}
+            for pkg_name, target_name in targets:
+                defined.setdefault(pkg_name, set()).add(target_name)
             rows = [p.test_partition(targets, group, i) for i in range(p.GROUPS[group][1])]
             flattened = [target for row in rows for target in row]
             self.assertCountEqual(flattened, targets)
@@ -202,23 +205,31 @@ class PlannerTests(unittest.TestCase):
                     if row["lane"] == "tests":
                         self.assertNotIn("--lib", command)
                 if row["lane"] == "tests":
-                    executed = [
-                        f"{command[command.index('--package') + 1]}|test|{command[index + 1]}"
-                        for command in commands for index, value in enumerate(command)
-                        if value == "--test"
-                    ]
+                    executed = []
+                    for command in commands:
+                        cmd_pkgs = [command[i + 1] for i, v in enumerate(command) if v == "--package"]
+                        cmd_tests = [command[i + 1] for i, v in enumerate(command) if v == "--test"]
+                        for pkg_name in cmd_pkgs:
+                            for test_name in cmd_tests:
+                                if test_name in defined.get(pkg_name, ()):
+                                    executed.append(f"{pkg_name}|test|{test_name}")
                     self.assertCountEqual(
                         executed, p.target_assignment(self.data, group, "tests", row["shard"], self.root))
         with self.assertRaises(ValueError):
             p.partition([], 2, 2)
+        with self.assertRaises(ValueError):
+            p.lpt_partition([], 2, 2)
 
-    def test_telegraph_preserves_legacy_first_shard_and_splits_only_the_second(self):
+    def test_lpt_shards_isolate_heavy_targets_and_balance_loads(self):
         targets = p.test_targets(self.data, "telegraph", self.root)
         rows = [p.test_partition(targets, "telegraph", index) for index in range(4)]
-        self.assertEqual(rows[0], p.partition(targets, 2, 0))
-        self.assertEqual(rows[1], [("telegraph-service", "notification_created_routing_test")])
-        self.assertEqual(rows[3], [("telegraph-service", "user_email_verified_event_test")])
-        self.assertCountEqual(rows[1] + rows[2] + rows[3], p.partition(targets, 2, 1))
+        heavy_a = ("telegraph-service", "notification_created_routing_test")
+        heavy_b = ("telegraph-service", "user_email_verified_event_test")
+        shard_a = next(i for i, row in enumerate(rows) if heavy_a in row)
+        shard_b = next(i for i, row in enumerate(rows) if heavy_b in row)
+        self.assertNotEqual(shard_a, shard_b)
+        loads = [sum(p.target_weight(item) for item in row) for row in rows]
+        self.assertLessEqual(max(loads) - min(loads), 80)
         self.assertEqual(p.matrix_for(self.data, "telegraph", self.root)["include"], [
             {"lane": "unit", "shard": 0},
             *[{"lane": "tests", "shard": index} for index in range(4)],
@@ -586,22 +597,33 @@ class WorkflowTests(unittest.TestCase):
         cls.workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         cls.jobs = cls.workflow["jobs"]
 
-    def test_each_test_waits_only_for_its_own_build(self):
-        for service in ("iam", "telegraph", "hive", "manifesto", "sentinel"):
+    def test_coverage_and_clippy_start_directly_after_plan_without_build_or_fmt_barriers(self):
+        self.assertIn("matrices", self.jobs["plan"]["outputs"])
+        for service in ("iam", "telegraph", "hive", "manifesto", "oauth", "work-connect", "sentinel",
+                        "readiness", "shared"):
             job = self.jobs[f"test-{service}"]
-            self.assertEqual(job["needs"], [f"build-{service}", "plan", "fmt"])
-            self.assertIn(f"needs.build-{service}.result == 'skipped'", job["if"])
-            self.assertIn(f"needs.build-{service}.result == 'success'", job["if"])
+            self.assertEqual(job["needs"], ["plan"])
             self.assertIn(".integration", job["if"])
-            self.assertIn("!fromJSON(needs.plan.outputs.selection).build", job["if"])
+            self.assertNotIn("build-", job["if"])
+            self.assertIn("matrix", job["with"])
+        for build_job in p.BUILD_JOBS.values():
+            self.assertEqual(self.jobs[build_job]["needs"], ["plan"])
+        self.assertEqual(self.jobs["ext-authz-unit"]["needs"], ["plan"])
+        self.assertEqual(self.jobs["apparatus-p0"]["needs"], ["plan"])
         self.assertEqual(
             self.jobs["k6-e2e"]["needs"],
             ["build-iam", "build-oauth", "build-ext-authz", "build-monolith", "web"],
         )
-        self.assertEqual(self.jobs["clippy"]["needs"], ["fmt", "plan"])
+        self.assertEqual(self.jobs["clippy"]["needs"], ["plan"])
+        self.assertEqual(self.jobs["clippy"]["if"], "needs.plan.outputs.docs_only != 'true'")
         self.assertEqual(self.jobs["sonar"]["needs"],
                          ["merge-coverage", "clippy", "plan", "web", "web-coverage-admission"])
         self.assertNotIn("build", self.jobs)
+        coverage = yaml.load((ROOT / ".github/workflows/ci-coverage.yml").read_text(),
+                             Loader=yaml.BaseLoader)
+        self.assertEqual(set(coverage["jobs"]), {"coverage"})
+        self.assertNotIn("needs", coverage["jobs"]["coverage"])
+        self.assertEqual(coverage["jobs"]["coverage"]["strategy"]["matrix"], "${{ fromJSON(inputs.matrix) }}")
 
     def test_diagnostic_merge_and_canonical_sonar_admission_are_separate(self):
         merge = self.jobs["merge-coverage"]
@@ -705,6 +727,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("build-iam", registry["save-if"])
         self.assertFalse(any("mozilla-actions" in x.get("uses", "") for x in steps))
         self.assertTrue(any("compiler_cache.py install" in x.get("run", "") for x in steps))
+        self.assertTrue(any("SCCACHE_BASEDIRS=" in x.get("run", "") for x in steps))
         bridge = yaml.load((ROOT / ".github/actions/export-cache-runtime/action.yml").read_text(),
                            Loader=yaml.BaseLoader)
         self.assertNotIn("post", bridge["runs"])
@@ -1112,6 +1135,52 @@ class ReportTests(unittest.TestCase):
                 (root / "clippy-tests.jsonl").write_bytes(bad)
                 with self.assertRaises((ValueError, json.JSONDecodeError)):
                     reports.clippy_evidence(root, IDENTITY)
+
+    def test_base_clippy_verification_requires_exact_sha_policy_toolchain_and_workspace_scope(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".cargo").mkdir()
+            (root / ".cargo/config.toml").write_text('[build]\njobs = 24\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.99.1"\n', encoding="utf-8")
+            sonar = root / "sonar"
+            sonar.mkdir()
+            terminal = b'{"reason":"build-finished","success":true}\n'
+            for lane in ("production", "tests"):
+                (sonar / f"clippy-{lane}.jsonl").write_bytes(terminal)
+            combined = terminal + terminal
+            (sonar / "clippy.json").write_bytes(combined)
+            base_sha = "b" * 40
+            receipt = {
+                "schema": "aiforall.ci-clippy/v1",
+                "identity": {"GITHUB_SHA": base_sha, "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"},
+                "report_sha256": hashlib.sha256(combined).hexdigest(),
+                "policy_sha256": hashlib.sha256((root / ".cargo/config.toml").read_bytes()).hexdigest(),
+                "toolchain_sha256": hashlib.sha256((root / "rust-toolchain.toml").read_bytes()).hexdigest(),
+                "package_args": ["--workspace"],
+            }
+            (sonar / "clippy-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+            self.assertEqual(reports.verify_base_clippy_directory(sonar, base_sha, root=root), receipt)
+            with self.assertRaisesRegex(ValueError, "Base Clippy report"):
+                reports.verify_base_clippy_directory(sonar, "c" * 40, root=root)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.99.2"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Base Clippy report"):
+                reports.verify_base_clippy_directory(sonar, base_sha, root=root)
+
+    def test_master_push_rejects_pruned_pr_build_scope(self):
+        needs = self.full_needs()
+        needs["plan"]["outputs"]["selection"] = json.dumps(
+            p.execution_scope("full", builds=p.K6_PRODUCER_BUILDS)
+        )
+        for non_producer in set(p.BUILD_JOBS) - set(p.K6_PRODUCER_BUILDS):
+            needs[p.BUILD_JOBS[non_producer]]["result"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "Only PRs may use a reduced CI scope"):
+            reports.status(needs, event="push", ref="refs/heads/master")
+        needs["dependency-review"]["result"] = "success"
+        needs["sonar"]["outputs"] = {"scan_outcome": "success"}
+        for job in ("k6-e2e", "e2e-pages-stage", "e2e-pages"):
+            needs[job]["result"] = "skipped"
+        self.assertIn("Complete declared CI checks passed",
+                      reports.status(needs, event="pull_request", ref="refs/pull/9/merge"))
 
     def test_cache_executable_digest_and_version_are_both_checked(self):
         with tempfile.TemporaryDirectory() as temporary:

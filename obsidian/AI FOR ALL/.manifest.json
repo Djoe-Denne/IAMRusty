@@ -1,13 +1,24 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1409,
-                  "total_pages":  358,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-19 including PR 149 CI flakiness and Sonar remediation reference.",
-                  "last_commit_synced":  "737d2089"
+                  "total_sources_ingested":  1412,
+                  "total_pages":  360,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-20 including PR 157 CI acceleration P1-P6 and CI test framework artifact custody notes.",
+                  "last_commit_synced":  "767f146b"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261220_ci_acceleration_p1_p6": {
+                                          "at": "2026-12-20T10:30:00Z",
+                                          "source_commit": "767f146b",
+                                          "rustycog_commit": "3c712be9259f6a7c89aed6fd1a12da967da6c68e",
+                                          "concept": "projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md",
+                                          "distillation": "projects/aiforall/references/ci-acceleration-p1-p6-20261220.md",
+                                          "pages_created": 2,
+                                          "pages_updated": 4,
+                                          "scope": "CI test orchestration framework, 4 attested artifact custody flows (clippy-acquire-base, LPT coverage shards, k6 binary bundles, 3-shard Kind E2E non-mutating merge), 50ms SessionCheckpoint Argon2 opt-level=3 catch, and PR #157 hosted benchmarks (28m to 17m28s full run, IAM max shard 14m36s to 6m33s)",
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261219_ci_flakiness_sonar": {
                                           "at": "2026-12-19T18:00:00Z",
                                           "source_commit": "737d2089",
