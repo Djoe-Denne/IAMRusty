@@ -84,6 +84,54 @@ def results(root):
     return {value["fullName"]: value for value in values}
 
 
+def shard_public_fixtures(shards_root):
+    shards_root.mkdir()
+    shard_runs = {
+        "transport-oauth": "1" * 32,
+        "browser-account": "2" * 32,
+        "enterprise-work": "3" * 32,
+    }
+    for shard_name, s_run in shard_runs.items():
+        s_dir = shards_root / f"k6-e2e-shard-{shard_name}-123-1"
+        s_dir.mkdir()
+        (s_dir / "cases").mkdir()
+        assigned = r.shard_cases(e.CATALOG, shard_name)
+        restoration = "PASS" if shard_name == "transport-oauth" else "NOT_REQUIRED"
+        dump(s_dir, "selection.json", e.selection_receipt(s_run, H, SHA))
+        dump(s_dir, "report.json", dict(
+            version=1, run_id=s_run, shard=shard_name, verdict="PASS",
+            cleanup="PASS", restoration=restoration, completed_cases=assigned,
+        ))
+        dump(s_dir, "provenance.json", dict(target_sha=SHA, harness_sha=H))
+        dump(s_dir, "cleanup.json", dict(status="PASS", owned_running=0, errors=[]))
+        dump(s_dir, "correlation.json", r.CORRELATION)
+        dump(s_dir, "processes.json", {case: dict(exit=0, cleanup=True) for case in assigned})
+        oauth_browser = dict(browser_result(), run_id=s_run)
+        bridge = dict(oauth_browser, qualification="WORK_CONNECT_BROWSER_EXECUTION")
+        ldap = dict(oauth_browser, qualification="LDAP_BROWSER_EXECUTION")
+        if shard_name == "transport-oauth":
+            b_payload = dict(result=oauth_browser, container_exit=0, cleanup="PASS",
+                             ldap=dict(result=None, container_exit=None, cleanup=None),
+                             work_connect=dict(result=None, container_exit=None, cleanup=None))
+        elif shard_name == "enterprise-work":
+            b_payload = dict(result=None, container_exit=None, cleanup=None,
+                             ldap=dict(result=ldap, container_exit=0, cleanup="PASS"),
+                             work_connect=dict(result=bridge, container_exit=0, cleanup="PASS"))
+        else:
+            b_payload = dict(result=None, container_exit=None, cleanup=None,
+                             ldap=dict(result=None, container_exit=None, cleanup=None),
+                             work_connect=dict(result=None, container_exit=None, cleanup=None))
+        dump(s_dir, "browser.json", b_payload)
+        for case in assigned:
+            phase, checks, requests = e.CASES[case]
+            dump(s_dir / "cases", case + ".json", dict(
+                version=1, run_id=s_run, phase=phase, cases=[case], expected=1,
+                started=1, completed=1, iterations=1, requests=requests,
+                checks={name: dict(passes=1, fails=0) for name in checks},
+            ))
+    return shard_runs
+
+
 class ReportingTests(unittest.TestCase):
     def test_password_qualification_requires_exact_writer_counts(self):
         for field, value in (("protected", True), ("protected", 0), ("failures", 1), ("active", 1)):
@@ -95,6 +143,56 @@ class ReportingTests(unittest.TestCase):
                 correlation["password_binding"][field] = value
                 dump(source, "correlation.json", correlation)
                 self.assertEqual(project(root)["status"], "failed")
+
+    def test_merge_shards_projects_three_independent_shard_runs_without_mutating_raw_case_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shard_runs = shard_public_fixtures(root / "shards")
+            merged = r.merge_shards(root / "shards", root / "source", H, SHA)
+            self.assertEqual(merged["verdict"], "PASS")
+            self.assertEqual(merged["cleanup"], "PASS")
+            self.assertEqual(merged["restoration"], "PASS")
+            self.assertEqual(merged["completed_cases"], list(e.CASES))
+            for shard_name, s_run in shard_runs.items():
+                for case in r.shard_cases(e.CATALOG, shard_name):
+                    raw_case = json.loads((root / "source/cases" / f"{case}.json").read_text(encoding="utf-8"))
+                    self.assertEqual(raw_case["run_id"], s_run)
+            metric = project(root)
+            self.assertEqual((metric["status"], metric["passed"], metric["expected"]), ("passed", EXPECTED, EXPECTED))
+
+    def test_merge_shards_fails_closed_on_missing_shard_mismatched_sha_or_failed_cleanup(self):
+        for failure in ("missing-shard", "target-sha-mismatch", "cleanup-fail", "case-fail"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shard_public_fixtures(root / "shards")
+                if failure == "missing-shard":
+                    shutil.rmtree(root / "shards/k6-e2e-shard-enterprise-work-123-1")
+                elif failure == "target-sha-mismatch":
+                    prov_path = root / "shards/k6-e2e-shard-browser-account-123-1/provenance.json"
+                    dump(prov_path.parent, "provenance.json", dict(target_sha="b" * 40, harness_sha=H))
+                elif failure == "cleanup-fail":
+                    c_path = root / "shards/k6-e2e-shard-transport-oauth-123-1"
+                    dump(c_path, "cleanup.json", dict(status="FAIL", owned_running=1, errors=["LEAK"]))
+                else:
+                    case_path = root / "shards/k6-e2e-shard-browser-account-123-1/cases/auth-browser-totp.json"
+                    case_path.unlink()
+                merged = r.merge_shards(root / "shards", root / "source", H, SHA)
+                self.assertEqual(merged["verdict"], "FAIL")
+                metric = project(root)
+                self.assertNotEqual(metric["status"], "passed")
+
+    def test_shard_cannot_supply_another_shards_protection_evidence(self):
+        for owner, key in (("browser-account", "password_binding"), ("enterprise-work", "custody")):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shards = root / "shards"
+                shard_public_fixtures(shards)
+                source = shards / f"k6-e2e-shard-{owner}-123-1"
+                correlation = json.loads((source / "correlation.json").read_text(encoding="utf-8"))
+                del correlation[key]
+                dump(source, "correlation.json", correlation)
+                r.merge_shards(shards, root / "source", H, SHA)
+                self.assertNotEqual(project(root)["status"], "passed")
 
     def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
         for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",

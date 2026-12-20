@@ -730,17 +730,20 @@ class WorkflowTests(unittest.TestCase):
         value = yaml.load((b.ROOT / ".github/workflows/k6-e2e.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(value["on"]), {"workflow_dispatch", "workflow_call"})
         self.assertEqual(value["permissions"], {"contents": "read", "actions": "read", "pull-requests": "read"})
+        self.assertEqual(value["jobs"]["e2e"]["strategy"]["matrix"]["shard"], list(c.SHARDS))
         steps = value["jobs"]["e2e"]["steps"]
         clean = next(n for n, step in enumerate(steps) if "campaign.py clean" in step.get("run", ""))
         self.assertEqual(steps[clean]["if"], "${{ always() }}")
         self.assertIn("upload-artifact@", steps[clean + 1]["uses"])
-        for step in steps:
-            command = step.get("run", "")
-            self.assertNotIn("${{", command)
-            for forbidden in ("cargo ", "docker build", "no-sandbox", "sysctl", "apparmor", "ignore-certificate-errors"):
-                self.assertNotIn(forbidden, command)
-            if "uses" in step:
-                self.assertRegex(step["uses"], r"@[a-f0-9]{40}$")
+        self.assertTrue(steps[clean + 1]["with"]["name"].startswith("k6-e2e-shard-${{ matrix.shard }}-"))
+        for job_name in ("e2e", "report"):
+            for step in value["jobs"][job_name]["steps"]:
+                command = step.get("run", "")
+                self.assertNotIn("${{", command)
+                for forbidden in ("cargo ", "docker build", "no-sandbox", "sysctl", "apparmor", "ignore-certificate-errors"):
+                    self.assertNotIn(forbidden, command)
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[a-f0-9]{40}$")
         for path in steps[clean + 1]["with"]["path"].splitlines():
             self.assertTrue(path.startswith("${{ runner.temp }}/k6-e2e-private/campaign/public/"))
             if "*" in path:
@@ -749,7 +752,30 @@ class WorkflowTests(unittest.TestCase):
                          {"report.json", "provenance.json", "cleanup.json", "admission.json", "startup.json",
                           "processes.json", "browser.json", "browser-docker-resources.jsonl", "correlation.json",
                           "selection.json", "*.json", "docker-resources.jsonl"})
-        self.assertEqual(steps[-1]["with"]["path"], "${{ runner.temp }}/k6-e2e-site/")
+        self.assertTrue(steps[-1]["with"]["name"].startswith("k6-packaging-evidence-${{ matrix.shard }}-"))
+        report_job = value["jobs"]["report"]
+        self.assertEqual(report_job["needs"], "e2e")
+        report_steps = report_job["steps"]
+        self.assertTrue(any("reporting.py merge-shards" in step.get("run", "") for step in report_steps))
+        self.assertTrue(any("reporting.py project" in step.get("run", "") for step in report_steps))
+        self.assertEqual(report_steps[-2]["with"]["path"], "${{ runner.temp }}/k6-e2e-site/")
+        self.assertEqual(report_steps[-1]["run"], "exit 1")
+        self.assertIn("needs.e2e.result != 'success'", report_steps[-1]["if"])
+
+    def test_shard_cases_forms_disjoint_complete_partition_including_new_standard_cases(self):
+        for extra in ({}, {"future-standard-api": {"execution": "standard", "timeout_seconds": 30}}):
+            catalog = {**c.evidence.CATALOG, **extra}
+            assigned = [c.shard_cases(catalog, shard) for shard in c.SHARDS]
+            flat = [case for bucket in assigned for case in bucket]
+            self.assertEqual(len(flat), len(set(flat)))
+            self.assertEqual(set(flat), set(catalog))
+            self.assertTrue(all(bucket for bucket in assigned))
+            owners = dict(zip(c.SHARDS, assigned, strict=True))
+            self.assertIn(c.BROWSER_BINDING_CASE, owners["browser-account"])
+            enterprise = owners["enterprise-work"]
+            self.assertIn(c.evidence.CUSTODY_CASE, enterprise)
+            self.assertLess(enterprise.index(c.WORK_ORGANIZATIONS), enterprise.index(c.evidence.CUSTODY_CASE))
+            self.assertLess(enterprise.index(c.evidence.CUSTODY_CASE), enterprise.index(c.evidence.LDAP_CASE))
 
     def test_private_hosted_cluster_only(self):
         with self.assertRaises(b.Refused):

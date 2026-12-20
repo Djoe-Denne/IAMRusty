@@ -205,19 +205,26 @@ multiple_crate_versions = "allow"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
 
-# Keep the full password memory policy in test and dev builds. Optimizing the
-# derivation and the explicit buffer wipe avoids timing out on debug loops.
-[profile.dev.package.argon2]
-opt-level = 3
-
-[profile.dev.package.password-kdf]
-opt-level = 3
-
 # Fast Linux functional iteration only; performance measurements use release.
 [profile.dev-image]
 inherits = "dev"
 debug = 0
 incremental = true
+
+# Optimize CPU-bound pure-Rust cryptography in dev/test builds (Argon2id, RSA, XML-DSig)
+# without altering workspace debug symbols, lint checks, or LLVM source coverage.
+[profile.dev.package]
+argon2 = { opt-level = 3 }
+password-kdf = { opt-level = 3 }
+rsa = { opt-level = 3 }
+num-bigint-dig = { opt-level = 3 }
+num-bigint = { opt-level = 3 }
+crypto-bigint = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+scrypt = { opt-level = 3 }
+sha2 = { opt-level = 2 }
+p256 = { opt-level = 2 }
+ed25519-dalek = { opt-level = 2 }
 
 # rustycog/ is the Djoe-Denne/rustycog git submodule. crates.io 0.1.1 still pulls rdkafka via events/full.
 [patch.crates-io]

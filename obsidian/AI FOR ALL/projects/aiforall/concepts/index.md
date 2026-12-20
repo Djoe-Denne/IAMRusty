@@ -10,8 +10,10 @@ provenance:
   inferred: 0.05
   ambiguous: 0.00
 created: 2026-08-31T13:30:00Z
-updated: 2026-12-19
+updated: 2026-12-20
 sources:
+  - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
+  - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-workconnect-provisioning-20261219.md
   - docs/history/iac-k6-qa-20261112/README.md
@@ -20,6 +22,7 @@ sources:
 
 # oodhive Concepts
 
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody]] — Custom receipt-driven CI/k6 test framework, pre-unzip API `sha256:` artifact verification, weighted LPT sharding, attested `base.sha` Clippy reuse, and non-mutating 3-shard Kind E2E aggregation.
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in]] — Directory authentication, explicit account linking, sessions, organization authority, and the separate dormant provisioning boundary.
 - [[projects/aiforall/concepts/k6-functional-linux]] — santé HTTPS, OAuth navigateur et SAN qualifiés sur slice native54a19ba ; Linux/CI différés.
 - [[projects/aiforall/concepts/qa-proportionate-proof]] — méthode de tests bornée au lot, coût des fixtures/outils challengé sans abaisser les garanties requises.
