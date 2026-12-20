@@ -8,6 +8,7 @@ type Write = { id: string; version: number; body: Body };
 type Reply = { status: number; etag: string | null; value: unknown };
 export type Actor = { id: string; bindingKeyId: string };
 export type Transport = {
+  directory: (key: string, organization: string, signal: AbortSignal, body?: unknown) => Promise<Reply>;
   request: (key: string, path: string, signal: AbortSignal, change?: Write) => Promise<Reply>;
   start: (key: string, test: string, signal: AbortSignal) => Promise<string>;
 };
@@ -42,7 +43,7 @@ const refusals = new Map([
   [409, "Version ou état incompatible. Actualisez avant de réessayer."],
   [429, "Trop de demandes. Patientez avant de réessayer."],
 ]);
-function validate(response: Reply, status = 200) {
+export function validate(response: Reply, status = 200) {
   if (response.status !== status) {
     throw new Problem(refusals.get(response.status) ?? "Service indisponible. Réessayez plus tard.", response.status);
   }

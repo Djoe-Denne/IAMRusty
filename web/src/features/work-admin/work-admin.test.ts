@@ -23,7 +23,7 @@ function fixture() {
     removeItem: (key: string) => saved.delete(key),
   });
   const request = vi.fn<Transport["request"]>();
-  const scope: Scope = { ...actor, organization, request, start: vi.fn<Transport["start"]>() };
+const scope: Scope = { ...actor, organization, request, start: vi.fn<Transport["start"]>(), directory: vi.fn() };
   return { saved, scope, request, signal: new AbortController().signal };
 }
 

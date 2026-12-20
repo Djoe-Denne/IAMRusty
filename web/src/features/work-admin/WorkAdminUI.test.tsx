@@ -200,6 +200,7 @@ describe("Connections and References components", () => {
 describe("WorkAdminPage", () => {
   it("handles picker, invalid org id, workspace loading, mutations, test start failure, recovery, and completion", async () => {
     const transport: admin.Transport = {
+      directory: vi.fn(),
       request: vi.fn(),
       start: vi.fn().mockRejectedValueOnce(new Error("start_failed")),
     };
