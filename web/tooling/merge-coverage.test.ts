@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { mergeUnitAndPlaywrightCoverage } from "./merge-coverage.mjs";
+import { mergeUnitAndPlaywrightCoverage, portableBrowserCoverage } from "./merge-coverage.mjs";
 
 describe("Playwright V8 + Vitest Istanbul coverage merger", () => {
   it("remaps browser V8 ranges into zero-hit unit files without duplicating LCOV SF records", async () => {
@@ -116,6 +116,21 @@ describe("Playwright V8 + Vitest Istanbul coverage merger", () => {
       expect(sfLines).toEqual(["SF:web/src/sample.ts"]);
       expect(lcov).toContain("FNDA:1,greet");
       expect(lcov).toContain("DA:3,1");
+
+      const browser = await portableBrowserCoverage(webRoot, v8Dir);
+      expect(Object.keys(browser)).toEqual(["src/sample.ts"]);
+      expect(JSON.stringify(browser)).not.toContain(webRoot);
+      const sharded = await mergeUnitAndPlaywrightCoverage({
+        webRoot, reportsDir, unitJsonPath, projectRoot: root, browserMaps: [browser, structuredClone(browser)],
+      });
+      expect(sharded.e2eFiles).toBe(1);
+      const merged = readFileSync(join(reportsDir, "lcov.info"), "utf8");
+      expect(merged.match(/^SF:.+$/gm)).toEqual(["SF:web/src/sample.ts"]);
+      expect(merged).toContain("FNDA:2,greet");
+      expect(merged).toContain("DA:3,2");
+      await expect(mergeUnitAndPlaywrightCoverage({
+        webRoot, reportsDir, unitJsonPath, browserMaps: [{ "src/../other.ts": browser["src/sample.ts"] }],
+      })).rejects.toThrow(/non-canonical/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

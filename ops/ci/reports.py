@@ -70,7 +70,7 @@ def status(needs, *, event, ref):
     selection = parse_execution_scope(needs["plan"]["outputs"]["selection"])
     if event != "pull_request" and (not selection["full"] or not all(selection["build"].values())):
         raise ValueError("Only PRs may use a reduced CI scope")
-    expected = {"fmt", "plan", "clippy", "web-coverage", "web-coverage-admission"}
+    expected = {"fmt", "plan", "clippy", "web-e2e", "web-coverage", "web-coverage-admission"}
     job_groups = {"build": BUILD_JOBS, "integration": INTEGRATION_JOBS}
     full_only = {"infra-static", "apparatus-p0"}
     all_lanes = set(BUILD_JOBS.values()) | set(INTEGRATION_JOBS.values()) | full_only | {"web"}

@@ -886,7 +886,7 @@ class ReportTests(unittest.TestCase):
     def test_summary_does_not_accept_skipped_selected_jobs_or_an_unevaluated_sonar(self):
         needs = self.full_needs()
         self.assertIn("Complete", reports.status(needs, event="push", ref="refs/heads/master"))
-        for name in ("web-coverage", "web-coverage-admission", "web", "test-iam", "clippy", "sonar",
+        for name in ("web-e2e", "web-coverage", "web-coverage-admission", "web", "test-iam", "clippy", "sonar",
                      "k6-e2e", "e2e-pages-stage", "e2e-pages", "plan"):
             changed = copy.deepcopy(needs)
             changed[name]["result"] = "skipped"
@@ -917,7 +917,7 @@ class ReportTests(unittest.TestCase):
         missing["test-telegraph"]["result"] = "skipped"
         with self.assertRaisesRegex(ValueError, "did not succeed: test-telegraph"):
             reports.status(missing, event="pull_request", ref="refs/pull/1/merge")
-        for name in ("web-coverage", "web-coverage-admission"):
+        for name in ("web-e2e", "web-coverage", "web-coverage-admission"):
             reduced = copy.deepcopy(needs)
             reduced[name]["result"] = "skipped"
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "did not succeed"):
@@ -1046,25 +1046,51 @@ class ReportTests(unittest.TestCase):
     def test_web_coverage_producer_and_admission_are_unprivileged(self):
         workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
+        browsers = jobs["web-e2e"]
         producer = jobs["web-coverage"]
         admission = jobs["web-coverage-admission"]
+        self.assertIn("web-e2e", jobs["ci-status"]["needs"])
+        self.assertIn("npm --prefix web run test:e2e", str(jobs["web"]["steps"]))
+        self.assertNotIn("test:login", str(jobs["web"]["steps"]))
+        self.assertEqual(browsers["needs"], ["plan"])
+        self.assertEqual(browsers["if"], "needs.plan.outputs.docs_only != 'true'")
+        self.assertEqual(browsers["strategy"]["fail-fast"], "false")
+        self.assertEqual(browsers["outputs"]["shard_count"], "${{ strategy.job-total }}")
+        self.assertEqual(producer["needs"], ["plan", "web-e2e"])
         self.assertEqual(producer["if"], "needs.plan.outputs.docs_only != 'true'")
         self.assertEqual(producer["outputs"]["report_attempt"], "${{ github.run_attempt }}")
         self.assertEqual(admission["needs"], ["plan", "web-coverage"])
         self.assertEqual(admission["if"],
                          "needs.plan.outputs.docs_only != 'true' && needs.web-coverage.result == 'success'")
-        for job in (producer, admission):
+        for job in (browsers, producer, admission):
             self.assertNotIn("SONAR_TOKEN", str(job))
+            self.assertEqual(job["permissions"], {"contents": "read"} if job is browsers
+                             else {"contents": "read", "actions": "read"})
             setup = next(step for step in job["steps"] if "actions/setup-node@" in step.get("uses", ""))
             self.assertEqual(setup["with"]["node-version"], "26.13.1")
-        chromium = next(step for step in producer["steps"] if step.get("name") ==
+        chromium = next(step for step in browsers["steps"] if step.get("name") ==
                         "Install Chromium for Playwright browser coverage")
         self.assertEqual(chromium["working-directory"], "web")
         self.assertIn("playwright install --with-deps chromium", chromium["run"])
+        shard = next(step for step in browsers["steps"] if "--shard=" in step.get("run", ""))
+        self.assertEqual(shard["env"]["WEB_SHARD"], "${{ matrix.shard }}/${{ strategy.job-total }}")
+        self.assertEqual(shard["run"], 'npm --prefix web run test:coverage -- --shard="$WEB_SHARD"')
+        upload = next(step for step in browsers["steps"] if "actions/upload-artifact@" in step.get("uses", ""))
+        self.assertEqual(upload["with"]["name"],
+                         "web-e2e-shard-${{ github.run_id }}-${{ matrix.shard }}-a${{ github.run_attempt }}")
+        self.assertEqual(upload["with"]["path"], "web/test-results/shard.json")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        download = next(step for step in producer["steps"] if "actions/download-artifact@" in step.get("uses", ""))
+        self.assertEqual(download["with"]["pattern"], "web-e2e-shard-${{ github.run_id }}-*")
+        self.assertEqual(download["with"]["merge-multiple"], "false")
+        self.assertEqual(download["with"]["digest-mismatch"], "error")
+        self.assertEqual(download["with"]["path"], "web/test-results/shards")
+        self.assertNotIn("playwright install", str(producer["steps"]))
         test = next(step for step in producer["steps"] if step.get("name") ==
                     "Test Web code and produce independent LCOV")
         self.assertEqual(test["env"]["AIFORALL_SONAR_PROJECT_ROOT"], "${{ github.workspace }}")
-        self.assertEqual(test["run"], "npm --prefix web run test:coverage")
+        self.assertEqual(test["env"]["WEB_SHARDS"], "${{ needs.web-e2e.outputs.shard_count }}")
+        self.assertEqual(test["run"], 'npm --prefix web run test:coverage -- --merge-shards="$WEB_SHARDS"')
         create = next(step for step in producer["steps"] if step.get("name") ==
                       "Create Web coverage evidence")
         self.assertIn("ops/ci/web_coverage.py create", create["run"])

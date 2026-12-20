@@ -1,7 +1,7 @@
 """Sanitized Playwright Web E2E projection and Allure report merger.
 
 Projects only allowlisted fields (spec filename, test title, canonical STORY-*
-tags, status) from a Playwright JSON report into Allure 2 result files and
+tags, shard number, status) from a Playwright JSON report into Allure 2 result files and
 merges them cleanly into the staged k6 E2E Pages directory. Raw Playwright
 stdout, stderr, error stacks, URLs, cookies, and attachments are never retained.
 """
@@ -42,8 +42,13 @@ SPEC_FEATURES = {
     "account-protection.spec.ts": "Account protection",
     "browser-binding.spec.ts": "Browser session binding",
     "contract-twin-e2e.spec.ts": "Contract twin journeys",
+    "custody.spec.ts": "Organization creation and key custody",
+    "directory-access.spec.ts": "Managed directory access",
+    "directory.spec.ts": "Directory synchronization and recovery",
     "email-signup.spec.ts": "Email signup",
     "email-verification.spec.ts": "Email verification",
+    "organization-keys.spec.ts": "KMS rotation and withdrawal",
+    "password-authority.spec.ts": "Password verification and availability",
     "password-recovery.spec.ts": "Password recovery",
     "pending-email-sign-in.spec.ts": "Pending email sign-in",
     "public-project.spec.ts": "Public project access",
@@ -229,6 +234,16 @@ def _resolve_test_status(test_entry: dict[str, object]) -> str:
     return "broken"
 
 
+def _shard_number(test_entry: dict[str, object]) -> int | None:
+    results = test_entry.get("results")
+    if not isinstance(results, list) or not results or not isinstance(results[-1], dict):
+        return None
+    number = results[-1].get("shardIndex")
+    if number is not None and (type(number) is not int or not 1 <= number <= 256):
+        raise WebAllureError("Invalid Playwright shard number")
+    return number
+
+
 def _collect_spec_tests(
     spec: object,
     suite_file: str | None,
@@ -254,6 +269,7 @@ def _collect_spec_tests(
             "title": title[:MAX_TITLE_CHARS],
             "stories": merged_tags,
             "status": _resolve_test_status(test_entry),
+            "shard": _shard_number(test_entry),
         })
         _require(len(collected) <= MAX_WEB_RESULTS, "Playwright test count exceeds limit")
 
@@ -327,6 +343,8 @@ def _build_allure_record(
         {"name": "feature", "value": feature},
         {"name": "tag", "value": "web-e2e"},
     ]
+    if case["shard"] is not None:
+        labels.append({"name": "tag", "value": f"web-shard-{case['shard']}"})
     for epic in epics:
         labels.append({"name": "epic", "value": epic})
     for story_id in stories:

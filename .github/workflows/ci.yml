@@ -85,15 +85,18 @@ jobs:
             --base "$BASE_SHA" --head "$HEAD_SHA" --tested "$TESTED_SHA" "${args[@]}"
           python3 -B ops/ci/budget_check.py --rust-only
 
-  web-coverage:
-    name: Web coverage (untrusted producer, no Sonar credentials)
+  web-e2e:
+    name: Web E2E (Playwright ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan]
     if: needs.plan.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     outputs:
-      artifact_id: ${{ steps.web-coverage-raw-upload.outputs.artifact-id }}
-      playwright_artifact_id: ${{ steps.web-e2e-raw-upload.outputs.artifact-id }}
-      report_attempt: ${{ github.run_attempt }}
+      shard_count: ${{ strategy.job-total }}
     permissions:
       contents: read
     steps:
@@ -105,15 +108,60 @@ jobs:
           node-version: "26.13.1"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Install locked Web dependencies for coverage
+      - name: Install locked Web dependencies
         run: npm --prefix web ci --ignore-scripts
       - name: Install Chromium for Playwright browser coverage
         working-directory: web
         run: npx --no-install playwright install --with-deps chromium
+      - name: Run isolated Playwright shard and remap browser coverage
+        env:
+          WEB_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: npm --prefix web run test:coverage -- --shard="$WEB_SHARD"
+      - name: Retain only the shard results and remapped coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-shard-${{ github.run_id }}-${{ matrix.shard }}-a${{ github.run_attempt }}
+          path: web/test-results/shard.json
+          if-no-files-found: error
+          retention-days: 7
+
+  web-coverage:
+    name: Web coverage (untrusted producer, no Sonar credentials)
+    needs: [plan, web-e2e]
+    if: needs.plan.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.web-coverage-raw-upload.outputs.artifact-id }}
+      playwright_artifact_id: ${{ steps.web-e2e-raw-upload.outputs.artifact-id }}
+      report_attempt: ${{ github.run_attempt }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.13.1"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked Web dependencies for coverage
+        run: npm --prefix web ci --ignore-scripts
+      - name: Download Playwright shards from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          pattern: web-e2e-shard-${{ github.run_id }}-*
+          merge-multiple: false
+          digest-mismatch: error
+          path: web/test-results/shards
       - name: Test Web code and produce independent LCOV
         env:
           AIFORALL_SONAR_PROJECT_ROOT: ${{ github.workspace }}
-        run: npm --prefix web run test:coverage
+          WEB_SHARDS: ${{ needs.web-e2e.outputs.shard_count }}
+        run: npm --prefix web run test:coverage -- --merge-shards="$WEB_SHARDS"
       - name: Create Web coverage evidence
         run: python3 -B ops/ci/web_coverage.py create --root . --report web/coverage/lcov.info --output target/sonar/web-coverage-raw
       - name: Retain raw Web coverage evidence
@@ -249,8 +297,6 @@ jobs:
       - name: Stop the isolated smoke stack
         if: always()
         run: docker compose -f ops/tests/web/compose.yaml down
-      - name: Check the login interface in Chromium
-        run: npm --prefix web run test:login
       - name: Retain the tested Web runtime for this attempt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1092,7 +1138,7 @@ jobs:
     name: CI scope and result
     if: always()
     runs-on: ubuntu-24.04
-    needs: [fmt, plan, web-coverage, web-coverage-admission, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, build-work-connect, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
+    needs: [fmt, plan, web-e2e, web-coverage, web-coverage-admission, web, dependency-review, infra-static, build-iam, build-telegraph, build-hive, build-manifesto, build-monolith, build-sentinel, build-ext-authz, build-oauth, build-work-connect, ext-authz-unit, apparatus-p0, test-iam, test-telegraph, test-hive, test-manifesto, test-oauth, test-work-connect, test-sentinel, test-readiness, test-shared, clippy, merge-coverage, sonar, k6-e2e, e2e-pages-stage, e2e-pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

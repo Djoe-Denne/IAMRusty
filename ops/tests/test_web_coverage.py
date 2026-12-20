@@ -41,6 +41,10 @@ class WebCoverageCliTests(unittest.TestCase):
             root = Path(temporary).resolve()
             (root / "web/src").mkdir(parents=True)
             (root / "web/tooling").mkdir(parents=True)
+            (root / "web/e2e-login").mkdir()
+            (root / "web/e2e-login/coverageFixture.ts").write_text("export {};\n", encoding="utf-8")
+            (root / "web/tooling/playwright-shards.ts").write_text("export {};\n", encoding="utf-8")
+            (root / "web/tooling/run-merged-coverage.mjs").write_text("export {};\n", encoding="utf-8")
             (root / "web/src/main.tsx").write_text("export const main = 1;\n", encoding="utf-8")
             (root / "web/package.json").write_text(
                 json.dumps({"devDependencies": {"vitest": "5.1.2", "@playwright/test": "^1.65.2"}}),
@@ -204,6 +208,10 @@ class WebCoverageCliTests(unittest.TestCase):
             (root / "web/tooling/merge-coverage.mjs").write_text("export const v = 2;\n", encoding="utf-8")
             after_merge = web_coverage.tool_identity(root, "v26.13.1")
             self.assertNotEqual(before["merge_script_sha256"], after_merge["merge_script_sha256"])
+
+            (root / "web/tooling/playwright-shards.ts").write_text("export const v = 2;\n", encoding="utf-8")
+            after_shards = web_coverage.tool_identity(root, "v26.13.1")
+            self.assertNotEqual(before["playwright_shards_sha256"], after_shards["playwright_shards_sha256"])
 
             (root / "web/package.json").write_text(
                 json.dumps({"devDependencies": {"vitest": "5.1.2"}}), encoding="utf-8"

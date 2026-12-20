@@ -1,20 +1,11 @@
-import { expect, test, type Page } from "./coverageFixture.ts";
+import { expect, type Page } from "./coverageFixture.ts";
 import { profiles } from "./profiles";
+import { openSettings, test } from "./twinFixture";
 
 test.use({ trace: "off", screenshot: "off" });
 
-const twin = "http://127.0.0.1:15186";
 const reference = "177cd54d-f7ac-41dd-90cc-bfd0bba24254";
 const other = "7e357ee4-0916-470b-a38b-98b7fc44b4d2";
-
-async function signIn(page: Page, profile: string) {
-  await page.addInitScript(id => { localStorage.setItem("oodhive.appearance", id); }, profile);
-  await page.goto("/login?return_to=%2Faccount%2Fsettings");
-  await page.getByLabel("Adresse e-mail", { exact: true }).fill("camille@example.invalid");
-  await page.getByLabel("Mot de passe", { exact: true }).fill("Synthetic-Twin-Password-42!");
-  await page.getByRole("button", { name: "Se connecter", exact: true }).click();
-  await expect(page.getByRole("link", { name: "Organisations et chiffrement" })).toBeVisible();
-}
 
 async function review(page: Page, profile: string, step: string) {
   for (const width of [360, 1280]) {
@@ -76,10 +67,9 @@ async function partialLoss(page: Page, profile: string) {
 for (const profile of profiles) {
   test(`Protection : ${profile.name} — création, retrait et rétablissement`, {
     tag: ["@STORY-032", "@STORY-033", "@STORY-034", "@STORY-035"],
-  }, async ({ page, request }) => {
-    expect((await request.post(`${twin}/__twin/reset`)).ok()).toBe(true);
+  }, async ({ page }) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    await signIn(page, profile.id);
+    await openSettings(page, profile.id);
     const organizations = page.getByRole("link", { name: "Organisations et chiffrement" });
     await expect(organizations).toBeVisible();
     await review(page, profile.id, "account");
@@ -175,18 +165,15 @@ for (const profile of profiles) {
     await expect(page.getByText(/Administration refusée/)).toBeVisible();
     await expect(page.getByText(reference, { exact: true })).toHaveCount(0);
     await review(page, profile.id, "denied");
-    const state = await request.get(`${twin}/__twin/state`);
-    expect(await state.json()).toMatchObject({ violations: [] });
   });
 
   test(`Protection : ${profile.name} — clés de plateforme, réponse perdue et indisponibilité`, {
     tag: ["@STORY-032", "@STORY-033", "@STORY-034", "@STORY-035"],
-  }, async ({ page, request }) => {
-    expect((await request.post(`${twin}/__twin/reset`)).ok()).toBe(true);
+  }, async ({ page }) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await page.goto("/organizations");
     await expect(page.getByText(/Session indisponible/)).toBeVisible();
-    await signIn(page, profile.id);
+    await openSettings(page, profile.id);
     await page.getByRole("link", { name: "Organisations et chiffrement" }).click();
     const attempts: string[] = [];
     await page.route("**/hive/api/organizations", async route => {
@@ -248,6 +235,5 @@ for (const profile of profiles) {
     }
     await page.goto("/organizations/invalide");
     await expect(page.getByText("Identifiant d’organisation invalide.")).toBeVisible();
-    expect(await (await request.get(`${twin}/__twin/state`)).json()).toMatchObject({ violations: [] });
   });
 }

@@ -48,6 +48,29 @@ test("the public project shell serves only canonical read URLs", async ({ reques
   expect((await request.get("/projects/not-a-project-id")).status()).toBe(404);
 });
 
+for (const path of ["/work-connections", "/organizations"]) {
+  test(`the delivered ${path} administration page requires sign-in on direct entry and reload`, async ({ page, request }) => {
+    const scoped = `${path}/6f31cf47-09e7-4321-9998-f97423cb57bc`;
+    const entry = await request.head(path);
+    expect(entry.status()).toBe(200);
+    expect(entry.headers()["cache-control"]).toContain("no-cache");
+    const response = await page.goto(scoped);
+    expect(response?.status()).toBe(200);
+    expect(response?.headers()["referrer-policy"]).toBe("no-referrer");
+    const warning = page.getByRole("alert").filter({ hasText: "Session indisponible" });
+    await expect(warning).toBeVisible();
+    await page.reload();
+    await expect(warning).toBeVisible();
+    await expect(page.getByRole("button", { name: /Annuaire et accès|Vérifier la clé/ })).toHaveCount(0);
+    await page.getByRole("link", { name: "Se connecter", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Connexion", exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/login\?return_to=%2Faccount%2Fsettings$/);
+    expect((await request.get(`${path}/unknown`)).status()).toBe(404);
+    expect((await request.get(`${scoped}/extra`)).status()).toBe(404);
+    expect((await request.post(scoped)).status()).toBe(404);
+  });
+}
+
 test("asset misses and API errors do not return the application shell", async ({ request }) => {
   const asset = await request.get("/assets/missing.js");
   expect(asset.status()).toBe(404);

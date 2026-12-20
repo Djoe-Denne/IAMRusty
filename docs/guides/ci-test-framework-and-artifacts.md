@@ -33,7 +33,8 @@ flowchart TD
     Clippy["clippy<br/>HEAD lint + clippy-acquire-base (master artifact)"]
     Builds["4 k6 Producer Builds on PRs<br/>(iam, oauth, ext-authz, monolith)<br/>9 builds on master push"]
     Cov["9 Direct Coverage Matrices (ci-coverage.yml)<br/>No sub-plan VMs; background LocalStack pull;<br/>batched cargo llvm-cov"]
-    WebCov["web-coverage -> web-coverage-admission"]
+    WebE2E["web-e2e: 4 Playwright shards"]
+    WebCov["web-coverage: Vitest + browser merge -> web-coverage-admission"]
     WebSmoke["web (Envoy smoke + k6-binaries-web bundle)"]
     MergeCov["merge-coverage (pipeline.py aggregate)"]
     Sonar["sonar (SonarCloud Quality Gate)"]
@@ -45,6 +46,8 @@ flowchart TD
     Plan --> Clippy
     Plan --> Builds
     Plan --> Cov
+    Plan --> WebE2E
+    WebE2E --> WebCov
     Plan --> WebSmoke
     Cov --> MergeCov
     MergeCov --> Sonar
@@ -57,6 +60,8 @@ flowchart TD
     MergeCov --> Status
     Sonar --> Status
     WebSmoke --> Status
+    WebE2E --> Status
+    WebCov --> Status
     Builds --> K6Shards
     WebSmoke --> K6Shards
     K6Shards --> K6Report
@@ -75,6 +80,16 @@ flowchart TD
    - **`full` baseline**: Triggered automatically on `push` to `master`, or on any PR touching `.github/**`, `ops/**`, root `Cargo.toml`/`Cargo.lock`, `.cargo/**`, `rust-toolchain.toml`, `rustycog`, shared workspace crates (`crates/**`, `workers/ext-authz` global configs), or unrecognized paths.
 3. **Direct shard matrix emission (`matrices_for_scope`)**:
    `plan` computes the exact JSON shard matrices for all nine coverage services (`iam`: 5 integration shards, `telegraph`: 4, `hive`: 3, `manifesto`: 4, `oauth`: 1, `work-connect`: 1, `sentinel-sync`: 1, `readiness`: 0, `shared`: 1, plus `unit / 0` per service) and passes them directly to `ci-coverage.yml` via `inputs.matrix`. This eliminates nine intermediate `jobs.plan` sub-VMs per run.
+
+### Playwright sharding
+
+Every non-documentation scope runs the browser journeys once across the
+`web-e2e` matrix. Each runner owns a single Stateful Contract Twin. The
+release-image job keeps the separate Envoy smoke. The [Web coverage contract](../contracts/web-e2e-coverage-and-contract-proof.md#21-producer-sequence)
+describes test assignment, complete inventory verification and coverage
+merging. When a new case exceeds the 32-test shard budget, add the next
+contiguous index to `web-e2e.strategy.matrix.shard` and run the
+[local shard commands](../../web/README.md#browser-journeys) with the new total.
 
 ### Weighted LPT sharding and batched `cargo llvm-cov`
 
