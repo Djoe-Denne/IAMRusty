@@ -94,6 +94,7 @@ pub async fn run() -> anyhow::Result<()> {
                 result = http.wait_for_server_exit() => result.and_then(|()| Err(anyhow::anyhow!("Monolith HTTP exited unexpectedly"))),
                 result = iam_setup::app::wait_for_background_failure(&mut iam_tasks) => result,
                 result = wait_for_background_failure(&mut background_tasks) => result,
+                result = maintain_work_proofs(work_connect.as_ref()) => result,
             };
             (result, Some(http))
         }
@@ -180,6 +181,14 @@ fn grant_overrides(
     Ok(lazaret_setup::LazaretOutboundOverrides {
         binding_grant_snapshots: Some(Arc::new(InProcessBindingGrantClient::new(reader))),
     })
+}
+
+async fn maintain_work_proofs(app: Option<&work_connect_setup::Application>) -> anyhow::Result<()> {
+    let Some(app) = app else {
+        return std::future::pending().await;
+    };
+    app.maintain_proofs().await;
+    Err(anyhow::anyhow!("WorkConnect proof cleanup exited"))
 }
 
 async fn setup_work_connect(

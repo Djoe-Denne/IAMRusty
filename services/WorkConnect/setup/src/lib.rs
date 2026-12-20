@@ -36,6 +36,7 @@ pub struct AppBuilder(Config);
 pub struct Application {
     control: DirectoryControl,
     directory_peer: Option<Arc<directory::Peer>>,
+    proofs: Arc<Store>,
     router: Router,
     probe: Arc<ReadinessProbe>,
     server: ServerConfig,
@@ -178,7 +179,7 @@ impl AppBuilder {
             .collect();
         let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
             entries.into_iter().collect(),
-            Some(store),
+            Some(store.clone()),
             Some(Arc::new(directory)),
             &config.command,
         );
@@ -196,6 +197,7 @@ impl AppBuilder {
         Ok(Application {
             control: DirectoryControl::new(state.command_service.clone()),
             directory_peer,
+            proofs: store,
             router: create_router(state, publications, &config.origin, metrics).merge(provisioning),
             probe,
             server: config.server,
@@ -313,6 +315,23 @@ impl Application {
             .map_err(|_| failed())
     }
 
+    /// The serving root polls this future alongside the listener. An idle
+    /// provider cancellation must expire even when no new request arrives.
+    /// Dropping the future on shutdown leaves no detached worker.
+    pub async fn maintain_proofs(&self) {
+        let mut ticks = tokio::time::interval(Duration::from_secs(5));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticks.tick().await;
+            if self.proofs.expire_proofs().await.is_err() {
+                tracing::warn!(
+                    event = "work_proof_expiry_unavailable",
+                    "Proof expiry will retry"
+                );
+            }
+        }
+    }
+
     /// # Errors
     /// Reports unexpected termination, signal or shutdown failure.
     pub async fn run(self) -> Result<(), DomainError> {
@@ -320,6 +339,7 @@ impl Application {
         let result = tokio::select! {
             signal = tokio::signal::ctrl_c() => signal.map_err(|_| failed()),
             _ = server.wait_for_server_exit() => Err(failed()),
+            () = self.maintain_proofs() => Err(failed()),
         };
         let now = Instant::now();
         let budget =

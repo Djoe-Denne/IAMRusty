@@ -179,6 +179,12 @@ to SimpleSAMLphp and Dex. Each case requires the exact cancellation or
 unreachable-address error, no IAM callback or completion, no session and
 the same sign-in choice after returning. These are browser-side faults.
 They do not assert that a provider emitted an OAuth error or a SAML response.
+At this checkpoint the parent requires exactly two unapproved Lyra attempts
+with a live deadline of at most five minutes. Dex uses no bridge record.
+After the case, the parent allows only those pending attempts to expire
+on the original writer clock. The final gate requires an empty payload
+inventory, including expired rows. It permits 15 seconds for cleanup after
+the latest deadline. The parent never updates proof rows or their deadlines.
 The [Dex consent handler](https://github.com/dexidp/dex/blob/v2.46.1/server/consent/consent.go)
 can remember approval and its own Cancel action can end at the provider.
 Both federated journeys require refusal before linking, explicit confirmation,
