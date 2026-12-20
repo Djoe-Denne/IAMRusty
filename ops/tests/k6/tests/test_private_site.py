@@ -172,7 +172,7 @@ class PrivateSiteTests(unittest.TestCase):
                 channel.PrivateSiteSession(value, nominal()["run_id"], parent_check=fs.parent_check, delete_by_utc=deadline())
 
     def test_source_and_document_grammar_never_normalize(self):
-        good = {"version": 1, "run_id": RUN, "browser_version": "156.0.8078.73", "source_relative": SOURCE,
+        good = {"version": 1, "run_id": RUN, "browser_version": "159.0.8154.112", "source_relative": SOURCE,
                 "source_line": 713, "delete_by_utc": deadline()}
         self.assertEqual(channel.site_document(good), good)
         self.assertEqual(channel.site_document({**good, "source_relative": "x" * 253 + ".cc", "source_line": 1000000})["source_line"], 1000000)
@@ -181,6 +181,7 @@ class PrivateSiteTests(unittest.TestCase):
         bad = [{**good, "source_relative": path} for path in paths]
         bad += [{**good, "source_line": value} for value in (True, 0, 1000001, "713", 713.0)]
         bad += [{**good, "extra": "private"}, {**good, "version": True}, {**good, "browser_version": "other"}]
+        bad.append({**good, "browser_version": "156.0.8078.73"})
         for value in bad:
             with self.assertRaises(safety.Rejected):
                 channel.site_document(value)
