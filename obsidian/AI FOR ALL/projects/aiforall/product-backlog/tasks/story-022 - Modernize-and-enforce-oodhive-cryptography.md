@@ -4,40 +4,39 @@ title: Modernize and enforce oodhive cryptography
 status: In Progress
 assignee: []
 created_date: '2026-12-08T17:12:10Z'
-updated_date: '2026-12-20T10:11:02Z'
+updated_date: '2026-12-20T14:31:56Z'
 labels: []
 dependencies: []
 documentation:
   - docs/adr/0304-jwt-acces-plateforme-rs256-jwks.md
-  - https://www.rfc-editor.org/rfc/rfc9964.html
-  - https://www.rfc-editor.org/rfc/rfc10024.html
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/adr/0311-crypto-privee-deleguee-aux-providers.md
+  - docs/contracts/password-verifier.md
+  - docs/contracts/iam-browser-session.md
+  - docs/contracts/organization-custody.md
 ordinal: 37000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-As an oodhive platform maintainer, I want one reviewed and versioned SECURITY MAX profile so cryptographic failure can be contained and the platform remains available without quietly weakening authentication. The [qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) records the current boundaries, threat model, security invariants, candidate architecture and decision matrix, reproducible experiments, capacity and user impact, residual risks, and verified standards. Approved requirements, hypotheses and evidence-gated choices are distinguished. This revision authorizes only story and experimental planning, not application implementation or deployment.
+As an oodhive platform maintainer, I want versioned cryptographic protections that contain failures and preserve authentication, key separation and revocation. The service contracts describe the active password, session and organization boundaries.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Current uses and decision policy: Inventory all first-party cryptography and application-controlled settings. Prefer standards, qualified implementations, independent cryptographic foundations and demonstrated agility; use SECURITY MAX with availability as a security gate. Every exception has explicit security review, rationale and review date.
-- [ ] #2 E2 - Passwords and hashes: Qualify Argon2id at 64, 128, 256, 512 MiB, 1 GiB and 2 GiB with optimized t and p, RFC 9106 controls, and no regression below the OWASP baseline. Require individual random salts of at least 128 bits, output of at least 256 bits, independent keyed protection with no stored plaintext intermediate, versioned rehash and key rotation, bounded isolated workers and rate limits before expensive work. Define STANDARD (portable isolated software HMAC-SHA-512 with no hardware or cloud dependency), HARDENED (authenticated AES-256-GCM encryption of the verifier with an HSM or hardware-backed KMS), and MAX (HMAC-SHA-512 inside an HSM with a non-exportable key). Require explicit profile selection and no automatic fallback. Use SHA3-512 for new unconstrained digests and document protocol-specific exceptions.
-- [ ] #3 E3 - Signatures and JWTs: Use ML-DSA-87 for new asymmetric uses requiring this security level. Qualify ML-DSA-87 plus category-5 SLH-DSA under ALL with independent keys for artifacts, critical documents, trust manifests, privileged authorizations and session authorizations. Keep SLH-DSA-SHAKE-256s as the reference; compare SHAKE-256f, SHA2-256s and SHA2-256f before choosing a variant per use. For any retained distributed access JWT verify RFC 9964, JWKS, rotation, claim checks and issuer/verifier interoperability; separate symmetric issuers, if needed, use HS512 with a dedicated random key of at least 64 bytes. No unqualified composite format or multi-signature compact JWT.
-- [ ] #4 E4 - Sessions: Compare opaque sessions without a dual authorization, with both signatures verified on each use, with secure cached verification, and distributed ML-DSA-87 JWTs. Browser cookies carry only the opaque session credential of at least 256 CSPRNG bits (also evaluate 512); retain browser proof binding, use isolated HMAC-SHA-512 lookup verifiers, prove cookie and lifecycle controls, and keep signed authorizations server-side. No usable session before all its required protections succeed; AES-256-GCM protects recoverable confidential fields with nonce uniqueness and tested rotation.
-- [ ] #5 E5 - Transport: On sensitive controlled hops qualify TLS 1.3 SecP384r1MLKEM1024 and verify the actual group per hop. Other controlled hops retain X25519MLKEM768 as baseline, with reviewed exceptions. MAX refuses silent downgrade; keep purpose-separated keys, prefer hardware isolation, and track HQC without adopting an unqualified KEM.
-- [ ] #6 E6 - Enforcement and agility: Use versioned per-purpose allowlists, a required CI rule that demonstrably rejects unapproved choices, bounded progressive cutover and emergency key rotation. Retire a full profile, reject algorithms, signatures and cache entries that depend on it, and prove no algorithm confusion, signature stripping, or implicit fallback.
-- [ ] #7 E7 - Fresh installs: A clean deployment passes applicable sign-in, refresh or renewal, revocation, key rotation and transport tests. Exercise profile upgrades and retirement with disposable data; no legacy-token compatibility window, backfill, or production rollout is required.
-- [ ] #8 E8 - Availability and qualification: Reproduce password, signer and session benchmarks at the target of 60 successful eligible logins/s and check the proposed end-to-end P95 of 1,000 ms; record P50/P95/P99, CPU, peak RSS, total RAM, memory bandwidth, throughput, provider capacity and latency, storage/network and user impact, hostile-load behavior and infrastructure cost. Compare the SLH-DSA variants on equivalent software before sizing hardware. Account for 34,419 (256s) or 54,483 (256f) raw signature bytes per dual authorization and document measured signing, verification and storage trade-offs without silently weakening the profile.
-- [ ] #9 E9 - Failure containment: Run isolated synthetic primitive and trust-boundary failures from the qualification plan. Record which guarantees survive or disappear and the tested remediation. In particular, cover possession and bearer replay separately: a valid dual authorization is not proof that its bearer credential has not been stolen.
+- [ ] #1 E1 - Current uses and decision policy: Document first-party cryptography, application-controlled settings, owners and trust boundaries. Prefer standard implementations. Every exception has explicit security review, rationale and a review date.
+- [ ] #2 E2 - Passwords and hashes: Use Argon2id v19 with 524288 KiB, three passes and four logical lanes. Require individual random salts of at least 128 bits, output of at least 256 bits, independent keyed protection with no stored plaintext intermediate, versioned rehash and key rotation, bounded isolated workers and rate limits before expensive work. Define STANDARD (portable isolated software HMAC-SHA-512 with no hardware or cloud dependency), HARDENED (authenticated AES-256-GCM encryption of the verifier with an HSM or hardware-backed KMS), and MAX (HMAC-SHA-512 inside an HSM with a non-exportable key). Require explicit profile selection and no automatic fallback. Use SHA3-512 for new unconstrained digests and document protocol-specific exceptions.
+- [ ] #3 E3 - Signatures and JWTs: Use ML-DSA-87 for new asymmetric uses requiring this security level. Where two signatures are required, both independent keys must authenticate the same content and purpose. A missing, invalid or retired signature fails the operation. For any retained distributed access JWT verify RFC 9964, JWKS, rotation, claim checks and issuer/verifier interoperability; separate symmetric issuers, if needed, use HS512 with a dedicated random key of at least 64 bytes. No unqualified composite format or multi-signature compact JWT.
+- [ ] #4 E4 - Sessions: Browser cookies carry only the opaque session credential of at least 256 CSPRNG bits. Retain browser proof binding, use isolated HMAC-SHA-512 lookup verifiers and preserve cookie and lifecycle controls. Keep signed authorizations server-side. No usable session before all its required protections succeed. AES-256-GCM protects recoverable confidential fields with nonce uniqueness and tested rotation.
+- [ ] #5 E5 - Transport: Use TLS 1.3 with X25519MLKEM768 as the baseline on controlled hops, with reviewed exceptions. Sensitive hops requiring SecP384r1MLKEM1024 must stay disabled when the peer or client cannot provide it. Keep keys separate by purpose, prefer hardware isolation and refuse silent downgrades.
+- [ ] #6 E6 - Enforcement and agility: Use versioned per-purpose allowlists, bounded cutover and emergency key rotation. Reject retired profiles, dependent signatures and stale cache entries. Never accept an implicit fallback.
+- [ ] #7 E7 - Fresh installs: A clean deployment passes applicable sign-in, renewal, revocation, key rotation and transport tests. No legacy-token compatibility window, backfill or production rollout is required.
+- [ ] #8 E8 - Availability: Bound concurrent password work and apply rate limits before expensive operations. An existing session remains subject to its own current proof and revocation checks when password verification is unavailable.
+- [ ] #9 E9 - Failure containment: Describe which operations remain available during an outage and how to restore service. Possession of a session reference alone cannot satisfy the browser proof.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The subsequent owner delivery request schedules this story last and fixes Argon2id memory at 512 MiB (524288 KiB) per password operation. No production rollout, legacy verification window or backfill is required. Baseline 4280ea35 includes the enterprise and custody changes. Backend k6 E2E: required for application sign-in, renewal, revocation, provider availability and deployment effects. Existing ADRs remain authoritative where a candidate is unqualified.
-
-The software candidate and functional provider tests are in PR #156. On 2026-12-20 the owner accepted the current limitation and moved all performance work to the separate, unstarted STORY-036. The 60 successful logins/s objective remains unqualified. E8 is deferred. Do not execute performance tests in GitHub CI. Account, factor, key custody and revocation requirements remain in force.
+Backend k6 E2E: required for sign-in, renewal, revocation and provider failures. The password verifier uses 512 MiB per operation with two workers. Performance work belongs to the separate, unstarted STORY-036. GitHub CI runs functional tests only. Existing ADRs govern deployed authentication and authorization.
 <!-- SECTION:NOTES:END -->

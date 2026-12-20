@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T08:40:20Z'
+updated_date: '2026-12-20T14:32:00Z'
 labels:
   - enterprise
   - epic
@@ -12,7 +12,7 @@ dependencies: []
 documentation:
   - docs/adr/0305-account-identity-trust-domain.md
   - docs/adr/0314-principal-authority-through-openfga.md
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - docs/contracts/enterprise-delivery.md
 ordinal: 44000
 ---
@@ -59,7 +59,7 @@ Sign-in, provisioning, authorization and data encryption are separate decisions.
 - [STORY-034.01 — Rotate key versions and prove backup recovery](story-034.01%20-%20Rotate-key-versions-and-prove-backup-recovery.md)
 - [STORY-035.01 — Enforce immediate KMS withdrawal and verified restoration](story-035.01%20-%20Enforce-immediate-KMS-withdrawal-and-verified-restoration.md)
 
-References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
+References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Organization data protection](../../../../../../docs/contracts/organization-custody.md)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Implementation Notes

@@ -4,7 +4,7 @@ title: Revoke or restore access to protected organization content
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-20T08:40:23Z'
+updated_date: '2026-12-20T14:32:04Z'
 labels:
   - enterprise
   - business
@@ -14,7 +14,7 @@ references:
     obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/ekm
 ordinal: 56000
 ---
@@ -27,7 +27,7 @@ As an enterprise key administrator, I want withdrawal of KMS permission to stop 
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
 - Technical work: [STORY-035.01](story-035.01%20-%20Enforce-immediate-KMS-withdrawal-and-verified-restoration.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

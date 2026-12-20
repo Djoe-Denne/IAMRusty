@@ -1,10 +1,9 @@
 # IAM password verifiers
 
-This is the fresh-install `STANDARD` candidate for STORY-022.02. The
-application and monolith share the same IAM composition root. The
-[qualification protocol](cryptography-qualification.md) describes the
-remaining service-capacity and hardware gates. No legacy PHC or token
-compatibility path is provided.
+STORY-022.02 uses the `STANDARD` profile on fresh installations. The
+standalone service and monolith share the same IAM composition root.
+Hardware-backed profiles remain unavailable. Service capacity is tracked
+separately in STORY-036. No legacy PHC or token compatibility path is provided.
 
 ## Installed boundary
 
@@ -49,8 +48,8 @@ identity, version or overlap. An operator requiring `SecP384r1MLKEM1024`
 must leave this path disabled: the pinned client and provider combination
 does not support that policy. The client never retries with a weaker group.
 
-`HARDENED` and `MAX` are refused until independently qualified on the
-required hardware. Missing profiles and unrecognized parameters cannot
+IAM refuses `HARDENED` and `MAX` because the hardware-backed adapters
+are unavailable. Missing profiles and unrecognized parameters cannot
 select a default. Only fixture-enabled builds in a non-verified security
 mode can explicitly request `isolated_fixture`. Its process-random key,
 distinct record prefix and lack of persistence make it unsuitable for a

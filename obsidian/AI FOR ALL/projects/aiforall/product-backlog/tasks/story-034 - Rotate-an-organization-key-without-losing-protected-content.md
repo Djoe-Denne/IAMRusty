@@ -4,7 +4,7 @@ title: Rotate an organization key without losing protected content
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-20T08:40:23Z'
+updated_date: '2026-12-20T14:32:03Z'
 labels:
   - enterprise
   - business
@@ -14,7 +14,7 @@ references:
     obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/envelope-encryption
 ordinal: 55000
 ---
@@ -27,7 +27,7 @@ As the key administrator, I want to change the active key version while retainin
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
 - Technical work: [STORY-034.01](story-034.01%20-%20Rotate-key-versions-and-prove-backup-recovery.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

@@ -4,7 +4,7 @@ title: Connect my enterprise's external KMS
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T08:40:22Z'
+updated_date: '2026-12-20T14:32:02Z'
 labels:
   - enterprise
   - business
@@ -14,7 +14,7 @@ references:
     obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/ekm
 ordinal: 54000
 ---
@@ -27,7 +27,7 @@ As the authorized key administrator, I want to connect my organization's key whi
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
 - Technical work: [STORY-033.01](story-033.01%20-%20Qualify-an-organization-scoped-external-KMS-connection.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

@@ -4,14 +4,14 @@ title: Enforce immediate KMS withdrawal and verified restoration
 status: Done
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T13:32:44Z'
+updated_date: '2026-12-20T14:32:04Z'
 labels:
   - enterprise
   - technical
 dependencies:
   - STORY-032.03
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/ekm
 parent_task_id: STORY-035
 type: task
@@ -29,7 +29,7 @@ Define admission for every new protected operation, including background jobs. Q
 - Related: [STORY-022.06](story-022.06%20-%20Exercise-profile-retirement-and-cryptographic-failure-containment.md)
 - Depends on: [STORY-032.03](story-032.03%20-%20Protect-stored-content-and-derived-data-under-the-selected-mode.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

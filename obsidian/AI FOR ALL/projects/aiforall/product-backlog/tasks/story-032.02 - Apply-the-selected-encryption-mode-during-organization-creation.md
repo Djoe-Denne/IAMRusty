@@ -4,14 +4,14 @@ title: Apply the selected encryption mode during organization creation
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:54Z'
-updated_date: '2026-12-20T07:57:40Z'
+updated_date: '2026-12-20T14:32:01Z'
 labels:
   - enterprise
   - technical
 dependencies:
   - STORY-032.01
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
 parent_task_id: STORY-032
 type: task
 ordinal: 69000
@@ -27,7 +27,7 @@ Make the protection choice explicit and distinguish organization setup from read
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
 - Depends on: [STORY-032.01](story-032.01%20-%20Define-organization-encryption-coverage-and-recovery-boundaries.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

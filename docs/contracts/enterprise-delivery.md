@@ -128,11 +128,15 @@ comment. The wording was corrected and all 25 local absence checks passed.
 **Backend k6 E2E: required** on the updated candidate with an isolated provider.
 Visual acceptance of the creation and administration screens remains open.
 
-## Final cryptography work
+## Password verification and transport
 
-**022: partial.** The [conformance record](cryptography-results.md) covers
-the selected 524288 KiB Argon2id profile, independent software authority,
-published controls and tested transport boundaries. No production backfill
-or legacy acceptance window is required. **Backend k6 E2E: required** for
-deployed sign-in, renewal, retirement, revocation and provider failures.
-Performance work is deferred to STORY-036 and excluded from GitHub CI.
+**022:** the [IAM password verifier](password-verifier.md) uses Argon2id
+with 524288 KiB per operation and a dedicated software authority. IAM and
+Hive use separate credentials for their private Transit connections.
+The [browser session contract](iam-browser-session.md) still requires
+an opaque reference, a fresh proof and current session authority.
+No production backfill or legacy acceptance window is required.
+
+**Backend k6 E2E: required** for deployed sign-in, renewal, revocation
+and provider failures. Performance work is deferred to STORY-036 and
+excluded from GitHub CI.
