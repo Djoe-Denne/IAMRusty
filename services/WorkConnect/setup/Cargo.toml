@@ -19,3 +19,4 @@ rustycog = { package = "rustycog-framework", version = "0.1.1", default-features
 readiness = { path = "../../../crates/readiness" }
 axum.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true

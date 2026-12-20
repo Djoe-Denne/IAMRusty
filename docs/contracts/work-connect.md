@@ -111,6 +111,14 @@ and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html). Keep secrets
 and private protocol payloads out of diagnostics. Bound inputs, concurrency,
 storage lifetime and provider waits. Validation failures grant nothing.
 
+Abandoning a SAML navigation can leave a pending attempt without a callback.
+On the PostgreSQL writer, pending attempts live for 300 seconds and an
+approved code for 60 seconds. Expiration denies redemption independently
+of cleanup. Both serving roots run a five-second cleanup tick, including
+while idle. Each tick removes at most 32 expired rows, skips locked rows
+and retries writer failures on the next tick. A backlog can extend physical
+retention. Live response and assertion reservations remain in force.
+
 ## Evidence required
 
 Unit tests cover connection isolation, stable subjects, denial, expiry and

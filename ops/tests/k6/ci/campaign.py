@@ -256,6 +256,36 @@ def read_refusal_observation(path, run_id, case):
     return value
 
 
+def abandoned_saml(sql, database):
+    """Two interrupted IdP navigations can leave only live, unapproved Lyra attempts."""
+    witnessed = sql(
+        "SELECT CASE WHEN count(*)=2 AND count(*) FILTER (WHERE "
+        "payload::jsonb->'Pending'->'request'->>'client_id'='lyra' "
+        "AND jsonb_typeof(payload::jsonb->'Pending'->'saml')='string' "
+        "AND NOT (payload::jsonb ? 'Approved') AND expires_at>clock_timestamp() "
+        "AND expires_at<=clock_timestamp()+interval '300 seconds')=2 THEN 2 ELSE -1 END "
+        "FROM work_connect_proofs WHERE payload IS NOT NULL", database)
+    require(witnessed == "2", "E2E_WORK_SAML_PENDING")
+    return 2
+
+
+def settled_work_proofs(sql, database):
+    """Respect the original server deadline. Require real deletion even on an idle bridge."""
+    seconds = sql(
+        "SELECT CASE WHEN count(*)=0 THEN 0 WHEN count(*)<=2 AND count(*) FILTER (WHERE "
+        "payload::jsonb->'Pending'->'request'->>'client_id'='lyra' "
+        "AND jsonb_typeof(payload::jsonb->'Pending'->'saml')='string' "
+        "AND NOT (payload::jsonb ? 'Approved'))=count(*) "
+        "THEN greatest(0,ceil(extract(epoch FROM max(expires_at)-clock_timestamp())))::int "
+        "ELSE -1 END FROM work_connect_proofs WHERE payload IS NOT NULL", database)
+    require(seconds.isdecimal() and 0 <= int(seconds) <= 300, "E2E_WORK_PROOF_LIFETIME")
+    if int(seconds):
+        time.sleep(int(seconds))
+    wait_for(lambda: sql("SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL",
+                         database) == "0", "E2E_WORK_ABANDONED_PROOF", 15)
+    return 0
+
+
 class Campaign:
     def __init__(self, runtime):
         self.r = runtime
@@ -1130,8 +1160,10 @@ class Campaign:
         require(previous > 0, "E2E_WORK_MISSING_GRANT")
         started = self.sql("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint", database)
         require(started.isdecimal(), "E2E_WORK_CLOCK")
+        interrupted = None
 
         def verify_test_only():
+            nonlocal interrupted
             # Before any Link, Signup or operator API login, only the one
             # legitimate administrator session may have been created.
             observe = partial(self.sql, record_stage=False)
@@ -1144,6 +1176,7 @@ class Campaign:
                 AND extract(epoch FROM created_at) * 1000000 >= {started}""", database))
             require(effects == dict(users=users, work_links=0, sessions=1, administrator=1)
                     and int(observe(grants, database + "_hive")) == previous, "E2E_WORK_TEST_SIDE_EFFECT")
+            interrupted = abandoned_saml(observe, database + "_orion")
 
         def verify_membership():
             observe = partial(self.sql, record_stage=False)
@@ -1210,8 +1243,8 @@ class Campaign:
             'users_delta', (SELECT count(*) FROM users) - {users})""", database))
         observed["grants_delta"] = int(self.sql(grants, database + "_hive")) - previous
         observed.update(lab.effects())
-        observed["outstanding"] = int(self.sql(
-            "SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL", database + "_orion"))
+        observed["interrupted_saml"] = interrupted
+        observed["outstanding"] = settled_work_proofs(self.sql, database + "_orion")
         require(observed == evidence.LDAP_CORRELATION and all(evidence.integer(v) for v in observed.values()),
                 "E2E_WORK_LDAP_EFFECTS")
         return observed
