@@ -1082,6 +1082,54 @@ async fn g3_subject_strings_remain_exact_without_numeric_cast_trim_or_issuer_pre
 }
 
 #[tokio::test]
+async fn descriptive_changes_keep_the_verified_oidc_subject_and_email_cannot_replace_it() {
+    let provider = OidcFixture::new().await;
+    let client = initialized(&provider).await;
+    let original = must(
+        client
+            .complete_authorization(&completion("original-profile"))
+            .await,
+        "initial profile",
+    );
+    default_profile(&provider, &original);
+    let mut renamed = provider.claims_at(Utc::now());
+    renamed["email"] = json!("renamed@example.test");
+    renamed["preferred_username"] = json!("renamed");
+    provider.set_claims(&renamed);
+    let continued = must(
+        client
+            .complete_authorization(&completion("changed-profile"))
+            .await,
+        "updated profile",
+    );
+    profile(
+        &continued,
+        SUBJECT,
+        "renamed",
+        Some("renamed@example.test"),
+        true,
+        Some(&provider.url("/avatar")),
+    );
+    renamed["sub"] = json!("separate-person");
+    provider.set_claims(&renamed);
+    let separate = must(
+        client
+            .complete_authorization(&completion("same-email-other-subject"))
+            .await,
+        "independent subject",
+    );
+    profile(
+        &separate,
+        "separate-person",
+        "renamed",
+        Some("renamed@example.test"),
+        true,
+        Some(&provider.url("/avatar")),
+    );
+    provider.assert_counts(1, 1, 3, 0).await;
+}
+
+#[tokio::test]
 async fn g3_present_email_does_not_fetch_userinfo_for_other_missing_claims() {
     let f = OidcFixture::new().await;
     let client = initialized(&f).await;

@@ -11327,6 +11327,7 @@ name = "work-connect-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "idp-connect-contract",
  "ldap3",
  "oauth-connect-configuration",

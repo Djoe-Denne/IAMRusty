@@ -437,6 +437,96 @@ async fn enterprise_oidc_discovery_and_authorization_bypass_the_bridge() -> Resu
     result
 }
 
+#[tokio::test]
+#[serial_test::serial]
+async fn signed_metadata_rotation_preserves_the_persistent_subject_after_a_mail_change(
+) -> Result<()> {
+    let mut lab = Lab::new();
+    let result = exercise_metadata_rotation(&mut lab).await;
+    lab.close().await?;
+    result
+}
+
+async fn signed_subject(
+    sp: &ServiceProvider,
+    peer: &Client,
+    expected_mail: &str,
+) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let selector = digest(&Uuid::new_v4().to_string());
+    let request = sp.start(&selector).await?.context("SAML request")?;
+    let (response, relay_state) = saml_post(peer, &request.location).await?;
+    ensure!(relay_state == selector, "unexpected SAML correlation");
+    // Fixture observation only. The real SP must independently validate the
+    // signed input before any subject is accepted.
+    let document = STANDARD.decode(&response)?;
+    ensure!(
+        std::str::from_utf8(&document)?.contains(expected_mail),
+        "the IdP omitted its expected synthetic mail attribute"
+    );
+    let identity = sp
+        .authenticate(
+            Some(request.pending),
+            Evidence::Assertion {
+                response,
+                relay_state,
+            },
+        )
+        .await?;
+    ensure!(
+        !identity.is_empty() && identity != expected_mail,
+        "unstable SAML identifier"
+    );
+    Ok(identity)
+}
+
+async fn exercise_metadata_rotation(lab: &mut Lab) -> Result<()> {
+    use fixtures::saml_idp::{edition, Edition};
+    let writer = Store::connect(&lab.writer().await?).await?;
+    let origin = "https://work.example.org";
+    let issuer = format!("{origin}/work-connect/northwindsso");
+    let entity = "https://sso.example.org/idp";
+    let namespace = Uuid::new_v4();
+    let (first_xml, first_cert, first_peer) =
+        edition(lab, origin, namespace, Edition::Initial).await?;
+    let build = |xml: &str, cert: &str| {
+        ServiceProvider::new(
+            &issuer,
+            entity,
+            xml,
+            cert.to_owned(),
+            writer.clone(),
+            CpuBudget::default(),
+        )
+    };
+    let first = build(&first_xml, &first_cert)?;
+    let subject = signed_subject(&first, &first_peer, "alex@example.invalid").await?;
+
+    // A replacement publishes newly signed metadata. The IdP entity, SP
+    // entity and immutable workforce identifier remain the same.
+    let (next_xml, next_cert, next_peer) =
+        edition(lab, origin, namespace, Edition::Rotated).await?;
+    ensure!(
+        first_cert != next_cert,
+        "the signing certificate did not rotate"
+    );
+    ensure!(matches!(
+        build(&next_xml, &first_cert),
+        Err(Failure::Denied)
+    ));
+    ensure!(matches!(
+        build(&first_xml, &next_cert),
+        Err(Failure::Denied)
+    ));
+    let next = build(&next_xml, &next_cert)?;
+    ensure!(
+        signed_subject(&next, &next_peer, "renamed@example.invalid").await? == subject,
+        "rotation changed the subject"
+    );
+    Ok(())
+}
+
 fn write(dir: &Path, name: &str, data: &str) -> Result<std::path::PathBuf> {
     let path = dir.join(name);
     fs::write(&path, data)?;
