@@ -15,6 +15,7 @@ sources:
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
+  - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
   - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/concepts/enterprise-ldap-sign-in.md
   - projects/aiforall/references/session-workconnect-provisioning-20261219.md
@@ -24,7 +25,7 @@ sources:
 
 # oodhive Concepts
 
-- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody]] — Custom receipt-driven CI/k6 test framework, pre-unzip API `sha256:` artifact verification, weighted LPT sharding, attested `base.sha` Clippy reuse, and non-mutating 3-shard Kind E2E aggregation.
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody]] — Custom receipt-driven CI/k6 test framework, pre-unzip API `sha256:` artifact verification, weighted LPT sharding, attested `base.sha` Clippy reuse, non-mutating 5-shard `--local-daemon` Kind E2E aggregation, and mechanical CI budget gates.
 - [[projects/aiforall/concepts/organization-project-protection]] — Organization creation, KMS handoff, project publication, rotation and backup recovery.
 - [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise sign-in and directory access]] — Account linking, LDAP imports, SCIM, group rules, effective withdrawal and recovery.
 - [[projects/iamrusty/concepts/password-verification-and-rotation]] — Independent IAM authority and time-limited verifier upgrades.

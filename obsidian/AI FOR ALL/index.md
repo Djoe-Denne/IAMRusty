@@ -14,6 +14,7 @@ sources:
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
+  - projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220.md
   - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
@@ -57,7 +58,8 @@ Central entry point for this vault. Use the area indexes for full catalogs; use 
 
 ## Delivery and operations
 
-- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]] — Why oodhive uses a custom receipt-driven CI/k6 test framework instead of `actions/cache` or `cargo-nextest`, and how four artifact families verify digests before unzipping.
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]] — Why oodhive uses a custom receipt-driven CI/k6 test framework instead of `actions/cache` or `cargo-nextest`, how four artifact families verify digests before unzipping, and how `ops/ci/budget_check.py` enforces shard budgets.
+- [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|k6 5-Shard Rebalance, Local-Daemon Packaging & Mechanical CI Budget Gate (PR #158)]] — 5-shard k6 E2E matrix (4/5 shards 9m49s–11m06s), `--local-daemon` + parallel unpack (1m54s–2m16s), standalone shared custody fixture, `mergeable: null` retry, and `ops/ci/budget_check.py` gate.
 - [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|CI Acceleration P1–P6 & Hosted Benchmark (PR #157)]] — Flattened DAG, weighted LPT sharding, `[profile.dev.package]` crypto (`SessionCheckpoint` 50 ms spacing catch), attested `base.sha` Clippy reuse, 3-shard Kind E2E, and 28m → 17m28s full-run benchmark.
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI Flakiness Root Causes and Sonar Remediation (PR #149 & rustycog #9)]] — Forensic analysis of k6 rate-limit/spacing flakes, LocalStack SQS exit 245, vitest-v8 negative BRDA, and Sonar S3699/Web coverage fixes.
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01 and PR #132]] — Hosted evidence, ten subagent contributions and diagnosis of the LDAP 503.
