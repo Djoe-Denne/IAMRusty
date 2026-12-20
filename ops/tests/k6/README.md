@@ -71,15 +71,17 @@ the observed kernel/architecture and runner image version if provided.
 
 - k6 `2.3.0`, official GitHub release archive, official checksum text and SHA256
   of both archive and extracted ELF. The archive hash matches the ratified contract.
-- **Google Chrome for Testing `156.0.8078.73`**, Linux64, Chromium revision1706539.
-  This is the pinned Chromium-engine distribution, not a claim
-  that a preinstalled system browser or historical Chrome149 was verified.
-  The exact official Google archive was acquired over authenticated HTTPS on
-  2026-10-29 and its SHA256 and ELF SHA256 calculated without execution.
-  Google publishes versioned downloads but no SHA256 in that metadata: these
-  initial candidate hashes were reviewed before the controlled runs cited above.
-  Rehashing each download is not a new trust pin. The executable versions and
-  matching ELF hashes were observed in those runs, without qualifying the browser.
+- **Google Chrome for Testing `159.0.8154.112`**, Linux64, Chromium revision 1739869.
+  The [version manifest](https://googlechromelabs.github.io/chrome-for-testing/159.0.8154.112.json)
+  identifies the official download. On 2026-12-20 the HTTPS object matched
+  Google's length and object checksum. Two local implementations agreed on
+  each SHA-256 pin (archive and ELF) without executing the distribution.
+  Google does not publish these SHA-256 values in the manifest.
+  [Chromium change 8508456](https://chromium-review.googlesource.com/c/chromium/src/+/8508456)
+  fixes false cancellations after reading a complete `no-store` Fetch stream.
+  The hosted sign-in checks still require exactly one finished POST, the
+  expected HTTP status and the complete IAM error envelope. Earlier Chrome
+  156 evidence retains its original version and qualification scope.
 
 The lock has acquisition URLs and checksum provenance; published run projections
 only contain versions/hashes, not arbitrary URLs. There are no remote JS imports,

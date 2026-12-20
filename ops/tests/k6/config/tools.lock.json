@@ -12,13 +12,13 @@
     "checksum_source_sha256": "8ebbfcd5a13d68ac67d488c2b5f28bf901ea22d2fbbfb15f5345d65c39163be2"
   },
   "chromium": {
-    "version": "156.0.8078.73",
-    "distribution": "Google Chrome for Testing (Chromium engine), linux64, revision 1706539",
-    "url": "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.73/linux64/chrome-linux64.zip",
-    "archive_sha256": "c51c24f0126534aaf6d21d1f85b8e243934b3951989dbb59a1f8aab8e32b20c1",
+    "version": "159.0.8154.112",
+    "distribution": "Google Chrome for Testing (Chromium engine), linux64, revision 1739869",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip",
+    "archive_sha256": "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb",
     "executable": "chrome-linux64/chrome",
-    "executable_sha256": "8ea0ecbfc1ac0dc0e957de722babf9b72f8e86cb8643308ff17a491d59bdaa80",
-    "checksum_source": "Authenticated HTTPS official Google versioned archive, acquired without execution 2026-10-29; SHA256 candidate requires review before qualification",
+    "executable_sha256": "24768d3628534b47574b567b2c08b74ccf8ee00a13c60bc1ad5937a47e609467",
+    "checksum_source": "Official Google HTTPS archive, generation 1797461210035963, acquired without execution on 2026-12-20. Archive and ELF SHA256 calculated locally with independent implementations.",
     "metadata_source": "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
   }
 }

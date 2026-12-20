@@ -175,7 +175,7 @@ async function journey(slug, cancel) {
 export default async function () {
   contract.start();
   try {
-    expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
+    expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
       && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     await journey('northwind', true);
     const directory = await journey('northwind', false);

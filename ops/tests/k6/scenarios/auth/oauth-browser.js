@@ -48,7 +48,7 @@ export default async function () {
         || !__ENV.K6_SUMMARY_PATH) throw new Error('AUTH_INPUT_INVALID');
     const email = `${target.run_id}@example.invalid`;
     context = await browser.newContext();
-    expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
+    expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
       && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     page = await context.newPage();
     // Establish same-origin fetch context; no shell UI or application JS is used.

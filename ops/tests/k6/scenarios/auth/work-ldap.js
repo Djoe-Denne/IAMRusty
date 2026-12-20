@@ -971,7 +971,7 @@ async function concurrentLogin(page, context, login, factor) {
 
 export default async function () {
   contract.start();
-  expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '156.0.8078.73'
+  expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   const reference = await administer();
   expect('test-only-writer-effects', directoryPhase(fixture, 'administration'));

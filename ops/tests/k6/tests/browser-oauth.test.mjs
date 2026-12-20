@@ -188,7 +188,7 @@ test('linked sign-in checks both originating page and direct home through the sa
     },
   };
   globalThis.__oauthBrowser = {
-    version: () => '156.0.8078.73',
+    version: () => '159.0.8154.112',
     async newContext() { return {
       async newPage() { return page; }, async close() {},
       async cookies() { return [
@@ -207,7 +207,7 @@ test('linked sign-in checks both originating page and direct home through the sa
   };
   globalThis.__ENV = { K6_CAMPAIGN_FILE: 'offline-only', K6_ORIGIN: origin,
     K6_RUN_ID: 'a'.repeat(32), K6_SUMMARY_PATH: 'offline-only',
-    K6_EXPECTED_BROWSER_VERSION: '156.0.8078.73' };
+    K6_EXPECTED_BROWSER_VERSION: '159.0.8154.112' };
   const helperUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
   const scenario = (await readFile(new URL('../scenarios/auth/oauth-browser.js', import.meta.url), 'utf8'))
     .replace("import { browser } from 'k6/browser';", 'const browser = globalThis.__oauthBrowser;')
