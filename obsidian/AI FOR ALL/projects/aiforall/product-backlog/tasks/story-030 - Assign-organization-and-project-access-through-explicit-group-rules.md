@@ -4,7 +4,7 @@ title: Assign organization and project access through explicit group rules
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T06:29:09Z'
+updated_date: '2026-12-20T08:29:59Z'
 labels:
   - enterprise
   - business
@@ -43,4 +43,6 @@ References: [Principal and permissions](../../../../../../docs/adr/0314-principa
 Hive uses an exact administrator grant, version-bound preview, explicit confirmation and live directory facts. Backend k6 E2E: required for each example including the effective project decision. No acceptance result inferred from the design.
 
 E1–E3 verified in [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) and the administrative Web tests. The Administrators label was inert, a stale preview was refused after rename, and the actual organization and Manifesto decisions followed independent support. See STORY-030.01. Rendered review of the directory administration screens is pending.
+
+The [current directory proof](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) passed on c8708cc0, including explicit confirmation, stale preview refusal and independent grant support. The rendered administration interface still awaits user review.
 <!-- SECTION:NOTES:END -->

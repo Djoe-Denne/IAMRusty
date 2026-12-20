@@ -1,10 +1,10 @@
 ---
 id: STORY-034.01
 title: Rotate key versions and prove backup recovery
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T07:57:42Z'
+updated_date: '2026-12-20T08:40:21Z'
 labels:
   - enterprise
   - technical
@@ -44,4 +44,12 @@ References: [Cryptographic qualification plan](../../../../../../docs/plans/stor
 Backend k6 E2E: required (E1-E2). Prove verified version switches, resumable rewrap and independent restore of registered encrypted snapshots on the writer and real provider.
 
 The [hosted case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) observed two versions, two rewrapped records, two snapshots, three completed restoration checks and a denied check. The real-provider native test it-7982c202b1cf4173b0e3b8127741e6f1 raced a write with rotation, resumed bounded batches and distinguished provider failure from permanent destruction of version 1 with a dependent backup. Application verification reads into isolated memory; no physical infrastructure restore is claimed.
+
+Confirmed by [50600215599](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) on ad0a25c9. The writer recorded two versions, two rewrapped records, two retained snapshots, three successful restorations and a refused verification. The final revision check passed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verified concurrent writes and successful interruption recovery with real keys. Tested application snapshots before and after the switch, old dependencies, explicit loss of a required version and refusal to promise recovery of destroyed data.
+<!-- SECTION:FINAL_SUMMARY:END -->
