@@ -35,7 +35,7 @@ const revokedMfaGauges = observationGauges('ldap_test_revoked_mfa', [
 ]);
 const federationGauges = observationGauges('work_test_federation', [
   'oidc', 'authorize', 'provider', 'post', 'status', 'callbacks', 'navigation',
-  'code', 'returned', 'account', 'finish', 'enabled',
+  'code', 'returned', 'account', 'finish', 'enabled', 'landing', 'page', 'test', 'start',
 ]);
 const refusalAttempts = { cancel: 1, unlinked: 2, 'same-name': 3, 'wrong-password': 4, disabled: 5 };
 const refusalAttemptNames = Object.fromEntries(
@@ -379,10 +379,16 @@ function observeFederatedTest(page, profile, endpoint) {
   const observed = {
     oidc: profile.protocol === 'oidc', authorize: 0, provider: 0, post: 0, status: 0,
     callbacks: 0, navigation: false, code: false, returned: false, account: false, finish: 0, enabled: 0,
+    landing: 0, page: 0, test: 0, start: 0,
   };
   page.on('response', (res) => {
     const url = res.url();
     const method = res.request().method();
+    if (method === 'POST' && url === `${origin}${admin}/${profile.connection}/test`) observed.test = res.status();
+    if (method === 'POST' && url === `${origin}/iam/api/browser/enterprise/test/start`) observed.start = res.status();
+    if (method === 'GET' && url === `${origin}/work-connections/test/complete`) observed.landing = res.status();
+    if (method === 'POST' && url.startsWith(`${origin}${admin}/${profile.connection}/tests/`)
+        && url.endsWith('/finish')) observed.finish = res.status();
     if (url.startsWith(endpoint) && method === 'GET') observed.authorize = res.status();
     const provider = observed.oidc ? `${dexIssuer}/approval` : 'https://localhost:18447/simplesaml/';
     if (url.startsWith(provider) && method === 'GET') observed.provider = res.status();
@@ -399,30 +405,59 @@ function observeFederatedTest(page, profile, endpoint) {
   return observed;
 }
 
+async function selectCandidate(page, profile) {
+  await page.goto(`${origin}/work-connections/${fixture.organization}`);
+  const found = await until(page, (connection) => {
+    const select = Array.from(document.querySelectorAll('main select'))
+      .find((element) => Array.from(element.options).some(option => option.value === connection));
+    if (!select || select.matches(':disabled')) return false;
+    if (select.value !== connection) {
+      select.value = connection;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return true;
+  }, profile.connection);
+  if (!found || !await until(page, label =>
+    document.querySelector('main section h2')?.textContent === label, profile.label)) {
+    throw new Error('WORK_CANDIDATE_MISSING');
+  }
+}
+
 async function activateFederated(page, profile) {
   const path = `${admin}/${profile.connection}`;
   const draft = await change(page, admin, { registration_id: profile.registration, label: profile.label });
   if (draft.status !== 201 || draft.value?.connection_id !== profile.connection
       || draft.value.fact !== 'created' || draft.value.generation !== 0) throw new Error('WORK_DRAFT');
-  const test = await change(page, `${path}/test`, { revision: 1 }, draft.etag);
-  if (test.status !== 202 || !uuid.test(test.value?.test_id)) throw new Error('WORK_TEST');
-  const start = await bound(page, 'POST', '/iam/api/browser/enterprise/test/start',
-    { test_id: test.value.test_id }, 'enterprise_test_start');
+  await selectCandidate(page, profile);
   const endpoint = profile.protocol === 'oidc' ? `${dexIssuer}/auth?` : `${samlIssuer}/authorize?`;
-  expect(`${profile.protocol}-start`, start.status === 200 && start.value?.authorization_url?.startsWith(endpoint));
   const observed = observeFederatedTest(page, profile, endpoint);
   try {
-    // Let the first navigation commit before the provider's automatic form
-    // submission replaces its document. Wait for the final document separately.
-    await page.goto(start.value.authorization_url, { waitUntil: 'domcontentloaded' });
-    observed.returned = await providerReturn(page, profile, settings, 'main h1');
+    // The Web action owns the tab-local Test intent. Its return page is the
+    // review step, and it must still identify the requested connection.
+    await press(page, 'Tester la connexion');
+    const destination = `${origin}/work-connections/test/complete`;
+    observed.returned = await providerReturn(page, profile, destination, 'main button[data-admin-focus]')
+      && await until(page, id => document.querySelector('main')?.textContent.includes(id), profile.connection);
+    observed.page = await page.evaluate(({ base, expected }) => {
+      if (location.href === expected) return 1;
+      if (location.origin !== base) return 2;
+      if (location.pathname === '/account/settings') return 3;
+      if (location.pathname === '/work-connections/test/complete') return 4;
+      if (location.pathname.startsWith('/iam/api/auth/')) return 5;
+      return 6;
+    }, { base: origin, expected: destination }).catch(() => 0);
+    expect(`${profile.protocol}-start`, observed.test === 202 && observed.start === 200
+      && [200, 302, 303, 307].includes(observed.authorize));
     observed.account = observed.returned && await account(page);
     expect(`${profile.protocol}-callback`, observed.callbacks === 1 && observed.status === 303
-      && observed.navigation && observed.code && observed.account);
-    const finish = await change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
-    observed.finish = finish.status;
-    if (finish.status !== 200 || finish.value?.status !== 'verified') throw new Error('WORK_TEST_RESULT');
-    const enable = await change(page, `${path}/enable`, { revision: 1 }, finish.etag);
+      && observed.navigation && observed.code && observed.landing === 200 && observed.account);
+    await press(page, 'Terminer le test');
+    const passed = await until(page, (text) =>
+      document.querySelector('main [role=status]')?.textContent.includes(text), 'Test réussi');
+    const verified = await bound(page, 'GET', path, null);
+    if (!passed || observed.finish !== 200 || verified.status !== 200 || verified.value?.test_status !== 'verified'
+        || verified.value.revision !== 1 || verified.value.active_revision !== null) throw new Error('WORK_TEST_RESULT');
+    const enable = await change(page, `${path}/enable`, { revision: 1 }, verified.etag);
     observed.enabled = enable.status;
     expect(`${profile.protocol}-verified`, enable.status === 200 && enable.value?.fact === 'enabled'
       && enable.value.connection_id === profile.connection && enable.value.revision === 1);
