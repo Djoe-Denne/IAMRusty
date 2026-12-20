@@ -1,0 +1,94 @@
+# Ignore target directories to avoid copying build artifacts
+target/
+*/target/
+**/target/
+
+# Ignore git and version control
+.git/
+.gitignore
+.github/
+
+# Ignore IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Ignore OS files
+.DS_Store
+Thumbs.db
+
+# Ignore logs and temporary files
+*.log
+*.tmp
+*.temp
+
+# Ignore test artifacts
+coverage/
+test-results/
+
+# Ignore node_modules from test-ui
+**/node_modules/
+**/dist/
+**/build/
+
+# Ignore specific files that aren't needed in Docker
+README.md
+*/README.md
+LICENSE
+CHANGELOG.md
+docs/
+**/docs/
+
+# Ignore environment files (these should be handled via docker-compose)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Ignore private keys, certificates and local credentials
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/id_rsa
+**/id_ed25519
+**/.netrc
+**/.vault-token
+**/.bao-token
+**/credentials.toml
+**/kubeconfig
+**/kubeconfig.*
+ops/certs/
+services/Lazaret/certs/
+.tmp/
+**/.tmp/
+.worktrees/
+**/.worktrees/
+.local/
+**/.local/
+.cursor/
+**/.cursor/
+.opencode/
+**/.opencode/
+.serena/
+**/.serena/
+.grepai/
+obsidian/
+
+# Ignore Docker files themselves
+Dockerfile
+*/Dockerfile
+docker-compose.yml
+docker-compose.*.yml
+
+# Ignore CI/CD files
+.github/
+.gitlab-ci.yml
+Jenkinsfile
+
+# Ignore test and QA files (keep only what's needed)
+qa/playwright/
+qa/test-ui/node_modules/
+qa/test-ui/dist/ 

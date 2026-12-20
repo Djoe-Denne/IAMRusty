@@ -32,30 +32,51 @@ impl HiveTranslator {
     }
 }
 
-/// Map a Hive `Role.permission` string onto the relation name the `OpenFGA`
-/// `organization` type exposes. Returns `None` for unrecognized permission
-/// strings — the translator skips them rather than failing the whole event.
-fn role_to_org_relation(permission: &str) -> Option<&'static str> {
-    match permission.to_lowercase().as_str() {
-        "owner" => Some("owner"),
-        "admin" => Some("admin"),
-        "write" => Some("member"),
-        "read" => Some("viewer"),
-        _ => None,
+const ORG_RELATIONS: [&str; 4] = ["owner", "admin", "member", "viewer"];
+
+/// Map a Hive `Role.permission` string onto an index into [`ORG_RELATIONS`].
+/// Returns `None` for unrecognized permission strings — the translator skips
+/// them rather than failing the whole event.
+const fn role_to_org_relation_idx(permission: &str) -> Option<usize> {
+    if permission.eq_ignore_ascii_case("owner") {
+        Some(0)
+    } else if permission.eq_ignore_ascii_case("admin") {
+        Some(1)
+    } else if permission.eq_ignore_ascii_case("write") {
+        Some(2)
+    } else if permission.eq_ignore_ascii_case("read") {
+        Some(3)
+    } else {
+        None
     }
 }
 
-/// Build one tuple per role on the organization. Sub-resource roles
-/// (member, `external_link`, etc.) collapse to organization-level relations
-/// because the old Casbin models treated them as "unidentified resources".
+/// Compute the desired [`ORG_RELATIONS`] presence mask for a member's roles.
+/// Sub-resource roles (member, `external_link`, etc.) collapse to
+/// organization-level relations because the old Casbin models treated them as
+/// "unidentified resources". Every member receives at least the read-only
+/// `viewer` floor (`index 3`); `member` maps to `write` in `ops/openfga/model.fga`
+/// and must never be granted to read-only viewers.
+fn role_relation_mask(roles: &[Role]) -> [bool; 4] {
+    let mut present = [false, false, false, true];
+    for role in roles {
+        if let Some(idx) = role_to_org_relation_idx(&role.permission) {
+            present[idx] = true;
+        }
+    }
+    present
+}
+
 fn role_tuples_for_member(
     organization_id: uuid::Uuid,
     subject: &Subject,
     roles: &[Role],
 ) -> Result<Vec<Tuple>> {
-    let mut out = Vec::new();
-    for role in roles {
-        if let Some(relation) = role_to_org_relation(&role.permission) {
+    let present = role_relation_mask(roles);
+    let count = present.iter().filter(|&&flag| flag).count();
+    let mut out = Vec::with_capacity(count);
+    for (idx, &relation) in ORG_RELATIONS.iter().enumerate() {
+        if present[idx] {
             out.push(Tuple::for_subject(
                 "organization",
                 organization_id,
@@ -64,14 +85,6 @@ fn role_tuples_for_member(
             )?);
         }
     }
-    // Every member also gets the bare `member` relation so checks for
-    // "is this user in the org?" work even without any explicit role.
-    out.push(Tuple::for_subject(
-        "organization",
-        organization_id,
-        "member",
-        subject,
-    )?);
     Ok(out)
 }
 
@@ -81,7 +94,7 @@ fn delete_all_org_relations(
     organization_id: uuid::Uuid,
     subject: &Subject,
 ) -> Result<TupleDelta> {
-    for relation in ["owner", "admin", "member", "viewer"] {
+    for relation in ORG_RELATIONS {
         delta = delta.delete(Tuple::for_subject(
             "organization",
             organization_id,
@@ -132,12 +145,27 @@ impl Translator for HiveTranslator {
 
             HiveDomainEvent::MemberRolesUpdated(evt) => {
                 let subject = self.subject(evt.issuer.as_deref(), evt.user_id)?;
-                // Previous roles are not on the event. Drop every known
-                // organization relation, then write the new role set.
-                let mut d =
-                    delete_all_org_relations(TupleDelta::default(), evt.organization_id, &subject)?;
-                for t in role_tuples_for_member(evt.organization_id, &subject, &evt.roles)? {
-                    d = d.write(t);
+                // Previous roles are not on the event. Delete every known
+                // relation outside the desired set so `normalize_tuple_delta`
+                // never cancels a retained or newly promoted relation write.
+                let present = role_relation_mask(&evt.roles);
+                let write_count = present.iter().filter(|&&flag| flag).count();
+                let mut d = TupleDelta {
+                    writes: Vec::with_capacity(write_count),
+                    deletes: Vec::with_capacity(ORG_RELATIONS.len() - write_count),
+                };
+                for (idx, &relation) in ORG_RELATIONS.iter().enumerate() {
+                    let tuple = Tuple::for_subject(
+                        "organization",
+                        evt.organization_id,
+                        relation,
+                        &subject,
+                    )?;
+                    if present[idx] {
+                        d.writes.push(tuple);
+                    } else {
+                        d.deletes.push(tuple);
+                    }
                 }
                 d
             }
@@ -145,16 +173,23 @@ impl Translator for HiveTranslator {
             HiveDomainEvent::OrganizationDeleted(evt) => {
                 // Resolve the complete payload before returning any deletion.
                 // UUID-only legacy lists never become grants or cross-authority deletes.
-                let mut subjects =
-                    vec![self.subject(evt.owner_issuer.as_deref(), evt.owner_user_id)?];
-                for member in evt
+                let owner_issuer = evt.owner_issuer.as_deref();
+                let owner_subject = self.subject(owner_issuer, evt.owner_user_id)?;
+                let principals = evt
                     .member_principals
-                    .ok_or_else(|| anyhow!("EVENT_PRINCIPAL_UNRESOLVED"))?
-                {
-                    subjects.push(self.subject(Some(&member.issuer), member.user_id)?);
-                }
-                let mut d = TupleDelta::default();
-                for subject in subjects {
+                    .ok_or_else(|| anyhow!("EVENT_PRINCIPAL_UNRESOLVED"))?;
+                let mut d = TupleDelta {
+                    writes: Vec::new(),
+                    deletes: Vec::with_capacity((principals.len() + 1) * ORG_RELATIONS.len()),
+                };
+                d = delete_all_org_relations(d, evt.organization_id, &owner_subject)?;
+                for member in principals {
+                    if member.user_id == evt.owner_user_id
+                        && owner_issuer == Some(member.issuer.as_str())
+                    {
+                        continue;
+                    }
+                    let subject = self.subject(Some(&member.issuer), member.user_id)?;
                     d = delete_all_org_relations(d, evt.organization_id, &subject)?;
                 }
                 d
@@ -218,23 +253,47 @@ mod tests {
     }
 
     #[test]
-    fn member_joined_emits_role_plus_base_member_tuple() {
+    fn member_joined_emits_role_plus_base_viewer_without_granting_write_to_readers() {
         let org_id = Uuid::new_v4();
         let user_id = Uuid::new_v4();
-        let mut event = MemberJoinedEvent::new(
+        let mut admin_evt = MemberJoinedEvent::new(
             org_id,
             "ACME".to_string(),
             user_id,
             vec![Role::new("admin".to_string(), "organization".to_string())],
             Utc::now(),
         );
-        event.issuer = Some(PLATFORM.into());
-        let evt = HiveDomainEvent::MemberJoined(event);
+        admin_evt.issuer = Some(PLATFORM.into());
         let translator = translator();
-        let delta = translator.translate(&to_json(evt)).unwrap().unwrap();
+        let delta = translator
+            .translate(&to_json(HiveDomainEvent::MemberJoined(admin_evt)))
+            .unwrap()
+            .unwrap();
         let relations: Vec<_> = delta.writes.iter().map(|t| t.relation.as_str()).collect();
-        assert!(relations.contains(&"admin"));
-        assert!(relations.contains(&"member"));
+        assert_eq!(relations, vec!["admin", "viewer"]);
+
+        let mut reader_evt = MemberJoinedEvent::new(
+            org_id,
+            "ACME".to_string(),
+            user_id,
+            vec![Role::new("read".to_string(), "organization".to_string())],
+            Utc::now(),
+        );
+        reader_evt.issuer = Some(PLATFORM.into());
+        let reader_delta = translator
+            .translate(&to_json(HiveDomainEvent::MemberJoined(reader_evt)))
+            .unwrap()
+            .unwrap();
+        let reader_relations: Vec<_> = reader_delta
+            .writes
+            .iter()
+            .map(|t| t.relation.as_str())
+            .collect();
+        assert_eq!(
+            reader_relations,
+            vec!["viewer"],
+            "read-only members must never receive the write-bearing member relation"
+        );
     }
 
     #[test]
@@ -251,13 +310,24 @@ mod tests {
             Utc::now(),
         );
         event.owner_issuer = Some(PLATFORM.into());
-        event.member_principals = Some(vec![hive_events::MemberPrincipal {
-            issuer: PLATFORM.into(),
-            user_id: member_id,
-        }]);
+        event.member_principals = Some(vec![
+            hive_events::MemberPrincipal {
+                issuer: PLATFORM.into(),
+                user_id: owner_id,
+            },
+            hive_events::MemberPrincipal {
+                issuer: PLATFORM.into(),
+                user_id: member_id,
+            },
+        ]);
         let evt = HiveDomainEvent::OrganizationDeleted(event);
         let delta = translator().translate(&to_json(evt)).unwrap().unwrap();
         assert_eq!(delta.writes, [] as [Tuple; 0]);
+        assert_eq!(
+            delta.deletes.len(),
+            8,
+            "owner listed in member_principals must not emit duplicate delete tuples"
+        );
         let owner = owner_id.to_string();
         let member = member_id.to_string();
         let deleted_users: Vec<_> = delta.deletes.iter().map(|t| t.user_id.as_str()).collect();
@@ -270,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn member_roles_updated_replaces_role_tuples() {
+    fn member_roles_updated_replaces_role_tuples_and_survives_delta_normalization() {
         let org_id = Uuid::new_v4();
         let user_id = Uuid::new_v4();
         let mut event = MemberRolesUpdatedEvent::new(
@@ -283,14 +353,34 @@ mod tests {
         event.issuer = Some(PLATFORM.into());
         let evt = HiveDomainEvent::MemberRolesUpdated(event);
         let delta = translator().translate(&to_json(evt)).unwrap().unwrap();
-        let deleted: Vec<_> = delta.deletes.iter().map(|t| t.relation.as_str()).collect();
-        let written: Vec<_> = delta.writes.iter().map(|t| t.relation.as_str()).collect();
+        let (norm_writes, norm_deletes) =
+            crate::fga_client::normalize_tuple_delta(&delta.writes, &delta.deletes);
+        let deleted: Vec<_> = norm_deletes.iter().map(|t| t.relation.as_str()).collect();
+        let written: Vec<_> = norm_writes.iter().map(|t| t.relation.as_str()).collect();
         assert!(deleted.contains(&"owner"));
         assert!(deleted.contains(&"admin"));
         assert!(deleted.contains(&"member"));
-        assert!(deleted.contains(&"viewer"));
-        assert!(written.contains(&"viewer"));
-        assert!(written.contains(&"member"));
+        assert!(!deleted.contains(&"viewer"));
+        assert_eq!(written, vec!["viewer"]);
+
+        let mut promote = MemberRolesUpdatedEvent::new(
+            org_id,
+            "ACME".to_string(),
+            user_id,
+            vec![Role::new("admin".to_string(), "organization".to_string())],
+            Utc::now(),
+        );
+        promote.issuer = Some(PLATFORM.into());
+        let promote_delta = translator()
+            .translate(&to_json(HiveDomainEvent::MemberRolesUpdated(promote)))
+            .unwrap()
+            .unwrap();
+        let (p_writes, p_deletes) =
+            crate::fga_client::normalize_tuple_delta(&promote_delta.writes, &promote_delta.deletes);
+        assert!(p_writes.iter().any(|t| t.relation == "admin"));
+        assert!(p_writes.iter().any(|t| t.relation == "viewer"));
+        assert!(p_deletes.iter().any(|t| t.relation == "owner"));
+        assert!(p_deletes.iter().any(|t| t.relation == "member"));
     }
 
     #[test]

@@ -188,6 +188,34 @@ ORDER BY id
     Ok(())
 }
 
+fn visibility_tuple_for_row(
+    project_id: Uuid,
+    visibility: &str,
+    status: &str,
+    owner_type: &str,
+    owner_id: Uuid,
+) -> Option<Tuple> {
+    if !status.eq_ignore_ascii_case("active") {
+        return None;
+    }
+    if visibility.eq_ignore_ascii_case("public") {
+        return Some(public_wildcard(project_id));
+    }
+    if visibility.eq_ignore_ascii_case("internal")
+        && owner_type.eq_ignore_ascii_case("organization")
+    {
+        return Some(Tuple::userset(
+            "project",
+            project_id,
+            "viewer",
+            "organization",
+            owner_id,
+            "viewer",
+        ));
+    }
+    None
+}
+
 async fn load_visibility_tuples(
     db: &DatabaseConnection,
     tuples: &mut HashSet<Tuple>,
@@ -208,22 +236,10 @@ ORDER BY id
         let status: String = row.try_get("", "status")?;
         let owner_type: String = row.try_get("", "owner_type")?;
         let owner_id: Uuid = row.try_get("", "owner_id")?;
-        let live = status.eq_ignore_ascii_case("active");
-        if visibility.eq_ignore_ascii_case("public") && live {
-            tuples.insert(public_wildcard(project_id));
-        }
-        if visibility.eq_ignore_ascii_case("internal")
-            && live
-            && owner_type.eq_ignore_ascii_case("organization")
+        if let Some(tuple) =
+            visibility_tuple_for_row(project_id, &visibility, &status, &owner_type, owner_id)
         {
-            tuples.insert(Tuple::userset(
-                "project",
-                project_id,
-                "viewer",
-                "organization",
-                owner_id,
-                "member",
-            ));
+            tuples.insert(tuple);
         }
     }
     Ok(())
@@ -312,5 +328,22 @@ mod tests {
             diff_tuples(std::slice::from_ref(&tuple), std::slice::from_ref(&tuple));
         assert_eq!(writes, [] as [Tuple; 0]);
         assert_eq!(deletes, [] as [Tuple; 0]);
+    }
+
+    #[test]
+    fn active_internal_org_project_reconciles_org_viewer_userset() {
+        let project_id = Uuid::from_u128(10);
+        let org_id = Uuid::from_u128(20);
+        let tuple =
+            visibility_tuple_for_row(project_id, "internal", "active", "organization", org_id)
+                .expect("internal org userset");
+        assert_eq!(tuple.object_type, "project");
+        assert_eq!(tuple.relation, "viewer");
+        assert_eq!(tuple.user_type, "organization");
+        assert_eq!(tuple.user_id, format!("{org_id}#viewer"));
+        assert!(
+            visibility_tuple_for_row(project_id, "internal", "active", "personal", org_id)
+                .is_none()
+        );
     }
 }

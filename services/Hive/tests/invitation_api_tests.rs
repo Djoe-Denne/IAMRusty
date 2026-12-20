@@ -347,3 +347,170 @@ async fn create_invitation_requires_auth_and_rejects_unknown_organization() {
         .unwrap();
     assert_eq!(missing.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+#[serial]
+async fn write_member_cannot_create_or_cancel_privileged_invitation_and_accept_records_outbox() {
+    let (fixture, server_url, client, openfga) = Box::pin(setup_test_server()).await.unwrap();
+    let owner_id = Uuid::new_v4();
+    let admin_id = Uuid::new_v4();
+    let writer_id = Uuid::new_v4();
+    let invitee_id = Uuid::new_v4();
+    let organization = DbFixtures::create_org(
+        fixture.db().as_ref(),
+        owner_id,
+        std::collections::HashMap::from([
+            (owner_id.to_string(), "owner".to_string()),
+            (admin_id.to_string(), "admin".to_string()),
+            (writer_id.to_string(), "write".to_string()),
+        ]),
+    )
+    .await
+    .unwrap();
+    for actor in [owner_id, admin_id, writer_id] {
+        allow_organization_write(&openfga, actor, organization.id).await;
+    }
+
+    let admin_invite_payload = serde_json::json!({
+        "email": "esc-admin@example.test",
+        "roles": [{
+            "organization_id": organization.id,
+            "resource": "organization",
+            "permissions": "Admin"
+        }]
+    });
+    let escalated = client
+        .post(format!(
+            "{server_url}/api/organizations/{}/invitations",
+            organization.id
+        ))
+        .browser_as(writer_id)
+        .json(&admin_invite_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(escalated.status(), StatusCode::FORBIDDEN);
+
+    let admin_created = client
+        .post(format!(
+            "{server_url}/api/organizations/{}/invitations",
+            organization.id
+        ))
+        .browser_as(admin_id)
+        .json(&admin_invite_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(admin_created.status(), StatusCode::OK);
+    let admin_inv: serde_json::Value = admin_created.json().await.unwrap();
+    let admin_inv_id = admin_inv["id"].as_str().expect("admin invitation id");
+
+    let writer_cancel = client
+        .delete(format!(
+            "{server_url}/api/organizations/{}/invitations/{admin_inv_id}",
+            organization.id
+        ))
+        .browser_as(writer_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(writer_cancel.status(), StatusCode::FORBIDDEN);
+
+    let owner_cancel = client
+        .delete(format!(
+            "{server_url}/api/organizations/{}/invitations/{admin_inv_id}",
+            organization.id
+        ))
+        .browser_as(owner_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(owner_cancel.status(), StatusCode::OK);
+
+    assert_accept_records_verified_outbox_and_grants(
+        &fixture,
+        &server_url,
+        &client,
+        organization.id,
+        writer_id,
+        invitee_id,
+    )
+    .await;
+}
+
+async fn assert_accept_records_verified_outbox_and_grants(
+    fixture: &common::HiveTestFixture,
+    server_url: &str,
+    client: &reqwest::Client,
+    organization_id: Uuid,
+    writer_id: Uuid,
+    invitee_id: Uuid,
+) {
+    use hive_infra::repository::entity::organization_member_role_permissions;
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+    let created = client
+        .post(format!(
+            "{server_url}/api/organizations/{organization_id}/invitations"
+        ))
+        .browser_as(writer_id)
+        .json(&invitation_body(organization_id, "reader@example.test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    let body: serde_json::Value = created.json().await.unwrap();
+    let token = body["token"].as_str().expect("invitation token");
+
+    let accepted = client
+        .post(format!("{server_url}/api/invitations/{token}/accept"))
+        .browser_as(invitee_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+
+    let member = organization_members::Entity::find()
+        .filter(organization_members::Column::OrganizationId.eq(organization_id))
+        .filter(organization_members::Column::UserId.eq(invitee_id))
+        .one(fixture.db().as_ref())
+        .await
+        .unwrap()
+        .expect("persisted invitee member");
+    let grants = organization_member_role_permissions::Entity::find()
+        .filter(organization_member_role_permissions::Column::MemberId.eq(member.id))
+        .all(fixture.db().as_ref())
+        .await
+        .unwrap();
+    assert_eq!(grants.len(), 1);
+
+    let rows = fixture
+        .db()
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT event_type, payload_json::text AS payload FROM rustycog_outbox_events WHERE aggregate_id = $1",
+            [organization_id.into()],
+        ))
+        .await
+        .unwrap();
+    let mut saw_joined = false;
+    let mut saw_accepted = false;
+    for row in rows {
+        let payload: String = row.try_get("", "payload").unwrap();
+        match serde_json::from_str::<hive_events::HiveDomainEvent>(&payload).unwrap() {
+            hive_events::HiveDomainEvent::MemberJoined(joined) if joined.user_id == invitee_id => {
+                assert_eq!(joined.issuer.as_deref(), Some(common::PLATFORM_ISSUER));
+                assert_eq!(joined.roles.len(), 1);
+                assert_eq!(joined.roles[0].permission, "read");
+                saw_joined = true;
+            }
+            hive_events::HiveDomainEvent::InvitationAccepted(accepted)
+                if accepted.user_id == invitee_id =>
+            {
+                saw_accepted = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_joined && saw_accepted);
+}

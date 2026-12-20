@@ -46,7 +46,7 @@ const fn is_internal_visibility(visibility: &str) -> bool {
     visibility.eq_ignore_ascii_case("internal")
 }
 
-fn org_member_viewer_userset(project_id: Uuid, owner_type: &str, owner_id: Uuid) -> Option<Tuple> {
+fn org_viewer_userset(project_id: Uuid, owner_type: &str, owner_id: Uuid) -> Option<Tuple> {
     if owner_type == "organization" {
         Some(Tuple::userset(
             "project",
@@ -54,7 +54,7 @@ fn org_member_viewer_userset(project_id: Uuid, owner_type: &str, owner_id: Uuid)
             "viewer",
             "organization",
             owner_id,
-            "member",
+            "viewer",
         ))
     } else {
         None
@@ -109,9 +109,7 @@ fn project_created_delta(evt: &manifesto_events::ProjectCreatedEvent) -> TupleDe
         d = d.write(Tuple::wildcard_user("project", evt.project_id, "viewer"));
     }
     if is_internal_visibility(&evt.visibility) {
-        if let Some(userset) =
-            org_member_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id)
-        {
+        if let Some(userset) = org_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id) {
             d = d.write(userset);
         }
     }
@@ -129,7 +127,7 @@ fn project_deleted_delta(evt: &manifesto_events::ProjectDeletedEvent) -> TupleDe
     let mut d =
         TupleDelta::default().delete(Tuple::wildcard_user("project", evt.project_id, "viewer"));
     if let (Some(owner_type), Some(owner_id)) = (&evt.owner_type, evt.owner_id) {
-        if let Some(userset) = org_member_viewer_userset(evt.project_id, owner_type, owner_id) {
+        if let Some(userset) = org_viewer_userset(evt.project_id, owner_type, owner_id) {
             d = d.delete(userset);
         }
     }
@@ -262,8 +260,7 @@ fn project_visibility_changed_delta(
     } else if old_public && !new_public {
         d = d.delete(wildcard);
     }
-    if let Some(userset) = org_member_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id)
-    {
+    if let Some(userset) = org_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id) {
         if !old_internal && new_internal {
             d = d.write(userset);
         } else if old_internal && !new_internal {
@@ -276,8 +273,7 @@ fn project_visibility_changed_delta(
 fn project_suspended_delta(evt: &manifesto_events::ProjectSuspendedEvent) -> TupleDelta {
     let mut d =
         TupleDelta::default().delete(Tuple::wildcard_user("project", evt.project_id, "viewer"));
-    if let Some(userset) = org_member_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id)
-    {
+    if let Some(userset) = org_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id) {
         d = d.delete(userset);
     }
     d
@@ -289,9 +285,7 @@ fn project_resumed_delta(evt: &manifesto_events::ProjectResumedEvent) -> TupleDe
         d = d.write(Tuple::wildcard_user("project", evt.project_id, "viewer"));
     }
     if is_internal_visibility(&evt.visibility) {
-        if let Some(userset) =
-            org_member_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id)
-        {
+        if let Some(userset) = org_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id) {
             d = d.write(userset);
         }
     }
@@ -358,8 +352,7 @@ fn translate_event(event: &ManifestoDomainEvent) -> TupleDelta {
                 evt.project_id,
                 "viewer",
             ));
-            if let Some(userset) =
-                org_member_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id)
+            if let Some(userset) = org_viewer_userset(evt.project_id, &evt.owner_type, evt.owner_id)
             {
                 d = d.delete(userset);
             }
@@ -781,11 +774,11 @@ mod tests {
         assert!(delta
             .deletes
             .iter()
-            .any(|t| t.user_id == format!("{org_id}#member")));
+            .any(|t| t.user_id == format!("{org_id}#viewer")));
     }
 
     #[test]
-    fn project_created_internal_org_writes_member_userset_not_wildcard() {
+    fn project_created_internal_org_writes_viewer_userset_not_wildcard() {
         let project_id = Uuid::new_v4();
         let org_id = Uuid::new_v4();
         let evt = ManifestoDomainEvent::ProjectCreated(ProjectCreatedEvent::new(
@@ -804,7 +797,7 @@ mod tests {
         assert!(delta
             .writes
             .iter()
-            .any(|t| t.user_id == format!("{org_id}#member")));
+            .any(|t| t.user_id == format!("{org_id}#viewer")));
         assert!(!delta.writes.iter().any(|t| t.user_id == "*"));
     }
 
@@ -841,7 +834,7 @@ mod tests {
         assert_eq!(private_to_internal.writes.len(), 1);
         assert_eq!(
             private_to_internal.writes[0].user_id,
-            format!("{org_id}#member")
+            format!("{org_id}#viewer")
         );
         assert_eq!(private_to_internal.deletes, [] as [Tuple; 0]);
 
@@ -866,7 +859,20 @@ mod tests {
         assert_eq!(internal_to_public.deletes.len(), 1);
         assert_eq!(
             internal_to_public.deletes[0].user_id,
-            format!("{org_id}#member")
+            format!("{org_id}#viewer")
+        );
+
+        let internal_to_private = translate_event(&visibility_event(
+            "internal",
+            "private",
+            "organization",
+            org_id,
+        ));
+        assert_eq!(internal_to_private.writes, [] as [Tuple; 0]);
+        assert_eq!(internal_to_private.deletes.len(), 1);
+        assert_eq!(
+            internal_to_private.deletes[0].user_id,
+            format!("{org_id}#viewer")
         );
     }
 

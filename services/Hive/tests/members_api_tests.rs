@@ -417,3 +417,95 @@ async fn get_unknown_member_is_rejected_after_authorization() {
         .unwrap();
     assert!(res.status().is_client_error() || res.status().is_server_error());
 }
+
+fn org_roles_payload(org_id: Uuid, permissions: &str) -> serde_json::Value {
+    serde_json::json!([{
+        "organization_id": org_id,
+        "resource": "organization",
+        "permissions": permissions,
+    }])
+}
+
+#[tokio::test]
+#[serial]
+async fn write_member_cannot_escalate_or_remove_privileged_members_while_admin_can_assign_admin() {
+    let (fixture, server_url, client, openfga) = Box::pin(setup_test_server()).await.unwrap();
+    let owner_id = Uuid::new_v4();
+    let admin_id = Uuid::new_v4();
+    let writer_id = Uuid::new_v4();
+    let org = DbFixtures::create_org(
+        fixture.db().as_ref(),
+        owner_id,
+        std::collections::HashMap::from([
+            (owner_id.to_string(), "owner".to_string()),
+            (admin_id.to_string(), "admin".to_string()),
+            (writer_id.to_string(), "write".to_string()),
+        ]),
+    )
+    .await
+    .unwrap();
+    for actor in [writer_id, admin_id] {
+        openfga
+            .allow(
+                common::browser_subject(actor),
+                Permission::Write,
+                ResourceRef::new("organization", org.id),
+            )
+            .await
+            .expect("grant organization write");
+    }
+
+    for protected in [owner_id, admin_id] {
+        let target_url = format!(
+            "{server_url}/api/organizations/{}/members/{protected}",
+            org.id
+        );
+        let remove = client
+            .delete(&target_url)
+            .browser_as(writer_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(remove.status(), StatusCode::FORBIDDEN);
+
+        let demote = client
+            .patch(&target_url)
+            .browser_as(writer_id)
+            .json(&serde_json::json!({"roles": org_roles_payload(org.id, "Read")}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(demote.status(), StatusCode::FORBIDDEN);
+    }
+
+    let self_promote = client
+        .patch(format!(
+            "{server_url}/api/organizations/{}/members/{writer_id}",
+            org.id
+        ))
+        .browser_as(writer_id)
+        .json(&serde_json::json!({"roles": org_roles_payload(org.id, "Admin")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(self_promote.status(), StatusCode::FORBIDDEN);
+
+    let members_url = format!("{server_url}/api/organizations/{}/members", org.id);
+    let add_admin_by_writer = client
+        .post(&members_url)
+        .browser_as(writer_id)
+        .json(&serde_json::json!({"user_id": Uuid::new_v4(), "roles": org_roles_payload(org.id, "Admin")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_admin_by_writer.status(), StatusCode::FORBIDDEN);
+
+    let add_admin_by_admin = client
+        .post(&members_url)
+        .browser_as(admin_id)
+        .json(&serde_json::json!({"user_id": Uuid::new_v4(), "roles": org_roles_payload(org.id, "Admin")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_admin_by_admin.status(), StatusCode::OK);
+}

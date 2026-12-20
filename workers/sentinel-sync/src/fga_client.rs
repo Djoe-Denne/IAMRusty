@@ -78,7 +78,7 @@ impl Tuple {
         }
     }
 
-    /// Userset subject, e.g. `project:123#viewer@organization:456#member`.
+    /// Userset subject, e.g. `project:123#viewer@organization:456#viewer`.
     pub fn userset(
         object_type: impl Into<String>,
         object_id: Uuid,

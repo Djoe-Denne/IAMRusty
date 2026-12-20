@@ -24,6 +24,9 @@ static_resources:
                 '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ci_ingress
                 codec_type: AUTO
+                normalize_path: true
+                merge_slashes: true
+                path_with_escaped_slashes_action: UNESCAPE_AND_REDIRECT
                 # IAM takes the rightmost XFF hop from this authenticated gateway.
                 use_remote_address: true
                 xff_num_trusted_hops: 0
@@ -33,7 +36,7 @@ static_resources:
                   virtual_hosts:
                     - name: iam
                       domains: ['*']
-                      request_headers_to_remove: [x-iam-session-fallback-token]
+                      request_headers_to_remove: [x-iam-session-fallback-token, x-iam-checkpoint-token, x-iam-reset-delivery-token]
                       typed_per_filter_config:
                         oodhive.browser_authz:
                           '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
@@ -173,7 +176,16 @@ static_resources:
                         - match: {path: /iam/internal/auth/browser-session/fallback}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/internal/auth/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
                         - match: {prefix: /iam/internal/organizations/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/internal/reset-delivery/}
+                          direct_response: {status: 404}
+                          typed_per_filter_config: *public_route
+                        - match: {prefix: /iam/mesh/}
                           direct_response: {status: 404}
                           typed_per_filter_config: *public_route
                         - match: {prefix: /iam/internal/directory-enrollment/}

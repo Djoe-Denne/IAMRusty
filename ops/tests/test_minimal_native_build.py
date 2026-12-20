@@ -26,8 +26,17 @@ class MinimalNativeBuildTests(unittest.TestCase):
         self.assertNotIn("ARG TARGET_CACHE", recipe)
 
     def test_direct_context_excludes_private_key_material(self):
-        ignored = set((ROOT / "Dockerfile.build.dockerignore").read_text(encoding="utf-8").splitlines())
-        self.assertTrue({"**/*.key", "**/*.p12", "**/*.pfx", "**/id_ed25519", "**/id_rsa"} <= ignored)
+        required = {
+            "**/*.key", "**/*.pem", "**/*.p12", "**/*.pfx",
+            "**/id_ed25519", "**/id_rsa", "**/.env", "**/.env.*",
+            "**/.vault-token", "**/.bao-token", "**/credentials.toml",
+        }
+        for rel in ("Dockerfile.build.dockerignore", ".dockerignore", "runtime/monolith/Dockerfile.dockerignore"):
+            with self.subTest(dockerignore=rel):
+                ignored = {line.strip() for line in (ROOT / rel).read_text(encoding="utf-8").splitlines()}
+                self.assertTrue(required <= ignored, f"{rel} missing {required - ignored}")
+        root_ignored = {line.strip() for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()}
+        self.assertTrue({".local/", "**/.local/", ".cursor/", ".opencode/", ".serena/", "obsidian/"} <= root_ignored)
 
     def test_bake_declares_cargo_arguments_from_the_inventory(self):
         docker = shutil.which("docker")

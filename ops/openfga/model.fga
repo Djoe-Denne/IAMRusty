@@ -30,10 +30,11 @@ type project
     # `Subject::wildcard()` by `optional_permission_middleware` and
     # rendered as `user:*` on the wire.
     # Direct viewers: users, public wildcard, and an explicit
-    # `organization:{id}#member` userset written only for Internal
-    # org-owned projects. Org admins still inherit via
+    # `organization:{id}#viewer` userset written only for Internal
+    # org-owned projects (transitively covering viewer, member, admin,
+    # and owner). Org admins also inherit via
     # `admin from organization` → `member` → `viewer`.
-    define viewer: [user, user:*, organization#member] or member
+    define viewer: [user, user:*, organization#viewer] or member
     define read: viewer
     define write: member
     define administer: admin

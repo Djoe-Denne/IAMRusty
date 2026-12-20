@@ -42,6 +42,9 @@ data:
                     "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                     stat_prefix: mesh_ingress
                     codec_type: AUTO
+                    normalize_path: true
+                    merge_slashes: true
+                    path_with_escaped_slashes_action: UNESCAPE_AND_REDIRECT
                     # IAM S5/S-12 charges the rightmost XFF hop. Append the actual
                     # mTLS downstream socket peer, never a caller-supplied identity.
                     use_remote_address: true
@@ -52,6 +55,10 @@ data:
                       virtual_hosts:
                         - name: backend
                           domains: ["*"]
+                          request_headers_to_remove:
+                            - x-iam-session-fallback-token
+                            - x-iam-checkpoint-token
+                            - x-iam-reset-delivery-token
                           routes:
                             - match:
                                 path: /iam/.well-known/jwks.json
@@ -181,6 +188,22 @@ data:
                               route: {cluster: iam}
                             - name: private_browser_fallback
                               match: {path: /iam/internal/auth/browser-session/fallback}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_iam_internal_auth
+                              match: {prefix: /iam/internal/auth/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_iam_internal_organizations
+                              match: {prefix: /iam/internal/organizations/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_iam_internal_reset_delivery
+                              match: {prefix: /iam/internal/reset-delivery/}
+                              direct_response: {status: 404}
+                              typed_per_filter_config: *anonymous_optional_authz
+                            - name: private_iam_mesh_diagnostics
+                              match: {prefix: /iam/mesh/}
                               direct_response: {status: 404}
                               typed_per_filter_config: *anonymous_optional_authz
                             - name: private_directory_enrollment

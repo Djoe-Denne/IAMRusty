@@ -15,7 +15,13 @@ use std::sync::Arc;
 use tracing::debug;
 use uuid::Uuid;
 
-use super::entity::{organization_members, prelude::OrganizationMembers};
+use super::entity::{
+    organization_member_role_permissions, organization_members,
+    prelude::{
+        OrganizationMemberRolePermissions, OrganizationMembers,
+        RolePermissions as OrganizationRolePermissions,
+    },
+};
 
 pub struct OrganizationMemberMapper;
 
@@ -90,6 +96,88 @@ impl OrganizationMemberReadRepositoryImpl {
         Self { db }
     }
 
+    /// Hydrates `member.roles` from `organization_member_role_permissions` without mutating `updated_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError`] if the grant query or permission mapping fails.
+    pub async fn hydrate_member_roles_with_connection<C>(
+        db: &C,
+        member: &mut OrganizationMember,
+    ) -> Result<(), DomainError>
+    where
+        C: ConnectionTrait,
+    {
+        let Some(member_id) = member.id else {
+            return Ok(());
+        };
+        let rows = OrganizationMemberRolePermissions::find()
+            .filter(organization_member_role_permissions::Column::MemberId.eq(member_id))
+            .find_also_related(OrganizationRolePermissions)
+            .all(db)
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        let mut roles = Vec::with_capacity(rows.len());
+        for (member_role, role_permission) in rows {
+            let role_permission = role_permission.ok_or_else(|| {
+                DomainError::internal_error("member role missing related role_permission")
+            })?;
+            roles.push(super::member_role_repository::MemberRoleMapper::to_domain(
+                &member_role,
+                role_permission,
+            )?);
+        }
+        member.roles = roles;
+        Ok(())
+    }
+
+    /// Constant-size existential query checking whether another active member
+    /// holds an `owner` grant or matches the attributed primary owner principal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError`] if the SQL query fails.
+    pub async fn has_other_active_owner_with_connection<C>(
+        db: &C,
+        organization_id: Uuid,
+        excluded_user_id: Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError>
+    where
+        C: ConnectionTrait,
+    {
+        use sea_orm::Statement;
+
+        let row = db
+            .query_one_raw(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                r"
+SELECT 1
+FROM organization_members m
+JOIN organizations o ON o.id = m.organization_id
+LEFT JOIN organization_member_role_permissions g ON g.member_id = m.id
+LEFT JOIN role_permissions p
+    ON p.id = g.role_permission_id AND p.organization_id = m.organization_id
+WHERE m.organization_id = $1
+  AND LOWER(m.status) = 'active'
+  AND NOT (m.user_id = $2 AND m.issuer = $3)
+  AND (
+      LOWER(p.permission_id) = 'owner'
+      OR (o.owner_issuer IS NOT NULL AND m.user_id = o.owner_user_id AND m.issuer = o.owner_issuer)
+  )
+LIMIT 1
+                ",
+                [
+                    organization_id.into(),
+                    excluded_user_id.into(),
+                    excluded_issuer.into(),
+                ],
+            ))
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))?;
+        Ok(row.is_some())
+    }
+
     /// Loads the membership for `(organization_id, issuer, user_id)`, if any.
     ///
     /// # Errors
@@ -121,7 +209,11 @@ impl OrganizationMemberReadRepositoryImpl {
         let model = models.first();
 
         match model {
-            Some(model) => Ok(Some(OrganizationMemberMapper::to_domain(model)?)),
+            Some(model) => {
+                let mut member = OrganizationMemberMapper::to_domain(model)?;
+                Self::hydrate_member_roles_with_connection(db, &mut member).await?;
+                Ok(Some(member))
+            }
             None => Ok(None),
         }
     }
@@ -155,7 +247,11 @@ impl OrganizationMemberReadRepositoryImpl {
             });
         }
         match members.first() {
-            Some(model) => Ok(Some(OrganizationMemberMapper::to_domain(model)?)),
+            Some(model) => {
+                let mut member = OrganizationMemberMapper::to_domain(model)?;
+                Self::hydrate_member_roles_with_connection(db, &mut member).await?;
+                Ok(Some(member))
+            }
             None => Ok(None),
         }
     }
@@ -172,7 +268,11 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
 
         match member {
-            Some(model) => Ok(Some(OrganizationMemberMapper::to_domain(&model)?)),
+            Some(model) => {
+                let mut domain = OrganizationMemberMapper::to_domain(&model)?;
+                Self::hydrate_member_roles_with_connection(self.db.as_ref(), &mut domain).await?;
+                Ok(Some(domain))
+            }
             None => Ok(None),
         }
     }
@@ -319,6 +419,21 @@ impl OrganizationMemberReadRepository for OrganizationMemberReadRepositoryImpl {
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
 
         i64::try_from(count).map_err(|e| DomainError::internal_error(&e.to_string()))
+    }
+
+    async fn has_other_active_owner(
+        &self,
+        organization_id: &Uuid,
+        excluded_user_id: &Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError> {
+        Self::has_other_active_owner_with_connection(
+            self.db.as_ref(),
+            *organization_id,
+            *excluded_user_id,
+            excluded_issuer,
+        )
+        .await
     }
 }
 
@@ -543,6 +658,17 @@ impl OrganizationMemberReadRepository for OrganizationMemberRepositoryImpl {
     ) -> Result<i64, DomainError> {
         self.read_repo
             .count_active_by_organization(organization_id)
+            .await
+    }
+
+    async fn has_other_active_owner(
+        &self,
+        organization_id: &Uuid,
+        excluded_user_id: &Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError> {
+        self.read_repo
+            .has_other_active_owner(organization_id, excluded_user_id, excluded_issuer)
             .await
     }
 }

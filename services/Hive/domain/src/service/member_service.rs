@@ -104,6 +104,36 @@ pub trait MemberService: Send + Sync {
         &self,
         organization_id: Uuid,
     ) -> Result<Vec<OrganizationMember>, DomainError>;
+
+    /// Return `true` when another active member holds `PermissionLevel::Owner`.
+    async fn has_other_active_owner(
+        &self,
+        organization_id: Uuid,
+        excluded_user_id: Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError> {
+        let mut page = 0_u32;
+        let page_size = 100_u32;
+        loop {
+            let batch = self.list_members(organization_id, page, page_size).await?;
+            let fetched = batch.len();
+            if batch.iter().any(|candidate| {
+                candidate.status == MemberStatus::Active
+                    && !(candidate.user_id == excluded_user_id
+                        && candidate.issuer == excluded_issuer)
+                    && candidate.roles.iter().any(|grant| {
+                        grant.role_permission.permission.level
+                            == crate::entity::PermissionLevel::Owner
+                    })
+            }) {
+                return Ok(true);
+            }
+            if u32::try_from(fetched).unwrap_or(u32::MAX) < page_size {
+                return Ok(false);
+            }
+            page = page.saturating_add(1);
+        }
+    }
 }
 
 impl<MR, OR, RS> MemberServiceImpl<MR, OR, RS>
@@ -310,6 +340,17 @@ where
 
         self.member_repo
             .find_by_organization_and_status(&organization_id, &MemberStatus::Active)
+            .await
+    }
+
+    async fn has_other_active_owner(
+        &self,
+        organization_id: Uuid,
+        excluded_user_id: Uuid,
+        excluded_issuer: &str,
+    ) -> Result<bool, DomainError> {
+        self.member_repo
+            .has_other_active_owner(&organization_id, &excluded_user_id, excluded_issuer)
             .await
     }
 

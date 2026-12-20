@@ -81,10 +81,13 @@ impl IntoResponse for HttpError {
                         DomainError::ExternalServiceError { .. } => {
                             (StatusCode::BAD_GATEWAY, ApiErrorResponse::from(app_error))
                         }
-                        DomainError::Internal { .. } => (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            ApiErrorResponse::from(app_error),
-                        ),
+                        DomainError::Internal { .. } => {
+                            tracing::error!(error = %app_error, "Hive internal domain error");
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                error_body("internal_error", "Internal server error"),
+                            )
+                        }
                     },
                     ApplicationError::ValidationError(_) => {
                         (StatusCode::BAD_REQUEST, ApiErrorResponse::from(app_error))
@@ -96,10 +99,13 @@ impl IntoResponse for HttpError {
                         StatusCode::TOO_MANY_REQUESTS,
                         ApiErrorResponse::from(app_error),
                     ),
-                    ApplicationError::Internal { .. } => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        ApiErrorResponse::from(app_error),
-                    ),
+                    ApplicationError::Internal { .. } => {
+                        tracing::error!(error = %app_error, "Hive internal application error");
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            error_body("internal_error", "Internal server error"),
+                        )
+                    }
                 }
             }
             Self::BadRequest { message } => {
@@ -130,12 +136,48 @@ impl IntoResponse for HttpError {
                 StatusCode::TOO_MANY_REQUESTS,
                 error_body("rate_limit_exceeded", "Rate limit exceeded"),
             ),
-            Self::Internal { message } => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                error_body("internal_error", message),
-            ),
+            Self::Internal { message } => {
+                tracing::error!(error = %message, "Hive internal HTTP error");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    error_body("internal_error", "Internal server error"),
+                )
+            }
         };
 
         (status, Json(error_response)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod internal_redaction_tests {
+    use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+    use hive_application::ApplicationError;
+    use rustycog::core::error::DomainError;
+
+    use super::HttpError;
+
+    #[tokio::test]
+    async fn internal_errors_never_disclose_diagnostic_messages_in_http_payload() {
+        for err in [
+            HttpError::Internal {
+                message: "pq: password authentication failed for host db.internal".into(),
+            },
+            HttpError::Application(ApplicationError::internal_error(
+                "secret-pool-connection-string",
+            )),
+            HttpError::Application(ApplicationError::Domain(DomainError::internal_error(
+                "constraint organization_invitations_token_key failed",
+            ))),
+        ] {
+            let response = err.into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(text.contains("\"Internal server error\""));
+            assert!(!text.contains("db.internal"));
+            assert!(!text.contains("secret-pool"));
+            assert!(!text.contains("organization_invitations_token_key"));
+        }
     }
 }

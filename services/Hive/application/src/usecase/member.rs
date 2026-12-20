@@ -5,7 +5,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use hive_domain::{
-    entity::{PermissionLevel, RolePermission},
+    entity::RolePermission,
     service::{MemberService, OrganizationService},
     Organization, OrganizationMember,
 };
@@ -126,10 +126,6 @@ impl MemberUseCaseImpl {
         }
     }
 
-    const fn role_is_privileged(level: &PermissionLevel) -> bool {
-        matches!(level, PermissionLevel::Admin | PermissionLevel::Owner)
-    }
-
     async fn require_org_member(
         &self,
         organization_id: Uuid,
@@ -140,35 +136,6 @@ impl MemberUseCaseImpl {
             .get_member(organization_id, user_id, issuer)
             .await
             .map_err(ApplicationError::Domain)
-    }
-
-    async fn require_can_assign_roles(
-        &self,
-        organization_id: Uuid,
-        actor_id: Uuid,
-        issuer: &str,
-        roles: &[RolePermission],
-    ) -> Result<(), ApplicationError> {
-        if !roles
-            .iter()
-            .any(|role| Self::role_is_privileged(&role.permission.level))
-        {
-            return Ok(());
-        }
-        let actor = self
-            .require_org_member(organization_id, actor_id, issuer)
-            .await?;
-        let actor_privileged = actor
-            .roles
-            .iter()
-            .any(|role| Self::role_is_privileged(&role.role_permission.permission.level));
-        if actor_privileged {
-            Ok(())
-        } else {
-            Err(ApplicationError::Domain(DomainError::permission_denied(
-                "Only org admins can assign admin or owner roles",
-            )))
-        }
     }
 
     /// Convert domain `OrganizationMember` to response DTO
@@ -274,6 +241,39 @@ impl MemberUseCaseImpl {
             e
         })
     }
+
+    fn parse_scoped_roles(
+        organization_id: Uuid,
+        roles: &[crate::dto::role::MemberRole],
+    ) -> Result<Vec<RolePermission>, ApplicationError> {
+        let parsed: Vec<RolePermission> = roles
+            .iter()
+            .map(RolePermission::try_from)
+            .collect::<Result<_, _>>()
+            .map_err(ApplicationError::Domain)?;
+        for role in &parsed {
+            if role.organization_id != organization_id {
+                return Err(ApplicationError::Domain(DomainError::invalid_input(
+                    "ROLE_ORGANIZATION_MISMATCH",
+                )));
+            }
+        }
+        Ok(parsed
+            .into_iter()
+            .map(|role| {
+                (
+                    (
+                        role.organization_id,
+                        role.resource.name.clone(),
+                        role.permission.level.to_str().to_string(),
+                    ),
+                    role,
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -296,15 +296,16 @@ impl MemberUseCase for MemberUseCaseImpl {
             .await
             .map_err(ApplicationError::Domain)?;
 
-        let role_permissions: Vec<RolePermission> = request
-            .roles
-            .iter()
-            .map(RolePermission::try_from)
-            .collect::<Result<_, _>>()
-            .map_err(ApplicationError::Domain)?;
+        let role_permissions = Self::parse_scoped_roles(organization_id, &request.roles)?;
 
-        self.require_can_assign_roles(organization_id, user_id, issuer, &role_permissions)
-            .await?;
+        super::rbac::require_can_assign_roles(
+            self.member_service.as_ref(),
+            &organization,
+            user_id,
+            issuer,
+            &role_permissions,
+        )
+        .await?;
 
         let member = if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
             let roles = role_permissions
@@ -365,12 +366,26 @@ impl MemberUseCase for MemberUseCaseImpl {
         removed_by_user_id: Uuid,
         removed_by_issuer: &str,
     ) -> Result<(), ApplicationError> {
-        // Get organization for validation and events
+        // Get organization and target member for validation, RBAC hierarchy and events
         let organization = self
             .organization_service
             .get_organization(&organization_id)
             .await
             .map_err(ApplicationError::Domain)?;
+        let target = self
+            .member_service
+            .get_member(organization_id, user_id, issuer)
+            .await
+            .map_err(ApplicationError::Domain)?;
+        super::rbac::require_can_modify_or_remove_target(
+            self.member_service.as_ref(),
+            &organization,
+            removed_by_user_id,
+            removed_by_issuer,
+            &target,
+            None,
+        )
+        .await?;
 
         if let Some(outbox_unit_of_work) = &self.outbox_unit_of_work {
             let event = HiveDomainEvent::MemberRemoved({
@@ -387,7 +402,13 @@ impl MemberUseCase for MemberUseCaseImpl {
                 e
             });
             outbox_unit_of_work
-                .remove_member(organization_id, user_id, issuer.to_string(), event.into())
+                .remove_member_as_actor(
+                    organization_id,
+                    user_id,
+                    issuer.to_string(),
+                    (removed_by_user_id, removed_by_issuer),
+                    event.into(),
+                )
                 .await?;
         } else {
             self.member_service
@@ -508,49 +529,35 @@ impl MemberUseCase for MemberUseCaseImpl {
             .await
             .map_err(ApplicationError::Domain)?;
 
-        let role_permissions: Vec<RolePermission> = request
-            .roles
-            .iter()
-            .map(RolePermission::try_from)
-            .collect::<Result<_, _>>()
-            .map_err(ApplicationError::Domain)?;
-
-        self.require_can_assign_roles(organization_id, requester_id, issuer, &role_permissions)
-            .await?;
-
+        let role_permissions = Self::parse_scoped_roles(organization_id, &request.roles)?;
         let outbox_unit_of_work = self.outbox_unit_of_work.as_ref().ok_or_else(|| {
             ApplicationError::internal_error(
                 "Member role replacement requires an outbox unit of work",
             )
         })?;
-        let role_permissions: Vec<RolePermission> = role_permissions
-            .into_iter()
-            .map(|role| {
-                (
-                    (
-                        role.organization_id,
-                        role.resource.name.clone(),
-                        role.permission.level.to_str().to_string(),
-                    ),
-                    role,
-                )
-            })
-            .collect::<BTreeMap<_, _>>()
-            .into_values()
-            .collect();
         let target = self
             .member_service
             .get_member(organization_id, user_id, target_issuer)
             .await
             .map_err(ApplicationError::Domain)?;
+        super::rbac::require_can_modify_or_remove_target(
+            self.member_service.as_ref(),
+            &organization,
+            requester_id,
+            issuer,
+            &target,
+            Some(&role_permissions),
+        )
+        .await?;
         let event =
             Self::member_roles_updated_event(&target, &organization.name, &role_permissions);
         let member = outbox_unit_of_work
-            .replace_member_roles(
+            .replace_member_roles_as_actor(
                 organization_id,
                 user_id,
                 target.issuer,
                 role_permissions,
+                (requester_id, issuer),
                 event.into(),
             )
             .await?;
