@@ -11,7 +11,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-test("signup keeps the existing-account choice readable in all three profiles", async ({ page }) => {
+test("signup keeps the existing-account choice readable in all three profiles", { tag: ["@STORY-001"] }, async ({ page }) => {
   await page.goto("/signup");
   const main = page.getByRole("main");
   const appearance = main.getByRole("combobox", { name: "Apparence", exact: true });
@@ -31,7 +31,7 @@ test("signup keeps the existing-account choice readable in all three profiles", 
   }
 });
 
-test("email signup: username precedes inbox and anonymous resend without platform credentials", async ({ page }) => {
+test("email signup: username precedes inbox and anonymous resend without platform credentials", { tag: ["@STORY-001"] }, async ({ page }) => {
   const email = "signup-fixture@example.invalid";
   const password = "Synthetic-signup-only-42!";
   const username = "signup-fixture";

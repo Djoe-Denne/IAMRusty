@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 const baseURL = "http://127.0.0.1:15185";
 const twinURL = "http://127.0.0.1:15186";
+const jsonReportPath = process.env.AIFORALL_PLAYWRIGHT_JSON_REPORT;
 
 export default defineConfig({
   testDir: "./e2e-login",
@@ -9,7 +10,9 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   workers: 1,
   retries: 0,
-  reporter: "list",
+  reporter: jsonReportPath
+    ? [["list"], ["json", { outputFile: jsonReportPath }]]
+    : "list",
   use: {
     baseURL,
     browserName: "chromium",

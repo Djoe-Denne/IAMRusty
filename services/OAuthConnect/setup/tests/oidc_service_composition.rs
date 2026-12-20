@@ -398,14 +398,25 @@ async fn work_discovery_and_iam_must_agree_before_dispatch() {
     let clients = must(build_clients(&config).await, "work authority");
     let receiver = &selected(&clients, "authority").hmac_key;
     let key = |issuer: &str, client: &str| {
-        root.for_work_authority("authority", issuer, client)
-            .unwrap()
+        must(
+            root.for_work_authority("authority", issuer, client),
+            "work authority key",
+        )
     };
-    let request = key(&issuer, "public-authority");
-    assert!(request.as_bytes() == receiver.as_bytes());
-    assert!(root.as_bytes() != receiver.as_bytes());
-    assert!(key(&format!("{issuer}/"), "public-authority").as_bytes() != receiver.as_bytes());
-    assert!(key(&issuer, "other").as_bytes() != receiver.as_bytes());
+    let path = "/oauth-connect/authority/v2/complete";
+    let payload = body(true);
+    let at = must(idp_connect_contract::unix_timestamp_secs(), "request time");
+    let accepts = |sender: &idp_connect_contract::HmacKey| {
+        let tag = must(
+            idp_connect_contract::sign(sender.as_bytes(), "POST", path, at, &payload),
+            "fixture signature",
+        );
+        verify(receiver.as_bytes(), "POST", path, at, &payload, &tag, at).is_ok()
+    };
+    assert!(accepts(&key(&issuer, "public-authority")));
+    assert!(!accepts(&root));
+    assert!(!accepts(&key(&format!("{issuer}/"), "public-authority")));
+    assert!(!accepts(&key(&issuer, "other")));
     config.providers[0]
         .redirect_uris
         .push("https://iam.example/iam/api/auth/forge/test-callback".into());

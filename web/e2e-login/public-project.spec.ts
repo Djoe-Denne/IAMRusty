@@ -16,7 +16,7 @@ const project = {
   description: projectDescription,
 };
 
-test("a visitor can read the public project directly and after reload", async ({ context, page, baseURL }, testInfo) => {
+test("a visitor can read the public project directly and after reload", { tag: ["@STORY-002", "@STORY-002.01"] }, async ({ context, page, baseURL }, testInfo) => {
   if (!baseURL) throw new Error("Missing browser fixture origin");
   await context.addCookies([{ name: "project_fixture", value: "present", url: baseURL }]);
   let reads = 0;
@@ -50,7 +50,7 @@ test("a visitor can read the public project directly and after reload", async ({
   await expect(page).toHaveTitle("oodhive");
 });
 
-test("a project with a long title reflows at 320 CSS pixels and keeps sign-in keyboard reachable", async ({ page }) => {
+test("a project with a long title reflows at 320 CSS pixels and keeps sign-in keyboard reachable", { tag: ["@STORY-002", "@STORY-002.01"] }, async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   const name = "CommunityGarden".repeat(12);
   await page.route(apiPath, (route) => route.fulfill({ json: { ...project, name, description: null } }));
@@ -81,7 +81,7 @@ const unavailableCases = [
 ];
 
 for (const { reason, status, body } of unavailableCases) {
-  test(`shows unavailable without project content when the response is ${reason}`, async ({ page }, testInfo) => {
+  test(`shows unavailable without project content when the response is ${reason}`, { tag: ["@STORY-002", "@STORY-002.01"] }, async ({ page }, testInfo) => {
     await page.route(apiPath, (route) => route.fulfill({ status, body, contentType: "application/json" }));
     await page.goto(projectPath);
     await expect(page).toHaveTitle("Project unavailable | oodhive");
@@ -98,7 +98,7 @@ for (const { reason, status, body } of unavailableCases) {
   });
 }
 
-test("a noncanonical project path renders unavailable without fetching a project", async ({ page }) => {
+test("a noncanonical project path renders unavailable without fetching a project", { tag: ["@STORY-002", "@STORY-002.01"] }, async ({ page }) => {
   const reads: string[] = [];
   await page.route("**/manifesto/api/projects/**", async (route) => {
     reads.push(route.request().url());

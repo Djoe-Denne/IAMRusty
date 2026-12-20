@@ -89,6 +89,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       artifact_id: ${{ steps.web-coverage-raw-upload.outputs.artifact-id }}
+      playwright_artifact_id: ${{ steps.web-e2e-raw-upload.outputs.artifact-id }}
       report_attempt: ${{ github.run_attempt }}
     permissions:
       contents: read
@@ -120,6 +121,14 @@ jobs:
           path: target/sonar/web-coverage-raw/
           if-no-files-found: error
           retention-days: 7
+      - name: Retain raw Web E2E Playwright JSON report
+        id: web-e2e-raw-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-raw-${{ github.run_attempt }}
+          path: web/coverage/playwright-e2e.json
+          if-no-files-found: error
+          retention-days: 7
 
   web-coverage-admission:
     name: Web coverage admission (no Sonar credentials)
@@ -128,6 +137,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       artifact_id: ${{ steps.web-lcov-upload.outputs.artifact-id }}
+      allure_artifact_id: ${{ steps.web-e2e-allure-upload.outputs.artifact-id }}
     permissions:
       contents: read
       actions: read
@@ -146,18 +156,41 @@ jobs:
           artifact-ids: ${{ needs.web-coverage.outputs.artifact_id }}
           digest-mismatch: error
           path: target/sonar/web-coverage-raw
+      - name: Download raw Web E2E Playwright JSON report from the same run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.web-coverage.outputs.playwright_artifact_id }}
+          digest-mismatch: error
+          path: target/allure/web-e2e-raw
       - name: Verify formal Web-Backend contract proofs and mutations
         run: python3 -B ops/ci/contract_proof.py verify --contract contracts/web-backend-contract.json --verify-mutations
       - name: Validate and admit Web coverage evidence
         env:
           PRODUCER_ATTEMPT: ${{ needs.web-coverage.outputs.report_attempt }}
         run: python3 -B ops/ci/web_coverage.py admit --root . --source target/sonar/web-coverage-raw --output target/sonar/web-coverage --producer-attempt "$PRODUCER_ATTEMPT"
+      - name: Project sanitized Web E2E Allure results and enforce story tags
+        run: >-
+          python3 -B ops/ci/web_allure.py project
+          --root . --report target/allure/web-e2e-raw/playwright-e2e.json
+          --output target/allure/web-e2e
+          --repository "$GITHUB_REPOSITORY" --job-run "$GITHUB_RUN_ID"
+          --attempt "$GITHUB_RUN_ATTEMPT" --sha "$GITHUB_SHA" --require-stories
       - name: Retain admitted Web coverage evidence
         id: web-lcov-upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-lcov-${{ github.run_attempt }}
           path: target/sonar/web-coverage/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain sanitized Web E2E Allure results
+        id: web-e2e-allure-upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-allure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/allure/web-e2e/
           if-no-files-found: error
           retention-days: 7
 
@@ -512,10 +545,10 @@ jobs:
 
   e2e-pages-stage:
     name: Stage sanitized E2E report for Pages
-    needs: [k6-e2e]
+    needs: [k6-e2e, web-coverage-admission]
     if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.k6-e2e.result != 'skipped' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
@@ -540,6 +573,26 @@ jobs:
         with:
           name: k6-e2e-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/e2e-site
+      - name: Check out Allure merge helper
+        if: ${{ steps.current.outputs.publish == 'true' && needs.web-coverage-admission.result == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download sanitized Web E2E Allure results from this run
+        if: ${{ steps.current.outputs.publish == 'true' && needs.web-coverage-admission.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          artifact-ids: ${{ needs.web-coverage-admission.outputs.allure_artifact_id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/web-e2e-allure
+      - name: Merge sanitized Web E2E results and rebuild unified Allure HTML
+        if: ${{ steps.current.outputs.publish == 'true' && needs.web-coverage-admission.result == 'success' }}
+        run: |
+          python3 -B ops/ci/web_allure.py merge --site "$RUNNER_TEMP/e2e-site" --web-allure "$RUNNER_TEMP/web-e2e-allure"
+          python3 -B ops/tests/k6/ci/reporting.py install-allure --directory "$RUNNER_TEMP/e2e-allure-cli"
+          "$RUNNER_TEMP/e2e-allure-cli/allure-2.46.2/bin/allure" generate "$RUNNER_TEMP/e2e-site/allure-results" --output "$RUNNER_TEMP/e2e-site/allure"
       - name: Stage Pages report
         id: stage
         if: ${{ steps.current.outputs.publish == 'true' }}

@@ -184,7 +184,7 @@ async function fixture(page: Page, active = false) {
 }
 
 for (const profile of profiles) {
-  test(`024.02: ${profile.name} — Test, receipt recovery, sharing and suspension`, async ({ page }) => {
+  test(`024.02: ${profile.name} — Test, receipt recovery, sharing and suspension`, { tag: ["@STORY-024.02"] }, async ({ page }) => {
     const observed = await fixture(page);
     await page.evaluate(id => { localStorage.setItem("oodhive.appearance", id); }, profile.id);
     await page.setViewportSize({ width: 360, height: 800 });
@@ -279,7 +279,7 @@ for (const profile of profiles) {
   });
 }
 
-test("024.02: stale writes and denied scope do not become success or trigger retries", async ({ page }) => {
+test("024.02: stale writes and denied scope do not become success or trigger retries", { tag: ["@STORY-024.02"] }, async ({ page }) => {
   const observed = await fixture(page);
   observed.conflict = true;
   await page.goto(pagePath);
@@ -293,7 +293,7 @@ test("024.02: stale writes and denied scope do not become success or trigger ret
   expect(observed.mutations).toBe(1);
 });
 
-test("a failed refresh clears the prior connection success", async ({ page }) => {
+test("a failed refresh clears the prior connection success", { tag: ["@STORY-024.02"] }, async ({ page }) => {
   const observed = await fixture(page);
   await page.goto(pagePath);
   await page.getByLabel("Nom affiché").fill("Annuaire");
@@ -306,7 +306,7 @@ test("a failed refresh clears the prior connection success", async ({ page }) =>
   await expect(page.getByText("Brouillon créé.")).toHaveCount(0);
 });
 
-test("an issued entry expires while recovery has unmounted the sharing controls", async ({ page }) => {
+test("an issued entry expires while recovery has unmounted the sharing controls", { tag: ["@STORY-024.02"] }, async ({ page }) => {
   await page.clock.install();
   const observed = await fixture(page, true);
   await page.goto(pagePath);
@@ -326,7 +326,7 @@ test("an issued entry expires while recovery has unmounted the sharing controls"
   await expect(button("Copier le lien de connexion")).toHaveCount(0);
 });
 
-test("unmatched Test callback replaces the URL without selecting a target from the query", async ({ page }) => {
+test("unmatched Test callback replaces the URL without selecting a target from the query", { tag: ["@STORY-024.02"] }, async ({ page }) => {
   await page.route("**/iam/api/**", route => route.fulfill({ status: 403 }));
   await page.goto(`${callback}?return_to=https://example.invalid/`);
   await expect(page).toHaveURL("/account/settings");
