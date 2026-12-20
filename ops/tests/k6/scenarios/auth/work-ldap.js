@@ -24,15 +24,25 @@ const callbackStatus = new Gauge('ldap_test_callback_status');
 // and response bodies stay private.
 const refusalGauges = observationGauges('ldap_test_refusal', [
   'attempt', 'key', 'ch_started', 'ch_failed', 'ch_finished', 'ch_status',
-  'co_started', 'co_failed', 'co_finished', 'status', 'oracle_status', 'returned',
-  'signed_out', 'single', 'envelope', 'reason',
+  'co_started', 'co_failed', 'co_finished', 'co_error', 'co_alert', 'early_fail',
+  'status', 'oracle_status', 'returned', 'signed_out', 'single', 'envelope', 'reason',
 ]);
 const revokedMfaGauges = observationGauges('ldap_test_revoked_mfa', [
-  'status', 'alert', 'started', 'failed', 'single', 'reason', 'signed_out',
+  'status', 'alert', 'started', 'failed', 'error', 'single', 'reason', 'signed_out',
 ]);
 const refusalAttempts = { cancel: 1, unlinked: 2, 'same-name': 3, 'wrong-password': 4, disabled: 5 };
 const refusalAttemptNames = Object.fromEntries(
   Object.entries(refusalAttempts).map(([name, value]) => [value, name]),
+);
+const failureErrors = { none: 0, aborted: 1, reset: 2, closed: 3, http2: 4, chunked: 5, timeout: 6, other: 7 };
+const failureErrorNames = Object.fromEntries(
+  Object.entries(failureErrors).map(([name, value]) => [value, name]),
+);
+const refusalAlerts = {
+  none: 0, work_rejected: 1, work_unlinked: 2, unavailable: 3, expired: 4, throttled: 5, other: 6,
+};
+const refusalAlertNames = Object.fromEntries(
+  Object.entries(refusalAlerts).map(([name, value]) => [value, name]),
 );
 
 function inputs() {
@@ -368,12 +378,35 @@ function observeFailure(page, operation) {
   };
 }
 
+function classifyFailure(request) {
+  const text = String(request.failure()?.errorText ?? '');
+  if (!text) return 'other';
+  if (text.includes('ERR_ABORTED')) return 'aborted';
+  if (text.includes('ERR_CONNECTION_RESET')) return 'reset';
+  if (text.includes('ERR_CONNECTION_CLOSED') || text.includes('ERR_EMPTY_RESPONSE')) return 'closed';
+  if (text.includes('ERR_HTTP2')) return 'http2';
+  if (text.includes('ERR_INCOMPLETE_CHUNKED_ENCODING') || text.includes('ERR_CONTENT_LENGTH_MISMATCH')) return 'chunked';
+  if (text.includes('ERR_TIMED_OUT')) return 'timeout';
+  return 'other';
+}
+
+async function classifyAlert(page) {
+  const text = await page.evaluate(() => document.querySelector('main [role="alert"]')?.textContent ?? '').catch(() => '');
+  if (!text) return 'none';
+  if (text.includes('compte professionnel n’a pas abouti')) return 'work_rejected';
+  if (text.includes('compte professionnel n’est pas lié')) return 'work_unlinked';
+  if (text.includes('momentanément indisponible')) return 'unavailable';
+  if (text.includes('n’est plus valide')) return 'expired';
+  if (text.includes('Trop de tentatives')) return 'throttled';
+  return 'other';
+}
+
 // Keep the oracle above unchanged. These independent listeners only explain
 // whether the browser started, failed or finished each request.
 function observeRefusalRequests(page) {
   const observed = {
-    challenge: { started: 0, failed: 0, finished: 0, status: 0 },
-    complete: { started: 0, failed: 0, finished: 0, status: 0 },
+    challenge: { started: 0, failed: 0, finished: 0, status: 0, error: 'none' },
+    complete: { started: 0, failed: 0, finished: 0, status: 0, error: 'none' },
   };
   for (const operation of ['challenge', 'complete']) {
     const url = `${origin}/iam/api/browser/${operation}`;
@@ -382,7 +415,10 @@ function observeRefusalRequests(page) {
       if (request.method() === 'POST' && request.url() === url) state.started += 1;
     });
     page.on('requestfailed', (request) => {
-      if (request.method() === 'POST' && request.url() === url) state.failed += 1;
+      if (request.method() === 'POST' && request.url() === url) {
+        state.failed += 1;
+        state.error = classifyFailure(request);
+      }
     });
     page.on('requestfinished', (request) => {
       if (request.method() === 'POST' && request.url() === url) state.finished += 1;
@@ -416,6 +452,8 @@ async function refusal(entry, attempt, user = 'alex') {
     await press(page, other ? 'Annuaire Nova' : 'Annuaire Orion');
     await directory(page, attempt, user, other ? fixture.second : fixture);
     const returned = await ready(page, `${origin}/login/complete?method=work`, 'main [role="alert"]');
+    const earlyFail = requests.complete.failed > 0;
+    const alertKind = await classifyAlert(page);
     const key = await page.evaluate(() => window.__ldapKeyAtDocumentStart === true).catch(() => false);
     const result = await failure(400, expected);
     const anonymous = await signedOut(context);
@@ -429,6 +467,9 @@ async function refusal(entry, attempt, user = 'alex') {
       co_started: requests.complete.started,
       co_failed: requests.complete.failed,
       co_finished: requests.complete.finished,
+      co_error: requests.complete.error,
+      co_alert: alertKind,
+      early_fail: earlyFail,
       status: requests.complete.status,
       oracle_status: result.observed,
       returned: Boolean(returned),
@@ -437,7 +478,11 @@ async function refusal(entry, attempt, user = 'alex') {
       envelope: Boolean(result.envelope),
       reason: Boolean(result.reason),
     };
-    recordObservation(refusalGauges, observation, { attempt: (value) => refusalAttempts[value] });
+    recordObservation(refusalGauges, observation, {
+      attempt: (value) => refusalAttempts[value],
+      co_error: (value) => failureErrors[value],
+      co_alert: (value) => refusalAlerts[value],
+    });
     if (!contract.check(result, {
       [`${attempt}-browser-return`]: () => returned,
       [`${attempt}-one-completion`]: (r) => r.single,
@@ -632,11 +677,15 @@ async function revokeDuringMfa(operator, factor) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const started = [], failed = [];
+  let failureError = 'none';
   page.on('request', (req) => {
     if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) started.push(req.url());
   });
   page.on('requestfailed', (req) => {
-    if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) failed.push(req.url());
+    if (req.method() === 'POST' && req.url() === `${origin}/iam/api/browser/mfa`) {
+      failed.push(req.url());
+      failureError = classifyFailure(req);
+    }
   });
   try {
     const failure = observeFailure(page, 'mfa');
@@ -658,11 +707,12 @@ async function revokeDuringMfa(operator, factor) {
       alert: Boolean(refused),
       started: started.length,
       failed: failed.length,
+      error: failureError,
       single: Boolean(result.single),
       reason: Boolean(result.reason),
       signed_out: anonymous,
     };
-    recordObservation(revokedMfaGauges, observation);
+    recordObservation(revokedMfaGauges, observation, { error: (value) => failureErrors[value] });
     expect('revoked-mfa-no-session', refused && result.single && result.status && result.reason && anonymous);
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
@@ -752,14 +802,19 @@ export function handleSummary(data) {
       summary[`${__ENV.K6_SUMMARY_PATH}.ldap-${hop}.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
     }
   }
-  const revokedMfa = observationSummary(data, revokedMfaGauges, {},
+  const revokedMfa = observationSummary(data, revokedMfaGauges,
+    { error: (value) => failureErrorNames[value] },
     ['alert', 'single', 'reason', 'signed_out']);
   if (revokedMfa) {
     summary[`${__ENV.K6_SUMMARY_PATH}.revoked-mfa.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...revokedMfa });
   }
   const refusal = observationSummary(data, refusalGauges,
-    { attempt: (value) => refusalAttemptNames[value] },
-    ['key', 'returned', 'signed_out', 'single', 'envelope', 'reason']);
+    {
+      attempt: (value) => refusalAttemptNames[value],
+      co_error: (value) => failureErrorNames[value],
+      co_alert: (value) => refusalAlertNames[value],
+    },
+    ['key', 'early_fail', 'returned', 'signed_out', 'single', 'envelope', 'reason']);
   if (refusal) {
     summary[`${__ENV.K6_SUMMARY_PATH}.refusal.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...refusal });
   }

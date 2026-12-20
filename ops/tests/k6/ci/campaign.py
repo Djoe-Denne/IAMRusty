@@ -177,16 +177,21 @@ def read_oauth_logout_observation(path, run_id, case):
     return value
 
 
+FAILURE_ERRORS = ("none", "aborted", "reset", "closed", "http2", "chunked", "timeout", "other")
+REFUSAL_ALERTS = ("none", "work_rejected", "work_unlinked", "unavailable", "expired", "throttled", "other")
+
+
 def read_revoked_mfa_observation(path, run_id, case):
     """Project only bounded booleans, counters and the observed status."""
-    fields = {"alert", "started", "failed", "single", "reason", "signed_out"}
+    fields = {"alert", "started", "failed", "error", "single", "reason", "signed_out"}
     value = read_response_receipt(path, run_id, case, fields)
     if value is None:
         return None
     if (type(value["alert"]) is not bool or type(value["single"]) is not bool
             or type(value["reason"]) is not bool or type(value["signed_out"]) is not bool
             or type(value["started"]) is not int or not 0 <= value["started"] <= 10
-            or type(value["failed"]) is not int or not 0 <= value["failed"] <= 10):
+            or type(value["failed"]) is not int or not 0 <= value["failed"] <= 10
+            or type(value["error"]) is not str or value["error"] not in FAILURE_ERRORS):
         return None
     return value
 
@@ -195,14 +200,16 @@ def read_refusal_observation(path, run_id, case):
     """Project the bounded challenge/complete diagnostic, never request data."""
     fields = {
         "attempt", "key", "ch_started", "ch_failed", "ch_finished", "ch_status",
-        "co_started", "co_failed", "co_finished", "oracle_status", "returned",
-        "signed_out", "single", "envelope", "reason",
+        "co_started", "co_failed", "co_finished", "co_error", "co_alert", "early_fail",
+        "oracle_status", "returned", "signed_out", "single", "envelope", "reason",
     }
     value = read_response_receipt(path, run_id, case, fields)
     if (value is None or type(value["attempt"]) is not str
-            or value["attempt"] not in ("cancel", "unlinked", "same-name", "wrong-password", "disabled")):
+            or value["attempt"] not in ("cancel", "unlinked", "same-name", "wrong-password", "disabled")
+            or type(value["co_error"]) is not str or value["co_error"] not in FAILURE_ERRORS
+            or type(value["co_alert"]) is not str or value["co_alert"] not in REFUSAL_ALERTS):
         return None
-    for name in ("key", "returned", "signed_out", "single", "envelope", "reason"):
+    for name in ("key", "early_fail", "returned", "signed_out", "single", "envelope", "reason"):
         if type(value[name]) is not bool:
             return None
     for name in ("ch_started", "ch_failed", "ch_finished",
