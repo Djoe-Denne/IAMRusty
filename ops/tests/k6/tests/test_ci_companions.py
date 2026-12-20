@@ -117,6 +117,8 @@ class CompanionTests(unittest.TestCase):
             hive_config = tomllib.loads(hive_files["k6.toml"])
             self.assertTrue(hive_config["work_administration_enabled"])
             self.assertTrue(hive_config["directory_enrollment"]["provisioning"])
+            self.assertEqual(hive_config["server"]["port"], 0, "private directory decisions require TLS-only Hive")
+            self.assertEqual(hive_config["openfga"]["port"], 8080)
             self.assertEqual(len({hive_files[name] for name in ("close-token", "link-token", "control-token")}), 3)
             self.assertNotIn("decision-token", hive_files)
             manifesto_name, manifesto_files = campaign.secret.call_args_list[2].args
@@ -136,7 +138,11 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(main["image"], "verified-recovery")
                 self.assertEqual(main["command"], [f"/app/bin/{service}-service"])
                 self.assertFalse(spec["automountServiceAccountToken"])
-                self.assertEqual(main["readinessProbe"]["httpGet"]["port"], 8080)
+                if service == "hive":
+                    self.assertEqual(main["readinessProbe"]["tcpSocket"], {"port": "https"})
+                    self.assertNotIn("httpGet", main["readinessProbe"])
+                else:
+                    self.assertEqual(main["readinessProbe"]["httpGet"]["port"], 8080)
                 self.assertEqual(main["ports"], [{"name": "https", "containerPort": 8443}])
                 env = {item["name"]: item for item in main["env"]}
                 prefix = service.upper()
