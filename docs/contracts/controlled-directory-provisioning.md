@@ -7,15 +7,17 @@ identity and publication. The product owner approved a dedicated provisioning
 administration path for organizations that Hive knows are local, with sign-in
 administration fenced at enrollment. The initial directory profile requires an
 immutable or verifiably quiesced read view and established full visibility.
-PR #144 merged dormant implementation slices; this document records both those
-slices and the activation contract still to satisfy. It does not attest deployed
-support or story closure.
+For current [operator setup](../guides/enterprise-setup.md#connect-a-company-directory)
+and [administrator steps](../functional/work-sign-in.md#synchronization-and-provider-limits),
+use the opt-in path below. The [later hosted campaigns](enterprise-delivery.md#provisioning-and-access)
+cover OpenLDAP imports, conditional SCIM changes, effective withdrawal and
+recovery. The next section records the earlier PR #144 baseline only.
 
 ## Merged evidence boundary
 
 PR #144 merged the dormant core at `e0f92b26dfe2c601475074cc25c633baa5d708e9`.
-Acceptance criteria remain unchanged and unchecked. The implementation and proof
-envelopes are deliberately separate:
+At that checkpoint, the acceptance criteria were still unchecked. Evidence
+for that revision was limited to the following:
 
 - Native reader/processor evidence comprises 73 unit cases, six initial protocol
   cases, an eight-case processor run, a nine-case review-hardening run, and a
@@ -46,7 +48,7 @@ envelopes are deliberately separate:
   admin merge without waiting for the new head's checks. Neither that commit nor
   final merge `e0f92b26` inherits the hosted qualification envelope.
 
-## Current candidate
+## Managed directory setup
 
 The opt-in path extends the earlier core. WorkConnect selects a single
 approved profile per organization. The private control listener uses a pinned
@@ -165,7 +167,7 @@ WorkConnect before making the relevant revocation effective; its non-admitting
 state survives uncertain outcomes. WorkConnect commits permit consumption with
 the operation, with no network calls inside that transaction.
 
-The proposed browser API is scoped to
+The browser API is scoped to
 `/hive/api/organizations/{organization_id}/directory-provisioning`. An
 administrator can request enrollment or a pull, inspect a bounded report, and
 explicitly confirm a reviewed empty cut or eligible recovery by opaque
@@ -280,7 +282,7 @@ lineage. Raw sequence values in different epochs do not establish this.
 Retain receipts and a stable event intent with every publication in the same
 writer transaction. Delivery retries use the same event identity. Reports
 distinguish an observed directory fact, a registered withdrawal, and pending
-enforcement; enforcement itself belongs to STORY-031.01. No provisioning
+enforcement. Use `check_withdrawal` for the current enforcement decision. No provisioning
 observation confers an IAM link, session, organizational role or OpenFGA tuple.
 
 The proposed outbound contract is a versioned revision notification, carrying
@@ -294,10 +296,9 @@ notification in the same writer transaction as the journal. Delivery
 acknowledgement never marks a withdrawal effective.
 
 Consumers deduplicate by event ID, reject older revisions, and reconcile gaps
-against authorized, authoritative revision reads rather than infer an absence
-from an event stream. STORY-029.03 may supply ordered SCIM inputs to the same
-reducer and writer, without granting the credential used for one source
-authority over another. STORY-030.01 uses confirmed stable IDs, association
+against authorized, authoritative revision reads. The [SCIM profile](scim.md)
+supplies ordered changes to the same writer. Each credential is scoped to
+one source. STORY-030.01 uses confirmed stable IDs, association
 evidence and explicit mapping provenance. STORY-031.01 decides enforcement
 using the current authoritative block, including prior-epoch blocks.
 

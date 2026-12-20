@@ -4,6 +4,9 @@ title: >-
 category: project
 tags: [platform, microservices, rust, visibility/internal]
 sources:
+  - projects/aiforall/concepts/organization-project-protection.md
+  - projects/iamrusty/concepts/password-verification-and-rotation.md
+  - docs/contracts/enterprise-delivery.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
   - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219.md
@@ -38,7 +41,7 @@ sources:
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
   - docs/adr/0007-closeout.md
 summary: >-
-  RustyCog services, runtime modes and delivery evidence for enterprise LDAP sign-in, dormant directory provisioning, IAM recovery, Web signup and account settings.
+  RustyCog services and runtime modes, with company setup, project keys, work sign-in, directory access, password rotation and delivery evidence.
 provenance:
   extracted: 0.91
   inferred: 0.07
@@ -53,9 +56,11 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Key Ideas
 
+- [[projects/aiforall/concepts/organization-project-protection|Organization and KMS setup]] follows the owner, administrator and operator through key selection, protected project publication, backup verification and partial loss.
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Work sign-in and directory access]] explains when a verified identity becomes eligible for a group rule and how a departure blocks direct grants across sessions.
+- [[projects/iamrusty/concepts/password-verification-and-rotation|Password verification and rotation]] separates the account's verifier from the project key. Browser access requires a current session and a fresh proof.
 - [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI test orchestration framework and attested artifact custody]] explains why oodhive avoids `actions/cache` `target/` sharing and `cargo-nextest`, how four immutable artifact families verify API `sha256:` digests before unzipping, and how [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|PR #157 (P1–P6)]] cut full 46-job CI + Sonar from ~28m to 17m28s (IAM max shard 14m36s → 6m33s).
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI flakiness and Sonar remediation (PR #149)]] documents why `auth-work-ldap`, `auth-oauth-browser`, Telegraph LocalStack SQS, and Web LCOV admission flaked or failed, and how they were fixed.
-- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] separates directory identity from account association and access. WorkConnect handles the protocol, IAM owns the session and Hive checks effective authority with OpenFGA.
 - The workspace is a [[concepts/event-driven-microservice-platform]] with shared local infrastructure (Postgres, LocalStack, OpenFGA).
 - A top-level Docker Compose flow runs the services plus PostgreSQL, LocalStack, and OpenFGA.
 - Two runtime modes: standalone microservice binaries and the `oodhive-monolith` modular monolith under one HTTP listener.
@@ -64,7 +69,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 - Queue factories must surface rustycog no-ops on `/ready` — [[projects/aiforall/concepts/queue-readiness-signaling]].
 - Sous OpenCode, la racine travaille directement ou devient lead Ensemble, sans orchestrateur intermédiaire ; l'historique Cursor reste dans [[projects/aiforall/concepts/orchestrator-agent-harness]]. Architecture vivante : [[projects/aiforall/concepts/architecte-agent]].
 - Apparatus P0 crates live at workspace root ; P2 ticker is in Manifesto (**Implemented**) — [[projects/manifesto/concepts/apparatus-p2-reconciliation]] (ADR 0006). Frontière P3 : [[projects/lazaret/lazaret]] (ADR 0007 **Implemented** T1–T14b ; hors-jalon APP-05 / G/E / K8s-as-P3 / 2e proto). Moteur P4 : [[projects/manifesto/decisions/0008-apparatus-p4-k8s]] (ADR-0008 **Accepted** / **Implemented**, Kind V1 ; dette D-TRANSIT-TCB / D-ADMB / D-PROD). Gates préprod : [[projects/manifesto/decisions/0009-0011-gates-preprod]]. Mesh HTTPS : [[projects/aiforall/concepts/https-platform-mesh]]. Factory/host hors livré (ADR 0406).
-- Access JWT cible RS256 / JWKS : [[projects/aiforall/decisions/0304-access-jwt-trust]] (0304 Partial). Mesh AuthN : [[projects/aiforall/decisions/0308-mesh-authn-jwt]] (Partial, §7 Compose). Connecteurs IdP : [[projects/iamrusty/decisions/index]] (0407–0411 Implemented). Gold path Kind : [[projects/aiforall/decisions/0605-gold-path-kind]].
+- Historical authentication decisions: [[projects/aiforall/decisions/0304-access-jwt-trust]] and [[projects/aiforall/decisions/0308-mesh-authn-jwt]]. See the [current browser access decision](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/adr/0417-browser-only-platform-user-access.md), [[projects/iamrusty/decisions/index|identity provider decisions]] and [[projects/aiforall/decisions/0605-gold-path-kind|Kind deployment path]].
 
 ## Runtime Modes
 
@@ -97,7 +102,7 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 - [[projects/aiforall/skills/running-apparatus-p2-tests]]
 - [[projects/aiforall/skills/running-apparatus-p4-tests]]
 - [[projects/lazaret/skills/running-apparatus-p3-tests]]
-- GitHub handbook: `docs/README.md` (JWT, nouveau service, parcours métier). Agent skill: `.agents/skills/aiforall-new-service/SKILL.md`.
+- [Handbook](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/README.md): user journeys and service configuration. Agent skill: `.agents/skills/aiforall-new-service/SKILL.md`.
 
 ## Décisions
 
@@ -107,8 +112,9 @@ oodhive is a Rust-based microservices workspace centered on [[projects/iamrusty/
 
 ## Recent history
 
+- 2026-12-20 — PRs #153–156 delivered work federation, managed access, organization project protection and the independent IAM password authority. The [delivery record](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/contracts/enterprise-delivery.md) distinguishes tested revisions, simulated visual reviews and outstanding Microsoft and independent service coverage.
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01]] — PR #132 delivered the first LDAP journey through the compiled Web application. The same session passed MFA and demonstrated both an allowed and a denied organization read.
-- [[projects/aiforall/references/session-workconnect-ldap-20261219|OpenLDAP delivery and provisioning handoff]] — PR #142 verified signup, administration and competing logins. Directory import, effective withdrawal and Microsoft qualification remain separate work.
+- [[projects/aiforall/references/session-workconnect-ldap-20261219|OpenLDAP delivery and provisioning handoff]] — PR #142 verified signup, administration and competing logins before the directory and withdrawal work.
 - [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 provisioning core]] — PR #144 merged dormant reader/writer/enrollment slices and a two-generation OpenLDAP witness. Interactive k6 does not qualify deployed provisioning, Microsoft AD DS, broker delivery, or effective withdrawal. See the [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine agent contributions]].
 
 - [[projects/aiforall/references/session-iam-recovery-delivery-20261129]] — IAM delivery from provider linking to password recovery, with 37 child agent contributions and separate runtime and CI evidence.

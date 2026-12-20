@@ -14,6 +14,10 @@ The IAM service is built using a hexagonal/ports and adapters architecture with 
 ## Features
 
 - Browser authentication using email and password or GitHub, with optional local TOTP
+- [Work sign-in](../../docs/functional/work-sign-in.md) with distinct login,
+  signup, account linking and administrator test operations
+- [Account-bound password verifiers](../../docs/contracts/password-verifier.md)
+  using Argon2id and an independent HMAC authority
 - **GitHub linking**: An authenticated browser can attach GitHub to its existing account
 - Opaque browser sessions with per-request key proofs, and public keys for the IAM signing registry
 - **Email addresses are managed in a separate table**; users can have multiple emails, but only one is primary
@@ -26,101 +30,35 @@ The IAM service is built using a hexagonal/ports and adapters architecture with 
 
 ## Documentation
 
+- [Email and password authentication](docs/EMAIL_PASSWORD_AUTH_GUIDE.md):
+  browser signup, sign-in, verifier rotation and account recovery
 - **[Database Configuration Guide](docs/DATABASE_CONFIGURATION.md)**: Comprehensive guide to the new structured database configuration, random port feature, and caching mechanisms
-- **[Test Database Guide](docs/TEST_DATABASE_GUIDE.md)**: Testing infrastructure and database fixtures
+- **[Database fixtures](docs/FIXTURES_GUIDE.md#database-fixtures)**: Test users and related entities
 - **[Fixtures Guide](docs/FIXTURES_GUIDE.md)**: Test fixtures and utilities
 - **[HTTPS Setup](docs/HTTPS_SETUP.md)**: TLS/HTTPS configuration guide
 
 ## Configuration
 
-The IAM service supports a flexible configuration system with multiple sources and automatic loading:
+Start with the [service example](config/example.toml) and the
+[configuration schema](configuration/src/lib.rs). The IAM loader uses the
+`IAM_` prefix and `__` between nested keys. Keep private credentials outside
+the checkout. Use the same password authority configuration for the monolith.
 
-### Configuration Sources (in order of precedence)
-
-1. **Environment Variables**: Using the `APP_` prefix
-   ```bash
-   APP_SERVER_HOST=127.0.0.1
-   APP_SERVER_PORT=8080
-   APP_DATABASE_URL=postgres://postgres:postgres@localhost:5432/iam
-   APP_JWT_SECRET=your-super-secret-jwt-key-at-least-32-characters-long
-   # Vendor OAuth/OIDC secrets live in OAuthConnect, not IAM.
-   ```
-
-2. **Environment File**: Create a `.env` file in the project root (automatically loaded)
-   ```env
-   # Database Configuration
-   DATABASE_URL=postgres://postgres:postgres@localhost:5432/iam
-   
-   # Application Configuration
-   APP_SERVER_HOST=127.0.0.1
-   APP_SERVER_PORT=8080
-   
-   # JWT Configuration
-   # Option 1: HMAC with plain text secret (development/legacy)
-   APP_JWT_SECRET_STORAGE__TYPE=PlainText
-   APP_JWT_SECRET_STORAGE__SECRET=your-super-secret-jwt-key-at-least-32-characters-long
-   APP_JWT_EXPIRATION_SECONDS=3600
-   
-   # Option 2: RSA with PEM files (recommended for production)
-   # APP_JWT_SECRET_STORAGE__TYPE=PemFile
-   # APP_JWT_SECRET_STORAGE__PRIVATE_KEY_PATH=config/certs/key.pem
-   # APP_JWT_SECRET_STORAGE__PUBLIC_KEY_PATH=config/certs/public-key.pem
-   # APP_JWT_EXPIRATION_SECONDS=86400
-   
-   # Federated IdP connectors (HMAC S2S). Vendor client_secret is not an IAM setting.
-   
-   # Logging
-   RUST_LOG=info,iam_service=debug
-   ```
-
-3. **TOML Configuration File**: Create a `config.toml` file or specify custom file with `CONFIG_FILE` environment variable
-   ```toml
-   [server]
-   host = "127.0.0.1"
-   port = 8080
-   
-   [database]
-   url = "postgres://postgres:postgres@localhost:5432/iam"
-   
-   [[idp.connectors]]
-   id = "github"
-   base_url = "http://127.0.0.1:8085/oauth-connect/github"
-   hmac_secret = "change-me-github-connect-hmac"
-   redirect_uris = [
-     "http://127.0.0.1:8080/iam/api/auth/github/callback",
-     "http://127.0.0.1:8080/iam/api/auth/github/relink-callback",
-   ]
-
-   [[idp.connectors]]
-   id = "gitlab"
-   base_url = "http://127.0.0.1:8085/oauth-connect/gitlab"
-   hmac_secret = "change-me-gitlab-connect-hmac"
-   redirect_uris = [
-     "http://127.0.0.1:8080/iam/api/auth/gitlab/callback",
-     "http://127.0.0.1:8080/iam/api/auth/gitlab/relink-callback",
-   ]
-   
-   [jwt]
-   expiration_seconds = 3600
-   
-   # Option 1: HMAC with plain text secret (development/legacy)
-   [jwt.secret_storage]
-   type = "PlainText"
-   secret = "your-super-secret-jwt-key-at-least-32-characters-long"
-   
-   # Option 2: RSA with PEM files (recommended for production)
-   # [jwt.secret_storage]
-   # type = "PemFile"
-   # private_key_path = "config/certs/key.pem"
-   # public_key_path = "config/certs/public-key.pem"
-   ```
-
-### Configuration Setup
-
-1. Copy `.env.example` to `.env` (if available) or create a new `.env` file
-2. Update the values in `.env` with your specific configuration
-3. The `.env` file is automatically loaded at application startup
-4. Override specific values using environment variables if needed
+1. Select `[password_verifier]` with `profile = "standard"`. Supply the
+   independent OpenBao Transit origin, private CA, restricted token file,
+   `key_id`, current `version`, `tls_group = "X25519MLKEM768"` and two
+   workers. See the [operator inputs](../../docs/contracts/password-verifier.md#operator-inputs)
+   for the exact files and environment variables for each runtime.
+2. Allocate 512 MiB per concurrent Argon2id operation plus service overhead.
+   The two-worker profile has no waiting queue. Keep the `iam-password` HMAC
+   key separate from project wrapping, signing, browser and factor credentials.
+   Follow the [rotation procedure](../../docs/contracts/password-verifier.md#rotation-and-retirement)
+   before changing the version or authorizing its predecessor.
+3. Use the [gateway browser session](../../docs/adr/0417-browser-only-platform-user-access.md)
+   for platform accounts. Configure `[[idp.connectors]]` with matching
+   [OAuthConnect registrations](../../docs/services/oauth-connect.md).
+   Vendor client secrets belong to the connector. For enterprise accounts
+   see [work sign-in and managed access](../../docs/guides/enterprise-setup.md#connect-a-company-directory).
 
 ## LocalStack Integration
 
@@ -236,11 +174,10 @@ The current schema includes:
   - `access_token`, `refresh_token`, `expires_in`
   - `created_at`, `updated_at`
 
-- **refresh_tokens**: JWT refresh tokens
-  - `id` (UUID, primary key)
-  - `user_id` (foreign key to users)
-  - `token`, `is_valid`, `expires_at`
-  - `created_at`
+- **iam_browser_states** and **iam_browser_session_admission**: browser
+  transactions and current session admission, including reference hashes,
+  account epochs and public keys. See the [schema](migration/src/m20261205_000001_browser_sessions.rs)
+  and [retired platform-user token routes](../../docs/contracts/platform-user-auth-retirement.md).
 
 ### Entity Generation
 
@@ -262,29 +199,11 @@ sea-orm-cli generate entity \
 
 ## Database Read/Write Split
 
-The service supports database read/write separation for scalability:
-
-- Writes go to a primary database
-- Reads go to replicas (with round-robin load balancing)
-- Automatic fallback to primary if replicas are unavailable
-
-To configure read replicas, provide them in the configuration:
-
-```toml
-[database]
-url = "postgres://postgres:postgres@primary:5432/iam"
-read_replicas = [
-    "postgres://postgres:postgres@replica1:5432/iam",
-    "postgres://postgres:postgres@replica2:5432/iam"
-]
-```
-
-Or with environment variables:
-
-```bash
-APP_DATABASE_URL=postgres://postgres:postgres@primary:5432/iam
-APP_DATABASE_READ_REPLICAS=['postgres://postgres:postgres@replica1:5432/iam', 'postgres://postgres:postgres@replica2:5432/iam']
-```
+Use the [database configuration guide](docs/DATABASE_CONFIGURATION.md)
+for replica settings. Password and factor decisions require the
+[authoritative writer](../../docs/adr/0315-password-totp-writer-authority.md).
+An old replica view cannot authorize a verifier replacement after a reset
+or a competing credential change.
 
 ## User Model and OAuth Flow
 
@@ -425,7 +344,7 @@ just cleanup-containers
 ```
 
 For detailed testing documentation, see:
-- [Test Database Guide](docs/TEST_DATABASE_GUIDE.md) - Comprehensive database testing setup
+- [Database fixtures](docs/FIXTURES_GUIDE.md#database-fixtures) - Test account setup
 - [Fixtures Guide](docs/FIXTURES_GUIDE.md) - External service mocking system
 
 ### OAuth Integration Tests

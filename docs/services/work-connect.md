@@ -8,9 +8,10 @@ and [protocol contract](../contracts/work-connect.md).
 1. Provision a separate PostgreSQL database and a writer with schema
    initialization rights. Keep that writer private to the service. Put its
    connection URL in `database_url_file`, not in a browser-visible file.
-   The [initial schema](../../services/WorkConnect/infra/src/repository/schema.sql)
-   contains only short-lived transactions and replay reservations. The
-   database clock controls redemption. Expired records are unusable; bounded
+   The [schema](../../services/WorkConnect/infra/src/repository/schema.sql)
+   holds short-lived transactions and replay reservations as well as durable
+   directory bindings, publications and approvals. The database clock
+   controls redemption. Expired sign-in records are unusable; bounded
    reclamation runs on subsequent inserts. At rest an idle database may still
    contain expired rows. Monitor storage, connections and time synchronization.
 2. Copy the [example](../../services/WorkConnect/config/example.toml) to an
@@ -115,21 +116,26 @@ combinations remain unverified until a managed run is recorded.
 
 ### Provisioning status
 
-PR #144 merged a **dormant** provisioning core: a sealed bounded OpenLDAP reader,
-ordered reducer/writer, transactional outbox intent, IAM/Hive enrollment fences,
-a default-disabled private close bridge, and an internal run processor. It did
-not enable a public provisioning route, scheduler, administration UI, production
-manifest channel, or real broker worker. Do not treat the merged code as deployed
-synchronization or effective access withdrawal.
+Managed synchronization is opt-in. Complete the local connection setup
+first: enrollment closes local connection changes. Configure the
+[private peers and source](../guides/enterprise-setup.md#connect-a-company-directory)
+before giving the administrator the profile and population UUIDs.
 
-Native OpenLDAP/PostgreSQL evidence includes a two-generation identity witness,
-incomplete-read preservation, exact empty-cut review, stale-attempt refusal, and
-atomic publication/outbox effects. Hosted campaign `50476954224` qualified
-interactive OpenLDAP sign-in on head `ef1aa49e` and test merge `63045f1c`; it did
-not qualify provisioning, Microsoft AD DS, the backlog-only commit `bc18c9dc`, or
-final merge `e0f92b26`. See the
-[controlled provisioning contract](../contracts/controlled-directory-provisioning.md#merged-evidence-boundary)
-for evidence and activation gates.
+- Use `directory_exports` for [sealed OpenLDAP snapshots](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile).
+  A trusted producer supplies the immutable view and manifest. An incomplete
+  read preserves the previous publication. A complete replacement to zero
+  people requires explicit review.
+- Use `scim` for [conditional pushes](../contracts/scim.md) on the private
+  `/work-connect/scim/v2` listener. Persist an idempotency key per change and
+  require the current ETag for updates and deletes. Configure independent
+  identity correlations before relying on an imported user for a grant.
+- WorkConnect owns publication and withdrawal facts. IAM owns account links;
+  Hive evaluates current access. Use [Annuaire et accès](../functional/work-sign-in.md#check-a-departure-or-return)
+  to verify withdrawal or review recovery. The [deployed tests](../contracts/enterprise-delivery.md#provisioning-and-access)
+  cover these paths. They do not establish deployment-wide scheduling,
+  production broker delivery or real Microsoft behavior.
+
+### Directory credentials and troubleshooting
 
 For AD DS use IAM `protocol = "ad"` and WorkConnect `type = "ad_ds"`.
 Follow the [reader configuration](../../services/WorkConnect/README.md#microsoft-ad-ds-not-qualified).
@@ -141,7 +147,9 @@ insufficient. Do not substitute an OpenLDAP bind or disable TLS verification.
 
 To rotate the reader password, suspend admission and drain requests. Rotate
 the directory credential, replace its private mounted file, then restart
-every instance before a new Test, Finish and activation. A changed file
+every instance. For a locally administered connection, test, finish and
+activate it again. Managed enrollment keeps local connection changes locked;
+coordinate that rotation with the deployment operator. A changed file
 without restart fails closed. Salted Argon2id verifies the file in memory;
 the reader still needs the actual mounted secret for the LDAPS bind.
 Keep the file out of TOML, logs and support bundles.

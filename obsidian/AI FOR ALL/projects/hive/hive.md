@@ -4,6 +4,9 @@ title: >-
 category: project
 tags: [organizations, permissions, integrations, visibility/internal]
 sources:
+  - docs/functional/organisation.md
+  - docs/contracts/organization-custody.md
+  - docs/contracts/controlled-directory-provisioning.md
   - services/Hive/Cargo.toml
   - services/Hive/openspecs.yaml
   - crates/hive-events/README.md
@@ -11,14 +14,13 @@ sources:
   - services/Hive/http/src/lib.rs
   - services/Hive/application/src/command/factory.rs
 summary: >-
-  Hive : organisations et permissions. Signer d’org = commande synchrone
-  vers IAM (0306), métadonnées seulement. HTTPS compose port 8443.
+  Hive manages organizations, permissions, directory access and key bindings. Project protection and the organization signing configuration use separate authorities.
 provenance:
   extracted: 0.74
   inferred: 0.16
   ambiguous: 0.10
 created: 2026-04-14T18:56:22.3888182Z
-updated: 2026-09-27T09:20:00Z
+updated: 2026-12-20
 ---
 
 # Hive
@@ -33,6 +35,8 @@ updated: 2026-09-27T09:20:00Z
 
 ## Key Ideas
 
+- [[projects/aiforall/concepts/organization-project-protection|Company setup and KMS recovery]] starts with an immutable mode and a repeatable creation intent. A verified key enables protected writes. Recovery administration remains available during a key outage.
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Managed access]] combines current grants, confirmed IAM links and directory facts. A confirmed withdrawal blocks even manual rights for that account in this organization.
 - The service is split across domain, application, infrastructure, HTTP, configuration, setup, and migration crates, with `setup/src/app.rs` acting as the composition root for DB access, permission fetchers, event publishing, use cases, and the command registry.
 - Hive's live HTTP surface is still narrower than its declared OpenAPI contract (invitations / `update_member` leftovers). That contract drift remains. ^[ambiguous]
 - Operational invariant since 2026-08-29: live routes must match `create_hive_registry`. A route without a command (the `/roles` 500) is a defect — [[projects/hive/concepts/command-registry-route-parity]].

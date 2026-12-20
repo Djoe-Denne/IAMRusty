@@ -4,6 +4,9 @@ title: >-
 category: project
 tags: [iam, oauth, security, visibility/internal]
 sources:
+  - docs/contracts/password-verifier.md
+  - docs/contracts/enterprise-delivery.md
+  - docs/adr/0417-browser-only-platform-user-access.md
   - services/IAMRusty/README.md
   - services/IAMRusty/docs/ARCHITECTURE.md
   - services/IAMRusty/docs/API_REFERENCE.md
@@ -13,16 +16,21 @@ sources:
   - docs/contracts/iam-oauthconnect-v2.md
   - docs/guides/iam-oauthconnect-securite-sources.md
 summary: >-
-  IAM garde comptes, liens et transactions durables ; OAuthConnect v2 authentifie l'identité externe. JWT plateforme et clés fournisseur sont séparés ; bascule non qualifiée.
+  IAM owns accounts, verified links, browser sessions and local factors. The password verification authority is independent of organization data keys and external providers.
 provenance:
   extracted: 0.74
   inferred: 0.18
   ambiguous: 0.08
 created: 2026-04-14T17:46:37.6929647Z
-updated: 2026-11-08
+updated: 2026-12-20
 ---
 
 # IAMRusty
+
+## Accounts and recovery
+
+- [[projects/iamrusty/concepts/password-verification-and-rotation|Password verification and key rotation]] covers the independent HMAC authority, Argon2id, limited overlap and recovery for old records.
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Work sign-in]] keeps testing, login, signup and linking separate. A confirmed link can support directory rules. It confers no membership by itself.
 
 ## Actualisation du8novembre : fédération et clés
 
@@ -51,7 +59,7 @@ Les sections héritées conservent leurs références historiques. Elles ne déc
 ## Service-Specific Differences
 
 - Authentication is intentionally dual-mode: unauthenticated users enter OAuth login, while authenticated users can attach extra providers through `[[projects/iamrusty/concepts/oauth-provider-linking]]`.
-- La cible access JWT plateforme est RS256/JWKS ; le constat historique «consommateurs HS256 seulement» est dépassé. Voir [[projects/aiforall/concepts/jwt-issuer-vs-consumer]] pour l'état ciblé et [[projects/iamrusty/concepts/jwt-algorithm-enforcement-and-test-relaxation]] pour l'historique des gardes de test, sans en déduire la politique de chaque binaire live.
+- Platform users enter through the gateway with a bound browser session and a fresh proof. [[projects/aiforall/concepts/jwt-issuer-vs-consumer]] and [[projects/iamrusty/concepts/jwt-algorithm-enforcement-and-test-relaxation]] document earlier token and test boundaries.
 - The shared SDK is consumed via [[projects/aiforall/concepts/rustycog-git-submodule]]; CI must init that gitlink or `rustycog/Cargo.toml` is missing.
 - Runtime behavior depends on `[[concepts/structured-service-configuration]]`, including environment-specific TOML files, cached random ports in tests, queue settings, and JWT secret resolution.
 - Command orchestration is centralized through `[[concepts/command-registry-and-retry-policies]]`, but IAMRusty is the clearest example where `CommandConfig`-driven retry policy is wired all the way into the live registry.

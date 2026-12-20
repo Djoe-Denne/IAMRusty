@@ -1,8 +1,12 @@
 ---
-title: Wiki Log
+title: >-
+  Wiki Log
 category: journal
 tags: [wiki, index]
 sources:
+  - projects/aiforall/concepts/organization-project-protection.md
+  - projects/aiforall/concepts/enterprise-ldap-sign-in.md
+  - projects/iamrusty/concepts/password-verification-and-rotation.md
   - projects/aiforall/references/session-workconnect-ldap-20261219.md
   - projects/aiforall/references/session-workconnect-provisioning-20261219.md
   - projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md
@@ -18,7 +22,7 @@ provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # Wiki Log
@@ -386,3 +390,5 @@ updated: 2026-12-19
 - [2026-12-19T18:05:00Z] INDEX_VERIFIED collection=aiforall-wiki new_pages=1 updated_pages=3 method="guarded reindexCollection (clearCacheCalled=false, otherCollectionsUnchanged=true) + qmd embed -c aiforall-wiki (29 chunks/4 docs/6s)" docid=#be0bbd
 - [2026-12-20T10:35:00Z] WIKI_UPDATE project=aiforall source_commit=767f146b rustycog_commit=3c712be pages_created=2 pages_updated=4 scope="CI test orchestration framework & 4 attested artifact custody flows (clippy-acquire-base, LPT coverage shards, non-instrumented k6 bundles, 3-shard Kind E2E non-mutating merge), SessionCheckpoint 50ms spacing with Argon2 opt-level=3, and PR #157 hosted benchmarks (full CI+Sonar 28m->17m28s, IAM max shard 14m36s->6m33s)" full_project_sync=false
 - [2026-12-20T10:35:00Z] CROSS_LINK scope="6 touched wiki pages" new_pages=2 links_verify=true taxonomy="absent; canonical existing tags reused (<=5 per page)"
+- [2026-12-20T15:58:00Z] WIKI_UPDATE project=aiforall source_commit=9c25f5e6 pages_created=2 pages_updated=10 scope="Organization creation, KMS references, project key rotation and backups, work sign-in, managed directory access, browser sessions and IAM password verification" full_project_sync=false
+- [2026-12-20T15:58:00Z] CROSS_LINK scope="Company setup, work access and password protection linked from the vault, project and service indexes" taxonomy="No local taxonomy; reused existing organizations, security, architecture and iam tags" managed_stories_changed=false

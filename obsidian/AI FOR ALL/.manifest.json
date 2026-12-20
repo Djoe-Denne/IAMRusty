@@ -2,12 +2,34 @@
     "version":  1,
     "stats":  {
                   "total_sources_ingested":  1412,
-                  "total_pages":  360,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-20 including PR 157 CI acceleration P1-P6 and CI test framework artifact custody notes.",
-                  "last_commit_synced":  "767f146b"
+                  "total_pages":  363,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-20 including organization project protection and IAM password rotation.",
+                  "last_commit_synced":  "9c25f5e6"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261220_enterprise_access_and_keys": {
+                                          "at": "2026-12-20T15:58:00Z",
+                                          "source_commit": "9c25f5e6b6b2bee093b23189b31d719077049309",
+                                          "scope": "Company setup, work sign-in, directory provisioning, effective withdrawal, project key management, backup recovery and IAM password verification in PRs #153 through #156.",
+                                          "pages_created": [
+                                              "projects/aiforall/concepts/organization-project-protection.md",
+                                              "projects/iamrusty/concepts/password-verification-and-rotation.md"
+                                          ],
+                                          "pages_updated": [
+                                              "index.md",
+                                              "projects/index.md",
+                                              "projects/aiforall/aiforall.md",
+                                              "projects/aiforall/concepts/index.md",
+                                              "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
+                                              "projects/hive/hive.md",
+                                              "projects/iamrusty/iamrusty.md",
+                                              "projects/iamrusty/concepts/index.md",
+                                              "projects/iamrusty/references/iamrusty-api-and-auth-flows.md",
+                                              "projects/manifesto/manifesto.md"
+                                          ],
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261220_ci_acceleration_p1_p6": {
                                           "at": "2026-12-20T10:30:00Z",
                                           "source_commit": "767f146b",
@@ -295,6 +317,8 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/concepts/organization-project-protection.md",
+                                                             "projects/iamrusty/concepts/password-verification-and-rotation.md",
                                                              "projects/aiforall/references/session-workconnect-ldap-20261219.md",
                                                              "projects/aiforall/references/session-workconnect-s01-20261218.md",
                                                              "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
@@ -27012,5 +27036,5 @@
                                                                                                                                                                         ]
                                                                                                                                                   }
                 },
-    "last_updated":  "2026-12-19"
+    "last_updated":  "2026-12-20"
 }

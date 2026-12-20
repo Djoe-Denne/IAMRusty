@@ -4,6 +4,9 @@ title: >-
 category: project
 tags: [projects, orchestration, blueprint, visibility/internal]
 sources:
+  - docs/contracts/organization-custody.md
+  - docs/contracts/controlled-directory-provisioning.md
+  - services/Manifesto/application/src/usecase/project/protection.rs
   - "C:/Users/djden/.codex/attachments/486d0052-5759-4277-bcc1-9f209ce353d4/pasted-text.txt"
   - services/Manifesto/README.md
   - services/Manifesto/SETUP.md
@@ -21,14 +24,13 @@ sources:
   - docs/adr/0007-closeout.md
   - docs/adr/0008-apparatus-p4-k8s-isolation-outside-manifesto.md
 summary: >-
-  Manifesto : slice hexagonale (ADR 0401). P2 et P3 Implemented.
-  Moteur P4 = 0008 Implemented (Kind V1). Factory/host hors livré.
+  Manifesto owns projects, components and project permissions. Hive protects organization project text; current access and recovery precede pagination.
 provenance:
   extracted: 0.76
   inferred: 0.22
   ambiguous: 0.02
 created: 2026-04-14T16:54:59.5971424Z
-updated: 2026-09-27T09:20:00Z
+updated: 2026-12-20
 ---
 
 # Manifesto
@@ -51,10 +53,10 @@ Manifesto is the project-management service for oodhive. Use `[[projects/rustyco
 
 - Manifesto treats projects as assemblies of independently implemented components with their own lifecycle, visibility, and configuration flow.
 - The composition root is recognizably RustyCog-shaped, but Manifesto adds project-, component-, and member-scoped permission fetchers plus its own `ManifestoCommandRegistryFactory`.
-- Live runtime now wires verified HS256-only auth, logging level, command retry, component-service timeout/api key, and business limits from config instead of leaving those knobs as guide-era leftovers.
+- Platform users authenticate through bound browser sessions. For [[projects/aiforall/concepts/organization-project-protection|protected projects]], Manifesto commits the reference and settlement decision with the project revision. Hive publishes the encrypted name and description after confirmation. Public visibility is refused for organization content.
 - Public project/component resource reads use optional-auth routes plus a world-read use-case gate; private reads still require real access. Create-as-public and a later flip to public write `viewer@user:*`. `publish` does not — see [[projects/manifesto/concepts/org-owned-visibility-and-participation-limits]].
-- Authenticated `GET /api/projects` SQL now matches GET for org-inherited access (Internal for org members, private for org admins). Anonymous list can still show live public rows without `user:*`; anonymous GET needs the wildcard.
-- Public self-join is live (`POST /api/projects/{id}/join`, `Direct` / `project` / `read`). There is still no org partnership. `external_collaboration_enabled` and `MemberSource::OrgCascade` / `Invitation` are unused. Mutations require an active DB member or org admin ([[projects/manifesto/concepts/immediate-membership-acl]]).
+- Authenticated `GET /api/projects` applies [[projects/aiforall/concepts/enterprise-ldap-sign-in|current directory decisions]] and recovers authorized content before counts, offsets and continuation. A confirmed withdrawal also blocks direct access.
+- Public self-join grants direct project read access (`POST /api/projects/{id}/join`). See [[projects/manifesto/concepts/immediate-membership-acl]] for direct membership.
 - Component catalog integration is fail-closed.
 - Component add/remove now treats component-instance ACL sync as part of the same consistency boundary and fails instead of silently drifting state.
 - Apparatus status consumption is wired into startup when queue config resolves to a real consumer, while checked-in local/test configs keep queues disabled by default.

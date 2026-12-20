@@ -9,7 +9,9 @@ to explicit signup, separate account linking, two authorities, concurrent
 MFA completion and connection lifecycle changes. The test organization
 used uncached Hive decisions. This does not measure production cache expiry,
 qualify Microsoft AD DS or establish E3 withdrawal of prior access.
-See [work sign-in](../functional/work-sign-in.md) for user-facing steps.
+The [later directory campaigns](enterprise-delivery.md#provisioning-and-access)
+exercised effective withdrawal and recovery separately. See
+[work sign-in](../functional/work-sign-in.md) for user-facing steps.
 
 ## E1 — Control one organization (01–08, 64)
 

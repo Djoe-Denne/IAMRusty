@@ -4,13 +4,15 @@ title: >-
 category: navigation
 tags: [index, navigation, wiki]
 summary: >-
-  Find oodhive architecture, runtime and testing notes, including enterprise LDAP sign-in, dormant directory provisioning, IAM recovery, Web signup and account settings.
+  Find oodhive company setup, KMS and password rotation, directory access and recovery, alongside architecture, runtime and testing notes.
 provenance:
   extracted: 0.92
   inferred: 0.07
   ambiguous: 0.01
 updated: 2026-12-20
 sources:
+  - projects/aiforall/concepts/organization-project-protection.md
+  - projects/iamrusty/concepts/password-verification-and-rotation.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
   - projects/aiforall/references/ci-acceleration-p1-p6-20261220.md
   - projects/aiforall/references/session-workconnect-s01-20261218.md
@@ -47,13 +49,20 @@ sources:
 
 Central entry point for this vault. Use the area indexes for full catalogs; use project hubs for service-scoped concepts, skills, and references.
 
+## Company setup and recovery
+
+- [[projects/aiforall/concepts/organization-project-protection|Create an organization and register a KMS]] — Choose the key owner, verify a reference, rotate versions and check backups.
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Connect employees and manage access]] — Configure sign-in, enroll a directory, map groups and check departures or returns.
+- [[projects/iamrusty/concepts/password-verification-and-rotation|Passwords and IAM key rotation]] — Change a password, recover an account and understand the limited overlap between key versions.
+
+## Delivery and operations
+
 - [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody|CI Test Orchestration Framework and Attested Artifact Custody]] — Why oodhive uses a custom receipt-driven CI/k6 test framework instead of `actions/cache` or `cargo-nextest`, and how four artifact families verify digests before unzipping.
 - [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|CI Acceleration P1–P6 & Hosted Benchmark (PR #157)]] — Flattened DAG, weighted LPT sharding, `[profile.dev.package]` crypto (`SessionCheckpoint` 50 ms spacing catch), attested `base.sha` Clippy reuse, 3-shard Kind E2E, and 28m → 17m28s full-run benchmark.
 - [[projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219|CI Flakiness Root Causes and Sonar Remediation (PR #149 & rustycog #9)]] — Forensic analysis of k6 rate-limit/spacing flakes, LocalStack SQS exit 245, vitest-v8 negative BRDA, and Sonar S3699/Web coverage fixes.
-- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise LDAP sign-in]] — Who owns Test, Link, MFA, revocation and access decisions.
 - [[projects/aiforall/references/session-workconnect-s01-20261218|WorkConnect S01 and PR #132]] — Hosted evidence, ten subagent contributions and diagnosis of the LDAP 503.
 - [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142: OpenLDAP, AD DS and STORY-029.02]] — Signup, administrator recovery, concurrent MFA, Argon2id, k6 evidence and directory synchronization handoff.
-- [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 and PR #144]] — Dormant provisioning core, two-generation OpenLDAP proof, interactive k6 boundary, admin merge, and open LDAP/SAML closure work.
+- [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 and PR #144]] — Historical provisioning baseline and two-generation OpenLDAP proof before deployed synchronization.
 - [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|STORY-029.02 agent contributions]] — Nine final handoffs, static review verdicts, and reconciliation with later primary-session evidence.
 - [[projects/aiforall/references/session-story-closeout-handoff-20261210]] — Five-story delivery handoff, published backlog reconciliation, and three independent IAM reviews.
 - [[projects/aiforall/product-evidence/web-signup-account-delivery|Web signup and account settings]] — PR #97 delivery, qualified journeys, and the two open criteria. ( #iam #testing #ci)

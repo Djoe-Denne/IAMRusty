@@ -11,7 +11,12 @@ gateway.
   The pending flow is bound to the browser. Account completion requests email
   verification without creating an authenticated session.
 - Password sign-in uses `/api/browser/password`; when a local authenticator
-  is enrolled, `/api/browser/mfa` completes the bound flow.
+  is enrolled, `/api/browser/mfa` completes the bound flow. See
+  [password verification and recovery](EMAIL_PASSWORD_AUTH_GUIDE.md).
+- [Work sign-in](../../../docs/functional/work-sign-in.md) separates login,
+  signup and account linking. Organization administrators use Hive for
+  [connection management](../../../docs/contracts/organization-connections.md).
+  A successful connection test does not grant account or project access.
 - GitHub uses separate sign-in, signup, and LINK browser flows. A callback
   consumes the matching provider transaction and returns to a browser
   continuation. Account creation and linking require explicit confirmation.

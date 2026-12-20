@@ -1,13 +1,48 @@
-# Parcours identité (IAMRusty)
+# Your account and password
 
 [Work sign-in](work-sign-in.md) explains when to sign in, link an existing
 account or explicitly create one through an organization directory.
 
-IAM est le seul émetteur de JWT et le compte utilisateur unique. Les scénarios exécutables vivent dans [`services/IAMRusty/qa/scenarii/`](../../services/IAMRusty/qa/scenarii/) — cette page les indexe.
+IAMRusty owns your platform account. To set up your company, start with
+[Create an organization](organisation.md).
 
-Préfixe : `/iam`. Compose : port 8080.
+## Your oodhive password
 
-## Compte
+- **Change it:** in **Paramètres du compte → Mot de passe**, choose
+  **Changer le mot de passe**. Enter your current password and a unique
+  new password (at least eight characters with letters and digits). Choose
+  **Enregistrer le mot de passe**. You stay signed in after a successful
+  change. Change a company directory password through your employer's
+  identity service.
+- **Forgot it:** choose **Mot de passe oublié ?** on the sign-in page,
+  enter your address and select **Envoyer le lien**. The response is
+  deliberately generic. Use the private email link to set a new password
+  and sign in again. A reset invalidates earlier sessions. Keep using your
+  authenticator if prompted. Never forward a reset link or a sign-in code.
+- **How it is protected:** oodhive stores a verification record tied to
+  your account. It uses a fresh random salt, Argon2id and a separate
+  verification key. Your company's project key cannot change your password.
+  During a planned key rotation, a successful password check can update the
+  record automatically. If your old record is no longer accepted, use
+  password recovery. A temporary verification outage calls for a later retry.
+
+Developers: see the [email and password guide](../../services/IAMRusty/docs/EMAIL_PASSWORD_AUTH_GUIDE.md)
+and [key rotation procedure](../contracts/password-verifier.md#rotation-and-retirement).
+
+## Session
+
+The browser holds an opaque session reference in a cookie and supplies a
+fresh proof for each protected operation. IAM checks current session
+authority during use and renewal. See the [browser session contract](../contracts/iam-browser-session.md)
+and the [public access decision](../adr/0417-browser-only-platform-user-access.md).
+
+## QA scenario index
+
+The numbered entries refer to [historical IAM scenarios](../../services/IAMRusty/qa/scenarii/README.md).
+For current behavior, see the [signed-in password change](../../services/IAMRusty/qa/scenarii/17_password_reset_authenticated_success.md)
+and [browser and recovery contract](../contracts/platform-user-auth-retirement.md).
+
+### Account scenarios
 
 | # | Parcours | Fichier |
 |---|---|---|
@@ -20,7 +55,7 @@ Préfixe : `/iam`. Compose : port 8080.
 
 Signup email : ne **rattache pas** un mot de passe à un compte déjà existant (contrat red-team P0). Vérification mail → événement `user_email_verified` → Telegraph (notification).
 
-## Liaison de providers
+### Provider linking scenarios
 
 | # | Parcours |
 |---|---|
@@ -30,18 +65,8 @@ Signup email : ne **rattache pas** un mot de passe à un compte déjà existant 
 | 11 | Login OAuth sur user existant |
 | 22–23 | Relink + conflits |
 
-OAuth `state` : HMAC + TTL + bind `user_id` sur les flux authentifiés (P0). Fusion email seulement si l’IdP affirme un email **vérifié**.
-
-## Session
-
-| # | Parcours | Notes |
-|---|---|---|
-| 12–13 | Login email / password | Rate limit sur les routes auth |
-| 14–15 | Refresh | Rotation ; détection de course |
-| 16–17 | Reset MDP (anonyme / authentifié) | Révoque les sessions au reset (P1) |
-| 24 | Validation JWT | Claims + algo figé |
-
-Access token ~15 min (`expiration_seconds = 900`). Refresh ~30 j, stocké hashé.
+For a work identity, a matching email address is insufficient. Use the
+[explicit account linking flow](work-sign-in.md#choose-the-right-action).
 
 ## Tokens provider (interne)
 

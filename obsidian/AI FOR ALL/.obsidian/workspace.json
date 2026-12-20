@@ -4,45 +4,17 @@
     "type": "split",
     "children": [
       {
-        "id": "5107f3dd12b3677c",
+        "id": "ca68aa5379676872",
         "type": "tabs",
         "children": [
           {
-            "id": "66ebf6f7f35f706c",
+            "id": "455b0c56f227448f",
             "type": "leaf",
             "state": {
               "type": "graph",
               "state": {},
               "icon": "lucide-git-fork",
               "title": "Vue graphique"
-            }
-          },
-          {
-            "id": "40beb0d97d3a8f45",
-            "type": "leaf",
-            "state": {
-              "type": "markdown",
-              "state": {
-                "file": "_archives/2026-04-14T17-40-04Z/index.md",
-                "mode": "source",
-                "source": false
-              },
-              "icon": "lucide-file",
-              "title": "index"
-            }
-          },
-          {
-            "id": "c565939beee88cf5",
-            "type": "leaf",
-            "state": {
-              "type": "markdown",
-              "state": {
-                "file": "index.md",
-                "mode": "source",
-                "source": false
-              },
-              "icon": "lucide-file",
-              "title": "index"
             }
           }
         ]
@@ -206,8 +178,25 @@
       "bases:Créer une nouvelle base": false
     }
   },
-  "active": "66ebf6f7f35f706c",
+  "active": "455b0c56f227448f",
   "lastOpenFiles": [
+    "projects/iamrusty/references/iamrusty-api-and-auth-flows.md",
+    "projects/iamrusty/concepts/password-verification-and-rotation.md",
+    "projects/aiforall/concepts/organization-project-protection.md",
+    "projects/aiforall/product-backlog/tasks/story-036 - Investigate-IAM-sign-in-and-authenticated-request-performance.md",
+    "projects/aiforall/product-backlog/tasks/story-022.01 - Document-cryptographic-boundaries-and-key-ownership.md",
+    "projects/aiforall/references/ci-acceleration-p1-p6-20261220.md",
+    "projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md",
+    "index.md",
+    "_archives/2026-04-14T17-40-04Z/index.md",
+    "projects/aiforall/product-backlog/tasks/story-010 - Stay-signed-in-while-using-oodhive.md",
+    "projects/aiforall/references/ci-flakiness-and-sonar-remediation-20261219.md",
+    "projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219.md",
+    "projects/aiforall/references/session-workconnect-provisioning-20261219.md",
+    "_sources/opencode-workconnect-provisioning-20261219/inventory.json",
+    "_sources/opencode-workconnect-provisioning-20261219",
+    "projects/aiforall/references/session-workconnect-ldap-20261219.md",
+    "projects/aiforall/references/session-workconnect-s01-20261218.md",
     "projects/aiforall/decisions/0611-openbao-neuf-raft-pvc.md",
     "projects/aiforall/decisions/0505-startup-secrets-openbao.md",
     "projects/rustycog/references/index.md",
@@ -220,29 +209,12 @@
     "projects/sentinel-sync/references/sentinel-sync-worker.md",
     "entities/relation-tuple.md",
     "entities/resource-ref.md",
-    "entities/subject.md",
-    "entities/permission-checker.md",
-    "concepts/centralized-authorization-service.md",
-    "concepts/zanzibar-relation-tuples.md",
-    "concepts/openfga-as-authorization-engine.md",
-    "projects/sentinel-sync/references/openfga-model.md",
     "projects/sentinel-sync/references",
-    "projects/sentinel-sync/sentinel-sync.md",
     "projects/sentinel-sync",
-    "projects/sentinel/references/sentinel-event-ingestion.md",
-    "projects/sentinel/references/sentinel-relation-store.md",
-    "projects/sentinel/references/sentinel-grpc-api.md",
-    "projects/sentinel/references/sentinel-service.md",
-    "projects/sentinel/skills/index.md",
     "projects/sentinel/skills",
-    "projects/sentinel/concepts/index.md",
     "projects/sentinel/concepts",
-    "projects/sentinel/references/index.md",
     "projects/sentinel/references",
-    "projects/sentinel/sentinel.md",
     "projects/sentinel",
-    "projects/manifesto/skills",
-    "_scripts/__pycache__/uncomment_links_between_islands.cpython-313.pyc",
-    "_scripts/uncomment_links_between_islands.py"
+    "projects/manifesto/skills"
   ]
 }

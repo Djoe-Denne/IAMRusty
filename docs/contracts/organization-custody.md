@@ -1,8 +1,10 @@
 # Organization data protection, version 1
 
-Scope: STORY-032 through STORY-035. This inventory describes the required
-boundary and the gaps at `17a686b8`. A mode needs implementation evidence
-for every enabled path before it can be offered as ready. See the separate
+Scope: STORY-032 through STORY-035. Start with the [administrator steps](../functional/organisation.md)
+or [operator configuration](../guides/enterprise-setup.md#register-a-hive-key).
+The inventory includes requirements beyond the [implemented paths](#operating-the-implemented-paths).
+The current integration protects non-public organization project names and
+descriptions, history, authorized search and application snapshots. See the separate
 [signing decision](../adr/0306-hive-iam-configuration-signature.md),
 [workload identity](../adr/0307-workload-identity-port.md) and
 [IAM password authority](password-verifier.md) for the other key purposes.
@@ -17,9 +19,9 @@ protected object is unsupported.
 1. **Organization administration — Hive.** `organizations` stores the
    directory name, public slug, owner identity, description, avatar reference
    and settings. The public directory identity and access policy are
-   administrative metadata. Restrict settings to documented administrative
-   fields. Private descriptions and custom payloads require a protected
-   record or a refusal before persistence. Include the
+   administrative metadata. The [current use case](../../services/Hive/application/src/usecase/organization.rs)
+   rejects descriptions and avatar URLs on creation or update and rejects
+   generic settings updates. Include the
    [creation transaction](../../services/Hive/infra/src/transaction.rs),
    responses, audit data and [events](../../crates/hive-events/src/organization.rs).
    Recovery must retain an independent path to administer a broken binding.
@@ -111,10 +113,11 @@ context too. Store only ciphertext, nonce, tag, wrapped key and versioned
 references. Keep data keys operation-local and erase transient buffers.
 
 Use the [OpenBao 2.6 Transit API](https://openbao.org/docs/2.6.x/api/secret/transit/)
-as the first provider candidate. Require TLS with an approved trust root,
+with a key generated in Transit. Require TLS with an approved trust root,
 separate limited identities for key administration and data access,
-`aes256-gcm96`, controlled key versions, no convergent mode, no export
-and no plaintext backup. Validate metadata, scope and an actual round trip.
+`aes256-gcm96`, `derived = true`, controlled key versions, no convergent mode,
+no deletion, no export and no plaintext backup. Validate metadata, scope and
+an actual round trip.
 An organization administrator cannot expand the service's key allowlist.
 Software Transit does not establish hardware custody. Provider-backed
 qualification requires an isolated real provider, exact release, ACLs,
@@ -148,7 +151,7 @@ inventory is the design deliverable for STORY-032.01.
 
 ## Operating the implemented paths
 
-The browser entry point is **Account settings → Organisations et chiffrement**.
+The browser entry point is **Paramètres du compte → Organisations et chiffrement**.
 Choose `shared`, `dedicated` or `enterprise` explicitly. A retry of the
 confirmed form reuses the same intent. A successful creation returns the
 effective mode; it does not authorize storage. Open the organization and
@@ -230,7 +233,7 @@ restore requires the authenticated manifest, every expected record and a
 successful unwrap and integrity check for each. A partial rotation cannot
 certify a restore.
 
-The active business integration is private organization project names and
+The active business integration is non-public organization project names and
 descriptions, including historical versions, authorized in-memory search
 over at most 256 candidates and application snapshots. Generic record tests
 use synthetic messages, attachment chunks and manifests, drafts, indexes,

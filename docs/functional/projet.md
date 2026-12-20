@@ -9,20 +9,51 @@ Manifesto gère projets, composants attachés, et membership projet. Préfixe `/
 
 Champs projet : ownership, visibilité, flags de collaboration, classification des données.
 
-`visibility` : `private` (défaut) / `internal` / `public`. **`public` = lecture monde (`viewer@user:*`).** `internal` org-owned = lecture des membres org (`viewer@organization:{id}#member`). Privé org-owned = `project_member` ou admin org. Un user IAM **n’est pas obligé** d’être dans une org. `POST /api/projects/{id}/join` permet l’auto-adhésion sur un public **actif** (`read` / `project`). L-PARTNERSHIP reste ouvert. `external_collaboration_enabled` est persisté et **n’autorise rien**.
+`private` is the default. An `internal` organization project can be read by
+organization members. Membership alone does not grant access to private
+projects. A live `public` project can be read anonymously. You can join an
+active public project without belonging to an organization. The stored
+`external_collaboration_enabled` flag confers no permissions.
+
+## Protected organization projects
+
+First [verify the organization's key](organisation.md#register-and-verify-the-key).
+In the project creation request, specify the organization as owner and use
+`private` or `internal` visibility. The [request example](../guides/enterprise-setup.md#integrate-the-browser-operations)
+shows the organization UUID and project fields. The project creator gets
+owner access. Saving a protected organization project as `public` is refused.
+Publishing changes its lifecycle; it cannot make protected text public.
+
+Reopen the project and check its name and description. Each revision depends
+on the organization's key. If a save was interrupted, first check whether
+the requested change is already present. If the key is unavailable, contact
+the [organization administrator](organisation.md#suspend-access-or-recover-from-a-problem).
+Personal projects are outside this key's scope.
 
 ## Lecture (optionnellement authentifiée)
 
-- `GET /manifesto/api/projects` — filtre **SQL** : public live, ou `project_member`, ou org Internal/public pour un viewer org, ou tout projet org-owned non filtré autrement pour un admin org. Un `public`+`archived` n’apparaît pas en liste anonyme.
-- `GET .../projects/{id}` — `might_be_authenticated` + `Read` OpenFGA, puis garde use case : lecture monde si public live ; sinon membre projet, créateur, viewer org sur Internal, admin org sur privé. Plus de `viewer from organization` : un membre org ne lit plus le privé par UUID.
+- `GET /manifesto/api/projects` applies current permissions and successful
+  content recovery before counts and pagination. Authorized search opens at
+  most 256 candidates in memory. A provider refusal makes a scoped search
+  unavailable; a broader search omits unavailable projects.
+- `GET .../projects/{id}` checks access to the actual project. Anonymous
+  reads require public visibility and a live `draft` or `active` state.
+  For managed organizations, current group rules can support access and a
+  confirmed withdrawal also blocks direct grants.
 - Tuple `viewer@user:*` : écrit par **sentinel-sync** à la création si `visibility=public`, et sur un flip réel via `ProjectVisibilityChanged`. Manifesto n’écrit pas FGA. `publish` (lifecycle `active`) ne touche plus le wildcard. `ProjectArchived` le retire.
 
 ## Écriture
 
 - `POST /api/projects` — authentifié ; bootstrappe **seulement le créateur** en owner (`MemberSource::Direct`).
-- `POST /api/projects/{id}/join` — JWT, public **actif**, `MemberSource::Direct`, grant `read` / `project`, 409 si déjà membre. `POST /members` reste Admin-only.
-- Org-owned : `owner_type=organization` + `owner_id`. Contrôle P0 = OpenFGA `Write` sur `organization:{id}`, pas un appel Hive.
-- `PUT` — `Write` pour les métadonnées ; un flip **impliquant `public`** exige aussi `Admin` (use case). `private↔internal` reste `Write`. Un flip réel émet `ProjectVisibilityChanged`. `DELETE` — `Owner` ; `publish` / `archive` — `Admin`.
+- `POST /api/projects/{id}/join` uses a bound browser session. Joining an
+  active public project grants direct `read` access; an existing member gets
+  `409`. Adding someone through `POST /members` requires `Admin`.
+- For organization ownership supply `owner_type=organization` and `owner_id`.
+  The caller needs organization write permission. Hive also enforces current
+  access and key availability.
+- `PUT` requires `Write` for metadata. Where supported, a public visibility
+  change requires `Admin` and emits `ProjectVisibilityChanged`. `DELETE`
+  requires `Owner`; `publish` and `archive` require `Admin`.
 - Composants : add / patch status / remove — `Admin` projet. L’ACL instance composant doit rester synchrone : échec de sync ACL → échec de la requête.
 - Membres et grants : `Admin` + `*_param`. Self-join public via `POST .../join`. L-PARTNERSHIP ouvert.
 

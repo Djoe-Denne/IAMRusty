@@ -13,20 +13,17 @@ integration will need; deploying the bridge does not add that callback to IAM.
 
 ## Current qualification and provisioning status
 
-Interactive OpenLDAP sign-in has hosted qualification. Microsoft AD DS has no
-real Microsoft environment qualification, and the complete oodhive-initiated
-SAML 2.0 journey remains open under STORY-026/STORY-026.01. Existing protocol
-code is not evidence that those journeys are closed.
+[Hosted campaigns](../../docs/contracts/enterprise-delivery.md) exercised
+OpenLDAP, SAML and native OIDC sign-in as well as sealed OpenLDAP imports,
+conditional SCIM changes, group rules, effective withdrawal and recovery.
+Microsoft AD DS and managed Windows sign-in still require a real environment.
 
-PR #144 also merged a **dormant** STORY-029.02 provisioning core: sealed bounded
-OpenLDAP reads, ordered reconciliation, transactional publication/outbox intent,
-IAM/Hive enrollment fences, a default-disabled private close bridge, and an
-internal run processor. No public provisioning route, scheduler, administration
-UI, production manifest channel, or real broker worker is enabled. Native
-OpenLDAP evidence and interactive sign-in k6 do not establish deployed
-provisioning or effective access withdrawal. Read the
-[controlled provisioning contract](../../docs/contracts/controlled-directory-provisioning.md#merged-evidence-boundary)
-before any activation work.
+Provisioning is optional and separate from interactive sign-in. Configure
+the [private service peers](../../docs/guides/enterprise-setup.md#connect-a-company-directory),
+then follow the [administrator steps](../../docs/functional/work-sign-in.md).
+Enrolling a managed source locks local work connection administration.
+See the [controlled provisioning contract](../../docs/contracts/controlled-directory-provisioning.md)
+and [SCIM contract](../../docs/contracts/scim.md) for identity and publication rules.
 
 For enterprise LDAP, register the exact Login/Link `redirect_uri` at
 `/iam/api/auth/{slug}/callback` and a separate `test_redirect_uri` at
@@ -109,9 +106,9 @@ the generic OpenLDAP fixture is not AD DS evidence.
   browser transaction, assertion or code. A timeout does not roll back a
   transaction the handler already committed.
   The interactive service has no platform bearer routes or authorization
-  projection. The separate dormant provisioning core records transactional
-  outbox intent and exposes no public provisioning route or broker worker; its
-  private enrollment close capability is disabled by default. The browser and
+  projection. Provisioning records transactional outbox intent. The browser
+  administers the source through Hive; WorkConnect control and SCIM endpoints
+  remain private. The browser and
   OIDC client use different proofs. No private signing key is shared with IAM.
 
 ## Local verification

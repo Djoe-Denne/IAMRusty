@@ -47,40 +47,98 @@ verification. A matching email or Windows username cannot link an account.
 
 ## Manage a connection
 
-1. With administrative permission, open `/work-connections/{organization}`
-   using the organization's ID. Choose an operator-approved registration,
-   name the connection and save a draft. If the desired directory is
-   absent, ask the deployment operator to register it.
-2. Start **Test** and authenticate with the intended directory. Return
-   in the same browser and account, check the candidate, then **Finish**
-   the test. This verifies the candidate without creating a personal link,
-   a new session or an access grant. A failed replacement leaves the
-   working version in place.
-3. **Enable** the verified version separately. Create an entry link and
-   share it privately with the intended recipients. The full link appears
-   only when issued. If lost, revoke the reference and issue another.
-4. If a save times out, recover its result from the operation receipt before
-   starting over. If someone else changed the version, reload and review
-   their changes. Use history to restore a previous configuration as a
-   candidate, then verify it before activation.
-5. **Suspend** to stop new sign-ins temporarily. Run a fresh Test and
-   Finish before re-enabling. **Revoke** permanently retires the connection.
-   Neither action is a substitute for removing someone's organization
-   access across existing sessions and other sign-in methods.
+Finish setting up and testing sign-in **before enrolling a managed directory**.
+Enrollment locks local connection administration. If you only need work
+sign-in, you can stop after sharing the links.
+
+1. As an owner or administrator, open **Paramètres du compte → Administrer
+   les connexions professionnelles**. Enter the [organization UUID](organisation.md#open-an-existing-organization)
+   and choose **Ouvrir l’organisation** (`/work-connections/{organizationId}`).
+2. Under **Nouvelle connexion**, choose **Annuaire approuvé**, enter a
+   **Nom affiché** that employees will recognize and choose **Créer le
+   brouillon**. If the directory is missing, ask the operator to
+   [register the provider](../services/work-connect.md#client-and-gateway).
+3. Choose **Tester la connexion** and authenticate with the intended provider.
+   Return in the same tab and account, check the connection and choose
+   **Terminer le test**. This verifies the draft without creating a personal
+   link, a new session or an access grant. A failed replacement leaves the
+   working revision in place.
+4. Choose **Retour à l’organisation**, then **Activer la révision** for the
+   verified revision. Under **Liens de l’organisation**, choose **Créer une
+   référence de 10 minutes**. Use **Copier le lien de connexion** for login
+   or signup and **Copier le lien d’association** for existing accounts.
+   Share the appropriate link privately. The full links appear only at issue.
+   Keep the reference ID: **Révoquer la référence** invalidates both links.
+
+If a save times out, use **Vérifier le reçu** before starting over. If asked,
+confirm with the same operation ID. After a concurrent change, refresh and
+review the current revision. Restoring a revision from **Historique des
+versions** creates a draft that needs a fresh test and activation.
+
+While local administration is available, **Suspendre la connexion** stops
+new sign-ins temporarily. Retest and finish before reactivating.
+**Révoquer la connexion** permanently retires it. Employees may still have
+sessions or other sign-in methods. [Check organization access separately](#check-a-departure-or-return).
 
 ## Synchronization and provider limits
 
-This page does not provide self-service directory synchronization or effective
-access withdrawal. Directory sign-in does not import users, groups or
-memberships, and it does not remove existing organization access. An
-administrator must complete any separate enrollment, synchronization and access
-review through the organization's authorized process.
+Synchronization is optional. Ask your operator whether it is enabled and
+which source owns the people, groups and memberships. OpenLDAP and SCIM
+have been exercised in deployed tests. SAML and OpenID Connect are sign-in
+options. Real Microsoft AD DS and managed Windows sign-in remain unverified.
+See the [operator guide](../services/work-connect.md#directory-profiles-and-recovery).
 
-OpenLDAP qualification does not qualify Microsoft AD DS or SAML. Provider
-availability and behavior can differ; follow the current instructions for the
-organization's offered connection rather than assuming another provider has the
-same proof or behavior.
+1. On the organization's work connections page, select **Annuaire et accès**.
+   Under **Choisir la source de l’annuaire**, enter the two UUIDs supplied by
+   IT: **Profil de la source** and **Population**. Neither is the KMS reference.
+2. Check the organization, source and population carefully. Starting
+   enrollment locks local changes to work connections, even if the response
+   is lost. Select **Je confirme cette source pour cette population**, then
+   **Activer la synchronisation**. If pending, the initiating administrator
+   should use **Reprendre l’activation** with the same identifiers.
+3. For an approved directory export, choose **Synchroniser**. For SCIM,
+   your company's provisioning service pushes changes. Use **Actualiser
+   l’annuaire** to see the last published revision and counts. An incomplete
+   import keeps the previous publication; absence from a partial read
+   cannot establish a departure.
+4. If a previously populated export is now empty, choose **Examiner l’import
+   vide**. Check the source, revision and affected count with IT. Choose
+   **Confirmer l’import vide** only if the entire population really has gone.
+   If a confirmation is uncertain, use **Résoudre la demande en attente**
+   and check which revision was applied.
 
-The deployed journey was verified with OpenLDAP. For directory setup,
-AD DS limitations and credential rotation, see the
-[operator guide](../services/work-connect.md#directory-profiles-and-recovery).
+An import creates no personal accounts, invitations or access grants. For
+people without a confirmed link, check their [account association](#choose-the-right-action)
+and ask IT to verify the identity match. An email address alone is insufficient.
+
+## Grant access from groups
+
+Under **Règles de groupe**, choose **Groupe**, **Périmètre** (organization or
+project) and **Droit** (**Lecture** or **Écriture**). For a project, supply
+its UUID and check that it belongs to this organization. For example, grant
+the design group read access to a single project by selecting **Projet** and
+**Lecture**. Check the group ID when names look alike.
+
+Choose **Prévisualiser la règle**, review the group, scope and right, then
+**Confirmer la règle** within five minutes. If the revision changes, preview
+again. The rule applies only to active, unblocked members with a confirmed
+account link. **Retirer la règle** removes this source of access. Another
+group rule or a direct grant may still apply.
+
+## Check a departure or return
+
+1. Ask IT to publish the departure through the authoritative source. Removing
+   someone from one group only removes that group's contribution. A confirmed
+   person withdrawal also blocks direct grants in this organization, including
+   through an existing session or another login method.
+2. Under **Retrait d’accès**, enter the account's exact **Émetteur du compte**
+   and **Identifiant du compte** (oodhive account UUID), then **Vérifier le
+   retrait**. Look for **Retrait effectif**. An unlinked account, unavailable
+   result or successful import alone cannot confirm enforcement. Check with
+   IT before closing the departure. The person's other organizations and
+   personal account remain independent.
+3. For a return, have IT publish a newer active observation for the same
+   person. A confirmed live link is required. Check the withdrawal again,
+   choose **Examiner le rétablissement** when offered, review the account and
+   revision, then **Confirmer le rétablissement**. Refresh and verify the
+   actual access. Current rules and grants determine what the person can do.

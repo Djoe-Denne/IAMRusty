@@ -1,4 +1,10 @@
-# JWT Configuration Guide
+# Historical JWT configuration guide
+
+> **Historical reference.** The platform-user bearer flow described below
+> has been retired. Use [browser account access](API_REFERENCE.md#browser-account-access)
+> and the [current authentication contract](../../../docs/contracts/platform-user-auth-retirement.md).
+> Organization wrapping keys and the IAM password authority have
+> [separate settings and rotation procedures](../../../docs/guides/enterprise-setup.md).
 
 ## Overview
 
@@ -13,7 +19,10 @@ IAM **mints** tokens from **`[jwt]`** + **`[jwt.secret]`**. Hive, Manifesto, Tel
 | Issuer (this service) | `[jwt]` | HS256 (`type = "plain"`). RS256 still exists in the encoder but the composition root **rejects** it: rustycog-http `UserIdExtractor` cannot verify JWKS/RS256. |
 | Consumer (all HTTP) | `[auth.jwt]` | HS256 only. Non-empty `issuer` / `audience` are required claims (`iamrusty` / `aiforall`). Required payload claims also include `sub` (UUID), `exp`, `iat`, `jti`. |
 
-JWKS is served at `GET /iam/.well-known/jwks.json` and is **not** consumed by the shared extractor. Platform how-to: [`docs/platform/authn-jwt.md`](../../docs/platform/authn-jwt.md), [`docs/guides/jwt-consommateur.md`](../../docs/guides/jwt-consommateur.md). This guide below is the **issuer storage** story (`[jwt.secret]` backends).
+JWKS is served at `GET /iam/.well-known/jwks.json`. See the
+[authentication history](../../../docs/platform/authn-jwt.md) and
+[consumer guide](../../../docs/guides/jwt-consommateur.md) for context.
+The examples below describe the earlier `[jwt.secret]` storage model.
 
 ## Table of Contents
 
@@ -412,4 +421,4 @@ curl -X POST https://localhost:8443/auth/test-token \
 # Validate generated token
 curl -X GET https://localhost:8443/auth/validate \
   -H "Authorization: Bearer <token>"
-``` 
+```

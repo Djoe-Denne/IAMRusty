@@ -22,12 +22,25 @@ This repository provides the Rust backend, deployment tooling, and a
 and public project discovery. A structured contribution proposal and review
 workflow is not implemented.
 
+## Set up a company
+
+1. [Create an organization](docs/functional/organisation.md), choose who
+   controls its key and verify the KMS reference before the first private write.
+2. [Connect a work identity provider](docs/functional/work-sign-in.md#manage-a-connection),
+   then decide whether to synchronize a directory and grant access from groups.
+3. [Rotate the project key and check backups](docs/functional/organisation.md#rotate-a-key).
+   [Personal passwords](docs/functional/identite.md#your-oodhive-password)
+   have a separate recovery process.
+
+Developers and operators: [configure Hive, Manifesto, work access and the
+IAM password authority](docs/guides/enterprise-setup.md).
+
 ## What is available today
 
 - [**IAMRusty**](docs/functional/identite.md) (`/iam`): platform accounts,
-  email signup and verification, password recovery, and token issuance.
+  email verification, password recovery, work identities and bound browser sessions.
 - [**Hive**](docs/functional/organisation.md) (`/hive`): organizations,
-  membership, roles, and invitations.
+  membership, roles, invitations, directory access decisions and project keys.
 - [**Manifesto**](docs/functional/projet.md) (`/manifesto`): project creation,
   visibility, publication and archiving, member permissions, and component
   attachments. Public projects can be discovered without an account.
@@ -38,11 +51,10 @@ workflow is not implemented.
   scoped access to platform capabilities such as key-value storage. It is
   separate from Manifesto's project and component management.
 - [**OAuthConnect**](docs/services/oauth-connect.md): a standalone
-  federated sign-in service with GitHub OAuth and GitLab OIDC profiles.
-  IAMRusty still owns platform accounts and issues platform tokens.
-- [**WorkConnect**](docs/services/work-connect.md): optional enterprise
-  authentication bridge. See [Work sign-in](docs/functional/work-sign-in.md)
-  for OpenLDAP login, signup, account linking and connection administration.
+  federated sign-in service with GitHub OAuth, GitLab OIDC and work
+  registrations. IAMRusty owns accounts, links and browser sessions.
+- [**WorkConnect**](docs/services/work-connect.md): optional LDAP and SAML
+  sign-in bridge, sealed directory imports and private SCIM provisioning.
 - [**sentinel-sync**](workers/sentinel-sync/README.md): a separate worker that
   projects domain events into OpenFGA authorization relationships.
 

@@ -4,10 +4,13 @@ Manifesto manages projects, attached components, and project membership for oodh
 
 ## Current Status
 
-Manifesto is a production-ready baseline after the April 2026 remediation pass.
-
-- Bearer auth now uses the shared verified HS256-only service-side verifier.
-- Optional-auth resource reads evaluate anonymous callers correctly, and `GET /api/projects` filters by SQL visibility (public live, project membership, Internal org viewer, org admin). Item GET, details, and component list/get use OpenFGA plus the same world-read gate. Leftover `user:*` after private/archive does not keep those reads open. Org members read Internal org-owned projects; private requires a project member or org admin.
+- Platform users use a bound browser session and fresh operation proof.
+- For non-public organization projects, Hive protects names and descriptions.
+  Manifesto stores an opaque record and revision, a placeholder name and a null
+  description. Current access and successful recovery precede counts and
+  pagination. Public visibility is refused for organization content.
+- A confirmed directory withdrawal blocks direct and group-derived grants in
+  that organization. Anonymous reads require a live public project.
 - Manifesto does not write OpenFGA tuples. Create-as-public and a later visibility PUT emit events; sentinel-sync writes or removes `viewer@user:*` and the Internal org-member userset. A flip that involves `public` requires project `Admin`. `publish` is lifecycle only and does not write `user:*`.
 - `POST /api/projects/{id}/join` lets an IAM user without an org self-join a public live project. There is no org partnership (L-PARTNERSHIP). `public` is world-read plus optional self-join.
 - Non-public project and component reads require real access (membership or org-inherited FGA viewer on GET-by-id).
@@ -36,7 +39,9 @@ Current lifecycle models:
 - Public project GET/details and component list/get succeed anonymously only when OpenFGA has `viewer@user:*` and the row is still world-readable. `publish` does not write that tuple. There is no Manifesto+sentinel-sync e2e harness; HTTP tests simulate the worker with `allow_wildcard`.
 - Project creation bootstraps owner access immediately.
 - Component add/remove keeps the matching component-instance ACL resource in sync or fails the request.
-- Manifesto publishes its own domain events on a best-effort basis.
+- Protected project changes commit the reference, authorization events and
+  settlement decision together. [Reconciliation](../../docs/contracts/organization-custody.md#project-publication-and-reconciliation)
+  retries the decision after an uncertain reply.
 - When queue support is enabled, Manifesto also consumes apparatus `component_status_changed` events and reconciles stored component state.
 - `ComponentResponse.endpoint` and `ComponentResponse.access_token` are still `None`; provisioning handoff is not implemented yet.
 
@@ -64,7 +69,9 @@ cargo test -p manifesto-service
 
 Manifesto uses the shared RustyCog config model with the `MANIFESTO_` prefix.
 
-Standalone replicas require the private Hive `directory_access` profile.
+Standalone replicas serving managed organizations require the private Hive
+`directory_access` profile. Supply separate `token_file` and
+`custody_token_file` credentials for [access decisions and protected content](../../docs/guides/enterprise-setup.md#connect-manifesto-to-hive).
 The test and development profiles explicitly select `local_organizations_only`
 for isolated local organizations. The writer rejects mixed replica modes.
 See the [directory provisioning contract](../../docs/contracts/controlled-directory-provisioning.md)
@@ -72,7 +79,7 @@ for the required trust files, admission rules and monolith configuration.
 
 Important sections:
 
-- `auth.jwt.hs256_secret` (current shared verifier path is HS256-only)
+- `directory_access` or `local_organizations_only`
 - `database`
 - `logging.level`
 - `command.retry`
@@ -82,7 +89,6 @@ Important sections:
 
 The checked-in configs set:
 
-- development/test JWT secrets for local use
 - queue type to `disabled`
 - retry config defaults
 - local component-service defaults

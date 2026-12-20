@@ -1,15 +1,19 @@
 ---
-title: Projects Index
+title: >-
+  Projects Index
 category: navigation
 tags: [index, projects, navigation]
 summary: >-
-  Navigation index for service hubs and project-specific knowledge areas, with RustyCog as the shared baseline and service pages focused on their own deltas.
+  Navigate the service hubs, shared RustyCog baseline, organization setup, directory access and IAM password rotation.
 provenance:
   extracted: 0.9
   inferred: 0.08
   ambiguous: 0.02
-updated: 2026-12-19
+updated: 2026-12-20
 sources:
+  - projects/aiforall/concepts/organization-project-protection.md
+  - projects/aiforall/concepts/enterprise-ldap-sign-in.md
+  - projects/iamrusty/concepts/password-verification-and-rotation.md
   - docs/adr/0413-oauthconnect-multi-instances-profils.md
   - _sources/opencode-workconnect-provisioning-20261219/inventory.json
 ---
@@ -34,6 +38,7 @@ Use this page to navigate service hubs. Each project page links to its local con
 
 ## Project Knowledge Areas
 
+- Company administration: [[projects/aiforall/concepts/organization-project-protection|KMS and project recovery]] / [[projects/aiforall/concepts/enterprise-ldap-sign-in|work access]] / [[projects/iamrusty/concepts/password-verification-and-rotation|password protection]]
 - oodhive: [[projects/aiforall/roadmap]] / [[projects/aiforall/concepts/index]] / [[projects/aiforall/decisions/index]] / [[projects/aiforall/skills/index]] / [[projects/aiforall/references/modular-monolith-runtime]] / [[projects/aiforall/references/cursor-history-2026-04-to-08]]
 - oodhive delivery: [[projects/aiforall/references/session-workconnect-provisioning-20261219|STORY-029.02 session]] / [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|nine agent contributions]]
 - [[projects/iamrusty/concepts/index]] / [[projects/iamrusty/skills/index]] / [[projects/iamrusty/references/index]]

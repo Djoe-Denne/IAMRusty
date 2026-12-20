@@ -6,13 +6,13 @@ Les sections `server`, `database`, `logging`, `queue`, `command` sont des **cont
 
 | Service | Préfixe | Exemple |
 |---|---|---|
-| IAMRusty | `IAM_` | `IAM_JWT__SECRET__VALUE`, `IAM_AUTH__JWT__HS256_SECRET` |
+| IAMRusty | `IAM_` | `IAM_PASSWORD_VERIFIER__ORIGIN`, `IAM_PASSWORD_VERIFIER__VERSION` |
 | Hive | `HIVE_` | `HIVE_OPENFGA__STORE_ID`, `HIVE_QUEUE__ENABLED` |
 | Manifesto | `MANIFESTO_` | `MANIFESTO_OPENFGA__AUTHORIZATION_MODEL_ID` |
 | Telegraph | `TELEGRAPH_` | `TELEGRAPH_QUEUE__ENABLED` |
 | sentinel-sync | (config dédiée) | store / queue du worker |
 
-Double underscore = nesting TOML (`auth.jwt.hs256_secret` → `HIVE_AUTH__JWT__HS256_SECRET`).
+Use a double underscore for nested keys (`password_verifier.version` → `IAM_PASSWORD_VERIFIER__VERSION`).
 
 ## Sections partagées
 
@@ -49,14 +49,20 @@ default_queues = ["…"]
 # event_type = ["physical-queue", …]
 ```
 
-## JWT — deux blocs
+## Browser access and key configuration
 
-| Bloc | Qui | Champs |
-|---|---|---|
-| `[jwt]` + `[jwt.secret]` | IAM **émetteur** | `expiration_seconds`, `issuer`, `audience`, `secret.type/value` |
-| `[auth.jwt]` | **tous** les HTTP (extracteur) | `hs256_secret`, `issuer`, `audience` |
+Platform users use [browser session admission](authn-jwt.md). Keep
+workload credentials separate. The [enterprise setup guide](../guides/enterprise-setup.md)
+includes examples and the order in which to configure the services.
 
-IAM a les deux. Les consommateurs n’ont que `[auth.jwt]`. Détail : [authn-jwt.md](authn-jwt.md).
+- IAM `[password_verifier]`: `profile = "standard"`, independent HMAC key,
+  exact version, private CA and role files. See [operator inputs](../contracts/password-verifier.md#operator-inputs).
+- Hive `[[custody]]`: one approved wrapping key per entry. Supply
+  `organization` for `dedicated` and `enterprise` only.
+- Standalone Manifesto `[directory_access]`: separate `token_file` and
+  `custody_token_file` for the private Hive peer.
+- IAM and Hive `[directory_enrollment]`: opt-in managed directory support.
+  WorkConnect owns approved `directory_exports` and `scim` registrations.
 
 ## OpenFGA (consommateurs Check)
 

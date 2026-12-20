@@ -1,6 +1,18 @@
 # oodhive handbook
 
-Documentation d’implémentation et de parcours métier pour ce workspace. Le vault Obsidian (`obsidian/AI FOR ALL/`) reste la distillation historique ; les skills (`.agents/skills/`) restent les checklists agent. **Ici** : ce qu’il faut pour ajouter un service, brancher un JWT, et comprendre qui peut quoi.
+## Company setup and recovery
+
+- **Owners:** [Create an organization, choose a key and register your KMS](functional/organisation.md).
+  [Rotate the key](functional/organisation.md#rotate-a-key) or
+  [recover after an outage](functional/organisation.md#suspend-access-or-recover-from-a-problem).
+- **Administrators:** [Set up work sign-in](functional/work-sign-in.md#manage-a-connection),
+  [synchronize a directory](functional/work-sign-in.md#synchronization-and-provider-limits)
+  and [check a departure or return](functional/work-sign-in.md#check-a-departure-or-return).
+- **Members:** [Sign in or link an existing account](functional/work-sign-in.md)
+  and [change or reset an oodhive password](functional/identite.md#your-oodhive-password).
+- **Developers and operators:** [Configure service identities, OpenBao and key rotation](guides/enterprise-setup.md).
+  See the [contracts](contracts/README.md) and [tested scope](contracts/enterprise-delivery.md)
+  for protocol details and provider limits.
 
 ## Commencer ici
 
@@ -16,7 +28,7 @@ Documentation d’implémentation et de parcours métier pour ce workspace. Le v
 | Atlas visuel (C4, runtime, AuthZ, Apparatus) | [architecture/README.md](architecture/README.md) |
 | Carte des services, ports, préfixes | [platform/overview.md](platform/overview.md) |
 | Compose, monolith, `/ready` | [platform/runtime.md](platform/runtime.md) |
-| JWT émetteur vs consommateur | [platform/authn-jwt.md](platform/authn-jwt.md) |
+| Browser admission and historical JWT configuration | [platform/authn-jwt.md](platform/authn-jwt.md) |
 | OpenFGA et `RouteBuilder` | [platform/authz-openfga.md](platform/authz-openfga.md) |
 | Files SQS, outbox, sentinel-sync | [platform/events-outbox.md](platform/events-outbox.md) |
 | Sections TOML et préfixes env | [platform/config-cheatsheet.md](platform/config-cheatsheet.md) |
@@ -47,11 +59,11 @@ Documentation d’implémentation et de parcours métier pour ce workspace. Le v
 
 ## Parcours métier
 
-- [Work sign-in](functional/work-sign-in.md) — LDAP login, signup, account linking,
-  connection administration and [operator setup](services/work-connect.md).
+- [Work sign-in](functional/work-sign-in.md) — login, signup, account linking,
+  group access and [operator setup](services/work-connect.md).
 
-- [functional/identite.md](functional/identite.md) — IAM (index des scénarios QA)
-- [functional/organisation.md](functional/organisation.md) — Hive
+- [Accounts, passwords and recovery](functional/identite.md) — IAM
+- [Organizations and project protection](functional/organisation.md) — Hive
 - [functional/projet.md](functional/projet.md) — Manifesto
 - [functional/notifications.md](functional/notifications.md) — Telegraph
 - [functional/autorisation.md](functional/autorisation.md) — modèle FGA + contrats red-team
@@ -61,6 +73,7 @@ Documentation d’implémentation et de parcours métier pour ce workspace. Le v
 - [services/iamrusty.md](services/iamrusty.md)
 - [services/hive.md](services/hive.md)
 - [services/manifesto.md](services/manifesto.md)
+- [services/work-connect.md](services/work-connect.md)
 - [services/telegraph.md](services/telegraph.md)
 - [services/sentinel-sync.md](services/sentinel-sync.md)
 - [services/monolith.md](services/monolith.md)

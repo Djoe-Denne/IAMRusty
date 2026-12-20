@@ -5,6 +5,10 @@ standalone service and monolith share the same IAM composition root.
 Hardware-backed profiles remain unavailable. Service capacity is tracked
 separately in STORY-036. No legacy PHC or token compatibility path is provided.
 
+See [change or reset a password](../functional/identite.md#your-oodhive-password)
+for the browser steps and [service configuration](../guides/enterprise-setup.md#operate-the-iam-password-authority)
+for the distinction between this authority and organization project keys.
+
 ## Installed boundary
 
 Select `[password_verifier]` explicitly in the IAM configuration. See

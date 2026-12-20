@@ -3,7 +3,10 @@
 OAuthConnect is the standalone relying party for OAuth and OIDC. GitHub is
 an OAuth profile; GitLab is an OIDC profile. The optional [WorkConnect
 bridge](work-connect.md) is a separate upstream issuer for LDAP and SAML.
-IAM retains platform accounts, browser transactions and token authority.
+Native enterprise OIDC uses the organization's issuer directly. Match the
+[registration and test callback](../contracts/enterprise-delivery.md#sign-in)
+across IAM and OAuthConnect. IAM retains platform accounts, verified links
+and browser sessions.
 OAuthConnect itself is not nested in the monolith.
 
 ## Listener and IAM bases

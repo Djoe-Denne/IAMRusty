@@ -24,7 +24,9 @@ Contrats :
   — Proposed / Partial: IAM-owned browser sign-in, key-possession proofs, protected account access, renewal and termination; companion to ADR 0415.
 
 - [`browser-session-edge-admission.md`](browser-session-edge-admission.md)
-  — Proposed / Unimplemented: replicated browser admission, shared replay protection, bounded fallback and platform access credential retirement.
+  — Replicated browser admission, replay protection and bounded fallback.
+  See the [current platform-user access contract](platform-user-auth-retirement.md)
+  for browser-only access and recovery deadlines.
 
 - [`web-signup-account.md`](web-signup-account.md)
   — Proposed: Web signup, profile editing and explicit provider linking; companion to ADR 0416.
@@ -41,6 +43,10 @@ Contrats :
 - [`oauth-provider-intents.md`](oauth-provider-intents.md)
   — Proposed: separate provider Login, Signup and Link with browser-bound intent and explicit mutation boundaries.
 
+- [Enterprise delivery](enterprise-delivery.md)
+  — Deployed evidence and open provider boundaries. Start with the
+  [integration guide](../guides/enterprise-setup.md) for configuration examples.
+
 - [`enterprise-provisioning.md`](enterprise-provisioning.md)
   — Accepted / Partial: one authority per population, explicit association, ordered reconciliation and recovery.
 
@@ -51,7 +57,10 @@ Contrats :
   — Conditional SCIM 2.0 user, group and direct membership changes.
 
 - [`organization-custody.md`](organization-custody.md)
-  — Versioned coverage, minimum recovery metadata and provider qualification boundaries.
+  — Immutable modes, project publication, version dependencies and snapshot recovery.
+
+- [`password-verifier.md`](password-verifier.md)
+  — Account-bound Argon2id and HMAC verification, operator inputs, admission and rotation.
 
 - [`organization-connections.md`](organization-connections.md)
   — Proposed: administrator-scoped revisions, explicit test and activation, sign-in admission and account association.

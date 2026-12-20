@@ -1,12 +1,22 @@
 # IAMRusty
 
-Identité et accès : comptes, OAuth GitHub/GitLab via connecteurs HTTP HMAC, JWT, refresh, reset MDP.
+IAMRusty (`/iam`) owns personal accounts, verified links, browser sessions,
+local factors and recovery. It does not write organization or project
+OpenFGA tuples. Account events such as `user_signed_up`, `user_email_verified`
+and `password_reset_requested` feed `telegraph-events`.
 
-- Préfixe : `/iam` — compose : **8080**
-- JWT **émetteur** : `[jwt]` + `[jwt.secret]` (HS256 obligatoire aujourd’hui)
-- JWT **consommateur** (ses routes `/api/me`, …) : `[auth.jwt]` recopié depuis le HMAC issuer
-- OpenFGA : non (IAM n’écrit pas les tuples org/projet)
-- Events : `user_signed_up`, `user_email_verified`, `password_reset_requested` → `telegraph-events`
+- [Browser admission](../platform/authn-jwt.md) uses an opaque session
+  reference and fresh proof. Work authentication, signup, linking and
+  [testing a connection](../functional/work-sign-in.md#manage-a-connection)
+  are separate operations.
+- [STANDARD password verification](../contracts/password-verifier.md) uses
+  the account writer and an independent HMAC authority. Configure
+  `[password_verifier]` for standalone IAM and the monolith. Follow the
+  [rotation procedure](../contracts/password-verifier.md#rotation-and-retirement)
+  separately from [Hive wrapping keys](../guides/enterprise-setup.md#register-a-hive-key).
+- [Managed access](../contracts/enterprise-provisioning.md) uses the current
+  association between the verified provider identity and the precise IAM
+  account. A directory import cannot create this link.
 
 ## Docs
 
