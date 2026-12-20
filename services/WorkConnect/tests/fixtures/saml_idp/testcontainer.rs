@@ -5,17 +5,36 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub async fn start(lab: &mut Lab, origin: &str) -> Result<(String, String, Client)> {
+    edition(lab, origin, Uuid::new_v4(), Edition::Initial).await
+}
+
+pub enum Edition {
+    Initial,
+    Rotated,
+}
+
+pub async fn edition(
+    lab: &mut Lab,
+    origin: &str,
+    namespace: Uuid,
+    edition: Edition,
+) -> Result<(String, String, Client)> {
     let port = free_port()?;
     let base = format!("https://127.0.0.1:{port}/simplesaml/");
     let tls = certificates(102)?;
-    let signing = certificates(103)?;
+    let (seed, mail) = match edition {
+        Edition::Initial => (103, "alex@example.invalid"),
+        Edition::Rotated => (108, "renamed@example.invalid"),
+    };
+    let signing = certificates(seed)?;
     let image = GenericImage::new("cirrusid/simplesamlphp",
         "v2.5.3.1.20261023T014150@sha256:ae33d1faa5ce1ca0171ffb30916261bdb90bc4e734154db254c9735de8696240")
         .with_env_var("WORK_TEST_BASE", &base)
         .with_env_var("WORK_TEST_ORIGIN", origin)
         .with_env_var("SSP_ENABLE_IDP", "true")
         .with_env_var("APACHE_CERT_NAME", "local")
-        .with_env_var("SSP_SECRET_SALT", Uuid::new_v4().to_string())
+        .with_env_var("SSP_SECRET_SALT", namespace.to_string())
+        .with_env_var("WORK_TEST_MAIL", mail)
         .with_env_var("SSP_ADMIN_PASSWORD", Uuid::new_v4().to_string())
         .with_copy_to("/etc/ssl/certs/local.pem", tls.leaf.into_bytes())
         .with_copy_to("/etc/ssl/private/local.key", tls.key.into_bytes())
