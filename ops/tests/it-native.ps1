@@ -48,7 +48,7 @@ function Resolve-ItTestBinary {
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'iam' -and
         $Binary -cin @(
             'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
-            'auth_totp',
+            'auth_totp', 'auth_password_authority',
             'auth_email_password', 'auth_complete_registration', 'auth_password_reset',
             'browser_recovery_race', 'jwks', 'sqs_event_routing_tests', 'user',
             'internal_provider_token', 'password_reset_cooldown',
@@ -85,7 +85,8 @@ if ($IamOpenApi) {
 }
 $testThreads = Resolve-ItTestThreads $env:AIFORALL_IT_TEST_THREADS
 $testBinary = Resolve-ItTestBinary -Suites $Suite -Binary $TestBinary
-if ($testBinary -ceq 'organization_custody') {
+$usesTransit = $testBinary -cin @('organization_custody', 'auth_password_authority')
+if ($usesTransit) {
     if (-not $env:OODHIVE_TEST_BAO -or $env:OODHIVE_TEST_BAO -cnotmatch '^[A-Za-z]:[\\/]' -or
         -not (Test-Path -LiteralPath $env:OODHIVE_TEST_BAO -PathType Leaf)) {
         throw 'Set OODHIVE_TEST_BAO to the verified OpenBao 2.6.2 executable; STOP before runtime'
@@ -98,7 +99,7 @@ if ($testBinary -ceq 'organization_custody') {
 # its fresh fixture ledgers, never a name match or a before/after inventory diff.
 Get-Command cargo -ErrorAction Stop | Out-Null
 Get-Command docker -ErrorAction Stop | Out-Null
-if ($IamOpenApi -or $testBinary -ceq 'organization_custody') {
+if ($IamOpenApi -or $usesTransit) {
     # Check Docker CLI metadata without contacting an Engine. The shared
     # inventory and testcontainers must not follow remote host overrides.
     if ($env:DOCKER_HOST -or $env:TESTCONTAINERS_HOST_OVERRIDE -or $env:TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE) {
@@ -358,9 +359,9 @@ try {
                 )
                 & cargo @cargoArgs 2>&1
             }
-            elseif ($testBinary -ceq 'organization_custody') {
+            elseif ($usesTransit) {
                 $cargoArgs = @(
-                    'test', '--locked', '-p', 'hive-service', '--test', 'organization_custody',
+                    'test', '--locked', '-p', $packages[$selected], '--test', $testBinary,
                     '--', '--include-ignored', '--nocapture'
                 )
                 & cargo @cargoArgs 2>&1

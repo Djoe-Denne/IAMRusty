@@ -8,6 +8,21 @@ from ops.tests import test_minimal_native_openbao as bao
 class NativeBrowserDeclarationsTests(unittest.TestCase):
     render = bao.NativeOpenBaoDeclarationsTests.render
 
+    def test_password_workers_have_an_explicit_workspace_and_read_only_configuration(self):
+        objects = self.render("applications.enabled=true", "buildTag=browser-test", inventory=True)
+        pods = {obj["metadata"]["name"]: obj["spec"]["template"]["spec"]
+                for obj in objects if obj["kind"] == "Deployment"}
+        iam = pods["iam"]["containers"][0]
+        self.assertEqual(iam["resources"]["limits"]["memory"], "1536Mi")
+        self.assertEqual(iam["resources"]["requests"]["memory"], "640Mi")
+        self.assertEqual(pods["hive"]["containers"][0]["resources"]["limits"]["memory"], "512Mi")
+        config, = [mount for mount in iam["volumeMounts"] if mount["name"] == "config"]
+        self.assertTrue(config["readOnly"])
+        self.assertEqual(config["mountPath"], "/app/config")
+        for name, pod in pods.items():
+            mounted = [v.get("secret", {}).get("secretName") for v in pod.get("volumes", [])]
+            self.assertEqual("kind-local-iam-config" in mounted, name == "iam")
+
     def test_oauth_uses_a_scoped_token_file_without_generated_service_env(self):
         objects = self.render(
             "applications.enabled=true",

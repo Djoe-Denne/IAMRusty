@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T08:40:20Z'
+updated_date: '2026-12-20T15:21:46Z'
 labels:
   - enterprise
   - epic
@@ -12,7 +12,7 @@ dependencies: []
 documentation:
   - docs/adr/0305-account-identity-trust-domain.md
   - docs/adr/0314-principal-authority-through-openfga.md
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - docs/contracts/enterprise-delivery.md
 ordinal: 44000
 ---
@@ -59,7 +59,7 @@ Sign-in, provisioning, authorization and data encryption are separate decisions.
 - [STORY-034.01 — Rotate key versions and prove backup recovery](story-034.01%20-%20Rotate-key-versions-and-prove-backup-recovery.md)
 - [STORY-035.01 — Enforce immediate KMS withdrawal and verified restoration](story-035.01%20-%20Enforce-immediate-KMS-withdrawal-and-verified-restoration.md)
 
-References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
+References: [Account and trust domains](../../../../../../docs/adr/0305-account-identity-trust-domain.md) · [Principal and permissions](../../../../../../docs/adr/0314-principal-authority-through-openfga.md) · [Organization data protection](../../../../../../docs/contracts/organization-custody.md)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Implementation Notes
@@ -80,4 +80,6 @@ The [fresh directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/ru
 The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) accepted all 17 cases, 524 checks and 563 requests on c64cb746 (922677ca with base 37a5ea7f). It confirmed the directory and custody writer effects, including two interrupted SAML flows and no outstanding payloads. Both cleanups and SAN restoration passed. The separate final revision check failed when #153 advanced master. Repeat against the new merge; this result does not qualify Microsoft, hardware custody, separate AI or messaging services.
 
 The [updated custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) passed both jobs on ad0a25c9 (f09c7501 with base 4188f1ff; CI producer 50599394373 attempt 1). Confirmed 17/17 cases, 524/524 named checks, 563 requests, 52 custody controls, the three browser sandbox observations, exact directory and custody writer effects, certificate restoration and independent cleanup. Prior failed attempts remain recorded separately.
+
+2026-12-20: The owner approved both Chromium galleries: eight directory states and twenty organization protection states, across three appearances at 360 and 1280 pixels. The accounts, directories and provider responses in these previews were synthetic. This supersedes earlier pending visual review notes. The [combined functional run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50640209605) separately passed 557 checks on merge 8bbbcea2. Microsoft AD DS, managed Windows sign-in and independent data services remain outstanding.
 <!-- SECTION:NOTES:END -->

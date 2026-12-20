@@ -202,39 +202,40 @@ async fn b03_unknown_and_wrong_password_have_identical_rejection_without_admissi
                 Some("browserrejection"),
             )
             .await?;
-            let mut rejections = Vec::new();
-            for email in [known, "browser-unknown@example.invalid"] {
-                let mut browser = BrowserSession::new(client.clone(), &base)?;
-                let refused = browser
-                    .signed(Method::POST, "password")
-                    .await?
-                    .json(&json!({"email": email, "password": "BrowserFixture-Wrong1a!"}))
-                    .send()
-                    .await?;
-                let rejected =
-                    error(refused, StatusCode::UNAUTHORIZED, "invalid_credentials").await?;
-                ensure!(
-                    !browser.has_session(),
-                    "B03 pending challenge must not authenticate"
-                );
-                let account = browser.request(Method::GET, "account").send().await?;
-                error(account, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
-                let challenge = browser
-                    .request(Method::POST, "challenge")
-                    .json(&json!({"operation": "account"}))
-                    .send()
-                    .await?;
-                error(challenge, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
-                rejections.push(rejected);
-            }
+            let oversized = format!("{}x", "é".repeat(2048));
             let expected = json!({"error": {
                 "code": "invalid_credentials",
                 "message": "The email address or password is incorrect.",
             }});
-            ensure!(
-                rejections.len() == 2 && rejections.iter().all(|body| body == &expected),
-                "B03 unknown email and wrong password must return identical generic rejection"
-            );
+            for email in [known, "browser-unknown@example.invalid"] {
+                for password in ["BrowserFixture-Wrong1a!", "", oversized.as_str()] {
+                    let mut browser = BrowserSession::new(client.clone(), &base)?;
+                    let refused = browser
+                        .signed(Method::POST, "password")
+                        .await?
+                        .json(&json!({"email": email, "password": password}))
+                        .send()
+                        .await?;
+                    let rejected =
+                        error(refused, StatusCode::UNAUTHORIZED, "invalid_credentials").await?;
+                    ensure!(
+                        rejected == expected,
+                        "B03 must return the same generic refusal"
+                    );
+                    ensure!(
+                        !browser.has_session(),
+                        "B03 pending challenge must not authenticate"
+                    );
+                    let account = browser.request(Method::GET, "account").send().await?;
+                    error(account, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+                    let challenge = browser
+                        .request(Method::POST, "challenge")
+                        .json(&json!({"operation": "account"}))
+                        .send()
+                        .await?;
+                    error(challenge, StatusCode::UNAUTHORIZED, "session_unavailable").await?;
+                }
+            }
             Ok(())
         }),
     )

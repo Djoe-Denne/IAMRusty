@@ -4,16 +4,15 @@ title: Define organization encryption coverage and recovery boundaries
 status: Done
 assignee: []
 created_date: '2026-12-12T15:59:54Z'
-updated_date: '2026-12-20T02:18:07Z'
+updated_date: '2026-12-20T14:32:01Z'
 labels:
   - enterprise
   - technical
 dependencies: []
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - docs/adr/0306-hive-iam-configuration-signature.md
   - https://docs.cloud.google.com/kms/docs/envelope-encryption
-  - docs/contracts/organization-custody.md
 parent_task_id: STORY-032
 type: spike
 ordinal: 68000
@@ -27,9 +26,9 @@ Map protected content and derivatives to owners and storage paths. Relate this w
 **Covers:** [STORY-032](story-032%20-%20Choose-who-controls-encryption-when-I-create-an-organization.md), E1–E4. **Relative effort:** M.
 
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
-- Related: [STORY-022.01](story-022.01%20-%20Inventory-cryptographic-use-and-freeze-the-SECURITY-MAX-evidence-envelope.md), [STORY-022.05](story-022.05%20-%20Qualify-the-SECURITY-MAX-TLS-encryption-and-key-custody-profiles.md)
+- Related: [STORY-022.01](story-022.01%20-%20Document-cryptographic-boundaries-and-key-ownership.md), [STORY-022.05](story-022.05%20-%20Protect-Transit-connections-and-separate-key-custody.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Separate organization signing contract](../../../../../../docs/adr/0306-hive-iam-configuration-signature.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [Separate organization signing contract](../../../../../../docs/adr/0306-hive-iam-configuration-signature.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

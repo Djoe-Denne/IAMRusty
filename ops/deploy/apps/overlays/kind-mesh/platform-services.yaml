@@ -194,12 +194,14 @@ spec:
         app.kubernetes.io/component: platform
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
       containers:
         - name: iam
           image: aiforall-iam-service:latest
           resources:
-            requests: {cpu: 100m, memory: 128Mi}
-            limits: {cpu: "1", memory: 512Mi}
+            requests: {cpu: 100m, memory: 1152Mi}
+            limits: {cpu: "1", memory: 1536Mi}
           readinessProbe:
             httpGet: {path: /iam/ready, port: http}
             periodSeconds: 5
@@ -219,6 +221,28 @@ spec:
               value: envoy-mesh
             - name: IAM_QUEUE__ENABLED
               value: "false"
+            - name: IAM_PASSWORD_VERIFIER__PROFILE
+              value: standard
+            - name: IAM_PASSWORD_VERIFIER__TLS_GROUP
+              value: X25519MLKEM768
+            - name: IAM_PASSWORD_VERIFIER__WORKERS
+              value: "2"
+            - name: IAM_PASSWORD_VERIFIER__CA_FILE
+              value: /run/iam-verifier/ca.crt
+            - name: IAM_PASSWORD_VERIFIER__TOKEN_FILE
+              value: /run/iam-verifier/token
+            - name: IAM_PASSWORD_VERIFIER__ORIGIN
+              valueFrom:
+                secretKeyRef: {name: iam-password-verifier, key: origin}
+            - name: IAM_PASSWORD_VERIFIER__KEY_ID
+              valueFrom:
+                secretKeyRef: {name: iam-password-verifier, key: key-id}
+            - name: IAM_PASSWORD_VERIFIER__VERSION
+              valueFrom:
+                secretKeyRef: {name: iam-password-verifier, key: version}
+            - name: IAM_PASSWORD_VERIFIER__PREVIOUS_UNTIL
+              valueFrom:
+                secretKeyRef: {name: iam-password-verifier, key: previous-until, optional: true}
           ports:
             - name: http
               containerPort: 8080
@@ -231,6 +255,9 @@ spec:
             periodSeconds: 5
             failureThreshold: 36
           volumeMounts:
+            - name: password-verifier
+              mountPath: /run/iam-verifier
+              readOnly: true
             - name: config
               mountPath: /app/config/development.toml
               subPath: development.toml
@@ -253,6 +280,13 @@ spec:
             seccompProfile:
               type: RuntimeDefault
       volumes:
+        - name: password-verifier
+          secret:
+            secretName: iam-password-verifier
+            defaultMode: 0440
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: token, path: token}
         - name: config
           configMap:
             name: iam-dev-config

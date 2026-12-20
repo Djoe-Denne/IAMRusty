@@ -4,7 +4,7 @@ title: Qualify an organization-scoped external KMS connection
 status: Done
 assignee: []
 created_date: '2026-12-12T15:59:54Z'
-updated_date: '2026-12-20T13:24:06Z'
+updated_date: '2026-12-20T14:32:03Z'
 labels:
   - enterprise
   - technical
@@ -13,7 +13,7 @@ dependencies:
 documentation:
   - docs/adr/0307-workload-identity-port.md
   - https://docs.cloud.google.com/kms/docs/ekm
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
 parent_task_id: STORY-033
 type: task
 ordinal: 70000
@@ -27,10 +27,10 @@ Specify the key-reference, capability and authorization contract for a customer-
 **Covers:** [STORY-033](story-033%20-%20Connect-my-enterprises-external-KMS.md), E1–E3. **Relative effort:** L.
 
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
-- Related: [STORY-022.05](story-022.05%20-%20Qualify-the-SECURITY-MAX-TLS-encryption-and-key-custody-profiles.md)
+- Related: [STORY-022.05](story-022.05%20-%20Protect-Transit-connections-and-separate-key-custody.md)
 - Depends on: [STORY-032.01](story-032.01%20-%20Define-organization-encryption-coverage-and-recovery-boundaries.md)
 
-References: [Workload identity](../../../../../../docs/adr/0307-workload-identity-port.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm) · [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md)
+References: [Workload identity](../../../../../../docs/adr/0307-workload-identity-port.md) · [External key custody example](https://docs.cloud.google.com/kms/docs/ekm) · [Organization data protection](../../../../../../docs/contracts/organization-custody.md)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

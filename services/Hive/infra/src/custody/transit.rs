@@ -4,10 +4,10 @@ use crate::iam::directory_enrollment::read_local_file;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use hive_configuration::custody::TransitProfile;
 use hive_domain::port::custody::{Fault, Mode};
-use reqwest::{header::HeaderValue, redirect::Policy, Client, StatusCode, Url};
+use reqwest::{header::HeaderValue, Client, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, time::Duration};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -74,25 +74,9 @@ fn id(value: &str) -> Result<Uuid, Fault> {
         .ok_or(Fault::Ineligible)
 }
 
-fn client(ca_file: &str) -> Option<Client> {
-    let bytes = read_local_file(ca_file, 65536).ok()?;
-    let roots = reqwest::Certificate::from_pem_bundle(&bytes).ok()?;
-    if roots.is_empty() {
-        return None;
-    }
-    let mut builder = Client::builder()
-        .use_rustls_tls()
-        .https_only(true)
-        .no_proxy()
-        .tls_built_in_root_certs(false)
-        .redirect(Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(4));
-    for root in roots {
-        builder = builder.add_root_certificate(root);
-    }
-    builder.build().ok()
+fn client(profile: &TransitProfile) -> Option<Client> {
+    let bytes = read_local_file(&profile.ca_file, 65_536).ok()?;
+    transit_transport::client(&profile.tls_group, &bytes)
 }
 
 #[derive(Deserialize)]
@@ -200,6 +184,7 @@ impl Transit {
         };
         let organization = profile.organization.as_deref().map(id).transpose()?;
         if origin.scheme() != "https"
+            || profile.tls_group != transit_transport::BASELINE
             || !origin.has_host()
             || origin.origin().ascii_serialization() != profile.origin
             || profile.key.is_empty()
@@ -223,7 +208,7 @@ impl Transit {
             organization,
             origin,
             key: profile.key.clone(),
-            client: client(&profile.ca_file),
+            client: client(profile),
             token_file: profile.token_file.clone(),
         })
     }

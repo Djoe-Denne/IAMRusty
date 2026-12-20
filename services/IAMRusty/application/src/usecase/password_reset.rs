@@ -141,9 +141,14 @@ where
 /// Password service trait for dependency injection
 #[async_trait]
 pub trait PasswordService: Send + Sync {
-    async fn hash_password(&self, password: &str) -> Result<String, PasswordResetError>;
-    async fn verify_password(&self, password: &str, hash: &str)
-        -> Result<bool, PasswordResetError>;
+    async fn hash_password(&self, user: Uuid, password: &str)
+        -> Result<String, PasswordResetError>;
+    async fn verify_password(
+        &self,
+        user: Uuid,
+        password: &str,
+        hash: &str,
+    ) -> Result<bool, PasswordResetError>;
 }
 
 impl<UR, UER, PRTR, EP, PS> PasswordResetUseCaseImpl<UR, UER, PRTR, EP, PS>
@@ -319,7 +324,7 @@ where
         if let Some(password_hash) = &user.password_hash {
             if !self
                 .password_service
-                .verify_password(&current_password, password_hash)
+                .verify_password(user_id, &current_password, password_hash)
                 .await?
             {
                 return Err(PasswordResetError::IncorrectCurrentPassword);
@@ -329,7 +334,10 @@ where
         }
 
         // Hash new password
-        let password_hash = self.password_service.hash_password(&new_password).await?;
+        let password_hash = self
+            .password_service
+            .hash_password(user_id, &new_password)
+            .await?;
 
         self.session_writer
             .as_ref()
@@ -389,7 +397,7 @@ where
         // Hash new password
         let password_hash = self
             .password_service
-            .hash_password(&request.new_password)
+            .hash_password(token.user_id, &request.new_password)
             .await?;
 
         self.session_writer

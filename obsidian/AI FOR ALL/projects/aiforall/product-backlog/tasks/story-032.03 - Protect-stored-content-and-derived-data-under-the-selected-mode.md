@@ -4,7 +4,7 @@ title: Protect stored content and derived data under the selected mode
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T13:32:44Z'
+updated_date: '2026-12-20T14:32:02Z'
 labels:
   - enterprise
   - technical
@@ -12,7 +12,7 @@ dependencies:
   - STORY-032.02
   - STORY-033.01
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/envelope-encryption
 parent_task_id: STORY-032
 type: task
@@ -29,7 +29,7 @@ Apply the approved coverage matrix at data owners and processing boundaries. Giv
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
 - Depends on: [STORY-032.02](story-032.02%20-%20Apply-the-selected-encryption-mode-during-organization-creation.md), [STORY-033.01](story-033.01%20-%20Qualify-an-organization-scoped-external-KMS-connection.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

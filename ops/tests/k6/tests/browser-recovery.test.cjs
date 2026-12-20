@@ -12,7 +12,8 @@ const source = ['lib/summary.js', 'scenarios/auth/browser-recovery-cutoff.js']
   .replace('export default async function ()', 'async function runCase()')
   .replace(/^export /gm, '');
 
-async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 503, unsolicitedNotice = false,
+async function exercise({ cutoffStatus = 403, cutoffDelay = 0, confirmationDelay = 1_000,
+  outageStatus = 503, unsolicitedNotice = false,
   observations = [] } = {}) {
   const account = { id: 'id', email: 'account@example.invalid', password: 'Old-password' };
   const records = new Map();
@@ -34,7 +35,7 @@ async function exercise({ cutoffStatus = 403, cutoffDelay = 0, outageStatus = 50
     open: () => JSON.stringify({ run_id: 'run', token: 't'.repeat(32), new_password: 'a'.repeat(32) }),
     http: { post: () => {
       resetStarted = now;
-      now += 1_000;
+      now += confirmationDelay;
       resetReceived = now;
       return reply(200, { message: 'confirmed' });
     } },
@@ -99,6 +100,22 @@ test('cutoff uses unused proofs and measures both bounds on the reset commit', {
   await assert.rejects(exercise({ cutoffDelay: 1_001 }), /cutoff-before-five-seconds/);
   await assert.rejects(exercise({ outageStatus: 403 }), /unavailable-authority-refuses-without-identity/);
   await assert.rejects(exercise({ unsolicitedNotice: true }), /reset-alone-omits-recommendation/);
+});
+
+test('slow hashing leaves the original five-second refusal deadline intact', async () => {
+  const slow = { confirmationDelay: 1_655 };
+  const { submissions, resetStarted, resetReceived } = await exercise(slow);
+  assert.equal(submissions[0].start, resetReceived);
+  assert.equal(submissions[1].start, resetReceived + 3_000);
+  assert.equal(submissions[1].start - resetStarted, 4_655);
+  assert.equal(submissions[2].start, resetReceived + 5_000);
+  await assert.rejects(exercise({ ...slow, cutoffStatus: 200 }), /cutoff-before-five-seconds/);
+  await exercise({ ...slow, cutoffDelay: 345 });
+  await assert.rejects(exercise({ ...slow, cutoffDelay: 346 }), /cutoff-before-five-seconds/);
+  const capped = await exercise({ confirmationDelay: 2_500 });
+  assert.equal(capped.submissions[1].start - capped.resetStarted, 4_750);
+  await assert.rejects(exercise({ confirmationDelay: 2_500, cutoffDelay: 251 }), /cutoff-before-five-seconds/);
+  await assert.rejects(exercise({ confirmationDelay: 5_001 }), /cutoff-before-five-seconds/);
 });
 
 test('cutoff reports distinguish a slow denial from an admission without exposing account data', async () => {

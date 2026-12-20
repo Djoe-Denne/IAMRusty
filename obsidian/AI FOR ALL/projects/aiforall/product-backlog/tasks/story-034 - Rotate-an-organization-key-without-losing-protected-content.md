@@ -1,10 +1,10 @@
 ---
 id: STORY-034
 title: Rotate an organization key without losing protected content
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-20T08:40:23Z'
+updated_date: '2026-12-20T15:21:49Z'
 labels:
   - enterprise
   - business
@@ -14,7 +14,7 @@ references:
     obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/envelope-encryption
 ordinal: 55000
 ---
@@ -27,7 +27,7 @@ As the key administrator, I want to change the active key version while retainin
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
 - Technical work: [STORY-034.01](story-034.01%20-%20Rotate-key-versions-and-prove-backup-recovery.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -45,4 +45,12 @@ Rotation qualification tracked in STORY-034.01. New-write selection, historical 
 E1–E3: [auth-organization-custody](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) verified the switch before migration completion, subsequent writes, old dependencies, resumable rewrap and both snapshot generations. The native destruction control recorded an irrecoverable old-version dependency. The administrative Web view distinguishes switch, outstanding dependencies and completion. Updated merge and visual review remain open.
 
 Rotation, dependency tracking and application snapshot recovery passed on [ad0a25c9](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599). The user-facing migration progress and recovery views await visual acceptance.
+
+2026-12-20: The owner approved the synthetic rotation, partial loss and surviving-data views. The [hosted campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565) on merge c36ea9a9 separately verified the version switch, interruption, recovery, loss of a record and a backup copy, and rotation of the surviving dependencies.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+New writes follow the verified version. Rotation resumes in bounded batches. The administration view distinguishes remaining work from permanent loss, and the service refuses to certify an incomplete restore.
+<!-- SECTION:FINAL_SUMMARY:END -->

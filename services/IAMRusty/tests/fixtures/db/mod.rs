@@ -50,13 +50,16 @@ impl DbFixtures {
         username: Option<&str>,
     ) -> Result<users::UserFixture, DbErr> {
         // Hash the password
-        let password_service = PasswordService::new();
+        let password_service = PasswordService::fixture();
+        let id = uuid::Uuid::new_v4();
         let password_hash = password_service
-            .hash_password(password)
+            .hash_password(id, password)
+            .await
             .map_err(|e| DbErr::Custom(format!("Failed to hash password: {e}")))?;
 
         // Create user
         let user = Self::user()
+            .id(id)
             .username(username.unwrap_or("testuser").to_string())
             .password_hash(password_hash)
             .commit(db.clone())

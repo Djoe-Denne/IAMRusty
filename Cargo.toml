@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     # Core shared crates
     "crates/browser-session-proof",
+    "crates/password-kdf",
+    "crates/transit-transport",
     "crates/platform-user-auth",
     "crates/iam-events",
     "crates/idp-connect-contract",
@@ -116,7 +118,7 @@ openidconnect = { version = "4.0.0", features = ["reqwest"] }
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 
 # Password hashing
-argon2 = "0.5.3"
+argon2 = { version = "=0.5.3", default-features = false, features = ["zeroize"] }
 
 # Events/Kafka — disabled on Windows: rdkafka-sys clones librdkafka and needs Unix `cp`/`configure`.
 # rustycog-framework 0.1.1 tied Kafka to feature `events`. Local path patch `rustycog/` splits it
@@ -213,6 +215,7 @@ incremental = true
 # without altering workspace debug symbols, lint checks, or LLVM source coverage.
 [profile.dev.package]
 argon2 = { opt-level = 3 }
+password-kdf = { opt-level = 3 }
 rsa = { opt-level = 3 }
 num-bigint-dig = { opt-level = 3 }
 num-bigint = { opt-level = 3 }

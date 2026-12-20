@@ -4,7 +4,7 @@ title: Choose who controls encryption when I create an organization
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T08:40:22Z'
+updated_date: '2026-12-20T15:21:48Z'
 labels:
   - enterprise
   - business
@@ -14,7 +14,7 @@ references:
     obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks/story-023 -
     Enterprise-sign-in-directory-access-and-organization-encryption.md
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - docs/adr/0306-hive-iam-configuration-signature.md
 ordinal: 53000
 ---
@@ -28,7 +28,7 @@ As an organization creator, I want to choose a shared platform-managed key, a de
 - Related: [STORY-022](story-022%20-%20Modernize-and-enforce-oodhive-cryptography.md)
 - Technical work: [STORY-032.01](story-032.01%20-%20Define-organization-encryption-coverage-and-recovery-boundaries.md), [STORY-032.02](story-032.02%20-%20Apply-the-selected-encryption-mode-during-organization-creation.md), [STORY-032.03](story-032.03%20-%20Protect-stored-content-and-derived-data-under-the-selected-mode.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Separate organization signing contract](../../../../../../docs/adr/0306-hive-iam-configuration-signature.md)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [Separate organization signing contract](../../../../../../docs/adr/0306-hive-iam-configuration-signature.md)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -47,4 +47,6 @@ Delivery in progress: explicit creation intent and provider-gated first write. Q
 E1 and E3: the Web scenarios and [auth-organization-custody](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) exercised selection, effective mode, pending setup, refusal and explicit activation. No fallback key was selected. E2 and E4 have actual project and search evidence plus a generic encrypted-record test; the absent independent backends remain outside the verified boundary. See docs/contracts/organization-custody.md and STORY-032.03.
 
 Latest accepted [custody run](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) on ad0a25c9: effective modes, readiness and real encrypted project content verified. No external inference, vector or messaging integration was added by this evidence.
+
+2026-12-20: The owner approved the synthetic creation and administration views. The [deployed custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565) passed all 71 organization checks on merge c36ea9a9. Independent messaging, attachments, vector and AI integrations remain outside the verified scope of E2 and E4.
 <!-- SECTION:NOTES:END -->

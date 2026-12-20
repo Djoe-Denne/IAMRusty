@@ -62,12 +62,30 @@ paused logical apply worker and its catch-up, and an isolated interval when the
 authoritative read is unavailable. The k6 scenario checks the five-second
 cutoff against independent sessions. The first refusal must arrive within
 five seconds of starting confirmation, a conservative bound on the commit.
+The first probe starts at four seconds or, for a slower reset, three seconds
+after confirmation returns, capped at 4.75 seconds from the request start.
+This accounts for hashing before commit and the
+[three-second replica proof lifetime](../../../../docs/contracts/password-recovery-replica-admission.md).
+The cap reserves 250 ms for the edge. An admission, expired proof or refusal
+received after the original five-second deadline still fails. A separate
+device must also be refused at least five seconds after confirmation returns.
 On failure, the parent can retain the status, elapsed confirmation and
 probe times, and flags for proof lifetime and edge refusal. These fields
 cannot turn a failing check into a pass. The SAN case restores the good
 certificate even if the bad phase fails.
 
-`auth-browser-password-binding` also exercises the signed-in password change
+The IAM fixture uses an independent, disposable OpenBao 2.6.2 store and
+TLS identity. Only its restricted HMAC and verification role reaches IAM.
+Two fixed 512 MiB Argon2id slots require a 1536 MiB container limit including
+service overhead. The hosted run is a functional test, not a capacity result.
+`auth-browser-password-binding` verifies a protected writer record, suspends
+the role, requires HTTP 503 with no new session or failure debit, and reads
+the existing session. While the role is unavailable, empty and oversized
+passwords must receive the same generic 401 for a known and an unknown
+account. A second one-use operator step checks the writer and restores the role.
+The parent exports only aggregate counts and never exports a verifier.
+
+The case also exercises the signed-in password change
 through the browser-only POST route. After an incorrect current password, it
 retries with the original password, reads the account in the same session,
 signs out and signs back in with the new password. The IAM integration test
@@ -529,15 +547,17 @@ bridge test does not qualify the IAM enterprise sign-in journey.
 `campaign.py:shard_cases`:
 
 - `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases
-  including restoration, `auth-oauth-browser` and any other unassigned cases.
-- `browser-account`: publishes `auth-browser-signup-setup`, then runs
-  `auth-provider-link-email`, `auth-profile-email-request`,
+  and `auth-oauth-browser`. This shard owns the SAN restoration proof
+  and receives new standard cases without an explicit assignment.
+- `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
+  then runs `auth-provider-link-email`, `auth-profile-email-request`,
   `auth-profile-email-confirm`, `auth-browser-totp`, `auth-browser-password-binding`
-  and `auth-browser-recovery-cutoff`.
-- `enterprise-work`: seeds its own run-scoped signup accounts
-  (`publish_case=False`), runs `auth-browser-logout`, `auth-work-organizations`,
+  and `auth-browser-recovery-cutoff`. It owns the `password_binding` writer checks.
+- `enterprise-work`: creates its own accounts via the same signup API
+  (`publish_case=False`), then runs `auth-browser-logout`, `auth-work-organizations`,
   `auth-organization-custody`, the standalone `work-connect-browser` Chromium
-  pilot and `auth-work-ldap`.
+  pilot and `auth-work-ldap` in catalogue order. The `custody` checks use
+  the organization owner created in this shard before any directory grants.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as

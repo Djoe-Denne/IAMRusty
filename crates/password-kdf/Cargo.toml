@@ -1,0 +1,15 @@
+[package]
+name = "password-kdf"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Fixed oodhive Argon2id parameters and operation-local workspace"
+
+[lints]
+workspace = true
+
+[dependencies]
+argon2.workspace = true
+rand.workspace = true
+zeroize = "=1.8.2"

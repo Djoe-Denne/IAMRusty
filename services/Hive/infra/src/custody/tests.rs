@@ -18,11 +18,15 @@ fn choices_bind_one_explicit_key_and_never_adopt_another_organization() {
         organization: Some(organization.to_string()),
         mode: "enterprise".into(),
         origin: "https://transit.invalid".into(),
+        tls_group: "X25519MLKEM768".into(),
         key: "scoped".into(),
         ca_file: "not-mounted.crt".into(),
         token_file: "not-mounted.token".into(),
     };
     let registry = Registry::new(std::slice::from_ref(&profile)).unwrap();
+    let mut unsupported = profile.clone();
+    unsupported.tls_group = "SecP384r1MLKEM1024".into();
+    assert!(Registry::new(&[unsupported]).is_err());
     assert!(registry
         .select(organization, Mode::Enterprise, Some(reference))
         .is_ok());

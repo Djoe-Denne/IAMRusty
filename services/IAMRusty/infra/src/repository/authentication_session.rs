@@ -64,6 +64,31 @@ impl AuthenticationSessionWriter for SeaOrmAuthenticationSessionWriter {
             .map_err(storage_error)
     }
 
+    async fn upgrade_password_binding(
+        &self,
+        user_id: Uuid,
+        expected_epoch: u64,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<bool, DomainError> {
+        let changed = self
+            .writer
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE users SET password_hash=$4, updated_at=clock_timestamp()
+             WHERE id=$1 AND auth_epoch=$2 AND password_hash=$3 AND NOT password_sign_in_disabled",
+                [
+                    user_id.into(),
+                    expected_epoch.to_string().into(),
+                    expected.to_owned().into(),
+                    replacement.to_owned().into(),
+                ],
+            ))
+            .await
+            .map_err(storage_error)?;
+        Ok(changed.rows_affected() == 1)
+    }
+
     async fn record_password_mismatch(
         &self,
         user_id: Uuid,

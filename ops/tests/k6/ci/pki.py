@@ -44,6 +44,7 @@ def identities(run_id, *, companion_mesh=False):
         names["directory"] = ["DNS:" + name + "-directory" + suffix]
         names["scim"] = ["IP:127.0.0.1"]
         names["transit"] = ["DNS:" + name + "-transit" + suffix, "IP:127.0.0.1"]
+        names["verifier"] = ["DNS:" + name + "-verifier" + suffix, "IP:127.0.0.1"]
     return names
 
 

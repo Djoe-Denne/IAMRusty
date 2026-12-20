@@ -23,6 +23,24 @@ helm template kind-local ops/deploy/charts/kind-minimal --namespace aiforall-loc
 helm template kind-local ops/deploy/charts/kind-minimal --namespace aiforall-local-full -f ops/deploy/build/targets.json --set applications.enabled=true --set buildTag=local-example
 ```
 
+## IAM password protection
+
+For a fresh deployment, put the `[password_verifier]` section in the
+operator's `apps/iam/development.toml`. Use the
+[IAM example](../../../../services/IAMRusty/config/example.toml) with the
+actual HTTPS origin, independent key identifier and current version.
+Place the restricted role file and its dedicated CA certificate in the
+same private `apps/iam` directory, using `/app/config/password.token` and
+`/app/config/verifier-ca.crt` as the mounted paths. Only IAM receives that
+directory. Never put the role credential or the underlying key in chart
+values. Provision the HMAC service separately from the local KV bootstrap.
+
+Use two workers for this chart. Each admitted derivation reserves 512 MiB;
+the IAM limit is 1536 MiB including the service. An absent profile prevents
+startup; loss of provider authorization prevents a new password decision.
+See the [verifier contract](../../../../docs/contracts/password-verifier.md)
+for the role, rotation and recovery procedure.
+
 ## Déclarations
 
 - `applications.enabled` : onze Deployments de calcul déclarés, dont trois

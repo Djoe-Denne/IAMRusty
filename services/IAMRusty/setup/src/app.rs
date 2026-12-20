@@ -397,7 +397,7 @@ struct IamSigningPool {
     outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
 }
 
-fn setup_iam_identity_stack(
+async fn setup_iam_identity_stack(
     config: &AppConfig,
     db_pool: &DbConnectionPool,
     signing_registry: Arc<SeaOrmSigningKeyRegistry>,
@@ -417,7 +417,9 @@ fn setup_iam_identity_stack(
             &config.work_connections,
         )?);
     }
-    let password_service = Arc::new(PasswordService::new());
+    let password_service = Arc::new(
+        PasswordService::configured(&config.password_verifier, config.security.mode).await?,
+    );
     let password_service_adapter = Arc::new(PasswordServiceAdapter::new(password_service.clone()));
     Ok((
         repos,
@@ -697,7 +699,7 @@ where
     } = open_iam_signing_pool(&config, event_publisher.clone(), signing_keys).await?;
 
     let (repos, idp, oauth_clients, password_service, password_service_adapter) =
-        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone(), fixture_idp)?;
+        setup_iam_identity_stack(&config, &db_pool, signing_registry.clone(), fixture_idp).await?;
 
     let (http_verifier_auth, _inline_jwks, token_service, registration_token_service, signer_ctx) =
         setup_jwt(&config, db_write.clone(), signing_registry.clone()).await?;

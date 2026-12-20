@@ -155,6 +155,17 @@ def shard_public_fixtures(shards_root):
 
 
 class ReportingTests(unittest.TestCase):
+    def test_password_qualification_requires_exact_writer_counts(self):
+        for field, value in (("protected", True), ("protected", 0), ("failures", 1), ("active", 1)):
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "source"
+                public_fixture(source)
+                correlation = json.loads((source / "correlation.json").read_text(encoding="utf-8"))
+                correlation["password_binding"][field] = value
+                dump(source, "correlation.json", correlation)
+                self.assertEqual(project(root)["status"], "failed")
+
     def test_project_publishes_the_parent_verdict_for_the_workflow_gate(self):
         for expected in ("passed", "incomplete"):
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
@@ -268,6 +279,20 @@ class ReportingTests(unittest.TestCase):
                 self.assertEqual(merged["verdict"], "FAIL")
                 metric = project(root)
                 self.assertNotEqual(metric["status"], "passed")
+
+    def test_shard_cannot_supply_another_shards_protection_evidence(self):
+        for owner, key in (("browser-account", "password_binding"), ("enterprise-work", "custody")):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                shards = root / "shards"
+                shard_public_fixtures(shards)
+                source = shards / f"k6-e2e-shard-{owner}-123-1"
+                correlation = json.loads((source / "correlation.json").read_text(encoding="utf-8"))
+                del correlation[key]
+                dump(source, "correlation.json", correlation)
+                r.merge_shards(shards, root / "source", H, SHA)
+                self.assertNotEqual(project(root)["status"], "passed")
+
     def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
         for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
                         "bridge-for-ldap", "extra-grant", "retained-credential"):

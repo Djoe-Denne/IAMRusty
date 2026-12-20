@@ -27,7 +27,7 @@ CASE_STORIES = {
     "auth-envoy-san-bad": ("Platform & Transport", ("STORY-020",)),
     "auth-envoy-san-restored": ("Platform & Transport", ("STORY-020",)),
     "auth-browser-signup-setup": ("Account & Authentication", ("STORY-001",)),
-    "auth-browser-password-binding": ("Account & Authentication", ("STORY-002", "STORY-010.01")),
+    "auth-browser-password-binding": ("Account & Authentication", ("STORY-002", "STORY-010.01", "STORY-022.02")),
     "auth-browser-recovery-cutoff": ("Account & Authentication", ("STORY-003", "STORY-003.03")),
     "auth-browser-totp": ("Account & Authentication", ("STORY-004",)),
     "auth-provider-link-email": ("Account & Authentication", ("STORY-005", "STORY-005.01", "STORY-005.02")),
@@ -47,6 +47,7 @@ CASE_STORIES = {
 }
 CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
                      browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,
+                     password_binding=evidence.PASSWORD_BINDING_CORRELATION,
                      browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
                      custody=evidence.CUSTODY_CORRELATION,
                      link_email=evidence.LINK_EMAIL_CORRELATION,
@@ -222,6 +223,7 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
                       and all(evidence.integer(value) for value in correlation["ldap"].values())
                       and all(evidence.integer(value) for value in correlation["custody"].values())
                       and all(evidence.integer(value) for value in correlation["browser_logout"].values())
+                      and all(evidence.integer(value) for value in correlation["password_binding"].values())
                       and all(evidence.integer(value) for value in correlation["link_email"].values()))
     all_cases_accepted = source_ok and len(accepted) == len(evidence.CASES)
     link_state_failed = all_cases_accepted and report.get("diagnostic") == "LINK_EMAIL_DATABASE_EFFECTS"
@@ -540,7 +542,7 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
         elif shard_name == "browser-account":
-            for key in ("browser_recovery", "link_email"):
+            for key in ("browser_recovery", "link_email", "password_binding"):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
         elif shard_name == "enterprise-work":

@@ -4,6 +4,7 @@
 //! connectors and JWT configuration, while re-exporting core configuration utilities from rustycog-config.
 
 pub mod directory_enrollment;
+pub mod password;
 
 // Re-export core configuration from rustycog-config
 pub use rustycog::config::{
@@ -961,6 +962,10 @@ pub struct AppConfig {
     /// Explicit boot-time security and authentication abuse policy.
     #[serde(default)]
     pub security: SecurityConfig,
+    /// Required before serving passwords. The issuer, session and data keys
+    /// are independent of this profile.
+    #[serde(default)]
+    pub password_verifier: password::PasswordVerifier,
     /// Mounted file containing exactly 32 raw bytes dedicated to TOTP encryption.
     #[serde(default)]
     pub totp_key_file: Option<std::path::PathBuf>,
@@ -1129,6 +1134,7 @@ impl ConfigLoader<Self> for AppConfig {
             server: ServerConfig::default(),
             auth: AuthConfig::default(),
             security: SecurityConfig::default(),
+            password_verifier: password::PasswordVerifier::default(),
             totp_key_file: None,
             database: DatabaseConfig::default(),
             idp: IdpConfig::default(),

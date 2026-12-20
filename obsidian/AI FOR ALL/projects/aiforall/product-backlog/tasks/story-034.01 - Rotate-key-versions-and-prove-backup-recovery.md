@@ -4,14 +4,14 @@ title: Rotate key versions and prove backup recovery
 status: Done
 assignee: []
 created_date: '2026-12-12T15:59:55Z'
-updated_date: '2026-12-20T13:32:44Z'
+updated_date: '2026-12-20T14:32:03Z'
 labels:
   - enterprise
   - technical
 dependencies:
   - STORY-032.03
 documentation:
-  - docs/plans/story-022-security-max-qualification.md
+  - docs/contracts/organization-custody.md
   - https://docs.cloud.google.com/kms/docs/envelope-encryption
 parent_task_id: STORY-034
 type: task
@@ -26,10 +26,10 @@ Track the active writing version separately from the versions required by stored
 **Covers:** [STORY-034](story-034%20-%20Rotate-an-organization-key-without-losing-protected-content.md), E1–E3. **Relative effort:** L.
 
 - Epic: [STORY-023](story-023%20-%20Enterprise-sign-in-directory-access-and-organization-encryption.md)
-- Related: [STORY-022.05](story-022.05%20-%20Qualify-the-SECURITY-MAX-TLS-encryption-and-key-custody-profiles.md)
+- Related: [STORY-022.05](story-022.05%20-%20Protect-Transit-connections-and-separate-key-custody.md)
 - Depends on: [STORY-032.03](story-032.03%20-%20Protect-stored-content-and-derived-data-under-the-selected-mode.md)
 
-References: [Cryptographic qualification plan](../../../../../../docs/plans/story-022-security-max-qualification.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
+References: [Organization data protection](../../../../../../docs/contracts/organization-custody.md) · [Envelope encryption example](https://docs.cloud.google.com/kms/docs/envelope-encryption)
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

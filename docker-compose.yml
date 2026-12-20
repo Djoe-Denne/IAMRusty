@@ -168,6 +168,7 @@ services:
   # IdP S2S uses one OAuthConnect listener on oauth-connect-service:8080.
   # HMAC (ADR-0409) authenticates IAM → Connect. Public OAuth callbacks stay on IAM :8080.
   iam-service:
+    mem_limit: 1536m
     build:
       context: .
       dockerfile: services/IAMRusty/Dockerfile
@@ -177,8 +178,17 @@ services:
     env_file:
       - path: services/IAMRusty/.env
         required: false
+      # Infrastructure-only commands must still parse without IAM inputs.
+      # IAM requires the operator metadata and the read-only files at startup.
+      - path: ${OODHIVE_IAM_VERIFIER_DIR:-../oodhive-iam-verifier}/profile.env
+        required: false
     environment:
       - RUN_ENV=development
+      - IAM_PASSWORD_VERIFIER__PROFILE=standard
+      - IAM_PASSWORD_VERIFIER__TLS_GROUP=X25519MLKEM768
+      - IAM_PASSWORD_VERIFIER__WORKERS=2
+      - IAM_PASSWORD_VERIFIER__CA_FILE=/run/iam-verifier/ca.crt
+      - IAM_PASSWORD_VERIFIER__TOKEN_FILE=/run/iam-verifier/token
       # DATABASE_URL is consumed by the sea-orm-migration CLI inside the
       # docker-entrypoint.sh script. The service binary itself reads its
       # database settings from config/development.toml.
@@ -188,6 +198,12 @@ services:
       - IAM_RESET_DELIVERY_TOKEN_FILE=/run/reset-delivery/capability
     volumes:
       - ./services/IAMRusty/config:/app/config
+      - type: bind
+        source: ${OODHIVE_IAM_VERIFIER_DIR:-../oodhive-iam-verifier}/runtime
+        target: /run/iam-verifier
+        read_only: true
+        bind:
+          create_host_path: false
       - ./ops/certs/platform-mesh:/app/certs
       - reset-delivery-capability:/run/reset-delivery:ro
     depends_on:

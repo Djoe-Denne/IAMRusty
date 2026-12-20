@@ -46,7 +46,8 @@ and protected actions. Keep the standalone bridge pilot separate.
 - **030 E1–3 and 031 E1–4:** current decisions honor overlapping rules and
   independent manual grants. A confirmed withdrawal blocks both sources of
   access. Recovery requires a fresh observation, a matching live IAM link
-  and explicit approval. Human review of the administration screens remains open.
+  and explicit approval. The owner accepted the directory administration
+  screens on 2026-12-20.
 
 **Backend k6 E2E: required** for all examples of 029–031. Observe actual
 authorization after directory and SCIM changes, including pre-existing
@@ -126,12 +127,32 @@ comment. The wording was corrected and all 25 local absence checks passed.
   production queue.
 
 **Backend k6 E2E: required** on the updated candidate with an isolated provider.
-Visual acceptance of the creation and administration screens remains open.
 
-## Final cryptography work
+## Visual acceptance and deployed evidence
 
-**022 E1–9 unverified.** Evaluate after the enterprise changes, with the
-owner-selected Argon2id memory parameter of 524288 KiB. No production
-backfill or legacy acceptance window. **Backend k6 E2E: required** for the
-deployed login, renewal, retirement, revocation and transport outcomes in
-E2–9. Inventory and offline vectors have separate evidence.
+On 2026-12-20 the owner accepted both Chromium galleries: eight directory
+states and twenty organization protection states. The three appearances at
+360 and 1280 pixels used synthetic accounts, directories and provider
+responses. The review included incomplete imports, rule confirmation,
+recovery, organization creation, partial key loss and continued rotation
+of recoverable data.
+
+The [provider campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565)
+tested merge `c36ea9a9` with all 551 checks passing, including 71 custody
+checks. The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50640209605)
+tested merge `8bbbcea2` with 557 checks passing. Both verified SAN
+restoration, independent cleanup and the final revision. The remaining
+Microsoft and independent data-service requirements stay open.
+
+## Password verification and transport
+
+**022:** the [IAM password verifier](password-verifier.md) uses Argon2id
+with 524288 KiB per operation and a dedicated software authority. IAM and
+Hive use separate credentials for their private Transit connections.
+The [browser session contract](iam-browser-session.md) still requires
+an opaque reference, a fresh proof and current session authority.
+No production backfill or legacy acceptance window is required.
+
+**Backend k6 E2E: required** for deployed sign-in, renewal, revocation
+and provider failures. Performance work is deferred to STORY-036 and
+excluded from GitHub CI.

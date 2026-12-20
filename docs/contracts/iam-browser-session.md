@@ -189,6 +189,12 @@ email and wrong password produce `401 invalid_credentials` with the same UI
 message: “The email address or password is incorrect.” Neither creates a session,
 returns account existence, or reaches an account read.
 
+An empty password or one exceeding 4,096 UTF-8 bytes receives the same
+generic refusal. Consume the operation proof and charge the rate limiter
+first. Reject these inputs before account lookup or verifier work; they
+cannot establish a password mismatch for the writer to record. A genuine
+verifier failure on an admissible input still returns `503`.
+
 After a valid password, an already-enabled local factor yields only a pending
 factor state. Do not mint access/refresh credentials, insert an authenticated
 browser row or emit a successful-login event at this point. Preserve a server

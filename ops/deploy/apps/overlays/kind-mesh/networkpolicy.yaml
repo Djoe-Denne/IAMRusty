@@ -76,6 +76,28 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: iam-verifier-egress
+  namespace: aiforall-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: iam
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: aiforall-verifier
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-password-verifier
+      ports:
+        - port: 8200
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: allow-mesh-gateway
   namespace: aiforall-gateway
   labels:

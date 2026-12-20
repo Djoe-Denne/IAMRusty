@@ -29,12 +29,23 @@ export function browserFixture(caseId) {
     const text = open(__ENV.K6_BROWSER_FIXTURE_FILE);
     if (text.length > 4096) throw new Error();
     const account = JSON.parse(text);
-    if (!account || Object.keys(account).sort().join(',') !== 'email,id,password'
+    const binding = caseId === 'auth-browser-password-binding';
+    const fields = binding ? 'email,id,password,phases' : 'email,id,password';
+    if (!account || Object.keys(account).sort().join(',') !== fields
         || typeof account.id !== 'string'
         || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(account.id)
         || account.email !== `${target.run_id}-${caseId}@example.invalid`
         || typeof account.password !== 'string' || account.password.length < 1
         || account.password.length > 256) throw new Error();
+    if (binding) {
+      const { port, tickets } = account.phases;
+      if (Object.keys(account.phases).sort().join(',') !== 'port,tickets'
+          || !Number.isInteger(port) || port < 1024 || port > 65535
+          || !Array.isArray(tickets) || tickets.length !== 2 || new Set(tickets).size !== 2
+          || !tickets.every(item => typeof item === 'string' && /^[\w-]{43}$/.test(item))) throw new Error();
+      const { phases, ...identity } = account;
+      return { origin: target.origin, account: identity, phases };
+    }
     return { origin: target.origin, account };
   } catch { throw new Error('BROWSER_FIXTURE_INVALID'); }
 }

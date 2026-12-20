@@ -1,10 +1,10 @@
 ---
 id: STORY-031
 title: Stop a departing employee's access to my organization
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T08:30:00Z'
+updated_date: '2026-12-20T15:21:47Z'
 labels:
   - enterprise
   - business
@@ -49,4 +49,12 @@ E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/ac
 E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) preserved direct access through the incomplete cut and differentiated loss of group support from deactivation. A complete sealed withdrawal and a separate SCIM deactivation denied protected actions by existing sessions and alternate sign-in. A later positive record did not override the block. The hosted revision must be refreshed after the base change.
 
 All deployed directory and SCIM withdrawal examples passed on [c8708cc0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728). STORY-031.01 records writer and outage controls. The rendered status and recovery interface still awaits user review.
+
+2026-12-20: The owner approved the synthetic withdrawal status and recovery views. The [deployed campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50627584517) on merge 848a539b confirmed three withdrawals, one independently approved recovery, refusal through alternate sign-in, and continuity during an incomplete import.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Confirmed withdrawal blocks direct and mapped access in the selected organization. Incomplete imports preserve the prior decision. Recovery requires fresh evidence and explicit approval.
+<!-- SECTION:FINAL_SUMMARY:END -->
