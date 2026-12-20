@@ -458,6 +458,39 @@ def _update_site_index(index_path: Path, web_status: dict[str, object]) -> None:
     index_path.write_text(updated, encoding="utf-8")
 
 
+def _non_negative_int(value: object, label: str) -> int:
+    _require(type(value) is int and value >= 0, f"Invalid non-negative integer for {label}")
+    assert isinstance(value, int)
+    return value
+
+
+def _update_site_badge(badge_path: Path, k6_status: dict[str, object], web_status: dict[str, object]) -> None:
+    _check_no_symlinks(badge_path)
+    k6_passed = _non_negative_int(k6_status.get("passed"), "k6.passed")
+    k6_expected = _non_negative_int(k6_status.get("expected"), "k6.expected")
+    web_passed = _non_negative_int(web_status.get("passed"), "web.passed")
+    web_total = _non_negative_int(web_status.get("total"), "web.total")
+    total_passed = k6_passed + web_passed
+    total_expected = k6_expected + web_total
+    k6_state = k6_status.get("status")
+    web_state = web_status.get("status")
+    both_ok = k6_state == "passed" and web_state == "passed"
+    if both_ok:
+        message = f"{total_passed}/{total_expected}"
+    else:
+        overall = k6_state if k6_state != "passed" and isinstance(k6_state, str) else (
+            web_state if isinstance(web_state, str) else "failed"
+        )
+        message = f"{overall} ({total_passed}/{total_expected})"
+    _write_json(badge_path, {
+        "schemaVersion": 1,
+        "label": "E2E",
+        "message": message,
+        "color": "brightgreen" if both_ok else "red",
+        "cacheSeconds": 300,
+    })
+
+
 def merge(site_dir: Path, web_allure_dir: Path) -> dict[str, object]:
     """Merge sanitized Web E2E Allure results into a staged k6 E2E site directory."""
     site_dir = Path(site_dir)
@@ -495,6 +528,7 @@ def merge(site_dir: Path, web_allure_dir: Path) -> dict[str, object]:
         shutil.copyfile(source_file, site_results / filename)
     shutil.copyfile(web_allure_dir / "web-e2e-status.json", site_dir / "web-e2e-status.json")
     _update_site_index(site_dir / "index.html", web_status)
+    _update_site_badge(site_dir / "badge.json", k6_status, web_status)
 
     stale_html = site_dir / "allure"
     if stale_html.exists():

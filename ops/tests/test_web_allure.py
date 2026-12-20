@@ -174,7 +174,16 @@ class WebAllureProjectionTests(unittest.TestCase):
             (site / "allure-results").mkdir(parents=True)
             (site / "allure").mkdir(parents=True)
             (site / "allure/old.html").write_text("stale", encoding="utf-8")
-            write_json(site / "status.json", {"schema": "aiforall.e2e-status/v1", "source_sha": SHA})
+            write_json(site / "status.json", {
+                "schema": "aiforall.e2e-status/v1",
+                "status": "passed",
+                "passed": 392,
+                "expected": 392,
+                "source_sha": SHA,
+            })
+            write_json(site / "badge.json", {
+                "schemaVersion": 1, "label": "E2E", "message": "392/392", "color": "brightgreen", "cacheSeconds": 300,
+            })
             write_json(site / "allure-results/11111111-1111-1111-1111-111111111111-result.json", {"uuid": "11111111-1111-1111-1111-111111111111"})
             (site / "index.html").write_text("<!doctype html><html><body><h1>E2E</h1></body></html>", encoding="utf-8")
 
@@ -183,14 +192,40 @@ class WebAllureProjectionTests(unittest.TestCase):
             self.assertFalse((site / "allure").exists())
             self.assertEqual(len(list((site / "allure-results").glob("*-result.json"))), 2)
             self.assertTrue((site / "web-e2e-status.json").is_file())
+            badge = json.loads((site / "badge.json").read_text(encoding="utf-8"))
+            self.assertEqual(badge, {
+                "schemaVersion": 1, "label": "E2E", "message": "393/393", "color": "brightgreen", "cacheSeconds": 300,
+            })
             index_html = (site / "index.html").read_text(encoding="utf-8")
             self.assertIn("Web E2E (Playwright): passed — 1/1 tests across 1 stories", index_html)
             self.assertIn("web-e2e-status.json", index_html)
 
+            # Parent contract failure keeps badge red even when all checks/tests passed
+            red_site = tmp / "red-site"
+            (red_site / "allure-results").mkdir(parents=True)
+            write_json(red_site / "status.json", {
+                "schema": "aiforall.e2e-status/v1",
+                "status": "failed",
+                "passed": 392,
+                "expected": 392,
+                "source_sha": SHA,
+            })
+            (red_site / "index.html").write_text("<html></html>", encoding="utf-8")
+            wa.merge(red_site, web_dir)
+            red_badge = json.loads((red_site / "badge.json").read_text(encoding="utf-8"))
+            self.assertEqual(red_badge["color"], "red")
+            self.assertEqual(red_badge["message"], "failed (393/393)")
+
             # Reject mismatched source SHA
             bad_site = tmp / "bad-site"
             (bad_site / "allure-results").mkdir(parents=True)
-            write_json(bad_site / "status.json", {"schema": "aiforall.e2e-status/v1", "source_sha": "b" * 40})
+            write_json(bad_site / "status.json", {
+                "schema": "aiforall.e2e-status/v1",
+                "status": "passed",
+                "passed": 392,
+                "expected": 392,
+                "source_sha": "b" * 40,
+            })
             (bad_site / "index.html").write_text("<html></html>", encoding="utf-8")
             with self.assertRaisesRegex(wa.WebAllureError, "source SHA"):
                 wa.merge(bad_site, web_dir)
