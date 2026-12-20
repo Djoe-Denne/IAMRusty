@@ -106,7 +106,7 @@ async function signIn(page: Page) {
   await page.getByRole("button", { name: "Se connecter", exact: true }).click();
 }
 
-test("008: opening a link is passive, a refusal is neutral, and retry requires explicit confirmation", async ({ page }) => {
+test("008: opening a link is passive, a refusal is neutral, and retry requires explicit confirmation", { tag: ["@STORY-008"] }, async ({ page }) => {
   const observed = await fixture(page, "mail");
   await page.goto(`/account/settings#${emailProof}`);
   await page.getByRole("link", { name: "Se connecter et reprendre" }).click();
@@ -129,7 +129,7 @@ test("008: opening a link is passive, a refusal is neutral, and retry requires e
   await expect(confirm).toHaveCount(0);
 });
 
-test("008: the saved address list requests only the chosen unverified address", async ({ page }) => {
+test("008: the saved address list requests only the chosen unverified address", { tag: ["@STORY-008"] }, async ({ page }) => {
   const observed = await fixture(page, "mail");
   await page.goto("/login?return_to=%2Faccount%2Fsettings");
   await signIn(page);
@@ -144,7 +144,7 @@ test("008: the saved address list requests only the chosen unverified address", 
   expect(observed.confirmations).toBe(0);
 });
 
-test("008: a new fragment supersedes the open prompt; leaving settings drops it", async ({ page }) => {
+test("008: a new fragment supersedes the open prompt; leaving settings drops it", { tag: ["@STORY-008"] }, async ({ page }) => {
   const observed = await fixture(page, "mail");
   await page.goto("/login?return_to=%2Faccount%2Fsettings");
   await signIn(page);
@@ -168,7 +168,7 @@ test("008: a new fragment supersedes the open prompt; leaving settings drops it"
   expect(observed.requests).toBe(0);
 });
 
-test("009: a nonblocking recommendation leads to activation without activating the factor", async ({ page }) => {
+test("009: a nonblocking recommendation leads to activation without activating the factor", { tag: ["@STORY-009"] }, async ({ page }) => {
   await fixture(page, "notice");
   await page.goto("/login");
   await signIn(page);
@@ -182,7 +182,7 @@ test("009: a nonblocking recommendation leads to activation without activating t
   await expect(page.getByText("Renforce la protection de ton compte")).toHaveCount(0);
 });
 
-test("009: not now dismisses the notice and leaves the account accessible without activation", async ({ page }) => {
+test("009: not now dismisses the notice and leaves the account accessible without activation", { tag: ["@STORY-009"] }, async ({ page }) => {
   const observed = await fixture(page, "notice");
   await page.goto("/login");
   await signIn(page);
@@ -196,7 +196,7 @@ test("009: not now dismisses the notice and leaves the account accessible withou
   expect(observed.signIns).toBe(1);
 });
 
-test("013: going back from sign-in does not start setup on the original session", async ({ page }) => {
+test("013: going back from sign-in does not start setup on the original session", { tag: ["@STORY-013"] }, async ({ page }) => {
   const observed = await fixture(page, "replace");
   await page.goto("/login?return_to=%2Faccount%2Fsettings");
   await signIn(page);
@@ -218,7 +218,7 @@ async function checkSelectable(page: Page, name: string, length: number) {
     element.selectionEnd - element.selectionStart)).toBe(length);
 }
 
-test("013: reauthenticate with the old app before confirming the new one", async ({ page }) => {
+test("013: reauthenticate with the old app before confirming the new one", { tag: ["@STORY-013"] }, async ({ page }) => {
   const observed = await fixture(page, "replace");
   await page.goto("/login?return_to=%2Faccount%2Fsettings");
   await signIn(page);
@@ -241,7 +241,7 @@ test("013: reauthenticate with the old app before confirming the new one", async
   await expect(page.getByRole("heading", { name: "Paramètres du compte" })).toBeVisible();
 });
 
-test("014: a lost app requires a backup and confirmation, then normal sign-in", async ({ page }) => {
+test("014: a lost app requires a backup and confirmation, then normal sign-in", { tag: ["@STORY-014"] }, async ({ page }) => {
   const observed = await fixture(page, "recover");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/login");

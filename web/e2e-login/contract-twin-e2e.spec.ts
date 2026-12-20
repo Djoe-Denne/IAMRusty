@@ -8,10 +8,10 @@ const TWIN_URL = "http://127.0.0.1:15186";
 const DEFAULT_PROJECT_ID = "00fbda13-b49e-40f5-9447-db2fdff6517f";
 const DEFAULT_ORG_ID = "7f078991-da14-4361-a6ee-aef89875b287";
 
-test("autonomous E2E over Stateful Contract Twin: status, public project, DPoP sign-in, work-admin CAS, and logout", async ({
-  page,
-  request,
-}) => {
+test(
+  "autonomous E2E over Stateful Contract Twin: status, public project, DPoP sign-in, work-admin CAS, and logout",
+  { tag: ["@STORY-002", "@STORY-011", "@STORY-024.02"] },
+  async ({ page, request }) => {
   const resetRes = await request.post(`${TWIN_URL}/__twin/reset`);
   expect(resetRes.status()).toBe(200);
 

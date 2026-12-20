@@ -485,6 +485,21 @@ class AllureToolTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_every_k6_case_emits_canonical_story_and_epic_labels(self):
+        self.assertEqual(set(r.CASE_STORIES), set(e.CASES))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            public_fixture(root / "source")
+            project(root)
+            projected = results(root)
+            for case in e.CASES:
+                first_check = sorted(e.CASES[case][1])[0]
+                labels = {(item["name"], item["value"]) for item in projected[f"{case}.{first_check}"]["labels"]}
+                self.assertIn(("tag", "k6-e2e"), labels)
+                self.assertIn(("feature", case), labels)
+                self.assertTrue(any(name == "epic" for name, _ in labels), case)
+                self.assertTrue(any(name == "story" and value.startswith("STORY-") for name, value in labels), case)
+
     def test_e2e_runs_after_build_alongside_not_after_coverage_and_pages_is_separate(self):
         value = yaml.load((b.ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
         job = value["jobs"]["k6-e2e"]
@@ -496,7 +511,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(value["jobs"]["sonar"]["needs"],
                          ["merge-coverage", "clippy", "plan", "web", "web-coverage-admission"])
         stage, pages = (value["jobs"][name] for name in ("e2e-pages-stage", "e2e-pages"))
-        self.assertEqual(stage["needs"], ["k6-e2e"])
+        self.assertEqual(stage["needs"], ["k6-e2e", "web-coverage-admission"])
         self.assertEqual(stage["permissions"], dict(contents="read", actions="read"))
         self.assertNotIn("environment", stage)
         self.assertIn("always()", stage["if"])
@@ -509,7 +524,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(stage["steps"][1]["with"]["name"], "k6-e2e-report-${{ github.run_id }}-${{ github.run_attempt }}")
         self.assertEqual(stage["outputs"]["artifact_id"], "${{ steps.stage.outputs.artifact_id }}")
         artifact_name = "github-pages-${{ github.run_id }}-${{ github.run_attempt }}"
-        self.assertEqual(stage["steps"][2]["with"]["name"], artifact_name)
+        stage_upload = next(step for step in stage["steps"] if step.get("id") == "stage")
+        self.assertEqual(stage_upload["with"]["name"], artifact_name)
+        for step in stage["steps"]:
+            self.assertNotIn("${{", step.get("run", ""))
         self.assertEqual(pages["env"]["PAGES_ARTIFACT_NAME"], artifact_name)
         visible, current, deploy = pages["steps"]
         self.assertEqual(visible["env"]["PAGES_ARTIFACT_ID"], "${{ needs.e2e-pages-stage.outputs.artifact_id }}")

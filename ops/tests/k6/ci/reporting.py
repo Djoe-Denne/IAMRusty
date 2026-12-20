@@ -15,6 +15,28 @@ import evidence
 from campaign_browser import accept_result
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[3]
+BACKLOG_TASKS_DIR = REPO_ROOT / "obsidian/AI FOR ALL/projects/aiforall/product-backlog/tasks"
+FRONTMATTER_ID_RE = re.compile(r"^id:\s*(STORY-[0-9]+(?:\.[0-9]+)*)\s*$", re.MULTILINE)
+FRONTMATTER_TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
+CASE_STORIES = {
+    "iam-health": ("Platform & Transport", ("STORY-020",)),
+    "auth-envoy-san-good": ("Platform & Transport", ("STORY-020",)),
+    "auth-envoy-san-bad": ("Platform & Transport", ("STORY-020",)),
+    "auth-envoy-san-restored": ("Platform & Transport", ("STORY-020",)),
+    "auth-browser-signup-setup": ("Account & Authentication", ("STORY-001",)),
+    "auth-browser-password-binding": ("Account & Authentication", ("STORY-002", "STORY-010.01")),
+    "auth-browser-recovery-cutoff": ("Account & Authentication", ("STORY-003", "STORY-003.03")),
+    "auth-browser-totp": ("Account & Authentication", ("STORY-004",)),
+    "auth-provider-link-email": ("Account & Authentication", ("STORY-005", "STORY-005.01", "STORY-005.02")),
+    "auth-oauth-browser": ("Account & Authentication", ("STORY-006", "STORY-007")),
+    "auth-profile-email-request": ("Account & Authentication", ("STORY-008",)),
+    "auth-profile-email-confirm": ("Account & Authentication", ("STORY-008",)),
+    "auth-browser-logout": ("Account & Authentication", ("STORY-011",)),
+    "work-connect-browser": ("Enterprise Identity & Directory", ("STORY-024.01",)),
+    "auth-work-organizations": ("Enterprise Identity & Directory", ("STORY-024.02",)),
+    "auth-work-ldap": ("Enterprise Identity & Directory", ("STORY-025", "STORY-025.01")),
+}
 CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS",
                      browser_logout=evidence.BROWSER_LOGOUT_CORRELATION,
                      browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
@@ -37,6 +59,44 @@ def read(path):
 
 def write(path, value):
     path.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
+
+
+def story_titles():
+    titles = {}
+    if not BACKLOG_TASKS_DIR.is_dir() or BACKLOG_TASKS_DIR.is_symlink():
+        return titles
+    for entry in sorted(BACKLOG_TASKS_DIR.glob("story-*.md")):
+        if entry.is_symlink() or not entry.is_file() or entry.stat().st_size > 256 * 1024:
+            continue
+        try:
+            text = entry.read_text(encoding="utf-8", errors="strict")
+        except (OSError, UnicodeError):
+            continue
+        parts = text.split("---", 2)
+        if not text.startswith("---") or len(parts) < 3:
+            continue
+        id_match = FRONTMATTER_ID_RE.search(parts[1])
+        title_match = FRONTMATTER_TITLE_RE.search(parts[1])
+        if id_match and title_match:
+            raw_title = title_match.group(1).strip()
+            if len(raw_title) >= 2 and raw_title[0] == raw_title[-1] and raw_title[0] in ("'", '"'):
+                raw_title = raw_title[1:-1].strip()
+            titles[id_match.group(1)] = raw_title
+    return titles
+
+
+def case_behavior_labels(case, titles):
+    epic, stories = CASE_STORIES.get(case, ("Platform & Transport", ()))
+    labels = [
+        dict(name="epic", value=epic),
+        dict(name="feature", value=case),
+        dict(name="tag", value="k6-e2e"),
+    ]
+    for story_id in stories:
+        title = titles.get(story_id)
+        labels.append(dict(name="story", value=f"{story_id} — {title}" if title else story_id))
+        labels.append(dict(name="tag", value=story_id))
+    return labels
 
 
 def check_counts(counts):
@@ -211,14 +271,16 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
     write(destination / "status.json", metric)
     write(destination / "badge.json", dict(schemaVersion=1, label="E2E", message=f"{passed}/{expected}" if parent_ok else f"{status} ({passed}/{expected})",
                                           color="brightgreen" if parent_ok else "red", cacheSeconds=300))
+    titles = story_titles()
     for case, (_, checks, _) in evidence.CASES.items():
+        behavior = case_behavior_labels(case, titles)
         for check in sorted(checks):
             key = case + "." + check
             identity = str(uuid.uuid5(uuid.NAMESPACE_URL, job_run + ":" + attempt + ":" + key))
             stable_id = hashlib.sha256(key.encode()).hexdigest()
             value = dict(uuid=identity, historyId=stable_id, testCaseId=stable_id, fullName=key,
                          name=check, status="passed" if case in accepted else "broken", stage="finished",
-                         labels=[dict(name="parentSuite", value="E2E"), dict(name="suite", value=case)])
+                         labels=[dict(name="parentSuite", value="E2E"), dict(name="suite", value=case), *behavior])
             if case not in accepted:
                 category = "incomplete"
                 message = "Named check not proven by a valid same-source phase summary"

@@ -95,7 +95,7 @@ async function expectAnonymous(page: Page) {
     "Recovery never establishes a session or pending sign-in").toEqual([]);
 }
 
-test("STORY-003: login offers the public forgotten-password entry", async ({ page }) => {
+test("STORY-003: login offers the public forgotten-password entry", { tag: ["@STORY-003"] }, async ({ page }) => {
   const calls = await recoveryFixture(page);
   await page.goto("/login");
   const entry = page.getByRole("link", { name: "Mot de passe oublié ?", exact: true });
@@ -109,7 +109,7 @@ test("STORY-003: login offers the public forgotten-password entry", async ({ pag
   await expectAnonymous(page);
 });
 
-test("STORY-003: direct anonymous requests acknowledge known and unknown emails identically", async ({ page }) => {
+test("STORY-003: direct anonymous requests acknowledge known and unknown emails identically", { tag: ["@STORY-003"] }, async ({ page }) => {
   const calls = await recoveryFixture(page);
   await page.goto("/reset-password");
   const knownAcknowledgement = await submitRequest(page, knownEmail);
@@ -123,7 +123,7 @@ test("STORY-003: direct anonymous requests acknowledge known and unknown emails 
   await expectAnonymous(page);
 });
 
-test("STORY-003: valid link changes the password and invites separate sign-in", async ({ page }) => {
+test("STORY-003: valid link changes the password and invites separate sign-in", { tag: ["@STORY-003"] }, async ({ page }) => {
   const calls = await recoveryFixture(page);
   await page.goto(`/reset-password#${new URLSearchParams({ token })}`);
   const main = page.getByRole("main");
@@ -159,7 +159,7 @@ for (const [label, invalidResponse] of [
     json: { error: { error_code: "unexpected_failure", message: "Unexpected", status: 400 } },
   }],
 ] as const) {
-  test(`STORY-003: ${label} keeps the recovery link retryable`, async ({ page }) => {
+  test(`STORY-003: ${label} keeps the recovery link retryable`, { tag: ["@STORY-003"] }, async ({ page }) => {
     const calls = await recoveryFixture(page, undefined, undefined, invalidResponse);
     await page.goto(`/reset-password#${new URLSearchParams({ token })}`);
     const main = page.getByRole("main");
@@ -174,7 +174,7 @@ for (const [label, invalidResponse] of [
   });
 }
 
-test("STORY-003: a link that expires during password entry still offers another request", async ({ page }) => {
+test("STORY-003: a link that expires during password entry still offers another request", { tag: ["@STORY-003"] }, async ({ page }) => {
   const calls = await recoveryFixture(page, undefined, "token_expired");
   await page.goto(`/reset-password#${new URLSearchParams({ token })}`);
   const main = page.getByRole("main");
@@ -189,7 +189,7 @@ test("STORY-003: a link that expires during password entry still offers another 
   await expectAnonymous(page);
 });
 
-test("STORY-003: invalid new-password feedback keeps the valid link usable", async ({ page }) => {
+test("STORY-003: invalid new-password feedback keeps the valid link usable", { tag: ["@STORY-003"] }, async ({ page }) => {
   const calls = await recoveryFixture(page, undefined, "validation_failed");
   await page.goto(`/reset-password#${new URLSearchParams({ token })}`);
   const main = page.getByRole("main");
@@ -203,7 +203,7 @@ test("STORY-003: invalid new-password feedback keeps the valid link usable", asy
   expect(calls.unexpected).toEqual([]);
 });
 
-test("STORY-003: duplicate tokens in a fragment do not reach IAM", async ({ page }) => {
+test("STORY-003: duplicate tokens in a fragment do not reach IAM", { tag: ["@STORY-003"] }, async ({ page }) => {
   const calls = await recoveryFixture(page);
   await page.goto("/reset-password#token=synthetic-first&token=synthetic-second");
   const main = page.getByRole("main");
@@ -214,7 +214,7 @@ test("STORY-003: duplicate tokens in a fragment do not reach IAM", async ({ page
 });
 
 for (const rejection of ["token_expired", "token_already_used"] as const) {
-  test(`STORY-003: ${rejection} offers a direct anonymous request without changing the password`, async ({ page }) => {
+  test(`STORY-003: ${rejection} offers a direct anonymous request without changing the password`, { tag: ["@STORY-003"] }, async ({ page }) => {
     const calls = await recoveryFixture(page, rejection);
     await page.goto(`/reset-password#${new URLSearchParams({ token })}`);
     const main = page.getByRole("main");
