@@ -41,6 +41,23 @@ impl Store {
         Ok(Self(pool))
     }
 
+    /// Delete one bounded batch, including abandoned logins and expired
+    /// replay reservations. The same writer clock governs redemption.
+    ///
+    /// # Errors
+    /// Returns [`Failure::Unavailable`] if the writer cannot finish the batch.
+    pub async fn expire_proofs(&self) -> Result<u64, Failure> {
+        sqlx::query(
+            "DELETE FROM work_connect_proofs WHERE id IN
+             (SELECT id FROM work_connect_proofs WHERE expires_at <= now()
+              ORDER BY expires_at, id LIMIT 32 FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(&self.0)
+        .await
+        .map(|result| result.rows_affected())
+        .map_err(|_| Failure::Unavailable)
+    }
+
     // Reserve all assertion and response IDs in one transaction. Nothing is
     // released to the relying party before the transaction commits.
     pub(crate) async fn reserve(&self, keys: Vec<(String, i64)>) -> Result<(), Failure> {
