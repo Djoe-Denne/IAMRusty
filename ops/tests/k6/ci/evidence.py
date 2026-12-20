@@ -82,7 +82,8 @@ def load_catalog(path):
                     or not integer(record["requests"]) or record["requests"] > 65535):
                 raise EvidenceError("CATALOG_EXECUTION")
             checks = record["checks"]
-            if (not isinstance(checks, dict) or not 1 <= len(checks) <= 128
+            limit = 256 if case == LDAP_CASE else 128
+            if (not isinstance(checks, dict) or not 1 <= len(checks) <= limit
                     or any(not isinstance(name, str) or len(name) > 64 or not IDENTIFIER.fullmatch(name)
                            or kind not in ("functional", "cleanup") for name, kind in checks.items())):
                 raise EvidenceError("CATALOG_CHECKS")

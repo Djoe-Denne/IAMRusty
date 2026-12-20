@@ -15,6 +15,44 @@ export function header(headers, name) {
   return key === undefined ? undefined : headers[key];
 }
 
+// Exercise the browser's front channel only. Do not synthesize a callback,
+// read an assertion, or use an unrelated transport failure as a witness.
+export async function observeProviderInterruption(page, origin, protocol, reason) {
+  const provider = {
+    saml: /^https:\/\/localhost:18447\/simplesaml\/[^?#]+\?(?:[^#]*&)?SAMLRequest=/,
+    oidc: /^https:\/\/work-dex\.aiforall-local-full\.svc\.cluster\.local:18449\/dex\/auth\?/,
+  }[protocol];
+  const expected = { aborted: 'net::ERR_ABORTED', addressunreachable: 'net::ERR_ADDRESS_UNREACHABLE' }[reason];
+  if (!(provider instanceof RegExp) || typeof expected !== 'string') throw new Error('UNSUPPORTED_INTERRUPTION');
+  const navigation = req => req.method() === 'GET' && req.isNavigationRequest() && provider.test(req.url());
+  let started = 0;
+  let interrupted = 0;
+  let failed = 0;
+  let invalid = false;
+  page.on('response', res => {
+    if (res.url() === `${origin}/iam/api/browser/enterprise/start` && res.request().method() === 'POST') {
+      started++;
+      if (res.status() !== 200) invalid = true;
+    }
+  });
+  page.on('request', req => {
+    if (req.url().startsWith(`${origin}/iam/api/auth/`) || req.url() === `${origin}/iam/api/browser/complete`) {
+      invalid = true;
+    }
+  });
+  page.on('requestfailed', req => {
+    if (!navigation(req)) return;
+    failed++;
+    if (req.failure()?.errorText !== expected) invalid = true;
+  });
+  await page.route(provider, async route => {
+    if (!navigation(route.request())) invalid = true;
+    await route.abort(reason);
+    interrupted++;
+  });
+  return () => !invalid && started === 1 && interrupted === 1 && failed === 1;
+}
+
 // A confirmed logout leaves the old reference inert. Cookie absence alone
 // cannot prove that the edge would reject a fresh account challenge.
 export async function confirmedBrowserLogout(page, context, origin, receipt) {

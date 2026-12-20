@@ -10,7 +10,7 @@ const load = async (file) => (await readFile(new URL(`../lib/${file}`, import.me
     "const encoding = { b64encode: (value) => Buffer.from(typeof value === 'string' ? value : new Uint8Array(value)).toString('base64url') };");
 const keyUrl = `data:text/javascript;base64,${Buffer.from(await load('browser-key.js')).toString('base64')}`;
 const source = (await load('browser-oauth.js')).replace("'./browser-key.js'", JSON.stringify(keyUrl));
-const { authorization, browserOAuth, confirmedBrowserLogout, safeBody } = await import(
+const { authorization, browserOAuth, confirmedBrowserLogout, observeProviderInterruption, safeBody } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const metricValues = new Map();
 class OfflineMetric {
@@ -43,6 +43,47 @@ test('safe response oracle finds nested credentials without rejecting safe profi
   for (const name of ['access_token', 'refresh_token', 'id_token', 'authorization',
     'token', 'preparation_token', 'registration_token']) {
     assert.equal(safeBody({ nested: [{ [name]: 'private' }] }), false);
+  }
+});
+
+test('a provider interruption requires a matching failed navigation and no IAM completion', async () => {
+  for (const [protocol, url] of [
+    ['oidc', 'https://work-dex.aiforall-local-full.svc.cluster.local:18449/dex/auth?client_id=vega'],
+    ['saml', 'https://localhost:18447/simplesaml/module.php/saml/idp/singleSignOnService?SAMLRequest=synthetic'],
+  ]) {
+    for (const [reason, errorText] of [['aborted', 'net::ERR_ABORTED'], ['addressunreachable', 'net::ERR_ADDRESS_UNREACHABLE']]) {
+      const handlers = {};
+      let intercept;
+      const page = {
+        on: (event, listener) => { handlers[event] = listener; },
+        route: async (pattern, listener) => {
+          assert.ok(pattern.test(url));
+          assert.ok(!pattern.test(url.replace('https://', 'https://elsewhere.invalid/')));
+          assert.ok(!pattern.test(`${origin}/iam/api/browser/complete`));
+          intercept = listener;
+        },
+      };
+      const completed = await observeProviderInterruption(page, origin, protocol, reason);
+      const request = { url: () => url, method: () => 'GET', isNavigationRequest: () => true,
+        failure: () => ({ errorText }) };
+      handlers.response({ url: () => `${origin}/iam/api/browser/enterprise/start`,
+        request: () => ({ method: () => 'POST' }), status: () => 200 });
+      assert.equal(completed(), false);
+      await intercept({ request: () => request, abort: async value => assert.equal(value, reason) });
+      assert.equal(completed(), false);
+      handlers.requestfailed({ ...request, url: () => 'https://unrelated.invalid/' });
+      assert.equal(completed(), false);
+      handlers.requestfailed(request);
+      assert.equal(completed(), true);
+      handlers.request({ url: () => `${origin}/iam/api/browser/complete` });
+      assert.equal(completed(), false);
+      const wrong = await observeProviderInterruption(page, origin, protocol, reason);
+      handlers.response({ url: () => `${origin}/iam/api/browser/enterprise/start`,
+        request: () => ({ method: () => 'POST' }), status: () => 200 });
+      await intercept({ request: () => request, abort: async () => {} });
+      handlers.requestfailed({ ...request, failure: () => ({ errorText: 'net::ERR_TIMED_OUT' }) });
+      assert.equal(wrong(), false);
+    }
   }
 });
 
