@@ -7,7 +7,7 @@ import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
 import { managedDirectory, validManagedFixture } from '../../lib/managed-directory.js';
 import { codeAt } from '../../lib/totp.js';
-import { confirmedBrowserLogout } from '../../lib/browser-oauth.js';
+import { confirmedBrowserLogout, observeProviderInterruption } from '../../lib/browser-oauth.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
@@ -532,6 +532,27 @@ async function linkFederated(page, profile, entry) {
     document.querySelector('main')?.textContent.includes(text), 'Compte professionnel lié.') && await account(page));
 }
 
+async function interruptedLogin(profile, entry, reason) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    const login = `${origin}/login?entry=${entry}`;
+    await page.goto(login);
+    const witnessed = await observeProviderInterruption(page, origin, profile.protocol, reason);
+    await press(page, profile.label);
+    const deadline = Date.now() + 15000;
+    while (!witnessed() && Date.now() < deadline) await delay(50);
+    const anonymous = witnessed() && await signedOut(context);
+    // Return through the public entry, retaining the same browser context.
+    // The following positive cases use the unmodified provider endpoints.
+    await page.goto(login);
+    const retry = await until(page, label => Array.from(document.querySelectorAll('main button'))
+      .some(button => !button.disabled && button.textContent.trim() === label), profile.label);
+    const outcome = reason === 'aborted' ? 'cancelled' : 'unreachable';
+    expect(`${profile.protocol}-navigation-${outcome}`, anonymous && retry && witnessed() && await signedOut(context));
+  } finally { try { await page.close(); } finally { await context.close(); } }
+}
+
 async function loginFederated(profile, entry, factor) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -975,6 +996,10 @@ export default async function () {
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   const reference = await administer();
+  for (const profile of federated) {
+    await interruptedLogin(profile, reference.entry, 'aborted');
+    await interruptedLogin(profile, reference.entry, 'addressunreachable');
+  }
   expect('test-only-writer-effects', directoryPhase(fixture, 'administration'));
   await refusal(reference.entry, 'cancel');
   await refusal(reference.entry, 'unlinked');

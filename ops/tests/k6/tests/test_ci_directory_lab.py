@@ -95,7 +95,7 @@ class DirectoryFixtureTests(unittest.TestCase):
 
     def test_directory_proof_has_a_bounded_case_only_allowance(self):
         catalog = evidence.CATALOG
-        self.assertEqual(len(catalog[evidence.LDAP_CASE]["checks"]), 202)
+        self.assertEqual(len(catalog[evidence.LDAP_CASE]["checks"]), 206)
         self.assertEqual(catalog[evidence.LDAP_CASE]["requests"], 124)
         for name, case in catalog.items():
             with self.subTest(case=name):

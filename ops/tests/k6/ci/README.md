@@ -173,6 +173,14 @@ federated registrations. Before any Link or Signup,
 the parent verifies that only the administrator session was created and
 ended, with no new user, work identity or owner grant. Terminal revocation
 removes only the Orion choice and preserves the established account session.
+Before this writer check, Chromium also starts four independent sign-ins
+and [interrupts the provider navigation](https://grafana.com/docs/k6/latest/javascript-api/k6-browser/route/abort/)
+to SimpleSAMLphp and Dex. Each case requires the exact cancellation or
+unreachable-address error, no IAM callback or completion, no session and
+the same sign-in choice after returning. These are browser-side faults.
+They do not assert that a provider emitted an OAuth error or a SAML response.
+The [Dex consent handler](https://github.com/dexidp/dex/blob/v2.46.1/server/consent/consent.go)
+can remember approval and its own Cancel action can end at the provider.
 Both federated journeys require refusal before linking, explicit confirmation,
 a local factor before admission, the exact account at the requested destination,
 denial at the foreign organization and logout. Each logout requires the
@@ -244,7 +252,7 @@ recovery against newer positive evidence and a new login through Altair.
 The parent correlates writer effects including blocks and consumed permits.
 This fixture does not establish Microsoft AD DS or managed-device behavior.
 
-The expanded case declares 202 checks and 124 k6 HTTP requests. It has a
+The expanded case declares 206 checks and 124 k6 HTTP requests. It has a
 540-second process deadline including the owned controller rollout. The
 previous 360-second envelope covered only the sign-in flow. The parent
 continues to require exactly one passing observation per declared check.
