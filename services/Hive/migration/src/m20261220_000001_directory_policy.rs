@@ -19,6 +19,19 @@ CREATE TABLE hive_directory_subjects (
     PRIMARY KEY (organization_id, issuer, subject),
     UNIQUE (organization_id, person)
 );
+-- WorkConnect binds the preview to the publication and reviewer. Hive
+-- binds that same preview to the exact IAM association it observed.
+CREATE TABLE hive_directory_reviews (
+    organization_id uuid NOT NULL REFERENCES hive_directory_bindings,
+    actor_issuer text NOT NULL,
+    actor_subject uuid NOT NULL,
+    review_id uuid NOT NULL UNIQUE,
+    target_reference uuid REFERENCES hive_directory_subjects(reference),
+    target_revision integer CHECK (target_revision > 0),
+    target_person uuid,
+    CHECK (num_nonnulls(target_reference, target_revision, target_person) IN (0, 3)),
+    PRIMARY KEY (organization_id, actor_issuer, actor_subject)
+);
 CREATE TABLE hive_directory_rules (
     organization_id uuid NOT NULL REFERENCES hive_directory_bindings,
     id uuid NOT NULL,

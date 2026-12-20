@@ -81,6 +81,48 @@ impl CommandHandler<DirectoryCommand> for DirectoryHandler {
         &self,
         command: DirectoryCommand,
     ) -> Result<Result<Reply, Reason>, CommandError> {
-        Ok(self.0.execute(command.request).await)
+        match self.0.execute(command.request).await {
+            Err(Reason::Unavailable) => Err(super::map_failure(
+                work_connect_domain::Failure::Unavailable,
+            )),
+            outcome => Ok(outcome),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use work_connect_domain::provisioning::administration::Action;
+
+    struct Closed(Reason);
+
+    #[async_trait]
+    impl DirectoryOperations for Closed {
+        async fn execute(&self, _: Request) -> Result<Reply, Reason> {
+            Err(self.0)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_writer_fails_the_command_but_a_business_refusal_is_preserved() {
+        let command = || DirectoryCommand {
+            id: Uuid::new_v4(),
+            request: Request {
+                organization: Uuid::new_v4(),
+                profile: Uuid::new_v4(),
+                population: Uuid::new_v4(),
+                action: Action::Report,
+            },
+        };
+        let handler = |reason| DirectoryHandler(Arc::new(Closed(reason)));
+        assert!(
+            matches!(handler(Reason::Unavailable).handle(command()).await,
+            Err(CommandError::Infrastructure { code, .. }) if code == "work_connect_unavailable")
+        );
+        assert!(matches!(
+            handler(Reason::Conflict).handle(command()).await,
+            Ok(Err(Reason::Conflict))
+        ));
     }
 }

@@ -131,7 +131,9 @@ async function bound(page, method, path, body, operation = 'request', headers = 
   await delay(110);
   return page.evaluate(async (input) => {
     if (location.origin !== input.origin || (!/^\/(iam|hive)\/api\//.test(input.path)
-      && !/^\/manifesto\/api\/projects\/[a-f0-9-]{36}$/.test(input.path))) {
+      && !/^\/manifesto\/api\/projects\/[a-f0-9-]{36}$/.test(input.path)
+      && !(input.method === 'GET'
+        && /^\/manifesto\/api\/projects\?owner_id=[a-f0-9-]{36}&limit=1&cursor=[01]$/.test(input.path)))) {
       throw new Error('LDAP_BROWSER_ORIGIN');
     }
     const options = { credentials: 'same-origin', redirect: 'error', cache: 'no-store' };

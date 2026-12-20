@@ -214,6 +214,64 @@ class CustodyTests(unittest.TestCase):
         self.assertLess(cases.index("auth-work-organizations"), cases.index(evidence.CUSTODY_CASE))
         self.assertLess(cases.index(evidence.CUSTODY_CASE), cases.index(evidence.LDAP_CASE))
         entry = evidence.CATALOG[evidence.CUSTODY_CASE]
-        self.assertEqual(len(entry["checks"]), 52)
-        self.assertEqual(entry["requests"], 48 * 2 + len(lab.PHASES))
-        self.assertEqual(lab.PHASES, ("project", "rotate", "refuse", "allow", "refuse-job", "allow-job"))
+        self.assertEqual(len(entry["checks"]), 71)
+        self.assertEqual(entry["requests"], 62 * 2 + len(lab.PHASES))
+        self.assertEqual(lab.PHASES, ("project", "rotate", "pause-settlement", "resume-settlement",
+                                      "refuse", "allow", "refuse-job", "allow-job",
+                                      "dedicated-v2", "dedicated-v3", "dedicated-loss"))
+
+    def test_interruption_is_scoped_to_disposable_revision_and_released_even_on_error(self):
+        project = str(UUID(int=5))
+        org = self.parent.work_tenants[2]
+        with self.assertRaisesRegex(Refused, "SCOPE"), lab._block_settlement(
+                self.parent, self.parent.work_tenants[0], project):
+            self.fail("unrelated organization was admitted")
+        self.parent.sql.assert_not_called()
+        self.parent.sql.return_value = "0"
+        with self.assertRaisesRegex(Refused, "BASELINE"), lab._block_settlement(self.parent, org, project):
+            self.fail("missing original publication")
+        self.parent.sql.reset_mock()
+        self.parent.sql.return_value = "1"
+        with self.assertRaisesRegex(RuntimeError, "interrupted"), lab._block_settlement(self.parent, org, project):
+            raise RuntimeError("interrupted")
+        original, add, remove = self.parent.sql.call_args_list
+        for action in (original, add, remove):
+            self.assertEqual(action.args[1], self.parent.state["values"]["database"] + "_hive")
+            self.assertFalse(action.kwargs["record_stage"])
+        self.assertIn("revision=0 AND committed", original.args[0])
+        self.assertIn(f"organization_id<>'{org}' OR project_id<>'{project}'", add.args[0])
+        self.assertIn("revision<>1 OR committed IS DISTINCT FROM TRUE", add.args[0])
+        guard = "k6_settlement_" + self.parent.state["run_id"]
+        self.assertIn("ADD CONSTRAINT " + guard, add.args[0])
+        self.assertIn("DROP CONSTRAINT " + guard, remove.args[0])
+
+    def test_reconciliation_demands_the_same_record_on_both_writers(self):
+        record, project = str(UUID(int=6)), str(UUID(int=5))
+        org = self.parent.work_tenants[2]
+        for states, reason in (((record, "0"), "PREPARATION"),
+                               ((record, "1", "0", "0"), "CONFIRMATION"),
+                               ((record, "1", "0", "1"), None)):
+            self.parent.sql.reset_mock()
+            self.parent.sql.side_effect = states
+            fault = Mock()
+            if reason:
+                with self.assertRaisesRegex(Refused, reason):
+                    lab._resume_settlement(self.parent, fault, org, project)
+            else:
+                lab._resume_settlement(self.parent, fault, org, project)
+            self.assertEqual(fault.close.call_count, int(reason != "PREPARATION"))
+            for action in self.parent.sql.call_args_list[1:]:
+                self.assertIn(record, action.args[0])
+                self.assertFalse(action.kwargs["record_stage"])
+
+    def test_partial_loss_requires_confirmed_switch_and_a_disposable_dedicated_key(self):
+        org = self.parent.work_tenants[1]
+        self.parent.sql.return_value = "0"
+        with self.assertRaisesRegex(Refused, "SWITCH_NOT_CONFIRMED"):
+            lab._dedicated_loss(self.parent, self.authority, org)
+        self.authority.request.assert_not_called()
+        self.parent.sql.return_value = "1"
+        self.authority.request.return_value = {"data": dict(name="test-enterprise", latest_version=3)}
+        with self.assertRaisesRegex(Refused, "VERSION_ORDER"):
+            lab._dedicated_loss(self.parent, self.authority, org)
+        self.authority.request.assert_called_once_with("GET", "transit/keys/test-dedicated")

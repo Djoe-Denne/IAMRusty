@@ -6,7 +6,8 @@ use super::{
 use async_trait::async_trait;
 use hive_domain::port::{
     directory::{
-        Access, Association, Managed, Management, Mapping, Rule, RuleChange, TargetEvidence,
+        Access, Association, Managed, Management, Mapping, RecoveryTarget, Rule, RuleChange,
+        TargetEvidence,
     },
     repository::directory_enrollment::DirectoryPolicyRepository,
 };
@@ -207,6 +208,73 @@ impl DirectoryPolicyRepository for WriterAdministration {
         tx.commit().await.map_err(unavailable)
     }
 
+    async fn save_review(
+        &self,
+        actor: &PrincipalRef,
+        org: Uuid,
+        review: Uuid,
+        target: Option<RecoveryTarget>,
+    ) -> Result<(), Error> {
+        let revision = target
+            .map(|t| i32::try_from(t.association.association_revision))
+            .transpose()
+            .map_err(unavailable)?;
+        let mut values = principal(org, actor);
+        values.extend([
+            review.into(),
+            target.map(|t| t.association.reference).into(),
+            revision.into(),
+            target.map(|t| t.person).into(),
+        ]);
+        self.0.execute_raw(query(
+            "INSERT INTO hive_directory_reviews
+             (organization_id,actor_issuer,actor_subject,review_id,target_reference,target_revision,target_person)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (organization_id,actor_issuer,actor_subject) DO UPDATE SET
+               review_id=EXCLUDED.review_id,target_reference=EXCLUDED.target_reference,
+               target_revision=EXCLUDED.target_revision,target_person=EXCLUDED.target_person",
+            values,
+        )).await.map_err(unavailable)?;
+        Ok(())
+    }
+
+    async fn review_target(
+        &self,
+        actor: &PrincipalRef,
+        org: Uuid,
+        review: Uuid,
+    ) -> Result<Option<(PrincipalRef, RecoveryTarget)>, Error> {
+        let mut values = principal(org, actor);
+        values.push(review.into());
+        let row = self.0.query_one_raw(query(
+            "SELECT r.target_reference,s.issuer,s.subject,s.reference,s.link_revision,s.person
+             FROM hive_directory_reviews r LEFT JOIN hive_directory_subjects s
+               ON s.organization_id=r.organization_id AND s.reference=r.target_reference
+               AND s.link_revision=r.target_revision AND s.person=r.target_person
+             WHERE r.organization_id=$1 AND r.actor_issuer=$2 AND r.actor_subject=$3 AND r.review_id=$4
+               AND (r.target_reference IS NULL OR s.reference IS NOT NULL)",
+            values,
+        )).await.map_err(unavailable)?.ok_or(Error::Conflict)?;
+        if row
+            .try_get::<Option<Uuid>>("", "target_reference")
+            .map_err(unavailable)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let issuer: String = row.try_get("", "issuer").map_err(unavailable)?;
+        let target = PrincipalRef::new(issuer, row.try_get("", "subject").map_err(unavailable)?)
+            .map_err(unavailable)?;
+        let link = association(&row)?;
+        Ok(Some((
+            target,
+            RecoveryTarget {
+                person: link.person.ok_or(Error::Conflict)?,
+                association: link.target,
+            },
+        )))
+    }
+
     async fn reserve_permit(
         &self,
         actor: &PrincipalRef,
@@ -227,10 +295,15 @@ impl DirectoryPolicyRepository for WriterAdministration {
                assignment_id,role_id,resource_id,permission_id)
              SELECT m.organization_id,$4,$5,m.id,m.issuer,m.user_id,m.status,
                     g.id,p.id,p.resource_id,p.permission_id
-             FROM organization_members m
-             JOIN organization_member_role_permissions g ON g.member_id=m.id
+            FROM organization_members m
+            JOIN hive_directory_reviews r ON r.organization_id=m.organization_id
+              AND r.actor_issuer=m.issuer AND r.actor_subject=m.user_id AND r.review_id=$5
+            JOIN organization_member_role_permissions g ON g.member_id=m.id
              JOIN role_permissions p ON p.id=g.role_permission_id AND p.organization_id=m.organization_id
-             WHERE m.organization_id=$1 AND m.issuer=$2 AND m.user_id=$3 AND m.status='active'
+            WHERE m.organization_id=$1 AND m.issuer=$2 AND m.user_id=$3 AND m.status='active'
+            AND (r.target_reference IS NULL OR EXISTS (
+              SELECT 1 FROM hive_directory_subjects s WHERE s.organization_id=r.organization_id
+              AND s.reference=r.target_reference AND s.link_revision=r.target_revision AND s.person=r.target_person))
                AND p.resource_id='organization' AND p.permission_id IN ('owner','admin')
              ORDER BY g.id LIMIT 1 ON CONFLICT (organization_id) DO NOTHING", values
         )).await.map_err(unavailable)?;

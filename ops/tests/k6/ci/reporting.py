@@ -4,13 +4,14 @@ from datetime import datetime, timezone
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 import tarfile
 import urllib.request
 import uuid
 
-from binaries import require, sha
+from binaries import ROLES, require, sha
 from campaign import SHARDS, shard_cases
 import evidence
 from campaign_browser import accept_result
@@ -391,6 +392,30 @@ def install_allure(directory):
     return directory / ("allure-" + version) / "bin/allure"
 
 
+def valid_shard_provenance(value):
+    """Each runner admits its own images from the same five verified bundles."""
+    def digest(text, pattern=r"sha256:[a-f0-9]{64}"):
+        return isinstance(text, str) and re.fullmatch(pattern, text) is not None
+
+    def positive(number):
+        return type(number) is int and number > 0
+
+    images, inputs = value.get("images"), value.get("inputs")
+    if not (isinstance(images, dict) and images.keys() == ROLES.keys()
+            and all(digest(item) for item in images.values())
+            and all(digest(value.get(k), r"[a-f0-9]{40}") for k in ("sdk_sha", "packaging_sha"))
+            and isinstance(value.get("tools"), dict) and value["tools"]
+            and isinstance(inputs, dict) and set(inputs) == {"run_id", "attempt", "artifacts", "inputs_sha256"}
+            and positive(inputs["run_id"]) and positive(inputs["attempt"])
+            and digest(inputs["inputs_sha256"], r"[a-f0-9]{64}")):
+        return False
+    artifacts = inputs["artifacts"]
+    return (isinstance(artifacts, dict) and set(artifacts) == {*ROLES, "web"}
+            and all(isinstance(item, dict) and set(item) == {"id", "digest"}
+                    and positive(item["id"]) and digest(item["digest"]) for item in artifacts.values())
+            and len({item["id"] for item in artifacts.values()}) == len(artifacts))
+
+
 def merge_shards(shards_root, destination, harness_sha, target_sha):
     """Aggregate public outputs from the closed 3-shard Kind campaign without mutating raw receipts."""
     require(all(re.fullmatch(r"[a-f0-9]{40}", value or "") for value in (harness_sha, target_sha)),
@@ -402,18 +427,23 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
     cases_out.mkdir()
 
     shard_dirs = {}
+    duplicate = False
     if shards_root.is_dir() and not shards_root.is_symlink():
         for child in sorted(shards_root.iterdir()):
             if not child.is_dir() or child.is_symlink():
                 continue
             rep = read(child / "report.json")
             shard_name = rep.get("shard") if isinstance(rep, dict) else None
-            if shard_name in SHARDS and shard_name not in shard_dirs:
-                shard_dirs[shard_name] = child
+            if shard_name in SHARDS:
+                if shard_name in shard_dirs:
+                    duplicate = True
+                else:
+                    shard_dirs[shard_name] = child
 
     canonical_run_id = None
     canonical_provenance = None
-    all_shards_valid = len(shard_dirs) == len(SHARDS)
+    shard_images = {}
+    all_shards_valid = len(shard_dirs) == len(SHARDS) and not duplicate
     all_verdicts_pass = all_shards_valid
     all_cleanups_pass = all_shards_valid
     any_cleanup_fail = False
@@ -445,6 +475,7 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
         s_sel = read(s_dir / "selection.json")
         s_valid = (
             isinstance(s_rid, str) and re.fullmatch(r"[a-f0-9]{32}", s_rid) is not None
+            and s_rid not in case_run_ids.values() and valid_shard_provenance(s_prov)
             and s_prov.get("harness_sha") == harness_sha and s_prov.get("target_sha") == target_sha
             and s_sel == evidence.selection_receipt(s_rid, harness_sha, target_sha)
         )
@@ -452,11 +483,13 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
             all_shards_valid = False
             all_verdicts_pass = False
         else:
+            shard_images[shard_name] = s_prov["images"]
+            common = {k: s_prov[k] for k in (
+                "harness_sha", "target_sha", "sdk_sha", "packaging_sha", "inputs", "tools")}
             if canonical_run_id is None:
                 canonical_run_id = s_rid
-                canonical_provenance = s_prov
-            elif any(s_prov.get(k) != canonical_provenance.get(k)
-                     for k in ("harness_sha", "target_sha", "sdk_sha", "packaging_sha", "images", "tools")):
+                canonical_provenance = common
+            elif common != canonical_provenance:
                 all_shards_valid = False
                 all_verdicts_pass = False
             for case in assigned:
@@ -545,7 +578,7 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
     }
     write(destination / "cleanup.json", merged_cleanup)
     if canonical_provenance is not None and all_shards_valid:
-        write(destination / "provenance.json", canonical_provenance)
+        write(destination / "provenance.json", {**canonical_provenance, "shard_images": shard_images})
         write(destination / "selection.json",
               evidence.selection_receipt(canonical_run_id, harness_sha, target_sha))
     write(destination / "processes.json", merged_processes)
@@ -599,7 +632,10 @@ if __name__ == "__main__":
         elif args.action == "merge-shards":
             merge_shards(args.source, args.directory, args.harness_sha, args.target_sha)
         else:
-            project(args.source, args.directory, args.repository, args.job_run, args.attempt,
-                    args.harness_sha, args.target_sha, args.summary)
+            metric = project(args.source, args.directory, args.repository, args.job_run, args.attempt,
+                             args.harness_sha, args.target_sha, args.summary)
+            if os.environ.get("GITHUB_OUTPUT"):
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
+                    stream.write(f"e2e_status={metric['status']}\n")
     except Exception:
         raise SystemExit("E2E public reporting refused; no raw input or exception exported") from None

@@ -3,8 +3,9 @@ use super::directory_enrollment::DirectoryEnrollmentCoordinator;
 use async_trait::async_trait;
 use hive_domain::port::{
     directory::{
-        decide, Action, DirectoryClient, LinkLookup, Managed, Management, Person, Preview,
-        Proposal, Reply, Request, Reviewer, Rule, RuleChange, Scope, Verdict,
+        decide, project_reads, Action, DirectoryClient, LinkLookup, Managed, Management, Person,
+        Preview, ProjectReads, Proposal, RecoveryTarget, Reply, Request, Reviewer, Rule,
+        RuleChange, Scope, TargetEvidence, Verdict,
     },
     repository::directory_enrollment::{
         DirectoryPolicyRepository, EnrollmentError as Error, EnrollmentPhase, EnrollmentRequest,
@@ -148,6 +149,17 @@ impl DirectoryPolicy {
         actor: &PrincipalRef,
         managed: &Managed,
     ) -> Result<Option<Person>, Error> {
+        Ok(self
+            .observation(actor, managed)
+            .await?
+            .map(|(person, _)| person))
+    }
+
+    async fn observation(
+        &self,
+        actor: &PrincipalRef,
+        managed: &Managed,
+    ) -> Result<Option<(Person, TargetEvidence)>, Error> {
         Subject::from_principal(actor.clone(), &self.policy).map_err(|_| Error::Denied)?;
         let org = managed.binding.scope.organization;
         let evidence = match (managed.connection, &managed.login_issuer) {
@@ -200,7 +212,10 @@ impl DirectoryPolicy {
                 .remember(actor, org, person.id, link.revision)
                 .await?;
         }
-        Ok(Some(person))
+        Ok(Some((
+            person,
+            association.ok_or(Error::Unavailable)?.target,
+        )))
     }
 
     async fn allowed_admin(&self, actor: &PrincipalRef, managed: &Managed) -> Result<(), Error> {
@@ -300,6 +315,22 @@ impl DirectoryPolicy {
         })
     }
 
+    async fn recovery_target(
+        &self,
+        actor: &PrincipalRef,
+        managed: &Managed,
+    ) -> Result<RecoveryTarget, Error> {
+        let (person, association) = self
+            .observation(actor, managed)
+            .await?
+            .filter(|(p, _)| p.active && p.blocked && p.matched)
+            .ok_or(Error::Conflict)?;
+        Ok(RecoveryTarget {
+            person: person.id,
+            association,
+        })
+    }
+
     /// # Errors
     /// Rejects an unknown, unlinked or ineligible recovery. Only the source
     /// writer can select a staged empty snapshot or newer active observation.
@@ -310,21 +341,18 @@ impl DirectoryPolicy {
         target: Option<&PrincipalRef>,
     ) -> Result<Preview, Error> {
         let managed = self.manage(actor, org).await?;
-        let proposal = if let Some(target) = target {
-            let person = self
-                .person(target, &managed)
-                .await?
-                .filter(|person| person.active && person.blocked && person.matched)
-                .ok_or(Error::Conflict)?;
-            Proposal::Recovery { person: person.id }
+        let recovery = if let Some(target) = target {
+            Some(self.recovery_target(target, &managed).await?)
         } else {
-            Proposal::Empty
+            None
         };
+        let proposal =
+            recovery.map_or(Proposal::Empty, |t| Proposal::Recovery { person: t.person });
         let reviewer = self.reviewer(actor, org).await?;
         let reply = self
             .source(&managed, Action::Review { reviewer, proposal })
             .await?;
-        reply
+        let preview = reply
             .preview
             .filter(|p| {
                 !p.id.is_nil()
@@ -332,7 +360,11 @@ impl DirectoryPolicy {
                     && p.affected > 0
                     && (target.is_none() || p.affected == 1)
             })
-            .ok_or(Error::Unavailable)
+            .ok_or(Error::Unavailable)?;
+        self.writer
+            .save_review(actor, org, preview.id, recovery)
+            .await?;
+        Ok(preview)
     }
 
     async fn retire(&self, managed: &Managed, permit: Uuid) -> Result<Option<u64>, Error> {
@@ -372,6 +404,11 @@ impl DirectoryPolicy {
     ) -> Result<u64, Error> {
         let managed = self.manage(actor, org).await?;
         let reviewer = self.reviewer(actor, org).await?;
+        if let Some((target, reviewed)) = self.writer.review_target(actor, org, review_id).await? {
+            if self.recovery_target(&target, &managed).await? != reviewed {
+                return Err(Error::Conflict);
+            }
+        }
         let permit = self.writer.reserve_permit(actor, org, review_id).await?;
         let action = Action::Approve {
             reviewer,
@@ -404,16 +441,40 @@ impl DirectoryPolicy {
         project: Option<Uuid>,
         action: Permission,
     ) -> Result<Verdict, Error> {
+        let Some((person, rules)) = self.current_access(org, actor).await? else {
+            return Ok(Verdict::Denied);
+        };
+        Ok(decide(person.as_ref(), &rules, project, action))
+    }
+
+    /// # Errors
+    /// An unavailable source cannot attest independent or mapped visibility.
+    pub async fn project_reads(
+        &self,
+        org: Uuid,
+        actor: &PrincipalRef,
+    ) -> Result<ProjectReads, Error> {
+        let Some((person, rules)) = self.current_access(org, actor).await? else {
+            return Ok(None);
+        };
+        Ok(project_reads(person.as_ref(), &rules))
+    }
+
+    async fn current_access(
+        &self,
+        org: Uuid,
+        actor: &PrincipalRef,
+    ) -> Result<Option<(Option<Person>, Vec<Rule>)>, Error> {
         actor.validate().map_err(|_| Error::Denied)?;
         let managed = match self.writer.management(org).await? {
-            Management::Local => return Ok(Verdict::Independent),
+            Management::Local => return Ok(Some((None, Vec::new()))),
             // Standalone Hive can preserve ordinary 404 and pending-deletion
             // responses while provisioning is disabled. Active peers cannot
             // authorize a missing project owner or a pending binding.
             Management::Missing | Management::Pending(_) if self.peers.is_none() => {
-                return Ok(Verdict::Independent);
+                return Ok(Some((None, Vec::new())));
             }
-            Management::Missing | Management::Pending(_) => return Ok(Verdict::Denied),
+            Management::Missing | Management::Pending(_) => return Ok(None),
             Management::Managed(managed) => managed,
         };
         let person = self.person(actor, &managed).await?;
@@ -425,7 +486,7 @@ impl DirectoryPolicy {
         } else {
             Vec::new()
         };
-        Ok(decide(person.as_ref(), &rules, project, action))
+        Ok(Some((person, rules)))
     }
 }
 

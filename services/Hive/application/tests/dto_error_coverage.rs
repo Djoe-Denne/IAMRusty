@@ -89,7 +89,7 @@ fn organization_dto_conversions() {
         OrganizationListResponse::new(vec![detailed], PaginationResponse::new(1, 20, Some(1)));
     assert_eq!(list.organizations.len(), 1);
     let search = OrganizationSearchRequest::default();
-    assert_eq!(search.page, Some(1));
+    assert_eq!(search.page, Some(0));
     let stats = OrganizationStatsResponse {
         organization_id: Uuid::new_v4(),
         total_members: 1,

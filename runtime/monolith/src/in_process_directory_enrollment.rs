@@ -64,7 +64,7 @@ impl IamEnrollmentFence for InProcessEnrollmentFence {
 pub struct InProcessDirectory(pub(super) work_connect_setup::DirectoryControl);
 
 /// Host-provided capability. Only Hive owns the decision and mapping data.
-pub struct ProjectDirectory(pub(super) Arc<hive_setup::DirectoryPolicy>);
+pub struct ProjectDirectory(pub(super) hive_setup::ProjectAccess);
 
 /// Only Manifesto receives this handle. Both deployments execute the same
 /// Hive command and validate the same actor, project and content version.
@@ -96,16 +96,38 @@ impl ProjectProtection {
 
 #[async_trait]
 impl manifesto_setup::ProjectCustody for ProjectProtection {
-    async fn store(
+    async fn prepare(
         &self,
         scope: manifesto_setup::ProjectScope<'_>,
+        record: uuid::Uuid,
         payload: &str,
-    ) -> Result<uuid::Uuid, rustycog::core::error::DomainError> {
-        let action = hive_setup::ProjectOperation::Store {
+    ) -> Result<(), rustycog::core::error::DomainError> {
+        let action = hive_setup::ProjectOperation::Prepare {
+            record,
             payload: payload.to_owned(),
         };
         match self.execute(scope, action).await? {
-            hive_setup::ProjectResult::Stored { record } if !record.is_nil() => Ok(record),
+            hive_setup::ProjectResult::Prepared { record: id }
+                if !record.is_nil() && id == record =>
+            {
+                Ok(())
+            }
+            _ => Err(unavailable_content()),
+        }
+    }
+
+    async fn settle(
+        &self,
+        scope: manifesto_setup::ProjectScope<'_>,
+        record: uuid::Uuid,
+        committed: bool,
+    ) -> Result<(), rustycog::core::error::DomainError> {
+        let action = hive_setup::ProjectOperation::Settle { record, committed };
+        match self.execute(scope, action).await? {
+            hive_setup::ProjectResult::Settled {
+                record: id,
+                committed: decision,
+            } if !record.is_nil() && id == record && decision == committed => Ok(()),
             _ => Err(unavailable_content()),
         }
     }
@@ -120,13 +142,30 @@ impl manifesto_setup::ProjectCustody for ProjectProtection {
             .await?
         {
             hive_setup::ProjectResult::Recovered { payload } => Ok(payload),
-            hive_setup::ProjectResult::Stored { .. } => Err(unavailable_content()),
+            _ => Err(unavailable_content()),
         }
     }
 }
 
 #[async_trait]
 impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
+    async fn project_reads(
+        &self,
+        organization: uuid::Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<uuid::Uuid>>, rustycog::core::error::DomainError>
+    {
+        self.0
+            .reads(hive_setup::ProjectReadQuery {
+                organization,
+                actor: actor.clone(),
+            })
+            .await
+            .map_err(|_| {
+                rustycog::core::error::DomainError::internal_error("Directory decision unavailable")
+            })
+    }
+
     async fn decision(
         &self,
         organization: uuid::Uuid,
@@ -138,7 +177,12 @@ impl manifesto_setup::OrganizationDirectory for ProjectDirectory {
         use manifesto_setup::DirectoryVerdict;
         let result = self
             .0
-            .decision(organization, actor, project, action)
+            .resolve(hive_setup::ProjectDecision {
+                organization,
+                actor: actor.clone(),
+                project,
+                action,
+            })
             .await
             .map_err(|_| {
                 rustycog::core::error::DomainError::internal_error("Directory decision unavailable")

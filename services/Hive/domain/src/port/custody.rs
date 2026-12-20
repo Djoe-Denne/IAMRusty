@@ -187,6 +187,10 @@ pub struct Dependencies {
 pub struct Snapshot {
     pub id: Uuid,
     pub records: i64,
+    /// Recoverable copies and manifests still using an earlier version.
+    pub remaining: i64,
+    /// Permanently destroyed dependencies, including the manifest.
+    pub lost: i64,
     pub created_at: DateTime<Utc>,
     pub verified_at: Option<DateTime<Utc>>,
 }
@@ -259,6 +263,22 @@ pub trait Custody: Send + Sync {
         action: Action,
     ) -> Result<Report, Fault>;
     async fn store(&self, scope: Scope, clear: &[u8]) -> Result<Uuid, Fault>;
+    /// Stage an encrypted project version outside the readable inventory.
+    async fn prepare_project(
+        &self,
+        scope: Scope,
+        actor: &PrincipalRef,
+        record: Uuid,
+        clear: &[u8],
+    ) -> Result<(), Fault>;
+    /// Record the owner's durable transaction outcome. Never releases data.
+    async fn settle_project(
+        &self,
+        scope: Scope,
+        actor: &PrincipalRef,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), Fault>;
     async fn recover(
         &self,
         scope: Scope,

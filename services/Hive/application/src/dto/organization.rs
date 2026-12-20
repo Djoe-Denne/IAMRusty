@@ -89,7 +89,7 @@ pub struct OrganizationSearchRequest {
     #[validate(range(min = 1, max = 100, message = "Page size must be between 1 and 100"))]
     pub page_size: Option<u32>,
 
-    #[validate(range(min = 1, message = "Page must be at least 1"))]
+    /// Organization listing and search use zero-based page numbers.
     pub page: Option<u32>,
 
     pub role_filter: Option<String>,
@@ -177,7 +177,7 @@ impl Default for OrganizationSearchRequest {
         Self {
             query: String::new(),
             page_size: Some(20),
-            page: Some(1),
+            page: Some(0),
             role_filter: None,
         }
     }

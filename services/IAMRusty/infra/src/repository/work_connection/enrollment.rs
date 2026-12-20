@@ -32,20 +32,7 @@ impl DirectoryEnrollmentFence for SeaOrmWorkConnectionRepository {
         &self,
         query: LinkLookup,
     ) -> Result<Option<LinkEvidence>, CloseS01Error> {
-        if [
-            query.organization_id,
-            query.enrollment_id,
-            query.connection_id,
-            query.subject,
-        ]
-        .iter()
-        .any(Uuid::is_nil)
-            || query.issuer.is_empty()
-            || query.issuer.len() > 256
-            || query.issuer.trim() != query.issuer
-            || query.provider_issuer.is_empty()
-            || query.provider_issuer.len() > 1024
-        {
+        if !query.is_valid() {
             return Err(CloseS01Error::Invalid);
         }
         let row = self.writer.query_one_raw(Statement::from_sql_and_values(

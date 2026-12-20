@@ -26,14 +26,14 @@ async fn dependencies(
            coalesce(backups,0) AS backups FROM totals FULL JOIN copies USING(key_version)
          ORDER BY key_version", [state.organization.into()],
     )).await.map_err(storage)?;
-    rows.iter()
+    rows.into_iter()
         .map(|row| {
-            let version = field(row, "key_version")?;
+            let version = field(&row, "key_version")?;
             Ok(Dependencies {
                 version,
-                live: field(row, "live")?,
-                historical: field(row, "historical")?,
-                backups: field(row, "backups")?,
+                live: field(&row, "live")?,
+                historical: field(&row, "historical")?,
+                backups: field(&row, "backups")?,
                 destroyed: version < state.policy.minimum_available,
             })
         })
@@ -61,21 +61,43 @@ async fn history(tx: &DatabaseTransaction, org: Uuid) -> Result<Vec<Observation>
     .collect()
 }
 
-async fn snapshots(tx: &DatabaseTransaction, org: Uuid) -> Result<Vec<Snapshot>, Fault> {
+async fn snapshots(tx: &DatabaseTransaction, state: &Current) -> Result<Vec<Snapshot>, Fault> {
+    let active = state.policy.active.as_ref().map_or(0, |key| key.version);
     tx.query_all_raw(sql(
-        "SELECT snapshot_id,created_at,verified_at,record_count FROM hive_protected_snapshots
-         WHERE organization_id=$1 ORDER BY created_at DESC,snapshot_id",
-        [org.into()],
+        "SELECT s.snapshot_id,s.created_at,s.verified_at,s.record_count,
+           count(*) FILTER (WHERE c.key_version >= $2 AND c.key_version < $3) AS remaining,
+           count(*) FILTER (WHERE c.key_version < $2) AS lost,
+           count(c.record_id) AS copies
+         FROM hive_protected_snapshots s LEFT JOIN hive_protected_copies c
+           USING(organization_id,snapshot_id)
+         WHERE s.organization_id=$1 GROUP BY s.organization_id,s.snapshot_id
+         ORDER BY s.created_at DESC,s.snapshot_id",
+        [
+            state.organization.into(),
+            state.policy.minimum_available.into(),
+            active.into(),
+        ],
     ))
     .await
     .map_err(storage)?
-    .iter()
+    .into_iter()
     .map(|row| {
+        let records = field::<i64>(&row, "record_count")?;
+        if records.checked_add(1) != Some(field(&row, "copies")?) {
+            return Err(Fault::Integrity);
+        }
+        let lost = field::<i64>(&row, "lost")?;
         Ok(Snapshot {
-            id: field(row, "snapshot_id")?,
-            created_at: field(row, "created_at")?,
-            verified_at: field(row, "verified_at")?,
-            records: field(row, "record_count")?,
+            id: field(&row, "snapshot_id")?,
+            created_at: field(&row, "created_at")?,
+            verified_at: if lost == 0 {
+                field(&row, "verified_at")?
+            } else {
+                None
+            },
+            remaining: field(&row, "remaining")?,
+            lost,
+            records,
         })
     })
     .collect()
@@ -98,6 +120,9 @@ impl ProtectedStore {
             .map_err(storage)?
             .ok_or(Fault::Storage)?;
         let active = state.policy.active.as_ref();
+        let verified_at = field(&status, "verified_at")?;
+        let last_outcome = field(&status, "last_outcome")?;
+        drop(status);
         let report = Report {
             organization,
             generation: state.generation,
@@ -105,10 +130,10 @@ impl ProtectedStore {
             phase: state.policy.phase,
             reference: active.map(|key| key.reference),
             version: active.map(|key| key.version),
-            verified_at: field(&status, "verified_at")?,
-            last_outcome: field(&status, "last_outcome")?,
+            verified_at,
+            last_outcome,
             dependencies: dependencies(&tx, state).await?,
-            snapshots: snapshots(&tx, organization).await?,
+            snapshots: snapshots(&tx, state).await?,
             history: history(&tx, organization).await?,
         };
         tx.commit().await.map_err(storage)?;

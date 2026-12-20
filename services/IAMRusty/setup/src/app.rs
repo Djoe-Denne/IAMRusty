@@ -716,6 +716,7 @@ where
     let usecases = setup_iam_usecases(
         &db_pool,
         IamUsecasesDeps {
+            directory_enabled: config.directory_enrollment.enabled,
             work_connections: work_connections.clone(),
             oauth_transaction_writer,
             totp_store: totp_store.clone(),
@@ -747,12 +748,12 @@ where
     let http_security = attach_session_checkpoint(http_security, &config, &db_write)?;
     let http_security =
         attach_session_fallback(http_security, &config, &db_write, fallback_probe).await?;
-    let http_security = Arc::new(attach_reset_delivery(
-        http_security,
-        &config,
-        reset_delivery_authority.clone(),
-    )?);
+    let http_security =
+        attach_reset_delivery(http_security, &config, reset_delivery_authority.clone())?;
     let app_state = setup_iam_http_app_state(&config, usecases, http_verifier_auth).await?;
+    let http_security = http_security
+        .with_directory_enrollment(&config, app_state.command_service.clone())
+        .map_err(anyhow::Error::msg)?;
 
     let readiness = iam_readiness(db_write, queue_status, queue_transport);
     Ok(IAMRustyApp::new(IAMRustyAppParts {
@@ -765,7 +766,7 @@ where
         signing_registry,
         access_token_ttl: config.jwt.expiration_seconds,
         jwt_codec: token_service,
-        security: http_security,
+        security: Arc::new(http_security),
         oauth_cleanup,
     }))
 }
@@ -831,15 +832,6 @@ fn setup_browser_http_security(
     IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
         .with_browser_sessions(browser)
         .with_work_administration(config)
-        .and_then(|security| {
-            security.with_directory_enrollment(config, || {
-                Arc::new(
-                    iam_infra::repository::work_connection::SeaOrmWorkConnectionRepository::new(
-                        writer.clone(),
-                    ),
-                )
-            })
-        })
         .map_err(anyhow::Error::msg)
 }
 
@@ -1072,6 +1064,7 @@ struct AuthRegistrationDeps<EP> {
 }
 
 struct IamUsecasesDeps<EP> {
+    directory_enabled: bool,
     work_connections: Arc<WorkConnectionCatalogue>,
     oauth_transaction_writer: Arc<dyn OAuthTransactionWriteRepository>,
     totp_store: Arc<dyn iam_domain::port::totp::TotpStore>,
@@ -1246,6 +1239,7 @@ where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
     let IamUsecasesDeps {
+        directory_enabled,
         work_connections,
         oauth_transaction_writer,
         totp_store,
@@ -1307,13 +1301,19 @@ where
             access_token_expiration_seconds: token_service.access_token_expiration_seconds(),
         },
     );
+    let writer = Arc::new(SeaOrmWorkConnectionRepository::new(
+        db_pool.get_write_connection(),
+    ));
     let work_connections = Arc::new(WorkConnectionUseCaseImpl::new(
         work_connections,
-        Arc::new(SeaOrmWorkConnectionRepository::new(
-            db_pool.get_write_connection(),
-        )),
+        writer.clone(),
     ));
     IamRegistryUseCases {
+        directory: if directory_enabled {
+            Some(writer)
+        } else {
+            None
+        },
         work_connections,
         oauth,
         provider,

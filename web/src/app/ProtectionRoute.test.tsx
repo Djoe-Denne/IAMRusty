@@ -25,7 +25,7 @@ const created = {
 const reply = (value: unknown, status = 200) => ({ status, etag: null, value });
 const event = { at, operation: "verify", outcome: "passed", version: 1, reference };
 const dependency = { version: 1, live: 2, historical: 1, backups: 4, destroyed: false };
-const copy = { id: snapshot, records: 3, created_at: at, verified_at: at };
+const copy = { id: snapshot, records: 3, created_at: at, verified_at: at, remaining: 0, lost: 0 };
 const ready = {
   organization: org, mode: "enterprise", generation: 2, phase: "ready", reference, version: 1,
   verified_at: at, last_outcome: "passed", dependencies: [dependency], snapshots: [copy], history: [event],
@@ -194,7 +194,8 @@ it("distinguishes changing the write version, advancing old records, and checkin
   await fill("Nouvelle version", "1");
   expect(button("Vérifier et activer").disabled).toBe(true);
   await fill("Nouvelle version", "2");
-  const rotated = { ...ready, generation: 3, version: 2, history: [{ ...event, version: 2, operation: "rotate" }] };
+  const rotated = { ...ready, generation: 3, version: 2, snapshots: [{ ...copy, remaining: 4 }],
+    history: [{ ...event, version: 2, operation: "rotate" }] };
   request.mockResolvedValueOnce(reply(rotated));
   await click("Vérifier et activer");
   expect(last()).toEqual({ action: "rotate", version: 2, generation: 2 });
@@ -224,6 +225,35 @@ it("distinguishes changing the write version, advancing old records, and checkin
   expect(host.textContent).toContain("Résultat non confirmé");
 });
 
+it("keeps surviving data rotatable and scopes each backup action after partial loss", async () => {
+  const partial = { ...ready, version: 3, history: [{ ...event, version: 3 }],
+    dependencies: [
+      { ...dependency, destroyed: true, backups: 2 },
+      { ...dependency, version: 2, backups: 2 },
+      { ...dependency, version: 3, backups: 4 },
+    ],
+    snapshots: [{ ...copy, remaining: 2, lost: 2, verified_at: null }, { ...copy, id: second }],
+  };
+  request.mockResolvedValueOnce(reply(partial));
+  await show();
+  expect(host.textContent).toContain("Version détruite");
+  expect(host.textContent).toContain("Restauration complète impossible");
+  expect(button("Créer une sauvegarde").disabled).toBe(true);
+  expect(button("Poursuivre la rotation").disabled).toBe(false);
+  expect(host.textContent.match(/Poursuivre la rotation de cette sauvegarde/g)).toHaveLength(1);
+  expect(host.textContent.match(/Vérifier la restauration/g)).toHaveLength(1);
+  request.mockResolvedValueOnce(reply({ ...partial, generation: 3, history: [{ ...event, version: 3, operation: "advance" }],
+    dependencies: [partial.dependencies[0], { ...dependency, version: 2, live: 0, historical: 0, backups: 2 },
+      { ...dependency, version: 3, backups: 4 }]}));
+  await click("Poursuivre la rotation");
+  expect(last()).toEqual({ action: "advance", generation: 2 });
+  expect(() => button("Poursuivre la rotation")).toThrow();
+  expect(host.textContent).toContain("Version détruite");
+  request.mockResolvedValueOnce(reply(undefined, 409));
+  await click("Poursuivre la rotation de cette sauvegarde");
+  expect(last()).toEqual({ action: "rewrap_backup", snapshot, generation: 3 });
+});
+
 it("loads an existing organization by canonical ID and keeps destruction separate from an outage", async () => {
   const router = await show("/organizations");
   await fill("Identifiant de l’organisation", "invalid");
@@ -231,6 +261,7 @@ it("loads an existing organization by canonical ID and keeps destruction separat
   expect(request).not.toHaveBeenCalled();
   await fill("Identifiant de l’organisation", org.toUpperCase());
   request.mockResolvedValueOnce(reply({ ...ready, phase: "lost", dependencies: [{ ...dependency, destroyed: true }],
+    snapshots: [{ ...copy, lost: 4, verified_at: null }],
     last_outcome: "version_destroyed", history: [{ ...event, outcome: "version_destroyed" }] }));
   await submit("Consulter la protection");
   expect(host.textContent).toContain("irrécupérables");

@@ -290,6 +290,22 @@ impl Wire<'_> {
             .write(Method::PUT, &path, &person, Uuid::new_v4(), Some(&etag))
             .await?;
         ensure!(stale.status() == StatusCode::PRECONDITION_FAILED);
+        let invalid_rename = json!({"schemas":[PATCH],"Operations":[
+            {"op":"replace","path":"userName","value":""},
+            {"op":"replace","path":"userName","value":"apparently-valid"}
+        ]});
+        let rejected = self
+            .write(
+                Method::PATCH,
+                &path,
+                &invalid_rename,
+                Uuid::new_v4(),
+                Some(&new_tag),
+            )
+            .await?;
+        ensure!(rejected.status() == StatusCode::BAD_REQUEST);
+        let (unchanged, version) = resource(self.get(&path).await?).await?;
+        ensure!(unchanged == updated && version == new_tag);
         Ok(id)
     }
 

@@ -16,7 +16,18 @@ pub struct ProjectScope<'a> {
 /// Workload-only protection service. The owning service authorizes each operation.
 #[async_trait]
 pub trait ProjectCustody: Send + Sync {
-    async fn store(&self, scope: ProjectScope<'_>, payload: &str) -> Result<Uuid, DomainError>;
+    async fn prepare(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        payload: &str,
+    ) -> Result<(), DomainError>;
+    async fn settle(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), DomainError>;
     async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError>;
 }
 
@@ -33,6 +44,14 @@ pub enum DirectoryVerdict {
 /// Hive's scoped decision. Only the exact resource owner supplies the organization.
 #[async_trait]
 pub trait OrganizationDirectory: Send + Sync {
+    /// `None` withdraws this owner entirely. `Some` adds exact, non-suspended
+    /// project reads to independent grants. The result belongs to one request.
+    async fn project_reads(
+        &self,
+        organization: uuid::Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<uuid::Uuid>>, DomainError>;
+
     async fn decision(
         &self,
         organization: uuid::Uuid,

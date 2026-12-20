@@ -103,10 +103,11 @@ function dependency(value: unknown) {
 }
 
 function snapshot(value: unknown) {
-  fields(value, "created_at id records verified_at");
-  const { id, records, created_at, verified_at } = value;
+  fields(value, "created_at id lost records remaining verified_at");
+  const { id, lost, records, remaining, created_at, verified_at } = value;
   check(uuid(id) && positive(records) && records <= 64 && time(created_at) && (verified_at === null || time(verified_at)));
-  return { id, records, created_at, verified_at };
+  check(count(remaining) && count(lost) && remaining + lost <= records + 1 && (lost === 0 || verified_at === null));
+  return { id, lost, records, remaining, created_at, verified_at };
 }
 
 function observation(value: unknown) {
@@ -137,6 +138,11 @@ export function protectionReport(value: unknown, organization: string) {
     && new Set(dependencies.map(row => row.version)).size === dependencies.length);
   check(dependencies.every(row => version !== null && row.version <= version)
     && dependencies.reduce((n, row) => n + row.backups, 0) === snapshots.reduce((n, row) => n + row.records + 1, 0));
+  const lost = dependencies.filter(row => row.destroyed).reduce((n, row) => n + row.backups, 0);
+  const remaining = dependencies.filter(row => !row.destroyed && row.version !== version)
+    .reduce((n, row) => n + row.backups, 0);
+  check(lost === snapshots.reduce((n, row) => n + row.lost, 0)
+    && remaining === snapshots.reduce((n, row) => n + row.remaining, 0));
   return { organization, generation, mode, phase, reference, version, verified_at, last_outcome, dependencies, snapshots, history };
 }
 

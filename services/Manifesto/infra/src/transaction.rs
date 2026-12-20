@@ -1,3 +1,4 @@
+use crate::repository::project_publication;
 use async_trait::async_trait;
 use manifesto_application::{ApplicationError, ProjectAuthorizationUnitOfWork};
 use manifesto_domain::entity::{Permission, Project, ProjectMember, Resource, RolePermission};
@@ -49,6 +50,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
         let result = async {
             let created_project =
                 ProjectWriteRepositoryImpl::save_with_connection(&txn, &project).await?;
+            project_publication::confirm(&txn, &created_project).await?;
             let owner_member =
                 MemberWriteRepositoryImpl::save_with_connection(&txn, &owner_member).await?;
 
@@ -109,8 +111,10 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
 
         let result = async {
             let expected_revision = expected_persisted_revision(project.revision);
-            lock_project_revision(&txn, project.id, expected_revision).await?;
+            lock_project_revision(&txn, project.id, expected_revision, project.revision == 0)
+                .await?;
             let saved = ProjectWriteRepositoryImpl::save_with_connection(&txn, &project).await?;
+            project_publication::confirm(&txn, &saved).await?;
             if project.status.as_str() != "active" {
                 crate::apparatus_runtime::runtime_control::close_project_in_transaction(
                     &txn, project.id, false,
@@ -283,7 +287,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 ApplicationError::Internal(format!("failed to begin transaction: {e}"))
             })?;
         let result = async {
-            lock_project_revision(&txn, project.id, project.revision).await?;
+            lock_project_revision(&txn, project.id, project.revision, false).await?;
             crate::apparatus_runtime::runtime_control::close_project_in_transaction(
                 &txn, project.id, true,
             )
@@ -439,6 +443,7 @@ impl ProjectAuthorizationUnitOfWork for ProjectAuthorizationUnitOfWorkImpl {
                 &txn,
                 project.id,
                 expected_persisted_revision(project.revision),
+                false,
             )
             .await?;
             if project.owner_type == manifesto_domain::value_objects::OwnerType::Personal {
@@ -628,6 +633,7 @@ async fn lock_project_revision<C>(
     db: &C,
     project_id: uuid::Uuid,
     expected_revision: i64,
+    allow_initial_insert: bool,
 ) -> Result<(), ApplicationError>
 where
     C: ConnectionTrait,
@@ -645,15 +651,20 @@ where
     if locked.is_some() {
         return Ok(());
     }
-    let existing = db
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
-            [project_id.into()],
-        ))
-        .await
-        .map_err(|error| ApplicationError::Internal(format!("failed to lock project: {error}")))?;
-    if existing.is_none() && expected_revision == 0 {
+    if allow_initial_insert
+        && expected_revision == 0
+        && db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT id FROM projects WHERE id = $1 FOR UPDATE",
+                [project_id.into()],
+            ))
+            .await
+            .map_err(|error| {
+                ApplicationError::Internal(format!("failed to lock project: {error}"))
+            })?
+            .is_none()
+    {
         return Ok(());
     }
     Err(ApplicationError::Conflict(

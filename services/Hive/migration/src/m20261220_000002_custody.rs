@@ -49,6 +49,26 @@ CREATE TABLE hive_protected_records (
 );
 CREATE INDEX hive_protected_versions ON hive_protected_records (organization_id,key_version,record_id);
 CREATE INDEX hive_protected_history ON hive_protected_records (organization_id,object_id,purpose,revision);
+CREATE UNIQUE INDEX hive_confirmed_project_revision
+    ON hive_protected_records (organization_id,object_id,revision) WHERE purpose='project';
+-- Only Manifesto can attest whether its compare-and-set and outbox committed.
+-- An early cancellation must also fence a late prepare for that same identity.
+CREATE TABLE hive_project_publications (
+    record_id uuid PRIMARY KEY,
+    organization_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 0),
+    actor_issuer text NOT NULL CHECK (octet_length(actor_issuer) BETWEEN 1 AND 256),
+    actor_subject uuid NOT NULL,
+    committed boolean
+);
+CREATE TABLE hive_project_preparations (
+    LIKE hive_protected_records INCLUDING CONSTRAINTS,
+    PRIMARY KEY (organization_id,record_id),
+    FOREIGN KEY (organization_id) REFERENCES hive_custody ON DELETE RESTRICT,
+    FOREIGN KEY (record_id) REFERENCES hive_project_publications ON DELETE RESTRICT,
+    CHECK (purpose='project')
+);
 CREATE TABLE hive_protected_snapshots (
     organization_id uuid NOT NULL REFERENCES hive_custody ON DELETE RESTRICT,
     snapshot_id uuid NOT NULL,

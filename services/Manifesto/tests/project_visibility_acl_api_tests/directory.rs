@@ -35,6 +35,99 @@ use std::{
 use tokio::time::Instant;
 use uuid::Uuid;
 
+#[tokio::test]
+#[serial]
+async fn project_pages_count_independent_and_mapped_reasons_only_after_current_owner_admission() {
+    use super::fixtures::DbFixtures;
+    use manifesto_domain::{ProjectListFilters, ProjectReadRepository, ProjectReadScope};
+    use manifesto_infra::repository::ProjectReadRepositoryImpl;
+    use std::collections::BTreeSet;
+
+    let (fixture, _, _, _, _) = Box::pin(setup_test_server()).await.unwrap();
+    let db = fixture.db();
+    let repository = ProjectReadRepositoryImpl::new(db.clone());
+    let [a, b, withdrawn, viewer, creator] = std::array::from_fn(|_| Uuid::new_v4());
+    let records = super::custody::Records::default();
+    let mapped =
+        seed_org_project(db.clone(), &records, a, creator, "private", "Scope mapped").await;
+    let direct =
+        seed_org_project(db.clone(), &records, b, creator, "private", "Scope direct").await;
+    let foreign =
+        seed_org_project(db.clone(), &records, b, creator, "private", "Scope foreign").await;
+    let blocked = seed_org_project(
+        db.clone(),
+        &records,
+        withdrawn,
+        creator,
+        "private",
+        "Scope blocked",
+    )
+    .await;
+    for id in [direct, blocked] {
+        DbFixtures::member()
+            .direct(id, viewer, creator)
+            .commit(db.clone())
+            .await
+            .unwrap();
+    }
+    let suspended_id = Uuid::new_v4();
+    let suspended = DbFixtures::project()
+        .id(suspended_id)
+        .organization(a, creator)
+        .status("suspended")
+        .protected(records.seed(a, suspended_id, "Scope suspended"))
+        .commit(db.clone())
+        .await
+        .unwrap()
+        .id();
+    let mut filters = ProjectListFilters {
+        viewer_user_id: Some(viewer),
+        org_admin_ids: vec![withdrawn],
+        page_size: 1,
+        ..Default::default()
+    };
+    let owners = repository
+        .organization_owners(&filters, None)
+        .await
+        .unwrap();
+    let expected = BTreeSet::from([a, b, withdrawn]);
+    assert_eq!(owners, expected.iter().copied().collect::<Vec<_>>());
+    assert_eq!(
+        repository
+            .organization_owners(&filters, Some(owners[0]))
+            .await
+            .unwrap(),
+        owners[1..]
+    );
+    filters.directory = Some(Arc::new(ProjectReadScope::from([
+        (a, BTreeSet::from([mapped, foreign, suspended])),
+        (b, BTreeSet::new()),
+    ])));
+    assert_eq!(
+        repository
+            .count_with_filters(filters.clone())
+            .await
+            .unwrap(),
+        2
+    );
+    let mut ids = BTreeSet::new();
+    for page in 0..2 {
+        filters.page = page;
+        let rows = repository.list_with_filters(filters.clone()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        ids.insert(rows[0].id);
+    }
+    assert_eq!(ids, BTreeSet::from([mapped, direct]));
+    filters.page = 2;
+    assert!(repository
+        .list_with_filters(filters.clone())
+        .await
+        .unwrap()
+        .is_empty());
+    filters.directory = Some(Arc::default());
+    assert_eq!(repository.count_with_filters(filters).await.unwrap(), 0);
+}
+
 struct Certificates {
     server: ServerConfig,
     identity: String,
@@ -219,16 +312,23 @@ fn content_reply(input: &Value, id: Uuid) -> Response {
     let recovered = json!({"result":"recovered", "payload":"synthetic-content"});
     let operation = &input["operation"];
     match (input["revision"].as_i64(), operation["action"].as_str()) {
-        (Some(1), Some("store")) if operation["payload"] == "synthetic-content" => {
-            (protected, Json(json!({"result":"stored","record":id}))).into_response()
+        (Some(1), Some("prepare"))
+            if operation["payload"] == "synthetic-content" && operation["record"] == json!(id) =>
+        {
+            (protected, Json(json!({"result":"prepared","record":id}))).into_response()
         }
+        (Some(1), Some("settle")) if operation["record"] == json!(id) => (
+            protected,
+            Json(json!({"result":"settled","record":id,"committed":true})),
+        )
+            .into_response(),
         (Some(1), Some("recover")) if operation["record"] == json!(id) => {
             (protected, Json(recovered)).into_response()
         }
         (Some(2), _) => Json(recovered).into_response(),
         (Some(3), _) => (
             protected,
-            Json(json!({"result":"stored","record":Uuid::nil()})),
+            Json(json!({"result":"prepared","record":Uuid::nil()})),
         )
             .into_response(),
         (Some(4), _) => (
@@ -301,17 +401,21 @@ async fn project_custody_transports_the_exact_principal_and_only_admits_scoped_p
         revision,
         actor: &actor,
     };
-    assert_eq!(
-        client.store(scope(1), "synthetic-content").await.unwrap(),
-        id
-    );
+    client
+        .prepare(scope(1), id, "synthetic-content")
+        .await
+        .unwrap();
+    client.settle(scope(1), id, true).await.unwrap();
+    assert!(client.settle(scope(1), id, false).await.is_err());
+    assert!(client.settle(scope(1), Uuid::new_v4(), true).await.is_err());
     assert!(matches!(client.recover(scope(1), id).await, Ok(data) if data=="synthetic-content"));
     for revision in 2..=6 {
         assert!(client.recover(scope(revision), id).await.is_err());
         assert!(client
-            .store(scope(revision), "synthetic-content")
+            .prepare(scope(revision), id, "synthetic-content")
             .await
             .is_err());
+        assert!(client.settle(scope(revision), id, true).await.is_err());
     }
     let now = Instant::now();
     server.request_shutdown(

@@ -18,7 +18,7 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{json, Value};
 use serial_test::serial;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
     Arc, OnceLock,
 };
 use uuid::Uuid;
@@ -33,6 +33,7 @@ struct Peers {
     claimed: OnceLock<Intent>,
     unavailable: AtomicBool,
     linked: AtomicBool,
+    revision: AtomicI32,
     blocked: AtomicBool,
     member: AtomicBool,
     unresolved: AtomicBool,
@@ -51,6 +52,7 @@ impl Peers {
             claimed: OnceLock::new(),
             unavailable: AtomicBool::new(false),
             linked: AtomicBool::new(true),
+            revision: AtomicI32::new(1),
             blocked: AtomicBool::new(false),
             member: AtomicBool::new(true),
             unresolved: AtomicBool::new(false),
@@ -82,7 +84,7 @@ impl IamEnrollmentFence for Peers {
                 "b"
             }
             .repeat(43),
-            revision: 1,
+            revision: self.revision.load(Ordering::SeqCst),
         }))
     }
 }
@@ -108,9 +110,7 @@ impl DirectoryClient for Peers {
                 prior,
                 target,
             } if subject_digest.is_some() || prior.is_some() => {
-                assert!(
-                    target.is_some_and(|t| t.association_revision == 1 && !t.reference.is_nil())
-                );
+                assert!(target.is_some_and(|t| t.association_revision > 0 && !t.reference.is_nil()));
                 let manual = prior == &Some(self.manual_person)
                     || subject_digest
                         .as_deref()
@@ -125,9 +125,9 @@ impl DirectoryClient for Peers {
                     matched: subject_digest.is_some(),
                     blocked: self.blocked.load(Ordering::SeqCst),
                     groups: if self.member.load(Ordering::SeqCst) {
-                        vec![self.group]
+                        [self.group].into()
                     } else {
-                        vec![]
+                        std::collections::BTreeSet::new()
                     },
                 });
             }
@@ -284,8 +284,8 @@ async fn visible_memberships(client: &Client, url: &str, user: Uuid, expected: &
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
     for path in [
-        "?page=0&page_size=100",
-        "/search?query=Scoped%20roles&page=0&page_size=100",
+        "?page_size=100",
+        "/search?query=Scoped%20roles&page_size=100",
     ] {
         let response = client
             .get(format!("{url}/api/organizations{path}"))
@@ -298,12 +298,41 @@ async fn visible_memberships(client: &Client, url: &str, user: Uuid, expected: &
             .json::<super::OrganizationListResponse>()
             .await
             .unwrap();
+        assert_eq!(
+            listed.pagination.total_items,
+            Some(i64::try_from(expected.len()).unwrap())
+        );
+        assert!(!listed.pagination.has_next);
+        assert!(listed.pagination.next_cursor.is_none());
+        assert_eq!(listed.organizations.len(), expected.len());
         let ids = listed
             .organizations
             .into_iter()
             .map(|o| o.id)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(ids, expected);
+        let first = client
+            .get(format!(
+                "{url}/api/organizations{}",
+                path.replace("size=100", "size=1")
+            ))
+            .browser_as(user)
+            .send()
+            .await
+            .unwrap()
+            .json::<super::OrganizationListResponse>()
+            .await
+            .unwrap();
+        assert_eq!(first.organizations.len(), 1);
+        assert!(expected.contains(&first.organizations[0].id));
+        assert_eq!(first.pagination.has_next, expected.len() > 1);
+        assert_eq!(
+            first.pagination.next_cursor.as_deref(),
+            (expected.len() > 1).then_some("1")
+        );
+        if expected.len() == 1 {
+            assert_eq!(first.pagination.total_items, Some(1));
+        }
     }
 }
 
@@ -323,7 +352,7 @@ async fn uncertain_approval(
         StatusCode::CONFLICT
     );
     peers.linked.store(true, Ordering::SeqCst);
-    let review = admin(target)
+    let review = admin(target.clone())
         .send()
         .await
         .unwrap()
@@ -331,6 +360,27 @@ async fn uncertain_approval(
         .await
         .unwrap();
     assert_eq!(review["preview"]["affected"], 1);
+    let approve = json!({"action":"approve","review_id":review["preview"]["id"]});
+    peers.linked.store(false, Ordering::SeqCst);
+    assert_eq!(
+        admin(approve.clone()).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(peers.approved.get().is_none());
+    peers.linked.store(true, Ordering::SeqCst);
+    peers.revision.store(2, Ordering::SeqCst);
+    assert_eq!(
+        admin(approve).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(peers.approved.get().is_none());
+    let review = admin(target)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
     let approve = json!({"action":"approve","review_id":review["preview"]["id"]});
     assert_eq!(
         admin(approve.clone()).send().await.unwrap().status(),

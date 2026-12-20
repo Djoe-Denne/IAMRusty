@@ -81,14 +81,16 @@ pub struct ProjectRequest {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectOperation {
-    Store { payload: String },
+    Prepare { record: Uuid, payload: String },
+    Settle { record: Uuid, committed: bool },
     Recover { record: Uuid },
 }
 
 #[derive(Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum ProjectResult {
-    Stored { record: Uuid },
+    Prepared { record: Uuid },
+    Settled { record: Uuid, committed: bool },
     Recovered { payload: String },
 }
 
@@ -119,7 +121,12 @@ impl Command for ProjectCommand {
     }
     fn validate(&self) -> Result<(), CommandError> {
         validate(&self.1.actor, self.1.organization)?;
-        if self.1.project.is_nil() || self.1.revision < 0 {
+        let record = match &self.1.operation {
+            ProjectOperation::Prepare { record, .. }
+            | ProjectOperation::Settle { record, .. }
+            | ProjectOperation::Recover { record } => record,
+        };
+        if self.1.project.is_nil() || self.1.revision < 0 || record.is_nil() {
             return Err(CommandError::validation(
                 "invalid_project",
                 "Invalid project",
@@ -210,16 +217,24 @@ impl CommandHandler<ProjectCommand> for CustodyHandler {
             revision,
         };
         match operation {
-            ProjectOperation::Store { payload } => {
+            ProjectOperation::Prepare { record, payload } => {
                 let clear = Zeroizing::new(payload);
                 self.check(organization, &actor, Some(project), Permission::Write)
                     .await?;
-                let record = self
-                    .store
-                    .store(scope, clear.as_bytes())
+                self.store
+                    .prepare_project(scope, &actor, record, clear.as_bytes())
                     .await
                     .map_err(failure)?;
-                Ok(ProjectResult::Stored { record })
+                Ok(ProjectResult::Prepared { record })
+            }
+            ProjectOperation::Settle { record, committed } => {
+                // This is the writer's durable transaction receipt. It cannot
+                // grant access or use a key, even following a withdrawal.
+                self.store
+                    .settle_project(scope, &actor, record, committed)
+                    .await
+                    .map_err(failure)?;
+                Ok(ProjectResult::Settled { record, committed })
             }
             ProjectOperation::Recover { record } => {
                 self.check(organization, &actor, Some(project), Permission::Read)

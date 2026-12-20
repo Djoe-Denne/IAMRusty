@@ -43,12 +43,16 @@ fn build_project(visibility: Visibility) -> Project {
 #[derive(Clone)]
 struct MemoryProjectService {
     project: Arc<Mutex<Project>>,
+    candidates: Vec<Project>,
+    publication_checks: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl MemoryProjectService {
     fn new(project: Project) -> Self {
         Self {
             project: Arc::new(Mutex::new(project)),
+            candidates: Vec::new(),
+            publication_checks: Arc::default(),
         }
     }
 }
@@ -81,15 +85,54 @@ impl ProjectService for MemoryProjectService {
         unused("delete_project")
     }
 
-    async fn list_projects(
+    async fn organization_owners(
         &self,
-        _filters: ProjectListFilters,
-    ) -> Result<Vec<Project>, DomainError> {
-        unused("list_projects")
+        _: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(
+            (after.is_none() && project.owner_type == OwnerType::Organization)
+                .then_some(project.owner_id)
+                .into_iter()
+                .collect(),
+        )
     }
 
-    async fn count_projects(&self, _filters: ProjectListFilters) -> Result<i64, DomainError> {
-        unused("count_projects")
+    async fn list_projects(
+        &self,
+        filters: ProjectListFilters,
+    ) -> Result<Vec<Project>, DomainError> {
+        if !self.candidates.is_empty() {
+            return Ok(self
+                .candidates
+                .iter()
+                .skip((filters.page * filters.page_size) as usize)
+                .take(filters.page_size as usize)
+                .cloned()
+                .collect());
+        }
+        let project = self.project.lock().unwrap_or_else(PoisonError::into_inner);
+        let admitted = filters
+            .directory
+            .as_ref()
+            .and_then(|owners| owners.get(&project.owner_id));
+        let visible = admitted.is_some_and(|ids| {
+            filters.viewer_user_id == Some(project.created_by)
+                || (project.status != ProjectStatus::Suspended && ids.contains(&project.id))
+        });
+        Ok((filters.page == 0 && visible)
+            .then(|| project.clone())
+            .into_iter()
+            .collect())
+    }
+
+    async fn count_projects(&self, mut filters: ProjectListFilters) -> Result<i64, DomainError> {
+        if !self.candidates.is_empty() {
+            return Ok(i64::try_from(self.candidates.len()).unwrap());
+        }
+        filters.page = 0;
+        Ok(i64::from(!self.list_projects(filters).await?.is_empty()))
     }
 
     async fn count_projects_by_owner(
@@ -101,9 +144,14 @@ impl ProjectService for MemoryProjectService {
     }
 
     async fn validate_publish(&self, _project_id: &Uuid) -> Result<(), DomainError> {
+        self.publication_checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 }
+
+#[path = "project_visibility_event_tests/listing.rs"]
+mod listing;
 
 struct UnusedComponentService;
 
@@ -441,6 +489,24 @@ struct ProjectGate {
 
 #[async_trait]
 impl manifesto_domain::OrganizationDirectory for ProjectGate {
+    async fn project_reads(
+        &self,
+        org: Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<Uuid>>, DomainError> {
+        use manifesto_domain::DirectoryVerdict;
+        Ok(
+            match self
+                .decision(org, actor, Some(self.project), FgaPermission::Read)
+                .await?
+            {
+                DirectoryVerdict::Denied => None,
+                DirectoryVerdict::Mapped => Some([self.project].into()),
+                DirectoryVerdict::Independent => Some(std::collections::BTreeSet::new()),
+            },
+        )
+    }
+
     async fn decision(
         &self,
         org: Uuid,
@@ -497,6 +563,29 @@ async fn project_gate_preserves_exact_authority_and_overrides_a_direct_owner() {
         .is_err());
     assert!(usecase.get_project(project.id, Some(&owner)).await.is_err());
     assert_eq!(records.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let first = manifesto_application::PaginationRequest {
+        limit: Some(1),
+        cursor: None,
+    };
+    assert!(usecase
+        .list_projects(None, None, None, None, Some(&foreign), &first)
+        .await
+        .is_err());
+    for (actor, total) in [(&reader, 1_i64), (&owner, 0)] {
+        let page = manifesto_application::PaginationRequest {
+            limit: Some(1),
+            cursor: None,
+        };
+        let listed = usecase
+            .list_projects(None, None, None, None, Some(actor), &page)
+            .await
+            .unwrap();
+        assert_eq!(listed.pagination.total_count, Some(total));
+        assert_eq!(listed.data.len(), usize::try_from(total).unwrap());
+        assert!(!listed.pagination.has_more);
+        assert!(listed.pagination.next_cursor.is_none());
+    }
+    assert_eq!(records.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     let request = UpdateProjectRequest {
         name: Some("Denied".into()),
         description: FieldUpdate::Unchanged,

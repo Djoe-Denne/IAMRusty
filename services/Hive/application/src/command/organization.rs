@@ -5,6 +5,7 @@ use rustycog::{
 };
 use std::sync::Arc;
 use uuid::Uuid;
+use validator::Validate;
 
 use crate::{
     dto::{
@@ -488,7 +489,9 @@ impl Command for SearchOrganizationsCommand {
     }
 
     fn validate(&self) -> Result<(), CommandError> {
-        Ok(())
+        self.request.validate().map_err(|_| {
+            CommandError::validation("invalid_search", "Invalid search term or page size")
+        })
     }
 }
 

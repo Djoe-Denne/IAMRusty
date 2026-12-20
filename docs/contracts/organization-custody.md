@@ -174,15 +174,42 @@ destinations, tokens and key bytes are never browser inputs.
 
 Access is checked on each use. A ready-state read makes two provider
 requests (metadata and unwrap). A new write makes four (metadata, continuity
-check, wrapping and round-trip verification). These are request counts from
-the adapter, not monetary estimates. The isolated Windows test with OpenBao
-2.6.2 over TLS and PostgreSQL on 2026-12-20 measured median write/read times
-of 9.855/8.238 ms for 11 sequential synthetic records in each direction
-(`it-0b0af1ff3db44d88a57752577a84318d`). This excludes external network
-latency, provider billing, saturation, and production availability. The
-self-hosted fixture used no metered KMS. Reads, writes and scheduled work
+check, wrapping and round-trip verification). The isolated OpenBao 2.6.2
+fixture used no metered KMS. Reads, writes and scheduled work
 must stop when denied; removing the denial alone does not reopen a blocked
 organization. Restore explicitly and verify the resulting state.
+
+### Project publication and reconciliation
+
+Manifesto reserves a random record ID on its writer before sending a private
+`prepare` command to Hive. The reservation contains the organization, project,
+revision and issuer-qualified actor. Hive stores the encrypted candidate
+outside the readable inventory. A project update commits its revision check,
+opaque reference, authorization events and confirmation decision in one
+Manifesto transaction. Creation also commits the initial owner permissions.
+
+After commit, Manifesto delivers `settle` to the same authenticated peer.
+Hive moves only that candidate into the inventory. It accepts a replay of
+the exact outcome and rejects a different actor, scope, revision or decision.
+An earlier cancellation prevents a delayed preparation. Settlement records
+a past writer decision; it cannot unwrap content, grant access or restore a
+withdrawn key. Only confirmed records participate in reads, backups and rotation.
+
+A conflict cancels a reservation only if the writer still reports it as
+uncommitted. After an uncertain response a replica retries the durable
+decision without replaying the project mutation. The dispatcher claims up
+to four due receipts using `SKIP LOCKED` and contacts Hive after releasing
+the writer lock. After five minutes an uncommitted reservation can only be
+discarded. A committed receipt never expires into a discard. If confirmation
+is unavailable, the response exposes no protected text. Recheck the project
+before submitting a new mutation.
+
+For lists, current access and successful recovery precede counts, offsets and
+continuation. A search opens at most 256 admitted candidates and retains
+decrypted fields only for the requested page. A scoped provider refusal
+returns an unavailable outcome. An unscoped search omits unavailable projects.
+
+### Rotation and restoration
 
 Create a new key version with the operator identity, then verify and select
 it in Hive. Repeat `advance` for live and historical records and
@@ -192,7 +219,14 @@ after a rewrap. Snapshot limits are 64 records and 32 snapshots per
 organization. The test verifies a copy in isolated memory and never
 replaces the live database. Review infrastructure backups separately before
 retiring any version. When the provider confirms destruction, the affected
-copies cannot be recovered.
+copies cannot be recovered. The writer excludes destroyed versions before
+selecting the next batch. Each chosen envelope is authenticated before
+rewrapping. A successful batch clears the snapshot verification stamp.
+The per-snapshot `remaining` and `lost` counts include the manifest.
+An administrator can still protect surviving records and copies. A complete
+restore requires the authenticated manifest, every expected record and a
+successful unwrap and integrity check for each. A partial rotation cannot
+certify a restore.
 
 The active business integration is private organization project names and
 descriptions, including historical versions, authorized in-memory search
@@ -220,7 +254,6 @@ passed the hosted campaign and final revision check. The producer
 All 52 custody controls and the same writer counts passed, along with
 the complete 17-case catalogue, SAN restoration and both cleanups.
 
-In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, median
-write and read latency for 11 records was 9.877 and 8.789 ms. Deliberate
+In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, deliberate
 destruction of an old version made the dependent snapshot unrecoverable;
 loss of connectivity alone left the dependency status undetermined.

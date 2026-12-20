@@ -1,4 +1,5 @@
 """Disposable TLS Transit authority and writer observations for organization custody."""
+from contextlib import contextmanager, ExitStack
 import json
 import re
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import uuid
 
 from binaries import ROOT, Refused, require, strict_json
+from browser_recovery import wait_for
 from recovery_mesh import secret_volume
 from runtime import NS
 from work_connect_peers import operator_phases
@@ -17,7 +19,9 @@ from custody import password_authority
 IMAGE = "openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641"
 PORT = 18451
 VERIFIER_PORT = 18453
-PHASES = ("project", "rotate", "refuse", "allow", "refuse-job", "allow-job")
+PHASES = ("project", "rotate", "pause-settlement", "resume-settlement",
+          "refuse", "allow", "refuse-job", "allow-job",
+          "dedicated-v2", "dedicated-v3", "dedicated-loss")
 MODES = ("shared", "dedicated", "enterprise")
 
 
@@ -247,10 +251,20 @@ def failure_observation(campaign):
 def _effects(campaign, project, organization):
     database = campaign.state["values"]["database"]
     org = _uuid(organization)
+    mixed = _uuid(campaign.work_tenants[1])
     resource = _uuid(project)
     result = strict_json(campaign.sql(f"""SELECT json_build_object(
         'policies',(SELECT count(*) FROM hive_custody WHERE policy->>'phase'='ready'),
         'versions',count(*),
+        'confirmed',(SELECT count(*) FROM hive_project_publications WHERE organization_id='{org}'
+                     AND project_id='{resource}' AND committed),
+        'unsettled',(SELECT count(*) FROM hive_project_publications WHERE committed IS NULL),
+        'prepared',(SELECT count(*) FROM hive_project_preparations),
+        'discarded',(SELECT count(*) FROM hive_project_publications WHERE organization_id='{org}' AND NOT committed),
+        'lost_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{mixed}' AND key_version=1),
+        'moved_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{mixed}' AND key_version=3),
+        'lost_records',(SELECT count(*) FROM hive_protected_records WHERE organization_id='{mixed}' AND key_version=1),
+        'moved_records',(SELECT count(*) FROM hive_protected_records WHERE organization_id='{mixed}' AND key_version=3),
         'fresh_keys',count(DISTINCT wrapped),
         'nonces',count(DISTINCT nonce),
         'rewrapped',count(*) FILTER (WHERE key_version=2 AND position('private-sentinel'::bytea IN ciphertext)=0),
@@ -267,10 +281,85 @@ def _effects(campaign, project, organization):
         """, database + "_hive"))
     result["reference_only"] = int(campaign.sql(f"""SELECT count(*) FROM projects
         WHERE id='{resource}' AND owner_type='organization' AND owner_id='{org}'
-        AND name='Protected project' AND description IS NULL AND content_id IS NOT NULL AND content_revision=1
+        AND name='Protected project' AND description IS NULL AND content_id IS NOT NULL AND content_revision=2
+        AND NOT EXISTS (SELECT 1 FROM manifesto_custody_deliveries)
         AND NOT EXISTS (SELECT 1 FROM rustycog_outbox_events WHERE aggregate_id='{resource}'
                         AND payload_json::text LIKE '%private-sentinel%')""", database + "_manifesto"))
     return result
+
+
+@contextmanager
+def _block_settlement(campaign, organization, project):
+    """Reject only the second Hive confirmation in this disposable database."""
+    org, resource = _uuid(organization), _uuid(project)
+    run = campaign.state["run_id"]
+    database = campaign.state["values"]["database"]
+    require(re.fullmatch(r"[a-f0-9]{32}", run) and database == "k6_" + run
+            and campaign.state["name"] == "k6-" + run and org == campaign.work_tenants[2],
+            "E2E_CUSTODY_SCOPE")
+    writer = database + "_hive"
+    guard = "k6_settlement_" + run
+    ready = campaign.sql(f"""SELECT count(*) FROM hive_project_publications
+        WHERE organization_id='{org}' AND project_id='{resource}' AND revision=0 AND committed""",
+        writer, record_stage=False)
+    require(ready == "1", "E2E_CUSTODY_BASELINE")
+    # A failed check rolls back Hive's move and leaves Manifesto's real
+    # decision in place. The fixture never inserts or edits a business row.
+    campaign.sql(f"""SET lock_timeout='3s';
+        ALTER TABLE hive_project_publications ADD CONSTRAINT {guard}
+        CHECK (organization_id<>'{org}' OR project_id<>'{resource}'
+               OR revision<>1 OR committed IS DISTINCT FROM TRUE)""", writer, record_stage=False)
+    try:
+        yield
+    finally:
+        campaign.sql(f"SET lock_timeout='3s'; ALTER TABLE hive_project_publications DROP CONSTRAINT {guard}",
+                     writer, record_stage=False)
+
+
+def _resume_settlement(campaign, fault, organization, project):
+    """Observe the two writers before releasing the fault; only Manifesto retries."""
+    org, resource = _uuid(organization), _uuid(project)
+    database = campaign.state["values"]["database"]
+    record = _uuid(campaign.sql(f"""SELECT d.record_id::text FROM manifesto_custody_deliveries d
+        JOIN projects p ON p.id=d.project_id AND p.content_id=d.record_id AND p.owner_id=d.organization_id
+        WHERE d.organization_id='{org}' AND d.project_id='{resource}' AND d.committed
+          AND d.revision=1 AND p.content_revision=d.revision AND p.revision=d.revision""",
+        database + "_manifesto", record_stage=False))
+    count = campaign.sql(f"""SELECT count(*) FROM hive_project_preparations p
+        JOIN hive_project_publications d USING (organization_id,record_id)
+        WHERE p.organization_id='{org}' AND p.object_id='{resource}' AND p.record_id='{record}'
+          AND p.revision=1 AND p.key_version=2 AND d.committed IS NULL
+          AND NOT EXISTS (SELECT 1 FROM hive_protected_records WHERE record_id='{record}')""",
+        database + "_hive", record_stage=False)
+    require(count == "1", "E2E_CUSTODY_PREPARATION")
+    fault.close()
+    wait_for(lambda: campaign.sql(
+        f"SELECT count(*) FROM manifesto_custody_deliveries WHERE record_id='{record}'",
+        database + "_manifesto", record_stage=False) == "0", "E2E_CUSTODY_RECONCILIATION", 75)
+    confirmed = campaign.sql(f"""SELECT count(*) FROM hive_protected_records r
+        JOIN hive_project_publications d USING (organization_id,record_id)
+        WHERE r.organization_id='{org}' AND r.object_id='{resource}' AND r.record_id='{record}'
+          AND r.revision=1 AND r.key_version=2 AND d.committed""", database + "_hive", record_stage=False)
+    require(confirmed == "1", "E2E_CUSTODY_CONFIRMATION")
+
+
+def _dedicated_loss(campaign, authority, organization):
+    """Only retire version one of the disposable dedicated key after the reviewed switch."""
+    org = _uuid(organization)
+    writer = campaign.state["values"]["database"] + "_hive"
+    switched = campaign.sql(f"""SELECT count(*) FROM hive_custody
+        WHERE organization_id='{org}' AND policy->>'mode'='dedicated'
+        AND policy->>'phase'='ready' AND policy->'active'->>'version'='3'
+        AND (SELECT count(DISTINCT key_version) FROM hive_protected_records
+             WHERE organization_id='{org}' AND key_version IN (1,2))=2""", writer, record_stage=False)
+    require(switched == "1", "E2E_CUSTODY_SWITCH_NOT_CONFIRMED")
+    key = "transit/keys/test-dedicated"
+    metadata = authority.request("GET", key)["data"]
+    require(metadata["latest_version"] == 3 and metadata["name"] == "test-dedicated"
+            and metadata["min_available_version"] <= 1, "E2E_CUSTODY_VERSION_ORDER")
+    authority.request("POST", key + "/config", {"min_encryption_version": 2, "min_decryption_version": 2})
+    authority.request("POST", key + "/trim", {"min_available_version": 2})
+    require(authority.request("GET", key)["data"]["min_available_version"] == 2, "E2E_CUSTODY_LOSS_UNPROVEN")
 
 
 def run(campaign, owner, case, expected):
@@ -293,11 +382,25 @@ def run(campaign, owner, case, expected):
                 campaign.require_projection(project, "project_created")
             elif phase == "rotate":
                 authority.rotate("test-enterprise")
+            elif phase == "pause-settlement":
+                fault.enter_context(_block_settlement(campaign, tenants[2], project))
+            elif phase == "resume-settlement":
+                _resume_settlement(campaign, fault, tenants[2], project)
+            elif phase in ("dedicated-v2", "dedicated-v3"):
+                if phase == "dedicated-v3":
+                    survivor = _uuid(campaign.sql(
+                        "SELECT object_id::text FROM hive_protected_records WHERE purpose='project' "
+                        f"AND organization_id='{tenants[1]}' AND key_version=2",
+                        "k6_" + run_id + "_hive", record_stage=False))
+                    campaign.require_projection(survivor, "project_created")
+                authority.rotate("test-dedicated")
+            elif phase == "dedicated-loss":
+                _dedicated_loss(campaign, authority, tenants[1])
             else:
                 require(phase in ("allow", "refuse", "allow-job", "refuse-job"), "E2E_CUSTODY_ACTION")
                 authority.authorize("test-enterprise", phase in ("allow", "allow-job"))
 
-        with operator_phases(PHASES, apply, "E2E_CUSTODY_INCOMPLETE") as phases:
+        with ExitStack() as fault, operator_phases(PHASES, apply, "E2E_CUSTODY_INCOMPLETE") as phases:
             campaign.scenario(case, browser_account={
                 "run_id": run_id, "owner": owner, "other": campaign.archive_admin,
                 "organizations": tenants, "references": references, "phases": phases})

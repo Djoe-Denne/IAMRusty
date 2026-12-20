@@ -341,8 +341,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Require all 3 Kind shards to pass after publishing diagnostic report
-        if: ${{ always() && needs.e2e.result != 'success' }}
+      - name: Require all 3 Kind shards and the unified evidence to pass after publishing diagnostics
+        if: ${{ always() && (needs.e2e.result != 'success' || steps.report.outputs.e2e_status != 'passed') }}
         run: exit 1
 
   verify-pr-current:

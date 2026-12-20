@@ -2,12 +2,14 @@ use async_trait::async_trait;
 use manifesto_domain::entity::Project;
 use manifesto_domain::port::{
     ProjectListFilters, ProjectReadRepository, ProjectRepository, ProjectWriteRepository,
+    OWNER_BATCH,
 };
 use manifesto_domain::value_objects::{DataClassification, OwnerType, ProjectStatus, Visibility};
 use rustycog::core::error::DomainError;
 use sea_orm::{
     sea_query::Expr, ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait,
     DatabaseConnection, EntityTrait, Order, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    QueryTrait,
 };
 use std::str::FromStr;
 use std::sync::Arc;
@@ -105,20 +107,21 @@ fn public_live_condition() -> Condition {
         .add(projects::Column::Status.eq(ProjectStatus::Active.as_str()))
 }
 
-fn list_access_condition(filters: &ProjectListFilters) -> Condition {
+fn independent_access(filters: &ProjectListFilters) -> Condition {
     filters
         .viewer_user_id
         .map_or_else(public_live_condition, |user_id| {
-            let mut access = Condition::any().add(public_live_condition()).add(
-                Condition::all()
-                    .add(project_members::Column::UserId.eq(user_id))
-                    .add(project_members::Column::RemovedAt.is_null())
-                    .add(
-                        Condition::any()
-                            .add(projects::Column::Status.ne(ProjectStatus::Suspended.as_str()))
-                            .add(project_members::Column::IsOwner.eq(true))
-                            .add(Expr::cust(
-                                r"EXISTS (
+            let membership = project_members::Entity::find()
+                .select_only()
+                .column(project_members::Column::ProjectId)
+                .filter(project_members::Column::UserId.eq(user_id))
+                .filter(project_members::Column::RemovedAt.is_null())
+                .filter(
+                    Condition::any()
+                        .add(projects::Column::Status.ne(ProjectStatus::Suspended.as_str()))
+                        .add(project_members::Column::IsOwner.eq(true))
+                        .add(Expr::cust(
+                            r"EXISTS (
                                     SELECT 1
                                     FROM project_member_role_permissions pmr
                                     JOIN role_permissions rp ON rp.id = pmr.role_permission_id
@@ -126,9 +129,12 @@ fn list_access_condition(filters: &ProjectListFilters) -> Condition {
                                       AND rp.resource_id = 'project'
                                       AND rp.permission_id IN ('admin', 'owner')
                                 )",
-                            )),
-                    ),
-            );
+                        )),
+                )
+                .into_query();
+            let mut access = Condition::any()
+                .add(public_live_condition())
+                .add(projects::Column::Id.in_subquery(membership));
             if !filters.org_viewer_ids.is_empty() {
                 access =
                     access.add(
@@ -154,6 +160,58 @@ fn list_access_condition(filters: &ProjectListFilters) -> Condition {
             }
             access
         })
+}
+
+fn project_conditions(filters: &ProjectListFilters) -> Condition {
+    let mut conditions = Condition::all();
+    if let Some(ot) = filters.owner_type {
+        conditions = conditions.add(projects::Column::OwnerType.eq(ot.as_str()));
+    }
+    if let Some(oid) = filters.owner_id {
+        conditions = conditions.add(projects::Column::OwnerId.eq(oid));
+    }
+    if let Some(s) = filters.status {
+        conditions = conditions.add(projects::Column::Status.eq(s.as_str()));
+    }
+    if let Some(term) = &filters.search {
+        conditions = conditions.add(projects::Column::Name.like(format!("%{term}%")));
+    }
+    conditions
+}
+
+fn visible_projects(
+    filters: &ProjectListFilters,
+) -> Result<sea_orm::Select<Projects>, DomainError> {
+    let query = Projects::find().filter(project_conditions(filters));
+    let independent = independent_access(filters);
+    let Some(scope) = &filters.directory else {
+        return Ok(query.filter(independent));
+    };
+    if filters.viewer_user_id.is_none() {
+        return Err(DomainError::invalid_input("Missing directory principal"));
+    }
+    // Bind one JSON object per predicate instead of interpolating an OR for
+    // each rule. Its keys are admitted owners, its values their exact grants.
+    let admitted = serde_json::to_string(&scope.keys().collect::<Vec<_>>())
+        .map_err(|_| DomainError::internal_error("Invalid directory owners"))?;
+    let mapped = serde_json::to_string(scope.as_ref())
+        .map_err(|_| DomainError::internal_error("Invalid directory scope"))?;
+    let eligible = Condition::any()
+        .add(projects::Column::OwnerType.eq(OwnerType::Personal.as_str()))
+        .add(Expr::cust_with_values(
+            "jsonb_exists($1::jsonb, projects.owner_id::text)",
+            [admitted],
+        ));
+    let rule = Condition::all()
+        .add(projects::Column::OwnerType.eq(OwnerType::Organization.as_str()))
+        .add(projects::Column::Status.ne(ProjectStatus::Suspended.as_str()))
+        .add(Expr::cust_with_values(
+            "jsonb_exists(($1::jsonb -> projects.owner_id::text), projects.id::text)",
+            [mapped],
+        ));
+    Ok(query
+        .filter(eligible)
+        .filter(Condition::any().add(independent).add(rule)))
 }
 
 #[async_trait]
@@ -190,42 +248,37 @@ impl ProjectReadRepository for ProjectReadRepositoryImpl {
         projects.into_iter().map(ProjectMapper::to_domain).collect()
     }
 
+    async fn organization_owners(
+        &self,
+        filters: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        let mut query = Projects::find()
+            .select_only()
+            .column(projects::Column::OwnerId)
+            .distinct()
+            .filter(project_conditions(filters))
+            .filter(projects::Column::OwnerType.eq(OwnerType::Organization.as_str()));
+        if let Some(id) = after {
+            query = query.filter(projects::Column::OwnerId.gt(id));
+        }
+        query
+            .order_by(projects::Column::OwnerId, Order::Asc)
+            .limit(OWNER_BATCH as u64)
+            .into_tuple::<Uuid>()
+            .all(self.db.as_ref())
+            .await
+            .map_err(|e| DomainError::internal_error(&e.to_string()))
+    }
+
     async fn list_with_filters(
         &self,
         filters: ProjectListFilters,
     ) -> Result<Vec<Project>, DomainError> {
         debug!("Listing projects with filters");
-
-        let mut query = Projects::find();
-        let mut conditions = Condition::all();
-
-        if filters.viewer_user_id.is_some() {
-            query = query.left_join(project_members::Entity).distinct();
-        }
-        let access_condition = list_access_condition(&filters);
-
-        conditions = conditions.add(access_condition);
-
-        if let Some(ot) = filters.owner_type {
-            conditions = conditions.add(projects::Column::OwnerType.eq(ot.as_str()));
-        }
-
-        if let Some(oid) = filters.owner_id {
-            conditions = conditions.add(projects::Column::OwnerId.eq(oid));
-        }
-
-        if let Some(s) = filters.status {
-            conditions = conditions.add(projects::Column::Status.eq(s.as_str()));
-        }
-
-        if let Some(search_term) = filters.search.as_ref() {
-            let like_pattern = format!("%{search_term}%");
-            conditions = conditions.add(projects::Column::Name.like(&like_pattern));
-        }
-
-        let projects = query
-            .filter(conditions)
+        let projects = visible_projects(&filters)?
             .order_by(projects::Column::CreatedAt, Order::Desc)
+            .order_by(projects::Column::Id, Order::Asc)
             .paginate(self.db.as_ref(), u64::from(filters.page_size))
             .fetch_page(u64::from(filters.page))
             .await
@@ -249,35 +302,7 @@ impl ProjectReadRepository for ProjectReadRepositoryImpl {
     async fn count_with_filters(&self, filters: ProjectListFilters) -> Result<i64, DomainError> {
         debug!("Counting projects with filters");
 
-        let mut query = Projects::find();
-        let mut conditions = Condition::all();
-
-        if filters.viewer_user_id.is_some() {
-            query = query.left_join(project_members::Entity).distinct();
-        }
-        let access_condition = list_access_condition(&filters);
-
-        conditions = conditions.add(access_condition);
-
-        if let Some(ot) = filters.owner_type {
-            conditions = conditions.add(projects::Column::OwnerType.eq(ot.as_str()));
-        }
-
-        if let Some(oid) = filters.owner_id {
-            conditions = conditions.add(projects::Column::OwnerId.eq(oid));
-        }
-
-        if let Some(s) = filters.status {
-            conditions = conditions.add(projects::Column::Status.eq(s.as_str()));
-        }
-
-        if let Some(search_term) = filters.search.as_ref() {
-            let like_pattern = format!("%{search_term}%");
-            conditions = conditions.add(projects::Column::Name.like(&like_pattern));
-        }
-
-        let count = query
-            .filter(conditions)
+        let count = visible_projects(&filters)?
             .count(self.db.as_ref())
             .await
             .map_err(|e| DomainError::internal_error(&e.to_string()))?;
@@ -411,6 +436,14 @@ impl ProjectRepositoryImpl {
 
 #[async_trait]
 impl ProjectReadRepository for ProjectRepositoryImpl {
+    async fn organization_owners(
+        &self,
+        filters: &ProjectListFilters,
+        after: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        self.read_repo.organization_owners(filters, after).await
+    }
+
     async fn find_by_id(&self, id: &Uuid) -> Result<Option<Project>, DomainError> {
         self.read_repo.find_by_id(id).await
     }

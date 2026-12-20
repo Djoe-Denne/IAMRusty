@@ -19,8 +19,18 @@ struct TestRecord {
 }
 
 #[derive(Default)]
+struct State {
+    pending: HashMap<Uuid, TestRecord>,
+    decisions: HashMap<Uuid, bool>,
+    rows: HashMap<Uuid, TestRecord>,
+}
+
+#[derive(Default)]
 pub struct Records {
-    rows: Mutex<HashMap<Uuid, TestRecord>>,
+    state: Mutex<State>,
+    pub barrier: Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>>,
+    pub lose_receipt: AtomicBool,
+    pub offline: AtomicBool,
     pub withdrawn: AtomicBool,
     pub reads: AtomicUsize,
 }
@@ -41,35 +51,101 @@ impl Records {
 
     fn insert(&self, value: TestRecord) -> Uuid {
         let id = Uuid::new_v4();
-        self.rows
+        self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .rows
             .insert(id, value);
         id
+    }
+
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            state.rows.len(),
+            state.pending.len(),
+            state.decisions.values().filter(|v| !**v).count(),
+        )
     }
 }
 
 #[async_trait]
 impl ProjectCustody for Records {
-    async fn store(&self, scope: ProjectScope<'_>, payload: &str) -> Result<Uuid, DomainError> {
+    async fn prepare(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        payload: &str,
+    ) -> Result<(), DomainError> {
         if self.withdrawn.load(Ordering::SeqCst) {
             return Err(unavailable());
         }
-        Ok(self.insert(TestRecord {
-            org: scope.organization,
-            project: scope.project,
-            revision: scope.revision,
-            payload: payload.to_owned(),
-        }))
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .insert(
+                record,
+                TestRecord {
+                    org: scope.organization,
+                    project: scope.project,
+                    revision: scope.revision,
+                    payload: payload.to_owned(),
+                },
+            );
+        let barrier = self
+            .barrier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
+        }
+        Ok(())
+    }
+    async fn settle(
+        &self,
+        scope: ProjectScope<'_>,
+        record: Uuid,
+        committed: bool,
+    ) -> Result<(), DomainError> {
+        if self.offline.load(Ordering::SeqCst) {
+            return Err(unavailable());
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(decision) = state.decisions.get(&record) {
+            return (*decision == committed)
+                .then_some(())
+                .ok_or_else(unavailable);
+        }
+        if let Some(row) = state.pending.remove(&record) {
+            if (scope.organization, scope.project, scope.revision)
+                != (row.org, row.project, row.revision)
+            {
+                return Err(unavailable());
+            }
+            if committed {
+                state.rows.insert(record, row);
+            }
+        } else if committed {
+            return Err(unavailable());
+        }
+        state.decisions.insert(record, committed);
+        drop(state);
+        if self.lose_receipt.swap(false, Ordering::SeqCst) {
+            return Err(unavailable());
+        }
+        Ok(())
     }
     async fn recover(&self, scope: ProjectScope<'_>, record: Uuid) -> Result<String, DomainError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         if self.withdrawn.load(Ordering::SeqCst) {
             return Err(unavailable());
         }
-        self.rows
+        self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .rows
             .get(&record)
             .filter(|value| {
                 (value.org, value.project, value.revision)

@@ -10,7 +10,9 @@ const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const projectRoot = '/manifesto/api/projects';
 const modes = ['shared', 'dedicated', 'enterprise'];
-const phases = ['project', 'rotate', 'refuse', 'allow', 'refuse-job', 'allow-job'];
+const phases = ['project', 'rotate', 'pause-settlement', 'resume-settlement',
+  'refuse', 'allow', 'refuse-job', 'allow-job',
+  'dedicated-v2', 'dedicated-v3', 'dedicated-loss'];
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
   && value !== '00000000-0000-0000-0000-000000000000';
 
@@ -127,7 +129,7 @@ function reads(client, id) {
     read: () => client.resource('GET', path, undefined, 'custody-read'),
     find: () => client.resource('GET', `${projectRoot}?owner_id=${enterprise}&search=private-sentinel`,
       undefined, 'custody-search'),
-    edit: () => client.resource('PUT', path, { name: revised }, 'custody-edit'),
+    edit: (name = revised) => client.resource('PUT', path, { name }, 'custody-edit'),
   };
 }
 
@@ -161,13 +163,28 @@ async function rotation(external, access) {
   const switched = await external('rotate', { version: 2 });
   expect('new-version-with-old-dependencies', switched.version === 2 && switched.phase === 'ready'
     && switched.dependencies.some(d => d.version === 1 && d.live === 1 && d.backups === 2));
+  advance('pause-settlement');
+  const interrupted = await access.edit(`pending-${title}`);
+  expect('interrupted-confirmation-withholds-text', interrupted.status === 503 && noStore(interrupted)
+    && !interrupted.body.includes(title));
+  const pending = await access.read();
+  expect('unconfirmed-reference-unreadable', pending.status === 503 && noStore(pending)
+    && !pending.body.includes(title));
+  const inventory = await external();
+  expect('preparation-outside-inventory', inventory.phase === 'ready' && inventory.version === 2
+    && inventory.dependencies.length === 1 && inventory.dependencies[0].version === 1
+    && inventory.dependencies[0].live === 1 && inventory.dependencies[0].historical === 0);
+  advance('resume-settlement');
+  const recovered = await access.read();
+  expect('confirmed-without-resubmission', recovered.status === 200 && noStore(recovered)
+    && json(recovered)?.name === `pending-${title}` && json(recovered).description === `${title}-description`);
   const update = await access.edit();
-  expect('new-write-preserves-description', update.status === 200 && json(update)?.name === revised
+  expect('new-write-preserves-description', update.status === 200 && noStore(update) && json(update)?.name === revised
     && json(update).description === `${title}-description`);
   const current = await external('backup', { snapshot: after });
-  expect('distinct-current-and-history', current.dependencies.some(d => d.version === 2 && d.live === 1)
+  expect('distinct-current-and-history', current.dependencies.some(d => d.version === 2 && d.live === 1 && d.historical === 1)
     && current.dependencies.some(d => d.version === 1 && d.historical === 1)
-    && current.snapshots.some(s => s.id === after && s.records === 2));
+    && current.snapshots.some(s => s.id === after && s.records === 3));
   expect('restore-before-switch', checked(await external('check_backup', { snapshot: before }), before));
   expect('restore-after-switch', checked(await external('check_backup', { snapshot: after }), after));
   return { before, after };
@@ -180,6 +197,12 @@ async function withdrawal(second, external, access, before) {
     const result = await access[name]();
     expect(`withdrawal-${name}`, result.status === 503 && !result.body.includes(title));
   }
+  const global = await second.resource('GET', `${projectRoot}?search=private-sentinel&limit=1`,
+    undefined, 'custody-withdrawn-search');
+  const result = json(global);
+  expect('withdrawal-suppresses-unscoped-metadata', global.status === 200 && noStore(global)
+    && result?.data?.length === 0 && result.pagination?.total_count === 0
+    && result.pagination.has_more === false && result.pagination.next_cursor === null);
   const restore = await second.resource('POST', endpoint(enterprise), {
     action: 'check_backup', generation: withdrawn.generation, snapshot: before,
   }, 'custody-refuse-backup');
@@ -209,6 +232,40 @@ async function externalCutoff(second, external, access) {
   const resumed = await external('restore');
   expect('positive-test-reopens', resumed.phase === 'ready' && resumed.last_outcome === 'passed');
   expect('original-access-restored', json(await access.read())?.name === revised);
+}
+
+async function partialLoss(second) {
+  const current = admin(second, dedicated, 'dedicated');
+  const original = await current();
+  expect('dedicated-first-version-live', original.version === 1 && original.dependencies.some(d => d.live === 1));
+  advance('dedicated-v2');
+  expect('dedicated-second-version', (await current('rotate', { version: 2 })).version === 2);
+  const next = await create(second, dedicated, 'Surviving dedicated content');
+  const id = json(next)?.id;
+  expect('dedicated-survivor-written', next.status === 201 && uuid(id) && json(next)?.owner_id === dedicated);
+  const snapshot = crypto.randomUUID();
+  const saved = await current('backup', { snapshot });
+  expect('mixed-version-snapshot', saved.snapshots.some(s => s.id === snapshot
+    && s.records === 2 && s.remaining === 1 && s.lost === 0));
+  advance('dedicated-v3');
+  expect('dedicated-third-version', (await current('rotate', { version: 3 })).version === 3);
+  advance('dedicated-loss');
+  const live = await current('advance');
+  expect('rotation-skips-lost-version', live.phase === 'ready' && live.last_outcome === 'passed'
+    && live.dependencies.some(d => d.version === 1 && d.destroyed && d.live === 1)
+    && live.dependencies.some(d => d.version === 3 && !d.destroyed && d.live === 1));
+  const moved = await current('rewrap_backup', { snapshot });
+  expect('rotation-preserves-partial-loss', moved.last_outcome === 'passed'
+    && moved.snapshots.some(s => s.id === snapshot && s.remaining === 0 && s.lost === 1 && !s.verified_at)
+    && moved.dependencies.some(d => d.version === 1 && d.destroyed && d.backups === 1)
+    && moved.dependencies.some(d => d.version === 3 && d.backups === 2));
+  const incomplete = await current('check_backup', { snapshot });
+  expect('lost-dependency-prevents-restore', incomplete.phase === 'ready'
+    && incomplete.last_outcome === 'version_destroyed'
+    && incomplete.snapshots.some(s => s.id === snapshot && s.lost === 1 && !s.verified_at));
+  const survivor = await reads(second, id).read();
+  expect('unaffected-project-still-readable', survivor.status === 200 && noStore(survivor)
+    && json(survivor)?.name === 'Surviving dedicated content');
 }
 
 async function queuedVerification(external, snapshot) {
@@ -250,6 +307,7 @@ export default async function () {
   const final = await external();
   expect('dated-audit', ['verify', 'rotate', 'withdraw', 'restore', 'advance', 'read'].every(action =>
     final.history.some(row => row.operation === action && row.at && row.outcome)));
+  await partialLoss(second);
   expect('first-session-ended', logoutConfirmed(await first.logout('first-custody-end')));
   expect('second-session-ended', logoutConfirmed(await second.logout('second-custody-end')));
   contract.finish();

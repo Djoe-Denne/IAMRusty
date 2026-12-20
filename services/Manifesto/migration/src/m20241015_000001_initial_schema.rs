@@ -10,6 +10,27 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         Box::pin(projects::create(manager)).await?;
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "CREATE TABLE IF NOT EXISTS manifesto_directory_mode (
+                singleton boolean PRIMARY KEY CHECK (singleton),
+                uses_hive boolean NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS manifesto_custody_deliveries (
+                record_id uuid PRIMARY KEY,
+                organization_id uuid NOT NULL,
+                project_id uuid NOT NULL,
+                revision bigint NOT NULL CHECK (revision >= 0),
+                actor_issuer text NOT NULL CHECK (octet_length(actor_issuer) BETWEEN 1 AND 256),
+                actor_subject uuid NOT NULL,
+                committed boolean,
+                due_at timestamptz NOT NULL DEFAULT (clock_timestamp() + interval '5 minutes')
+            );
+            CREATE INDEX IF NOT EXISTS manifesto_delivery_due
+              ON manifesto_custody_deliveries (due_at,record_id)",
+            )
+            .await?;
         Box::pin(project_components::create(manager)).await?;
         Box::pin(project_members::create(manager)).await?;
         Box::pin(permissions::create(manager)).await?;
@@ -32,6 +53,10 @@ impl MigrationTrait for Migration {
         permissions::drop(manager).await?;
         project_members::drop(manager).await?;
         project_components::drop(manager).await?;
+        manager
+            .get_connection()
+            .execute_unprepared("DROP TABLE manifesto_directory_mode, manifesto_custody_deliveries")
+            .await?;
         projects::drop(manager).await?;
         Ok(())
     }

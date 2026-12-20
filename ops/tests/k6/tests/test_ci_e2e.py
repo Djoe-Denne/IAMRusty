@@ -761,6 +761,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(report_steps[-2]["with"]["path"], "${{ runner.temp }}/k6-e2e-site/")
         self.assertEqual(report_steps[-1]["run"], "exit 1")
         self.assertIn("needs.e2e.result != 'success'", report_steps[-1]["if"])
+        self.assertIn("steps.report.outputs.e2e_status != 'passed'", report_steps[-1]["if"])
 
     def test_shard_cases_forms_disjoint_complete_partition_including_new_standard_cases(self):
         for extra in ({}, {"future-standard-api": {"execution": "standard", "timeout_seconds": 30}}):
@@ -772,10 +773,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(all(bucket for bucket in assigned))
             owners = dict(zip(c.SHARDS, assigned, strict=True))
             self.assertIn(c.BROWSER_BINDING_CASE, owners["browser-account"])
-            enterprise = owners["enterprise-work"]
-            self.assertIn(c.evidence.CUSTODY_CASE, enterprise)
-            self.assertLess(enterprise.index(c.WORK_ORGANIZATIONS), enterprise.index(c.evidence.CUSTODY_CASE))
-            self.assertLess(enterprise.index(c.evidence.CUSTODY_CASE), enterprise.index(c.evidence.LDAP_CASE))
+            self.assertEqual(owners["enterprise-work"], [
+                "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE,
+                c.evidence.WORK_CONNECT_CASE, c.evidence.LDAP_CASE,
+            ])
 
     def test_private_hosted_cluster_only(self):
         with self.assertRaises(b.Refused):

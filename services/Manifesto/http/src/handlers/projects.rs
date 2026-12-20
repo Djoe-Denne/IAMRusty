@@ -23,8 +23,22 @@ pub struct ProjectQueryParams {
     pub owner_id: Option<Uuid>,
     pub status: Option<String>,
     pub search: Option<String>,
-    #[serde(flatten)]
-    pub pagination: PaginationRequest,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[test]
+fn list_query_decodes_numeric_limits_alongside_owner_and_cursor() {
+    let owner = Uuid::new_v4();
+    let uri = format!("/api/projects?owner_id={owner}&limit=1&cursor=2")
+        .parse()
+        .unwrap();
+    let Query(params) = Query::<ProjectQueryParams>::try_from_uri(&uri).unwrap();
+    assert_eq!(params.owner_id, Some(owner));
+    assert_eq!(params.cursor.as_deref(), Some("2"));
+    assert_eq!(params.limit, Some(1));
+    let bad = "/api/projects?limit=invalid".parse().unwrap();
+    assert!(Query::<ProjectQueryParams>::try_from_uri(&bad).is_err());
 }
 
 /// Create a new project
@@ -46,7 +60,7 @@ pub async fn create_project(
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
@@ -129,7 +143,7 @@ pub async fn update_project(
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
@@ -182,7 +196,10 @@ pub async fn list_projects(
         params.status,
         params.search,
         user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
-        params.pagination,
+        PaginationRequest {
+            cursor: params.cursor,
+            limit: params.limit,
+        },
     );
 
     let result = state

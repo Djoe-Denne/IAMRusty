@@ -50,7 +50,9 @@ class Organization {
       organization: this.created.id, mode: this.created.settings.protection, phase: this.phase, generation: this.generation,
       reference: this.reference, version: this.version, verified_at: this.verified, last_outcome: this.history[0]?.outcome,
       history: this.history.slice(0, 32), dependencies,
-      snapshots: this.snapshots.map(({ id, records, created_at, verified_at }) => ({ id, records, created_at, verified_at })),
+      snapshots: this.snapshots.map(({ id, records, created_at, verified_at, version }) => ({
+        id, records, created_at, verified_at, remaining: version === this.version ? 0 : records + 1, lost: 0,
+      })),
     } };
   }
 

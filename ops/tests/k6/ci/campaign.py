@@ -25,7 +25,7 @@ import uuid
 import yaml
 
 from artifacts import premerge_job
-from binaries import RECOVERY_ROLE, ROOT, Refused, command, require, sha, strict_json
+from binaries import RECOVERY_ROLE, ROLES, ROOT, Refused, command, require, sha, strict_json
 import browser as browser_profile
 import campaign_browser
 import evidence
@@ -1544,6 +1544,22 @@ def load(directory):
     return Campaign(Runtime(root, state))
 
 
+def packaging_inputs(images):
+    """Identify the admitted inputs independently of each runner's Docker output."""
+    roles = images["roles"]
+    artifacts = {role: roles[role]["artifact"] for role in ROLES}
+    artifacts["web"] = roles[RECOVERY_ROLE]["web"]["artifact"]
+    recipes = {role: {key: roles[role][key] for key in ("dockerfile_sha256", "manifest")}
+               for role in ROLES}
+    common = dict(runtime=images["runtime"], entrypoint=images["entrypoint_sha256"],
+                  profile=images["cargo_profile"], instrumentation=images["instrumentation"],
+                  recipes=recipes, web=roles[RECOVERY_ROLE]["web"]["files"])
+    fingerprint = sha256(json.dumps(common, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return dict(run_id=images["producer_run_id"], attempt=images["producer_attempt"],
+                artifacts={role: {k: item[k] for k in ("id", "digest")} for role, item in artifacts.items()},
+                inputs_sha256=fingerprint)
+
+
 def finish(campaign):
     state = campaign.state
     browser_cleanup = True
@@ -1604,10 +1620,13 @@ def finish(campaign):
     if state.get("shard") is not None:
         report_payload["shard"] = state["shard"]
     campaign.publish("report.json", report_payload)
-    campaign.publish("provenance.json", {"harness_sha": state.get("harness_sha") or os.environ["GITHUB_SHA"], "target_sha": state["images"]["target_sha"],
+    provenance = {"harness_sha": state.get("harness_sha") or os.environ["GITHUB_SHA"], "target_sha": state["images"]["target_sha"],
         "sdk_sha": state["images"]["sdk_sha"], "packaging_sha": state["images"]["harness_sha"],
         "images": {role: value["image_id"] for role, value in state["images"]["roles"].items()},
-        "tools": {name: {key: value for key, value in pin.items() if key != "path"} for name, pin in state["tools"].items()}})
+        "tools": {name: {key: value for key, value in pin.items() if key != "path"} for name, pin in state["tools"].items()}}
+    if state.get("shard") is not None:
+        provenance["inputs"] = packaging_inputs(state["images"])
+    campaign.publish("provenance.json", provenance)
     campaign.r.save()
 
 

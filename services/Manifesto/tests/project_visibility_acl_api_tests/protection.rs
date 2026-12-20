@@ -69,6 +69,118 @@ async fn denied(client: &Client, base: &str, session: &str, id: Uuid, org: Uuid)
     }
 }
 
+async fn pending(db: &DatabaseConnection, project: Uuid) -> i64 {
+    db.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT count(*) AS pending FROM manifesto_custody_deliveries WHERE project_id=$1",
+        [project.into()],
+    ))
+    .await
+    .unwrap()
+    .unwrap()
+    .try_get("", "pending")
+    .unwrap()
+}
+
+async fn retry_receipts(db: Arc<DatabaseConnection>, records: &Arc<custody::Records>, id: Uuid) {
+    use manifesto_application::ProjectPublications;
+    use manifesto_infra::repository::project_publication::ProjectPublicationWriter;
+    let delivery = ProjectPublications::new(
+        Arc::new(ProjectPublicationWriter(db.clone())),
+        records.clone(),
+    );
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE manifesto_custody_deliveries SET due_at=clock_timestamp() WHERE project_id=$1",
+        [id.into()],
+    ))
+    .await
+    .unwrap();
+    delivery.reconcile().await.unwrap();
+    assert_eq!(pending(&db, id).await, 0);
+}
+
+#[tokio::test]
+#[serial]
+async fn only_the_compare_and_set_winner_is_published_and_uncertain_receipts_are_reconciled() {
+    let records = Arc::new(custody::Records::default());
+    let (fixture, base, client, fga, _) = Box::pin(setup_with_peers(ManifestoOutboundOverrides {
+        custody: Some(records.clone()),
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    let owner = Uuid::new_v4();
+    let session = browser_subject(owner);
+    let org = Uuid::new_v4();
+    fga.allow_all(
+        platform_subject(owner),
+        ResourceRef::new("organization", org),
+    )
+    .await
+    .unwrap();
+    let created = client.post(format!("{base}/api/projects")).browser_session(&session)
+        .json(&json!({"owner_type":"organization","owner_id":org,"visibility":"private","name":TITLE}))
+        .send().await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id: Uuid =
+        serde_json::from_value(created.json::<Value>().await.unwrap()["id"].clone()).unwrap();
+    grant_creator(&fga, owner, id).await;
+    let path = format!("{base}/api/projects/{id}");
+    let update = |title: &str| {
+        client
+            .put(&path)
+            .browser_session(&session)
+            .json(&json!({"name":title}))
+            .send()
+    };
+    *records.barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(update("First candidate"), update("Second candidate"))
+    })
+    .await
+    .expect("both preparations must finish before either project CAS");
+    *records.barrier.lock().unwrap() = None;
+    let mut codes = [first.unwrap().status(), second.unwrap().status()];
+    codes.sort();
+    assert_eq!(codes, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(records.counts(), (2, 0, 1));
+    assert_eq!(pending(&fixture.db(), id).await, 0);
+    writer(&fixture.db(), id, 1).await;
+
+    // The writer commits, then delivery fails before Hive sees it.
+    records.offline.store(true, Ordering::SeqCst);
+    assert_eq!(
+        update(EDIT).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let saved = writer(&fixture.db(), id, 2).await;
+    assert_eq!(records.counts(), (2, 1, 1));
+    assert_eq!(pending(&fixture.db(), id).await, 1);
+    assert_eq!(
+        authenticated_get(&client, &base, &session, id).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    records.offline.store(false, Ordering::SeqCst);
+    retry_receipts(fixture.db(), &records, id).await;
+    assert_eq!(records.counts(), (3, 0, 1));
+    assert_eq!(saved, writer(&fixture.db(), id, 2).await);
+    assert!(authenticated_list_contains(&client, &base, &session, id, EDIT).await);
+
+    // Hive commits but its response is lost. No second revision may be created.
+    records.lose_receipt.store(true, Ordering::SeqCst);
+    assert_eq!(
+        update(TITLE).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(records.counts(), (4, 0, 1));
+    let last = writer(&fixture.db(), id, 3).await;
+    assert_eq!(pending(&fixture.db(), id).await, 1);
+    retry_receipts(fixture.db(), &records, id).await;
+    assert_eq!(records.counts(), (4, 0, 1));
+    assert_eq!(last, writer(&fixture.db(), id, 3).await);
+}
+
 #[tokio::test]
 #[serial]
 async fn protected_project_metadata_and_outbox_hold_only_references_and_refuse_each_new_use() {

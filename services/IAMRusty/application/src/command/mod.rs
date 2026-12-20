@@ -1,3 +1,4 @@
+pub mod directory_enrollment;
 pub mod factory;
 pub mod password_reset;
 pub mod provider;
