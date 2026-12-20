@@ -1,14 +1,14 @@
 import { Alert, Button, Container, Stack, Typography } from "@mui/material";
 import { useEffect } from "react";
 import { Link, replace, useLocation, useParams } from "react-router";
-import { browserWorkRequest, browserWorkTest } from "../features/sign-in/browserClient";
+import { browserDirectoryRequest, browserWorkRequest, browserWorkTest } from "../features/sign-in/browserClient";
 import { useBrowserAccount } from "../features/sign-in/useBrowserAccount";
 import { WorkAdminPage } from "../features/work-admin/WorkAdminPage";
 import { testKey } from "../features/work-admin/administration";
 import { record, uuid } from "../features/work-admin/contract";
 import { UiAppearanceSurface, useUiAppearance } from "../shared/ui/UiAppearanceProvider";
 
-const transport = { request: browserWorkRequest, start: browserWorkTest };
+const transport = { request: browserWorkRequest, start: browserWorkTest, directory: browserDirectoryRequest };
 
 export function testReturnLoader() {
   try {

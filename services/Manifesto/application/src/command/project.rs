@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use rustycog::command::{Command, CommandError, CommandErrorMapper, CommandHandler};
+use rustycog::permission::PrincipalRef;
 use std::str::FromStr;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -38,16 +39,16 @@ impl CommandErrorMapper for ProjectErrorMapper {
 pub struct CreateProjectCommand {
     pub command_id: Uuid,
     pub request: CreateProjectRequest,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl CreateProjectCommand {
     #[must_use]
-    pub fn new(request: CreateProjectRequest, user_id: Uuid) -> Self {
+    pub fn new(request: CreateProjectRequest, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             request,
-            user_id,
+            actor,
         }
     }
 }
@@ -90,7 +91,7 @@ impl CreateProjectCommandHandler {
 impl CommandHandler<CreateProjectCommand> for CreateProjectCommandHandler {
     async fn handle(&self, command: CreateProjectCommand) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .create_project(&command.request, command.user_id)
+            .create_project(&command.request, &command.actor)
             .await
             .map_err(CommandError::from)
     }
@@ -104,16 +105,16 @@ impl CommandHandler<CreateProjectCommand> for CreateProjectCommandHandler {
 pub struct GetProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Option<Uuid>,
+    pub actor: Option<PrincipalRef>,
 }
 
 impl GetProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Option<Uuid>) -> Self {
+    pub fn new(project_id: Uuid, actor: Option<PrincipalRef>) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -149,7 +150,7 @@ impl GetProjectCommandHandler {
 impl CommandHandler<GetProjectCommand> for GetProjectCommandHandler {
     async fn handle(&self, command: GetProjectCommand) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .get_project(command.project_id, command.user_id)
+            .get_project(command.project_id, command.actor.as_ref())
             .await
             .map_err(CommandError::from)
     }
@@ -163,16 +164,16 @@ impl CommandHandler<GetProjectCommand> for GetProjectCommandHandler {
 pub struct GetProjectDetailCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Option<Uuid>,
+    pub actor: Option<PrincipalRef>,
 }
 
 impl GetProjectDetailCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Option<Uuid>) -> Self {
+    pub fn new(project_id: Uuid, actor: Option<PrincipalRef>) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -211,7 +212,7 @@ impl CommandHandler<GetProjectDetailCommand> for GetProjectDetailCommandHandler 
         command: GetProjectDetailCommand,
     ) -> Result<ProjectDetailResponse, CommandError> {
         self.project_usecase
-            .get_project_detail(command.project_id, command.user_id)
+            .get_project_detail(command.project_id, command.actor.as_ref())
             .await
             .map_err(CommandError::from)
     }
@@ -226,17 +227,17 @@ pub struct UpdateProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
     pub request: UpdateProjectRequest,
-    pub user_id: Uuid,
+    pub actor: PrincipalRef,
 }
 
 impl UpdateProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, request: UpdateProjectRequest, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, request: UpdateProjectRequest, actor: PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
             request,
-            user_id,
+            actor,
         }
     }
 }
@@ -280,7 +281,7 @@ impl UpdateProjectCommandHandler {
 impl CommandHandler<UpdateProjectCommand> for UpdateProjectCommandHandler {
     async fn handle(&self, command: UpdateProjectCommand) -> Result<ProjectResponse, CommandError> {
         self.project_usecase
-            .update_project(command.project_id, &command.request, command.user_id)
+            .update_project(command.project_id, &command.request, &command.actor)
             .await
             .map_err(CommandError::from)
     }
@@ -356,7 +357,7 @@ pub struct ListProjectsCommand {
     pub owner_id: Option<Uuid>,
     pub status: Option<String>,
     pub search: Option<String>,
-    pub user_id: Option<Uuid>,
+    pub actor: Option<PrincipalRef>,
     pub pagination: PaginationRequest,
 }
 
@@ -367,7 +368,7 @@ impl ListProjectsCommand {
         owner_id: Option<Uuid>,
         status: Option<String>,
         search: Option<String>,
-        user_id: Option<Uuid>,
+        actor: Option<PrincipalRef>,
         pagination: PaginationRequest,
     ) -> Self {
         Self {
@@ -376,7 +377,7 @@ impl ListProjectsCommand {
             owner_id,
             status,
             search,
-            user_id,
+            actor,
             pagination,
         }
     }
@@ -435,7 +436,7 @@ impl CommandHandler<ListProjectsCommand> for ListProjectsCommandHandler {
                 command.owner_id,
                 status,
                 command.search,
-                command.user_id,
+                command.actor.as_ref(),
                 &command.pagination,
             )
             .await

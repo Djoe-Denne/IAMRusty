@@ -406,6 +406,13 @@ pub async fn setup_test_server_with_iam_service(
 pub async fn browser_listener_for(
     fixture: &HiveTestFixture,
 ) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
+    browser_listener_with_peers(fixture, None).await
+}
+
+async fn browser_listener_with_peers(
+    fixture: &HiveTestFixture,
+    peers: Option<hive_setup::HiveOutboundOverrides>,
+) -> anyhow::Result<(rustycog::http::OwnedHttpServer, String, Client)> {
     let db = fixture.db();
     let mut config = owned_listeners()
         .lock()
@@ -417,12 +424,33 @@ pub async fn browser_listener_for(
         .config
         .clone();
     browser_gateway::configure(&mut config.auth)?;
-    let app = AppBuilder::new(config).build().await?;
+    let app = if let Some(peers) = peers {
+        config.directory_enrollment.enabled = true;
+        config.directory_enrollment.provisioning = true;
+        config.openfga.cache_ttl_seconds = Some(120);
+        AppBuilder::new(config).with_outbound(peers).build().await?
+    } else {
+        AppBuilder::new(config).build().await?
+    };
     browser_gateway::start(
         axum::Router::new().nest(SERVICE_PREFIX, app.router()),
         SERVICE_PREFIX,
     )
     .await
+}
+
+/// Inject only external directory capabilities. Keep the listener, authorization
+/// service and transactional writer in their real test configurations.
+///
+/// # Errors
+/// Returns an error if the owned application or its browser listener cannot start.
+pub async fn with_directory_peers(
+    fixture: &mut HiveTestFixture,
+    peers: hive_setup::HiveOutboundOverrides,
+) -> anyhow::Result<(String, Client)> {
+    let (listener, base, client) = browser_listener_with_peers(fixture, Some(peers)).await?;
+    fixture.browser_server = Some(listener);
+    Ok((base, client))
 }
 
 /// Same real harness and lifecycle, with an explicit verifier configuration for

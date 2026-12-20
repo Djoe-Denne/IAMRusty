@@ -22,8 +22,8 @@ PROXY = "/run/pilot"
 PROXY_PORT = 9443
 LANDING = "<!doctype html><meta charset=utf-8><title>WorkConnect pilot return</title>"
 SLUGS = ("northwind", "northwindsso")
-ENTERPRISE_SLUGS = ("orion", "nova", "lyra")
-PROTOCOLS = {"orion": "ldap", "nova": "ldap", "lyra": "saml", "vega": "oidc"}
+ENTERPRISE_SLUGS = ("orion", "nova", "lyra", "altair")
+PROTOCOLS = {"orion": "ldap", "nova": "ldap", "lyra": "saml", "vega": "oidc", "altair": "ldap"}
 LDAP_ROLE = "work-orion"
 LDAP_HOST = f"{LDAP_ROLE}.{NS}.svc.cluster.local"
 LDAP_PORT = 18448
@@ -356,15 +356,16 @@ def _callbacks(slug):
     return [base + suffix for suffix in ("callback", "test-callback", "signup-callback")]
 
 
-def create_enterprise(campaign, peers, organization, iam, oauth):
-    """Deploy two directories, a SAML SP and a separate native OIDC provider."""
+def create_enterprise(campaign, peers, organization, archive, iam, oauth):
+    """Deploy four primary authorities and an independent connection for the sealed population."""
     from work_connect_peers import create_dex, create_nova_directory
 
     state = campaign.state
     run = state["run_id"]
     require(re.fullmatch(r"[a-f0-9]{32}", run) and state["name"] == "k6-" + run
             and state["values"]["database"] == "k6_" + run and str(uuid.UUID(organization)) == organization
-            and uuid.UUID(organization).int != 0,
+            and uuid.UUID(organization).int != 0 and str(uuid.UUID(archive)) == archive
+            and uuid.UUID(archive).int != 0 and archive != organization,
             "E2E_WORK_ORGANIZATION_SCOPE")
     require(peers == campaign.work_directory[0] and peers["ldap_endpoint"] ==
             f"ldaps://{state['name']}-openldap.{NS}.svc.cluster.local:6360", "E2E_WORK_DIRECTORY")
@@ -377,7 +378,7 @@ def create_enterprise(campaign, peers, organization, iam, oauth):
             "E2E_WORK_ENVOY_PIN")
     files = _material(campaign.root / "private/pki", campaign.r.cli, enterprise=True)
     nova, password = create_nova_directory(campaign)
-    directories = {"orion": peers, "nova": nova}
+    directories = {"orion": peers, "nova": nova, "altair": nova}
     require(nova["ldap_endpoint"] == f"ldaps://{state['name']}-nova-ldap.{NS}.svc.cluster.local:6360"
             and nova["ldap_ca"] != peers["ldap_ca"] and files["orion.pem"] != files["nova.pem"],
             "E2E_WORK_DIRECTORY_ISOLATION")
@@ -399,7 +400,7 @@ tls_key_path = "{MOUNT}/tls.key"
         connectors[slug] = secrets.token_hex(32)
         files[slug + "-client"] = secrets.token_urlsafe(32)
         config += f"""[[connections]]
-organization = "{organization}"
+organization = "{archive if slug == 'altair' else organization}"
 slug = "{slug}"
 client_id = "{slug}"
 redirect_uri = "{callback}"
@@ -443,12 +444,13 @@ ca_file = "{MOUNT}/{slug}-ca.pem"
     connectors["vega"] = secrets.token_hex(32)
     vendors["vega"] = _vendor("vega", issuer, dex_secret, connectors["vega"])
     _activate_config(campaign, "oauth", oauth, "".join(vendors.values()))
-    policy = "".join(_policy(state, organization, slug, slots[slug], files, vendors[slug], connectors[slug])
+    policy = "".join(_policy(state, archive if slug == "altair" else organization,
+                             slug, slots[slug], files, vendors[slug], connectors[slug])
                      for slug in PROTOCOLS)
     _activate_config(campaign, "iam", iam, policy)
     campaign.wait_endpoint()
     return {**slots["orion"], "second": {**slots["nova"], "directory_password": password},
-            "saml": slots["lyra"], "oidc": slots["vega"]}
+            "saml": slots["lyra"], "oidc": slots["vega"], "archive": slots["altair"]}
 
 
 def _vendor(slug, issuer, client, connector):

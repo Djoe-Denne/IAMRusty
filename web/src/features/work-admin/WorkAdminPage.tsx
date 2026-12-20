@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { ActionButton } from "../../shared/ui/ActionButton";
 import { ChoiceField } from "../../shared/ui/choices";
 import { ConnectionPanel, CreateConnection } from "./Connections";
+import { DirectoryPanel } from "./DirectoryPanel";
 import { References } from "./References";
 import {
   catalogue, clearPending, detail, discardTest, mutate, now, outstanding, Problem, readTest, recover, testKey,
@@ -302,17 +303,28 @@ export function WorkAdminPage({ actor, transport, organization, callback, select
   actor: Actor; transport: Transport; organization: string | undefined; callback: boolean; selection: string | undefined;
 }>) {
   const [screen] = useState(() => resolveScreen(actor, transport, organization, callback));
+  const [directory, setDirectory] = useState(false);
+  const sectionName = directory ? "Annuaire et accès" : "Connexions professionnelles";
   return (
     <Container maxWidth="md" sx={{ py: 4, overflowWrap: "anywhere" }}>
       <Stack spacing={3}>
-        <Box><Button component={Link} to="/account/settings">Paramètres du compte</Button></Box>
-        <Typography variant="h4" component="h1">{callback ? "Résultat du test" : "Connexions professionnelles"}</Typography>
+        <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between", gap: 1 }}>
+          <Button component={Link} to="/account/settings">Paramètres du compte</Button>
+          {screen.kind === "workspace" && !callback && <Button variant="outlined"
+            onClick={() => { setDirectory(value => !value); }}>
+            {directory ? "Connexions professionnelles" : "Annuaire et accès"}
+          </Button>}
+        </Box>
+        <Typography variant="h4" component="h1" sx={{ fontFamily: "h2.fontFamily", fontWeight: "h2.fontWeight" }}>
+          {callback ? "Résultat du test" : sectionName}
+        </Typography>
         {screen.kind === "picker" && <OrganizationPicker />}
         {screen.kind === "error" && <>
           <Alert severity="error">{screen.message}</Alert>
           <Button component={Link} to="/work-connections">Choisir une organisation</Button>
         </>}
-        {screen.kind === "workspace" && <Workspace {...screen} selection={selection} />}
+        {screen.kind === "workspace" && (directory
+          ? <DirectoryPanel scope={screen.scope} /> : <Workspace {...screen} selection={selection} />)}
       </Stack>
     </Container>
   );

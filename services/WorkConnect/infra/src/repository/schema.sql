@@ -47,6 +47,17 @@ CREATE TABLE IF NOT EXISTS work_connect_provisioning_heads (
         REFERENCES work_connect_provisioning_bindings (organization_id, population_id, epoch)
 );
 
+-- One immutable first-binding receipt. Later source changes never replace it.
+CREATE TABLE IF NOT EXISTS work_connect_enrollments (
+    organization_id uuid PRIMARY KEY REFERENCES work_connect_provisioning_heads,
+    enrollment_id uuid NOT NULL UNIQUE,
+    intent_fingerprint bytea NOT NULL CHECK (octet_length(intent_fingerprint)=32),
+    login_connection uuid,
+    login_issuer text,
+    CHECK ((login_connection IS NULL) = (login_issuer IS NULL)),
+    reviewer bytea NOT NULL CHECK (octet_length(reviewer)=32)
+);
+
 -- Claim permission is not permission to confirm a cut or lift a block.
 CREATE TABLE IF NOT EXISTS work_connect_control_authority (
     organization_id uuid NOT NULL,
@@ -54,6 +65,30 @@ CREATE TABLE IF NOT EXISTS work_connect_control_authority (
     action text NOT NULL CHECK (action IN ('confirm', 'recover')),
     fence bigint NOT NULL CHECK (fence >= 0),
     PRIMARY KEY (organization_id, principal, action)
+);
+
+-- A preview never authorizes a mutation. The reviewer, selected resource or
+-- export and exact revision are immutable. A newer publication invalidates it.
+CREATE TABLE IF NOT EXISTS work_connect_admin_reviews (
+    organization_id uuid NOT NULL REFERENCES work_connect_enrollments,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    reviewer bytea NOT NULL CHECK (octet_length(reviewer)=32),
+    revision bigint NOT NULL CHECK (revision > 0),
+    target text NOT NULL,
+    expires_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '5 minutes',
+    applied bigint CHECK (applied = revision + 1),
+    PRIMARY KEY (organization_id,id)
+);
+CREATE INDEX IF NOT EXISTS work_connect_pending_admin_reviews
+    ON work_connect_admin_reviews (organization_id,reviewer) WHERE applied IS NULL;
+
+-- A retired permit is a permanent tombstone. A delayed request cannot use it.
+CREATE TABLE IF NOT EXISTS work_connect_admin_permits (
+    organization_id uuid NOT NULL REFERENCES work_connect_enrollments,
+    permit uuid NOT NULL,
+    review_id uuid,
+    PRIMARY KEY (organization_id,permit),
+    FOREIGN KEY (organization_id,review_id) REFERENCES work_connect_admin_reviews
 );
 
 CREATE TABLE IF NOT EXISTS work_connect_stages (
@@ -118,6 +153,19 @@ CREATE TABLE IF NOT EXISTS work_connect_operations (
     FOREIGN KEY (organization_id, population_id, epoch, source_position) REFERENCES work_connect_receipts
 );
 
+-- Server-issued IDs and retry receipts share the directory writer transaction.
+CREATE TABLE IF NOT EXISTS work_connect_scim_requests (
+    organization_id uuid NOT NULL,
+    population_id uuid NOT NULL,
+    epoch bigint NOT NULL,
+    operation uuid NOT NULL,
+    request_hash text NOT NULL CHECK (length(request_hash) = 43),
+    resource_id uuid NOT NULL,
+    PRIMARY KEY (organization_id, population_id, epoch, operation),
+    FOREIGN KEY (organization_id, population_id, epoch, operation)
+        REFERENCES work_connect_operations
+);
+
 -- An administrator review is a candidate, not an authoritative source position.
 CREATE TABLE IF NOT EXISTS work_connect_snapshot_reviews (
     organization_id uuid NOT NULL,
@@ -167,6 +215,7 @@ CREATE TABLE IF NOT EXISTS work_connect_resources (
     is_person boolean NOT NULL,
     resource_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     scim_id text UNIQUE,
+    login_subject text,
     target_reference uuid,
     association_revision bigint CHECK (association_revision >= 0),
     confirmed boolean NOT NULL DEFAULT false,
@@ -174,6 +223,9 @@ CREATE TABLE IF NOT EXISTS work_connect_resources (
     CHECK ((target_reference IS NULL) = (association_revision IS NULL)),
     CHECK (NOT confirmed OR (is_person AND target_reference IS NOT NULL)),
     CHECK (is_person OR (block IS NULL AND target_reference IS NULL)),
+    CHECK (login_subject IS NULL OR (is_person AND octet_length(login_subject)=43)),
+    UNIQUE (organization_id,population_id,source_id,login_subject),
+    UNIQUE (organization_id,population_id,source_id,target_reference),
     PRIMARY KEY (organization_id, population_id, source_id, stable_key)
 );
 

@@ -10,7 +10,7 @@ use manifesto_application::{
     ResumeProjectCommand, SuspendProjectCommand, UpdateProjectCommand, UpdateProjectRequest,
 };
 use rustycog::command::CommandContext;
-use rustycog::http::{AppState, AuthUser, OptionalAuthPrincipal, ValidatedJson};
+use rustycog::http::{AppState, AuthPrincipal, AuthUser, OptionalAuthPrincipal, ValidatedJson};
 use rustycog::permission::ResourceId;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -23,8 +23,22 @@ pub struct ProjectQueryParams {
     pub owner_id: Option<Uuid>,
     pub status: Option<String>,
     pub search: Option<String>,
-    #[serde(flatten)]
-    pub pagination: PaginationRequest,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[test]
+fn list_query_decodes_numeric_limits_alongside_owner_and_cursor() {
+    let owner = Uuid::new_v4();
+    let uri = format!("/api/projects?owner_id={owner}&limit=1&cursor=2")
+        .parse()
+        .unwrap();
+    let Query(params) = Query::<ProjectQueryParams>::try_from_uri(&uri).unwrap();
+    assert_eq!(params.owner_id, Some(owner));
+    assert_eq!(params.cursor.as_deref(), Some("2"));
+    assert_eq!(params.limit, Some(1));
+    let bad = "/api/projects?limit=invalid".parse().unwrap();
+    assert!(Query::<ProjectQueryParams>::try_from_uri(&bad).is_err());
 }
 
 /// Create a new project
@@ -36,11 +50,12 @@ pub struct ProjectQueryParams {
 pub async fn create_project(
     State(state): State<AppState>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectResponse>), HttpError> {
     tracing::info!("Creating project: {}", request.name);
 
-    let command = CreateProjectCommand::new(request, auth_user.user_id);
+    let command = CreateProjectCommand::new(request, actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
@@ -66,7 +81,10 @@ pub async fn get_project(
     tracing::info!("Getting project: {}", project_id);
 
     let (user_id, context) = super::public_read_identity(&auth_user);
-    let command = GetProjectCommand::new(project_id.id(), user_id);
+    let command = GetProjectCommand::new(
+        project_id.id(),
+        user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
+    );
 
     let result = state
         .command_service
@@ -91,7 +109,10 @@ pub async fn get_project_detail(
     tracing::info!("Getting project details: {}", project_id);
 
     let (user_id, context) = super::public_read_identity(&auth_user);
-    let command = GetProjectDetailCommand::new(project_id.id(), user_id);
+    let command = GetProjectDetailCommand::new(
+        project_id.id(),
+        user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
+    );
 
     let result = state
         .command_service
@@ -112,11 +133,12 @@ pub async fn update_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: AuthPrincipal,
     ValidatedJson(request): ValidatedJson<UpdateProjectRequest>,
 ) -> Result<Json<ProjectResponse>, HttpError> {
     tracing::info!("Updating project: {}", project_id);
 
-    let command = UpdateProjectCommand::new(project_id.id(), request, auth_user.user_id);
+    let command = UpdateProjectCommand::new(project_id.id(), request, actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state
@@ -178,8 +200,11 @@ pub async fn list_projects(
         params.owner_id,
         params.status,
         params.search,
-        user_id,
-        params.pagination,
+        user_id.and_then(|_| auth_user.principal.map(|p| p.principal)),
+        PaginationRequest {
+            cursor: params.cursor,
+            limit: params.limit,
+        },
     );
 
     let result = state

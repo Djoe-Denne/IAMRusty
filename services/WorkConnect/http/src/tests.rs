@@ -250,6 +250,7 @@ fn router_with_protocol(saml: bool) -> Router {
     let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
         BTreeMap::from([("east".to_owned(), bridge)]),
         None,
+        None,
         &CommandConfig::default(),
     );
     let state = AppState::new(

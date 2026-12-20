@@ -33,6 +33,9 @@ pub struct DirectoryEnrollmentHttpConfig {
     pub hive_client_leaf_sha256: String,
     /// File containing the separate purpose-bound close credential.
     pub token_file: String,
+    /// Separate credential required to read current link evidence.
+    #[serde(default)]
+    pub link_token_file: Option<String>,
 }
 
 #[cfg(test)]
@@ -54,6 +57,7 @@ mod tests {
             hive_client_san: "hive-enrollment.example.invalid".into(),
             hive_client_leaf_sha256: "fixture".into(),
             token_file: "fixture-token".into(),
+            link_token_file: None,
         };
         assert_eq!(
             DirectoryEnrollmentConfig {

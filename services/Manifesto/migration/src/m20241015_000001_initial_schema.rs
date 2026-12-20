@@ -10,6 +10,15 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         Box::pin(projects::create(manager)).await?;
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "CREATE TABLE IF NOT EXISTS manifesto_directory_mode (
+                singleton boolean PRIMARY KEY CHECK (singleton),
+                uses_hive boolean NOT NULL
+            )",
+            )
+            .await?;
         Box::pin(project_components::create(manager)).await?;
         Box::pin(project_members::create(manager)).await?;
         Box::pin(permissions::create(manager)).await?;
@@ -32,6 +41,10 @@ impl MigrationTrait for Migration {
         permissions::drop(manager).await?;
         project_members::drop(manager).await?;
         project_components::drop(manager).await?;
+        manager
+            .get_connection()
+            .execute_unprepared("DROP TABLE manifesto_directory_mode")
+            .await?;
         projects::drop(manager).await?;
         Ok(())
     }

@@ -10,6 +10,37 @@ pub struct DirectoryEnrollmentConfig {
     /// Required for standalone; omitted when a host capability is injected.
     #[serde(default)]
     pub http: Option<DirectoryEnrollmentHttpConfig>,
+    /// Activate managed provisioning only with current IAM and directory capabilities.
+    #[serde(default)]
+    pub provisioning: bool,
+    /// Independently authenticated standalone directory transport.
+    #[serde(default)]
+    pub work_connect: Option<WorkDirectoryHttpConfig>,
+    /// Dedicated Manifesto caller on the private standalone listener.
+    #[serde(default)]
+    pub project_peer: Option<ProjectPeer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPeer {
+    /// Digest of the verified client leaf certificate.
+    pub client_leaf_sha256: [u8; 32],
+    /// Digest of the independently generated project decision credential.
+    pub token_sha256: [u8; 32],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkDirectoryHttpConfig {
+    /// Private HTTPS origin, without a path.
+    pub origin: String,
+    /// Dedicated leaf and private key for directory control.
+    pub identity_file: String,
+    /// Private CA bundle for `WorkConnect`.
+    pub ca_file: String,
+    /// Separate secret mount for the `WorkConnect` action credential.
+    pub token_file: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +54,9 @@ pub struct DirectoryEnrollmentHttpConfig {
     pub iam_ca_file: String,
     /// File with the purpose-specific credential shared only with IAM.
     pub token_file: String,
+    /// Separate token for IAM's current-link lookup.
+    #[serde(default)]
+    pub link_token_file: Option<String>,
     /// Total request deadline in seconds.
     pub timeout_seconds: u64,
 }

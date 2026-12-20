@@ -87,6 +87,47 @@ pub struct Peer {
 }
 
 impl Peer {
+    /// Create a private, independently observed export mount for the service.
+    ///
+    /// # Errors
+    /// Returns an error if the oracle read or fixture file creation fails.
+    pub async fn registration(
+        &self,
+        directory: &std::path::Path,
+        binding: Binding,
+        position: work_connect_domain::provisioning::Position,
+        expected: &Snapshot,
+        login: work_connect_configuration::LoginBinding,
+    ) -> Result<work_connect_configuration::DirectoryExport> {
+        use work_connect_domain::provisioning::export_fingerprint;
+        let manifest = serde_json::json!({
+            "binding": binding,
+            "export_id": self.export_id,
+            "position": position,
+            "projection": export_fingerprint(binding, position, expected),
+        });
+        let password_file = directory.join("password");
+        let ca_file = directory.join("ca.pem");
+        let manifest_file = directory.join("manifest.json");
+        tokio::fs::write(&password_file, self.passwords[0].as_bytes()).await?;
+        tokio::fs::write(&ca_file, &self.ca).await?;
+        tokio::fs::write(&manifest_file, serde_json::to_vec(&manifest)?).await?;
+        Ok(work_connect_configuration::DirectoryExport {
+            organization: binding.scope.organization,
+            population: binding.scope.population,
+            source: binding.scope.source,
+            fingerprint: binding.fingerprint,
+            active_directory: false,
+            endpoint: self.url.to_string(),
+            suffix: SUFFIX.into(),
+            reader_dn: dn(FULL),
+            password_file,
+            ca_file,
+            manifest_file,
+            login: Some(login),
+        })
+    }
+
     pub fn reader(&self, binding: Binding, limited: bool) -> Result<OpenLdapExport> {
         let name = if limited { RESTRICTED } else { FULL };
         Ok(OpenLdapExport::new(

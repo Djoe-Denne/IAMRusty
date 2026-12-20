@@ -65,10 +65,11 @@ pub async fn join_project(
     State(state): State<AppState>,
     Path(project_id): Path<ResourceId>,
     auth_user: AuthUser,
+    actor: rustycog::http::AuthPrincipal,
 ) -> Result<(StatusCode, Json<MemberResponse>), HttpError> {
     tracing::info!("User {} joining project {}", auth_user.user_id, project_id);
 
-    let command = JoinProjectCommand::new(project_id.id(), auth_user.user_id);
+    let command = JoinProjectCommand::new(project_id.id(), actor.principal);
     let context = CommandContext::new().with_user_id(auth_user.user_id);
 
     let result = state

@@ -20,6 +20,8 @@ use hive_infra::repository::entity::{
 use hive_migration::{Migrator, MigratorTrait, SchemaManager};
 
 mod common;
+#[path = "organization_api_tests/directory.rs"]
+mod directory;
 #[path = "organization_api_tests/enrollment.rs"]
 mod enrollment;
 use common::{fixtures::db::DbFixtures, setup_test_server, Permission, ResourceRef};
@@ -182,10 +184,10 @@ async fn organization_oracle_ids(
         StatusCode::OK,
         "authorized page {page} of {url}"
     );
+    let response = response.json::<OrganizationListResponse>().await.unwrap();
+    assert_eq!(response.pagination.current_page, page);
+    assert_eq!(response.pagination.page_size, size);
     response
-        .json::<OrganizationListResponse>()
-        .await
-        .unwrap()
         .organizations
         .into_iter()
         .map(|organization| organization.id)
@@ -203,8 +205,7 @@ async fn assert_organization_oracle_pages(
         expected,
         "complete authorized IDs before checking single-item pages"
     );
-    // The existing HTTP search test explicitly uses page=0. Exercise that same
-    // indexing, not the unrelated/inconsistent total-items metadata.
+    // Both endpoints expose zero-based pages, including the terminal empty page.
     for (page, ids) in expected
         .iter()
         .map(|id| vec![*id])
@@ -263,6 +264,13 @@ async fn organization_lists_and_search_scope_exact_issuer_before_pagination() {
         }
         let list = format!("{base}/api/organizations");
         let search = format!("{base}/api/organizations/search?query={marker}");
+        for issuer in issuers {
+            insert_qualified_oracle_member(fixture.db().as_ref(), ids[3], Uuid::new_v4(), issuer, "active").await;
+        }
+        for size in [0_u32, 101, u32::MAX] {
+            let rejected = client.get(&search).query(&[("page_size", size)]).send().await.unwrap();
+            assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        }
         assert_eq!(client.get(&list).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
         for (index, private_ids, search_ids) in [
             (0, [ids[1], ids[4]], [ids[1], ids[3], ids[4]]),
@@ -793,7 +801,7 @@ async fn remove_empty_enrollment_table_from_legacy_fixture(tx: &sea_orm::Databas
     assert!(!row.try_get::<bool>("", "enrolled").unwrap());
     // Model the initial schema in this disposable, rolled-back transaction.
     // The production enrollment migration remains irreversible.
-    tx.execute_unprepared("DROP TABLE hive_directory_enrollments")
+    tx.execute_unprepared("DROP TABLE hive_directory_permits, hive_directory_rules, hive_directory_reviews, hive_directory_subjects, hive_directory_bindings, hive_directory_enrollments")
         .await
         .unwrap();
 }
@@ -958,7 +966,8 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
             .map(|row| row["version"].as_str().unwrap()).collect();
         versions.sort_unstable();
         assert_eq!(versions, vec!["m20240101_000001_initial_schema", "m20261028_000002_owner_issuer",
-            "m20261218_000001_directory_authority", "m20261219_000001_directory_enrollments"],
+            "m20261218_000001_directory_authority", "m20261219_000001_directory_enrollments",
+            "m20261220_000001_directory_policy"],
             "all Hive migrations must be recorded after reset");
         let directory = reset["columns"].as_array().unwrap().iter()
             .find(|column| column["table_name"] == "organizations" && column["column_name"] == "directory_managed")

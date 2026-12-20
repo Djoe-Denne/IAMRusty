@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 pub mod error;
 pub mod handlers;
+mod project_admission;
 pub mod validation;
 
 pub use error::HttpError;
@@ -113,7 +114,7 @@ pub fn create_router(state: AppState) -> Router {
 }
 
 fn with_organization_signer_routes(builder: RouteBuilder) -> RouteBuilder {
-    handlers::work_connections::routes(builder)
+    handlers::work_connections::routes(handlers::directory::routes(builder))
         // Organization signer (Hive → IAM ADR-0306)
         .post(
             "/api/organizations/{organization_id}/signer/configure",
@@ -157,4 +158,25 @@ pub async fn create_app_routes(
     probe: Arc<ReadinessProbe>,
 ) -> anyhow::Result<()> {
     rustycog::http::serve_router(create_prefixed_router(state, probe), config).await
+}
+
+/// # Errors
+/// Refuses an unpinned project workload or a listener without client verification.
+pub async fn serve_with_directory(
+    state: AppState,
+    config: ServerConfig,
+    probe: Arc<ReadinessProbe>,
+    peer: hive_configuration::directory_enrollment::ProjectPeer,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        config.tls_enabled
+            && config.port == 0
+            && !config.tls_client_ca_path.trim().is_empty()
+            && peer.client_leaf_sha256 != [0; 32]
+            && peer.token_sha256 != [0; 32],
+        "Invalid directory decision peer"
+    );
+    let routes =
+        create_prefixed_router(state.clone(), probe).merge(project_admission::routes(state, peer));
+    rustycog::http::serve_router(routes, config).await
 }

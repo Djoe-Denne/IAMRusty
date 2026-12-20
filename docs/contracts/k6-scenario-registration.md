@@ -37,19 +37,23 @@ receipt and verified cleanup. OAuth browser evidence cannot satisfy this
 case. The pilot acts as a relying party; its result says nothing about an
 IAM account, a platform session or effective organization access.
 
-`auth-work-organizations` requires two independent owners. The parent
+`auth-work-organizations` requires two independent owners and three organizations. The parent
 observes each organization on Hive's writer and waits for publication and
 the corresponding Sentinel Sync receipt. It never writes an OpenFGA tuple.
 `auth-work-ldap` uses the `work-ldap` lifecycle after this case and the
 bridge pilot. It requires the compiled Web bundle, its own Chromium receipt
 and a separate issuer for the actual IAM callbacks. Its HTTP request count
-covers the independent administrator client and ordered, single-use fixture
+covers independent administrator and provisioning clients and ordered, single-use fixture
 phase requests to the local campaign parent. Only the parent can modify the
 isolated OpenLDAP entry or change readiness. Chromium traffic is verified
 by named checks. The parent verifies Link, Test, MFA and session effects on
 the writers. Only the explicit Nova signup creates an account. It must not
 grant access; the subsequent read-only membership is a separate owner action.
-Neither directory link stores delegated credentials. This lifecycle alone
+No directory link stores delegated credentials. The final phase uses two
+private SCIM scopes and two sealed LDAP generations. An independent operator
+selects the exact immutable correlation only after the explicit link and
+SCIM creation. Require current refusals and positive controls on the same
+browser session and on a fresh alternate login. This lifecycle alone
 admits up to 256 named checks; all other cases remain capped at 128.
 Each declared check must still execute once and pass.
 

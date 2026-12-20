@@ -11,13 +11,19 @@ use rustycog::{
 };
 use std::{collections::HashSet, fs, path::Path, sync::Arc, time::Duration};
 use tokio::time::Instant;
+pub use work_connect_application::command::DirectoryControl;
 use work_connect_application::{command::CommandRegistryFactory, Bridge};
-use work_connect_configuration::{Config, Instance, Provider};
+use work_connect_configuration::{Config, Instance, LoginBinding, Provider, ScimSource};
+pub use work_connect_domain::provisioning::Reason as DirectoryFailure;
 use work_connect_domain::{
     port::{Authenticator, Signer},
+    provisioning::{Binding, ConfigRevision, Epoch, Scope, SourceKind},
     Connection,
 };
-use work_connect_http::{create_prefixed_router, create_router, Publication, SERVICE_PREFIX};
+use work_connect_http::{
+    create_prefixed_router, create_router, directory, scim, Publication, SERVICE_PREFIX,
+};
+use work_connect_infra::repository::administration::DirectoryWriter;
 use work_connect_infra::{
     repository::Store, ActiveDirectory, CpuBudget, Directory, Issuer, RegistrationSecrets,
     ServiceProvider,
@@ -28,6 +34,8 @@ pub struct AppBuilder(Config);
 
 /// An initialized service without a bound listener.
 pub struct Application {
+    control: DirectoryControl,
+    directory_peer: Option<Arc<directory::Peer>>,
     proofs: Arc<Store>,
     router: Router,
     probe: Arc<ReadinessProbe>,
@@ -127,11 +135,36 @@ impl AppBuilder {
         );
         let origin = config.origin.clone();
         let bridge_store = Arc::clone(&store);
-        let entries = tokio::task::spawn_blocking(move || {
-            register(config.connections, &origin, &bridge_store)
-        })
-        .await
-        .map_err(|_| boot_error("connection registration"))??;
+        let (entries, sources, directory, directory_peer) =
+            tokio::task::spawn_blocking(move || {
+                let mut secrets =
+                    RegistrationSecrets::new().map_err(|_| boot_error("registration"))?;
+                let entries = register(config.connections, &origin, &bridge_store, &mut secrets)?;
+                let (sources, bindings) = register_sources(config.scim, &mut secrets)?;
+                let directory_peer = config
+                    .directory_peer
+                    .map(|peer| {
+                        let raw = read(&peer.token_file)?;
+                        let token = raw.trim_end_matches(['\r', '\n']);
+                        let peer = directory::Peer::new(peer.client_leaf_sha256, token)
+                            .ok_or_else(|| boot_error("directory peer"))?;
+                        secrets
+                            .reserve(token)
+                            .map_err(|_| boot_error("directory peer"))?;
+                        Ok::<_, DomainError>(Arc::new(peer))
+                    })
+                    .transpose()?;
+                let directory = DirectoryWriter::new(
+                    bridge_store,
+                    bindings,
+                    config.directory_exports,
+                    &mut secrets,
+                )
+                .map_err(|_| boot_error("directory catalogue"))?;
+                Ok::<_, DomainError>((entries, sources, directory, directory_peer))
+            })
+            .await
+            .map_err(|_| boot_error("connection registration"))??;
         let publications = entries
             .iter()
             .map(|(slug, bridge)| {
@@ -147,6 +180,7 @@ impl AppBuilder {
         let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
             entries.into_iter().collect(),
             Some(store.clone()),
+            Some(Arc::new(directory)),
             &config.command,
         );
         let commands = Arc::new(registry);
@@ -155,13 +189,54 @@ impl AppBuilder {
             UserIdExtractor::from_inline_jwks(r#"{"keys":[]}"#, None).map_err(|_| failed())?,
             Arc::new(InMemoryPermissionChecker::new()),
         );
+        let provisioning = scim::router(
+            state.command_service.clone(),
+            config.origin.clone(),
+            sources,
+        );
         Ok(Application {
+            control: DirectoryControl::new(state.command_service.clone()),
+            directory_peer,
             proofs: store,
-            router: create_router(state, publications, &config.origin, metrics),
+            router: create_router(state, publications, &config.origin, metrics).merge(provisioning),
             probe,
             server: config.server,
         })
     }
+}
+
+type PushRegistration = (Binding, Option<LoginBinding>);
+
+fn register_sources(
+    sources: Vec<ScimSource>,
+    secrets: &mut RegistrationSecrets,
+) -> Result<(Vec<scim::Registration>, Vec<PushRegistration>), DomainError> {
+    sources
+        .into_iter()
+        .map(|source| {
+            let raw = read(&source.token_file)?;
+            let token = raw.trim_end_matches(['\r', '\n']);
+            let binding = Binding {
+                scope: Scope {
+                    organization: source.organization,
+                    population: source.population,
+                    source: source.source,
+                },
+                fingerprint: source.fingerprint,
+                epoch: Epoch(source.epoch),
+                config: ConfigRevision(source.config_revision),
+                kind: SourceKind::Scim,
+                enabled: true,
+            };
+            let registration = scim::Registration::new(binding, token)
+                .ok_or_else(|| boot_error("SCIM registration"))?;
+            secrets
+                .reserve(token)
+                .map_err(|_| boot_error("SCIM registration"))?;
+            Ok((registration, (binding, source.login)))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|entries| entries.into_iter().unzip())
 }
 
 // Read and validate all credentials on one blocking worker. Drop the
@@ -170,10 +245,9 @@ fn register(
     connections: Vec<Instance>,
     origin: &str,
     store: &Arc<Store>,
+    secrets: &mut RegistrationSecrets,
 ) -> Result<Vec<(String, Bridge)>, DomainError> {
     let mut keys = HashSet::new();
-    let mut secrets =
-        RegistrationSecrets::new().map_err(|_| boot_error("connection registration"))?;
     let mut entries = Vec::with_capacity(connections.len());
     for item in connections {
         let issuer = format!("{origin}{SERVICE_PREFIX}/{}", item.slug);
@@ -193,7 +267,7 @@ fn register(
         secrets
             .reserve(secret)
             .map_err(|_| boot_error("connection registration"))?;
-        let upstream = authenticator(item.provider, &issuer, store, cpu, &mut secrets)?;
+        let upstream = authenticator(item.provider, &issuer, store, cpu, secrets)?;
         let client = Connection {
             issuer,
             organization: item.organization,
@@ -211,6 +285,12 @@ fn register(
 }
 
 impl Application {
+    /// Trusted capability for the monolith's Hive adapter.
+    #[must_use]
+    pub fn directory_control(&self) -> DirectoryControl {
+        self.control.clone()
+    }
+
     /// Return the unprefixed service for the modular monolith.
     pub fn router(&self) -> Router {
         self.router.clone()
@@ -225,7 +305,11 @@ impl Application {
     /// # Errors
     /// Refuses a failed TLS or listener bind.
     pub async fn start(&self) -> Result<OwnedHttpServer, DomainError> {
-        let router = create_prefixed_router(self.router(), self.readiness());
+        let mut router = self.router();
+        if let Some(peer) = &self.directory_peer {
+            router = router.merge(directory::router(self.control.clone(), peer.clone()));
+        }
+        let router = create_prefixed_router(router, self.readiness());
         start_router_owned(router, self.server.clone())
             .await
             .map_err(|_| failed())

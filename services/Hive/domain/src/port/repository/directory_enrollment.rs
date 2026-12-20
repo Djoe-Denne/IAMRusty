@@ -1,9 +1,72 @@
 //! Durable Hive reservation before the independently committed IAM fence.
 
+use crate::port::directory::{Association, Managed, Management, RecoveryTarget, Rule, RuleChange};
 use async_trait::async_trait;
 use rustycog::permission::PrincipalRef;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Authoritative policy reads and conditional writes on the Hive writer.
+#[async_trait]
+pub trait DirectoryPolicyRepository: Send + Sync {
+    async fn management(&self, organization: Uuid) -> Result<Management, EnrollmentError>;
+    async fn finish(
+        &self,
+        actor: &PrincipalRef,
+        request: EnrollmentRequest,
+        receipt: &Managed,
+    ) -> Result<(), EnrollmentError>;
+    async fn admin(&self, actor: &PrincipalRef, organization: Uuid) -> Result<(), EnrollmentError>;
+    /// Keep a single current preview for each reviewer and organization.
+    async fn save_review(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        review: Uuid,
+        target: Option<RecoveryTarget>,
+    ) -> Result<(), EnrollmentError>;
+    /// Only an explicit empty-snapshot review returns `None`. A missing or
+    /// superseded review, or a changed association, is a conflict.
+    async fn review_target(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        review: Uuid,
+    ) -> Result<Option<(PrincipalRef, RecoveryTarget)>, EnrollmentError>;
+    /// Pin exactly one current administrative grant until the source writer
+    /// acknowledges consumption or irreversible retirement.
+    async fn reserve_permit(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        review: Uuid,
+    ) -> Result<Uuid, EnrollmentError>;
+    async fn outstanding_permit(&self, organization: Uuid)
+        -> Result<Option<Uuid>, EnrollmentError>;
+    async fn release_permit(&self, organization: Uuid, permit: Uuid)
+        -> Result<(), EnrollmentError>;
+    async fn association(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        revision: Option<i32>,
+    ) -> Result<Option<Association>, EnrollmentError>;
+    async fn remember(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        person: Uuid,
+        revision: i32,
+    ) -> Result<(), EnrollmentError>;
+    async fn rules(&self, organization: Uuid) -> Result<Vec<Rule>, EnrollmentError>;
+    async fn change(
+        &self,
+        actor: &PrincipalRef,
+        organization: Uuid,
+        revision: u64,
+        change: RuleChange,
+    ) -> Result<Rule, EnrollmentError>;
+}
 
 /// Stable business rule for attempts to delete a pending organization.
 pub const PENDING_DELETION_RULE: &str = "directory_enrollment_pending";

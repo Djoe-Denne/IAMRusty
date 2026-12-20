@@ -116,16 +116,16 @@ impl CommandHandler<AddMemberCommand> for AddMemberCommandHandler {
 pub struct JoinProjectCommand {
     pub command_id: Uuid,
     pub project_id: Uuid,
-    pub user_id: Uuid,
+    pub actor: rustycog::permission::PrincipalRef,
 }
 
 impl JoinProjectCommand {
     #[must_use]
-    pub fn new(project_id: Uuid, user_id: Uuid) -> Self {
+    pub fn new(project_id: Uuid, actor: rustycog::permission::PrincipalRef) -> Self {
         Self {
             command_id: Uuid::new_v4(),
             project_id,
-            user_id,
+            actor,
         }
     }
 }
@@ -163,7 +163,7 @@ impl JoinProjectCommandHandler {
 impl CommandHandler<JoinProjectCommand> for JoinProjectCommandHandler {
     async fn handle(&self, command: JoinProjectCommand) -> Result<MemberResponse, CommandError> {
         self.member_usecase
-            .join_project(command.project_id, command.user_id)
+            .join_project(command.project_id, &command.actor)
             .await
             .map_err(CommandError::from)
     }

@@ -20,6 +20,7 @@ where
     invitation_repo: Arc<IR>,
     organization_service: Arc<OS>,
     member_service: Arc<MS>,
+    directory: Option<Arc<dyn crate::port::directory::DirectoryAdmission>>,
 }
 
 #[async_trait::async_trait]
@@ -147,7 +148,18 @@ where
             invitation_repo,
             organization_service,
             member_service,
+            directory: None,
         }
+    }
+
+    /// Require current organization access before consuming the invitation.
+    #[must_use]
+    pub fn with_directory(
+        mut self,
+        admission: Arc<dyn crate::port::directory::DirectoryAdmission>,
+    ) -> Self {
+        self.directory = Some(admission);
+        self
     }
 }
 
@@ -309,6 +321,15 @@ where
             ));
         }
 
+        if let Some(directory) = &self.directory {
+            let actor = rustycog::permission::PrincipalRef::new(issuer, user_id)
+                .map_err(|_| DomainError::permission_denied("Organization access unavailable"))?;
+            if !directory.admitted(invitation.organization_id, &actor).await {
+                return Err(DomainError::permission_denied(
+                    "Organization access unavailable",
+                ));
+            }
+        }
         invitation.accept()?;
 
         self.invitation_repo

@@ -29,9 +29,10 @@ SAML_ORIGIN = f"https://localhost:{SAML_PORT}"
 BASE = "/simplesaml/"
 MAX_METADATA = 128 * 1024
 ATTEMPTS = 15
-DIRECTORY_PHASES = ("administration", "membership", "rename", "disable", "enable", "outage", "restore")
+DIRECTORY_PHASES = ("administration", "membership", "rename", "disable", "enable", "outage", "restore", "managed", "resume")
 NOVA = "nova-ldap"
-DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,)}
+DIRECTORY_CLIENTS = {"openldap": (PILOT_ROLE, LDAP_ROLE), NOVA: (LDAP_ROLE,),
+                     "sealed-first": ("directory",), "sealed-next": ("directory",)}
 DIRECTORY_FILES = "/container/services/openldap/assets/certs/"
 CONTROLLER = "cn=phase,dc=example,dc=org"
 # This 6x fragment precedes the image's 65-database-acl anonymous bind grant.
@@ -191,7 +192,7 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
 
 
 def _directory(campaign, password, ca, *, role="openldap", authority=None):
-    require(role in DIRECTORY_CLIENTS and (authority is not None) == (role == NOVA), "E2E_DIRECTORY_ROLE")
+    require(role in ("openldap", NOVA) and (authority is not None) == (role == NOVA), "E2E_DIRECTORY_ROLE")
     name = campaign.state["name"] + "-" + role
     host = f"{name}.{NS}.svc.cluster.local"
     crt, key = _leaf(campaign, role, f"DNS:{host},DNS:{name}", authority=authority)
@@ -260,7 +261,7 @@ def create_nova_directory(campaign):
     return {"ldap_endpoint": endpoint, "ldap_ca": ca}, password
 
 
-class _Directory:
+class _DirectoryEndpoint:
     """Operate only on the original disposable peer, never on a replacement."""
 
     def __init__(self, campaign, role="openldap"):
@@ -276,7 +277,6 @@ class _Directory:
         self.ip = pod["status"]["podIP"]
         self.offline = False
         self._endpoint(True)
-        self.subject = self._subject("alex")
 
     def _exec(self, *args, data=None, expected=0):
         # A name alone is not an ownership proof. Check the downward API UID
@@ -305,6 +305,15 @@ class _Directory:
                 return
             time.sleep(0.25)
         raise Refused("E2E_DIRECTORY_READINESS")
+
+
+class _Directory(_DirectoryEndpoint):
+    """Only the sign-in peers expose test accounts and the rename controls."""
+
+    def __init__(self, campaign, role="openldap"):
+        require(role in ("openldap", NOVA), "E2E_DIRECTORY_ROLE")
+        super().__init__(campaign, role)
+        self.subject = self._subject("alex")
 
     def _subject(self, user, *, disabled=False):
         dn = f"uid={user},dc=example,dc=org"
@@ -391,7 +400,7 @@ class _Directory:
 
 
 @contextmanager
-def directory_phases(campaign, verify_test_only, verify_membership):
+def directory_phases(campaign, verify_test_only, verify_membership, advance):
     """Single-use k6 rendezvous. No arbitrary commands, targets or browser privileges."""
     directory = _Directory(campaign)
     nova = _Directory(campaign, NOVA)
@@ -425,6 +434,8 @@ def directory_phases(campaign, verify_test_only, verify_membership):
                     verify_test_only()
                 elif phase == "membership":
                     verify_membership()
+                elif phase in ("managed", "resume"):
+                    advance(phase)
                 else:
                     directory.apply(phase)
             except Exception as error:

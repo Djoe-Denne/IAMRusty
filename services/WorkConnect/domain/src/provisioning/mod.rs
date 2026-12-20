@@ -5,11 +5,13 @@
 //! writer materializes new IDs only after duplicate detection. No plan grants
 //! access, establishes an IAM association or confirms downstream enforcement.
 
+pub mod administration;
 mod authority;
 mod digest;
 mod directory;
 mod projection;
 mod reduce;
+pub mod scim;
 mod stream;
 
 #[cfg(test)]

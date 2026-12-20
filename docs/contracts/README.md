@@ -42,10 +42,16 @@ Contrats :
   — Proposed: separate provider Login, Signup and Link with browser-bound intent and explicit mutation boundaries.
 
 - [`enterprise-provisioning.md`](enterprise-provisioning.md)
-  — Accepted / Partial: one authority per population, explicit association, ordered reconciliation and recovery; dormant core merged, activation and acceptance open.
+  — Accepted / Partial: one authority per population, explicit association, ordered reconciliation and recovery.
 
 - [`controlled-directory-provisioning.md`](controlled-directory-provisioning.md)
-  — Dormant implementation merged / activation open: directory enrollment, controlled read-only exports, and publication evidence for STORY-029.02.
+  — Controlled enrollment, sealed directory reads, approval, access checks and evidence limits.
+
+- [`scim.md`](scim.md)
+  — Conditional SCIM 2.0 user, group and direct membership changes.
+
+- [`organization-custody.md`](organization-custody.md)
+  — Versioned coverage, minimum recovery metadata and provider qualification boundaries.
 
 - [`organization-connections.md`](organization-connections.md)
   — Proposed: administrator-scoped revisions, explicit test and activation, sign-in admission and account association.

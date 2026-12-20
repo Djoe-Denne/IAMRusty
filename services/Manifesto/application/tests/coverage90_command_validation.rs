@@ -11,6 +11,11 @@ use manifesto_domain::FieldUpdate;
 use rustycog::command::{Command, CommandError};
 use uuid::Uuid;
 
+fn account() -> rustycog::permission::PrincipalRef {
+    rustycog::permission::PrincipalRef::new("https://platform.example/iam", Uuid::new_v4())
+        .expect("fixture account")
+}
+
 fn assert_validation(result: Result<(), CommandError>, expected: &str) {
     let error = result.expect_err("malformed command must fail validation");
     assert!(
@@ -31,7 +36,7 @@ fn project_creation_and_rename_reject_empty_or_whitespace_only_names() {
             visibility: None,
         };
         assert_validation(
-            CreateProjectCommand::new(request, Uuid::new_v4()).validate(),
+            CreateProjectCommand::new(request, account()).validate(),
             "empty_name",
         );
         let request = UpdateProjectRequest {
@@ -40,7 +45,7 @@ fn project_creation_and_rename_reject_empty_or_whitespace_only_names() {
             visibility: None,
         };
         assert_validation(
-            UpdateProjectCommand::new(Uuid::new_v4(), request, Uuid::new_v4()).validate(),
+            UpdateProjectCommand::new(Uuid::new_v4(), request, account()).validate(),
             "empty_name",
         );
     }
@@ -55,7 +60,7 @@ fn project_patch_can_omit_name_and_clear_description_without_being_a_rename() {
             visibility: Some("private".to_owned()),
         };
         assert!(
-            UpdateProjectCommand::new(Uuid::new_v4(), request, Uuid::new_v4())
+            UpdateProjectCommand::new(Uuid::new_v4(), request, account())
                 .validate()
                 .is_ok()
         );

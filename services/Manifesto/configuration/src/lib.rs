@@ -19,6 +19,12 @@ pub type AppConfig = ManifestoConfig;
 /// Main Manifesto service configuration
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ManifestoConfig {
+    /// Explicit standalone opt-out, only for a database dedicated to local organizations.
+    #[serde(default)]
+    pub local_organizations_only: bool,
+    /// Dedicated, private Hive policy endpoint for standalone deployments.
+    #[serde(default)]
+    pub directory_access: Option<DirectoryAccessConfig>,
     /// Server configuration
     #[serde(default)]
     pub server: ServerConfig,
@@ -58,6 +64,20 @@ pub struct ManifestoConfig {
     /// Apparatus binding grant snapshot settings (distinct from `[auth.jwt]`).
     #[serde(default)]
     pub apparatus: ApparatusConfig,
+}
+
+/// The application receives only an authenticated action decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryAccessConfig {
+    /// Exact Hive HTTPS origin.
+    pub origin: String,
+    /// Mounted client identity.
+    pub identity_file: String,
+    /// Deployment-specific Hive CA.
+    pub ca_file: String,
+    /// Dedicated workload credential.
+    pub token_file: String,
 }
 
 /// Apparatus-specific Manifesto configuration.

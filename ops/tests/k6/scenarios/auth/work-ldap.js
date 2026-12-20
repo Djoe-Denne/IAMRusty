@@ -5,6 +5,7 @@ import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
+import { managedDirectory, validManagedFixture } from '../../lib/managed-directory.js';
 import { codeAt } from '../../lib/totp.js';
 import { confirmedBrowserLogout, observeProviderInterruption } from '../../lib/browser-oauth.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
@@ -61,8 +62,9 @@ function inputs() {
     const data = JSON.parse(raw);
     const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
       data.second.registration, data.second.connection, data.saml.registration, data.saml.connection,
-      data.oidc.registration, data.oidc.connection];
-    if (data.run_id !== target.run_id || data.issuer !== issuer
+      data.oidc.registration, data.oidc.connection, data.archive.registration, data.archive.connection,
+      data.archive_org, data.archive_admin.id];
+    if (data.run_id !== target.run_id || data.issuer !== issuer || !validManagedFixture(data)
         || data.saml.issuer !== samlIssuer || data.oidc.issuer !== dexIssuer
         || data.second.issuer !== secondIssuer || !/^[\w-]{43}$/.test(data.second.directory_password)
         || data.second.directory_password === data.directory_password
@@ -85,7 +87,7 @@ const connection = `${admin}/${fixture.connection}`;
 
 export const options = {
   scenarios: { [CASE]: { executor: 'per-vu-iterations', vus: 1, iterations: 1,
-    maxDuration: '345s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
+    maxDuration: '525s', gracefulStop: '3s', options: { browser: { type: 'chromium' } } } },
   thresholds: contract.thresholds,
   systemTags: ['name', 'check', 'scenario', 'group'],
 };
@@ -128,7 +130,10 @@ async function press(page, text) {
 async function bound(page, method, path, body, operation = 'request', headers = {}) {
   await delay(110);
   return page.evaluate(async (input) => {
-    if (location.origin !== input.origin || !/^\/(iam|hive)\/api\//.test(input.path)) {
+    if (location.origin !== input.origin || (!/^\/(iam|hive)\/api\//.test(input.path)
+      && !/^\/manifesto\/api\/projects\/[a-f0-9-]{36}$/.test(input.path)
+      && !(input.method === 'GET'
+        && /^\/manifesto\/api\/projects\?owner_id=[a-f0-9-]{36}&limit=1&cursor=[01]$/.test(input.path)))) {
       throw new Error('LDAP_BROWSER_ORIGIN');
     }
     const options = { credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
@@ -178,10 +183,10 @@ async function bound(page, method, path, body, operation = 'request', headers = 
   }, { origin, method, path, body, operation, headers });
 }
 
-async function account(page) {
+async function account(page, owner = fixture.owner) {
   const current = await bound(page, 'GET', '/iam/api/browser/account', null, 'account');
-  return current.status === 200 && current.private && current.value?.id === fixture.owner.id
-    && current.value.email === fixture.owner.email;
+  return current.status === 200 && current.private && current.value?.id === owner.id
+    && current.value.email === owner.email;
 }
 
 async function signedOut(context) {
@@ -219,8 +224,8 @@ async function visible(page, entry, enabled, nova = false, federation = false) {
     && (!nova || choices.some((c) => c.connection_id === fixture.second.connection && c.label === 'Annuaire Nova'));
 }
 
-async function retest(page, revision, etag, attempt, profile = fixture) {
-  const path = `${admin}/${profile.connection}`;
+async function retest(page, revision, etag, attempt, profile = fixture, root = admin, owner = fixture.owner) {
+  const path = `${root}/${profile.connection}`;
   const test = await change(page, `${path}/test`, { revision }, etag);
   if (test.status !== 202 || !test.etag || !uuid.test(test.value?.test_id)) throw new Error('LDAP_RETEST');
   const start = await bound(page, 'POST', '/iam/api/browser/enterprise/test/start',
@@ -230,7 +235,7 @@ async function retest(page, revision, etag, attempt, profile = fixture) {
   }
   await page.goto(start.value.authorization_url);
   await directory(page, attempt, 'alex', profile);
-  if (!await ready(page, settings, 'main h1') || !await account(page)) throw new Error('LDAP_RETEST_RETURN');
+  if (!await ready(page, settings, 'main h1') || !await account(page, owner)) throw new Error('LDAP_RETEST_RETURN');
   return change(page, `${path}/tests/${test.value.test_id}/finish`, {}, test.etag);
 }
 
@@ -830,6 +835,7 @@ async function explicitSignup(entry, operator) {
       && json(after)?.version === version && json(after).state === 'enabled' && await visible(page, entry, true, true, true));
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('signup-session-ended', ended.status === 204 && ended.private);
+    return created.value.id;
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -855,13 +861,13 @@ async function associate(page, entry) {
   return { secret, step };
 }
 
-async function passwordPage(page, requiresFactor = false) {
+async function passwordPage(page, requiresFactor = false, owner = fixture.owner) {
   const response = await page.goto(`${origin}/login?return_to=%2Faccount%2Fsettings`);
   const rendered = response.status() === 200 && await until(page, (count) =>
     document.querySelectorAll('main select option').length === count && Boolean(document.querySelector('input[name=email]')), 3);
   if (!rendered) return false;
-  await page.locator('input[name="email"]').fill(fixture.owner.email);
-  await page.locator('input[name="password"]').fill(fixture.owner.password);
+  await page.locator('input[name="email"]').fill(owner.email);
+  await page.locator('input[name="password"]').fill(owner.password);
   await press(page, 'Se connecter');
   if (requiresFactor) {
     return until(page, (selector) => Boolean(document.querySelector(selector)), 'main input[name=code]');
@@ -1007,12 +1013,12 @@ export default async function () {
     fixture.owner, true) && Boolean(operator.sessionCookie()));
   const factor = await prepare(reference);
   await refusal(reference.entry, 'same-name');
-  await explicitSignup(reference.entry, operator);
+  const nova = await explicitSignup(reference.entry, operator);
   await refusal(reference.entry, 'wrong-password');
   await revokeDuringMfa(operator, factor);
   await exerciseDirectory(reference.entry, factor);
-  expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
   for (const profile of federated) await loginFederated(profile, reference.entry, factor);
+  let managedEntry;
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -1032,9 +1038,16 @@ export default async function () {
     const revoked = await bound(page, 'POST', `${admin}/references/${reference.reference_id}/revoke`, {},
       'request', { 'Idempotency-Key': reference.reference_id });
     expect('reference-revoked', revoked.status === 200 && revoked.value?.status === 'revoked');
+    const current = await change(page, `${admin}/references`, { expires_at: Math.floor(Date.now() / 1000) + 600 });
+    expect('fresh-managed-entry', current.status === 201 && current.private && /^[\w-]{43}$/.test(current.value?.entry));
+    managedEntry = current.value.entry;
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect('ldap-logout', ended.status === 204 && ended.private);
   } finally { try { await page.close(); } finally { await context.close(); } }
+  await managedDirectory(operator, fixture, managedEntry, nova, {
+    bound, change, directory, expect, origin, passwordPage, press, ready, retest, until,
+  });
+  expect('independent-admin-logout', logoutConfirmed(await operator.logout('operator-end')));
   contract.finish();
 }
 

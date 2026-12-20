@@ -5,6 +5,7 @@ pub mod external_provider;
 pub mod iam;
 pub mod repository;
 pub mod transaction;
+pub mod work_directory;
 
 // Re-export key implementations
 pub use event::*;

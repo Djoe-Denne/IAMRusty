@@ -2,6 +2,36 @@ use async_trait::async_trait;
 use rustycog::core::error::DomainError;
 use serde::{Deserialize, Serialize};
 
+/// Fresh Hive decision for an authenticated action. Independent grants still
+/// require the existing project and `OpenFGA` checks.
+#[derive(Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryVerdict {
+    Denied,
+    Independent,
+    Mapped,
+}
+
+/// Hive's scoped decision. Only the exact resource owner supplies the organization.
+#[async_trait]
+pub trait OrganizationDirectory: Send + Sync {
+    /// `None` withdraws this owner entirely. `Some` adds exact, non-suspended
+    /// project reads to independent grants. The result belongs to one request.
+    async fn project_reads(
+        &self,
+        organization: uuid::Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<uuid::Uuid>>, DomainError>;
+
+    async fn decision(
+        &self,
+        organization: uuid::Uuid,
+        actor: &rustycog::permission::PrincipalRef,
+        project: Option<uuid::Uuid>,
+        action: rustycog::permission::Permission,
+    ) -> Result<DirectoryVerdict, DomainError>;
+}
+
 /// Component information from the component register service
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComponentInfo {

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use manifesto_domain::{
     entity::{Project, ProjectComponent},
-    port::ProjectListFilters,
+    port::{DirectoryVerdict, OrganizationDirectory, ProjectListFilters},
     service::{ComponentService, MemberService, PermissionService, ProjectService},
     value_objects::{FieldUpdate, MemberSource, OwnerType, ProjectStatus, Visibility},
     ProjectMember,
@@ -19,7 +19,7 @@ use manifesto_events::{
 };
 use rustycog::core::error::DomainError;
 use rustycog::events::{DomainEvent, EventPublisher};
-use rustycog::permission::{Permission, PermissionChecker, ResourceRef, Subject};
+use rustycog::permission::{Permission, PermissionChecker, PrincipalRef, ResourceRef, Subject};
 
 use crate::{
     dto::{
@@ -210,7 +210,7 @@ pub trait ProjectUseCase: Send + Sync {
     async fn create_project(
         &self,
         request: &CreateProjectRequest,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError>;
 
     /// Get a project summary.
@@ -221,7 +221,7 @@ pub trait ProjectUseCase: Send + Sync {
     async fn get_project(
         &self,
         project_id: Uuid,
-        user_id: Option<Uuid>,
+        actor: Option<&PrincipalRef>,
     ) -> Result<ProjectResponse, ApplicationError>;
 
     /// Get a project with components.
@@ -232,7 +232,7 @@ pub trait ProjectUseCase: Send + Sync {
     async fn get_project_detail(
         &self,
         project_id: Uuid,
-        user_id: Option<Uuid>,
+        actor: Option<&PrincipalRef>,
     ) -> Result<ProjectDetailResponse, ApplicationError>;
 
     /// Update project metadata.
@@ -244,7 +244,7 @@ pub trait ProjectUseCase: Send + Sync {
         &self,
         project_id: Uuid,
         request: &UpdateProjectRequest,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError>;
 
     /// Delete a project.
@@ -266,7 +266,7 @@ pub trait ProjectUseCase: Send + Sync {
         owner_id: Option<Uuid>,
         status: Option<ProjectStatus>,
         search: Option<String>,
-        user_id: Option<Uuid>,
+        actor: Option<&PrincipalRef>,
         pagination: &PaginationRequest,
     ) -> Result<ProjectListResponse, ApplicationError>;
 
@@ -326,6 +326,7 @@ pub struct ProjectUseCaseImpl {
     project_authorization_uow: Option<Arc<dyn ProjectAuthorizationUnitOfWork>>,
     org_permission_checker: Arc<dyn PermissionChecker>,
     org_scope: Arc<dyn OrgScopeLookup>,
+    directory: Option<Arc<dyn OrganizationDirectory>>,
 }
 
 impl ProjectUseCaseImpl {
@@ -349,6 +350,95 @@ impl ProjectUseCaseImpl {
             project_authorization_uow: None,
             org_permission_checker,
             org_scope: Arc::new(NoopOrgScopeLookup),
+            directory: None,
+        }
+    }
+
+    /// Resolve organization withdrawal and mapped permissions on the current scope.
+    #[must_use]
+    pub fn with_directory(mut self, directory: Option<Arc<dyn OrganizationDirectory>>) -> Self {
+        self.directory = directory;
+        self
+    }
+
+    async fn scope_listing(
+        &self,
+        filters: &mut ProjectListFilters,
+        actor: Option<&PrincipalRef>,
+    ) -> Result<(), ApplicationError> {
+        let (Some(directory), Some(actor)) = (&self.directory, actor) else {
+            return Ok(());
+        };
+        if filters.owner_type == Some(OwnerType::Personal) {
+            return Ok(());
+        }
+        let mut scope = manifesto_domain::ProjectReadScope::new();
+        let mut after = None;
+        loop {
+            let owners = self
+                .project_service
+                .organization_owners(filters, after)
+                .await?;
+            let last = owners.len() < manifesto_domain::OWNER_BATCH;
+            for org in owners {
+                if after.is_some_and(|id| id >= org) {
+                    return Err(DomainError::internal_error("Invalid owner order").into());
+                }
+                after = Some(org);
+                // An unavailable or withdrawn organization contributes neither
+                // a project nor a count. Keep unrelated owners available.
+                if let Ok(Some(projects)) = directory.project_reads(org, actor).await {
+                    scope.insert(org, projects);
+                }
+            }
+            if last {
+                break;
+            }
+        }
+        filters.directory = Some(Arc::new(scope));
+        Ok(())
+    }
+
+    async fn decision(
+        &self,
+        project: &Project,
+        actor: Option<&PrincipalRef>,
+        action: Permission,
+    ) -> Result<DirectoryVerdict, ApplicationError> {
+        let (Some(directory), Some(actor)) = (&self.directory, actor) else {
+            return Ok(DirectoryVerdict::Independent);
+        };
+        if project.owner_type != OwnerType::Organization {
+            return Ok(DirectoryVerdict::Independent);
+        }
+        let verdict = directory
+            .decision(project.owner_id, actor, Some(project.id), action)
+            .await?;
+        if verdict == DirectoryVerdict::Mapped && project.status == ProjectStatus::Suspended {
+            return Ok(DirectoryVerdict::Independent);
+        }
+        Ok(verdict)
+    }
+
+    async fn read_project(
+        &self,
+        project: &Project,
+        actor: Option<&PrincipalRef>,
+    ) -> Result<(), ApplicationError> {
+        match self.decision(project, actor, Permission::Read).await? {
+            DirectoryVerdict::Denied => {
+                Err(Self::permission_denied("Organization access withdrawn"))
+            }
+            DirectoryVerdict::Mapped => Ok(()),
+            DirectoryVerdict::Independent => {
+                enforce_world_read_or_principal(
+                    project,
+                    actor.map(|p| p.subject),
+                    &self.member_service,
+                    &self.org_permission_checker,
+                )
+                .await
+            }
         }
     }
 
@@ -479,6 +569,76 @@ impl ProjectUseCaseImpl {
         Ok(())
     }
 
+    async fn require_edit(
+        &self,
+        project: &Project,
+        actor: &PrincipalRef,
+    ) -> Result<(), ApplicationError> {
+        match self
+            .decision(project, Some(actor), Permission::Write)
+            .await?
+        {
+            DirectoryVerdict::Denied => {
+                Err(Self::permission_denied("Organization access withdrawn"))
+            }
+            DirectoryVerdict::Mapped => Ok(()),
+            DirectoryVerdict::Independent => {
+                require_project_mutation_actor(
+                    project,
+                    actor.subject,
+                    &self.member_service,
+                    &self.org_permission_checker,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn owner_for_create(
+        &self,
+        actor: &PrincipalRef,
+        request: &CreateProjectRequest,
+    ) -> Result<(OwnerType, Uuid), ApplicationError> {
+        let kind = OwnerType::from_str(&request.owner_type)?;
+        if kind == OwnerType::Personal {
+            return Ok((kind, actor.subject));
+        }
+        let owner = request.owner_id.ok_or_else(|| {
+            ApplicationError::Validation("owner_id required for organization projects".into())
+        })?;
+        if !self.organization_write(actor, owner).await? {
+            return Err(Self::permission_denied(
+                "Not a writer on the target organization",
+            ));
+        }
+        Ok((kind, owner))
+    }
+
+    async fn organization_write(
+        &self,
+        actor: &PrincipalRef,
+        org: Uuid,
+    ) -> Result<bool, ApplicationError> {
+        if let Some(directory) = &self.directory {
+            match directory
+                .decision(org, actor, None, Permission::Write)
+                .await?
+            {
+                DirectoryVerdict::Denied => return Ok(false),
+                DirectoryVerdict::Mapped => return Ok(true),
+                DirectoryVerdict::Independent => (),
+            }
+        }
+        self.org_permission_checker
+            .check(
+                Subject::new(actor.subject),
+                Permission::Write,
+                ResourceRef::new("organization", org),
+            )
+            .await
+            .map_err(ApplicationError::from)
+    }
+
     async fn require_admin_on_project(
         &self,
         user_id: Uuid,
@@ -507,37 +667,10 @@ impl ProjectUseCase for ProjectUseCaseImpl {
     async fn create_project(
         &self,
         request: &CreateProjectRequest,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
-        // Parse and validate inputs
-        let owner_type =
-            OwnerType::from_str(&request.owner_type).map_err(ApplicationError::from)?;
-
-        let owner_id = match owner_type {
-            OwnerType::Personal => user_id,
-            OwnerType::Organization => {
-                let owner_id = request.owner_id.ok_or_else(|| {
-                    ApplicationError::Validation(
-                        "owner_id required for organization projects".into(),
-                    )
-                })?;
-                let allowed = self
-                    .org_permission_checker
-                    .check(
-                        Subject::new(user_id),
-                        Permission::Write,
-                        ResourceRef::new("organization", owner_id),
-                    )
-                    .await
-                    .map_err(ApplicationError::from)?;
-                if !allowed {
-                    return Err(ApplicationError::from(DomainError::permission_denied(
-                        "Not a writer on the target organization",
-                    )));
-                }
-                owner_id
-            }
-        };
+        let user_id = actor.subject;
+        let (owner_type, owner_id) = self.owner_for_create(actor, request).await?;
 
         let visibility = request
             .visibility
@@ -623,32 +756,21 @@ impl ProjectUseCase for ProjectUseCaseImpl {
     async fn get_project(
         &self,
         project_id: Uuid,
-        user_id: Option<Uuid>,
+        actor: Option<&PrincipalRef>,
     ) -> Result<ProjectResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
-        enforce_world_read_or_principal(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        self.read_project(&project, actor).await?;
         Ok(Self::project_to_response(&project))
     }
 
     async fn get_project_detail(
         &self,
         project_id: Uuid,
-        user_id: Option<Uuid>,
+        actor: Option<&PrincipalRef>,
     ) -> Result<ProjectDetailResponse, ApplicationError> {
         let project = self.project_service.get_project(&project_id).await?;
-        enforce_world_read_or_principal(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        self.read_project(&project, actor).await?;
+        let user_id = actor.map(|p| p.subject);
 
         // Get components from component service
         let domain_components = self.component_service.list_components(&project_id).await?;
@@ -692,16 +814,11 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         &self,
         project_id: Uuid,
         request: &UpdateProjectRequest,
-        user_id: Uuid,
+        actor: &PrincipalRef,
     ) -> Result<ProjectResponse, ApplicationError> {
+        let user_id = actor.subject;
         let mut project = self.project_service.get_project(&project_id).await?;
-        require_project_mutation_actor(
-            &project,
-            user_id,
-            &self.member_service,
-            &self.org_permission_checker,
-        )
-        .await?;
+        self.require_edit(&project, actor).await?;
         let old_visibility = project.visibility;
 
         let visibility = request
@@ -827,11 +944,12 @@ impl ProjectUseCase for ProjectUseCaseImpl {
         owner_id: Option<Uuid>,
         status: Option<ProjectStatus>,
         search: Option<String>,
-        user_id: Option<Uuid>,
+        actor: Option<&PrincipalRef>,
         pagination: &PaginationRequest,
     ) -> Result<ProjectListResponse, ApplicationError> {
+        let user_id = actor.map(|p| p.subject);
         let page = pagination.page();
-        let page_size = self.configured_page_size(pagination);
+        let page_size = self.configured_page_size(pagination).max(1);
 
         let (org_viewer_ids, org_admin_ids) = if let Some(uid) = user_id {
             let (viewer, admin) = tokio::try_join!(
@@ -843,32 +961,26 @@ impl ProjectUseCase for ProjectUseCaseImpl {
             (Vec::new(), Vec::new())
         };
 
-        let filters = ProjectListFilters {
+        let mut filters = ProjectListFilters {
             owner_type,
             owner_id,
             status,
-            search: search.clone(),
+            search,
             viewer_user_id: user_id,
             org_viewer_ids,
             org_admin_ids,
+            directory: None,
             page,
             page_size,
         };
 
+        self.scope_listing(&mut filters, actor).await?;
         let projects = self.project_service.list_projects(filters.clone()).await?;
-
         let total_count = self.project_service.count_projects(filters).await?;
-
-        let data: Vec<ProjectResponse> = projects.iter().map(Self::project_to_response).collect();
-
-        let consumed = i64::from(page.saturating_add(1).saturating_mul(page_size));
-        let has_more = consumed < total_count;
-        let next_cursor = if has_more {
-            Some((page + 1).to_string())
-        } else {
-            None
-        };
-
+        let data = projects.iter().map(Self::project_to_response).collect();
+        let consumed = (u64::from(page) + 1) * u64::from(page_size);
+        let has_more = page < u32::MAX && consumed < u64::try_from(total_count).unwrap_or(0);
+        let next_cursor = has_more.then(|| (page + 1).to_string());
         let pagination_response = PaginationResponse::new(next_cursor, has_more, Some(total_count));
 
         Ok(ProjectListResponse {

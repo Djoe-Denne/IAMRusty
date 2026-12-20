@@ -39,6 +39,10 @@ def identities(run_id, *, companion_mesh=False):
     }
     if companion_mesh:
         names.update({f"mesh-{service}": ["DNS:" + mesh_hostname(run_id, service)] for service in COMPANIONS})
+        for role in ("hive-fence", "hive-provisioning", "manifesto-access"):
+            names[role] = ["DNS:" + name + "-" + role + suffix]
+        names["directory"] = ["DNS:" + name + "-directory" + suffix]
+        names["scim"] = ["IP:127.0.0.1"]
     return names
 
 
@@ -69,9 +73,10 @@ def generate(directory, run_id, execute, *, companion_mesh=False):
              "-keyout", str(root / "ca.key"), "-out", str(root / "ca.crt")])
     for name, sans in names.items():
         extension = root / (name + ".ext")
+        usage = "clientAuth" if name in ("hive-fence", "hive-provisioning", "manifesto-access") else "serverAuth,clientAuth"
         extension.write_text("basicConstraints=critical,CA:FALSE\n"
                              "keyUsage=critical,digitalSignature,keyEncipherment\n"
-                             "extendedKeyUsage=serverAuth,clientAuth\n"
+                             f"extendedKeyUsage={usage}\n"
                              "subjectAltName=" + ",".join(sans) + "\n", encoding="ascii")
         extension.chmod(0o600)
         execute(["req", "-new", "-newkey", "rsa:2048", "-noenc", "-sha256", "-subj", "/CN=" + name,

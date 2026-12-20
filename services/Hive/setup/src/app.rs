@@ -1,5 +1,8 @@
+pub use hive_application::command::directory::{ProjectAccess, ProjectDecision, ProjectReadQuery};
 use hive_application::command::work_connection::WorkAdministrationHandler;
 use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
+use hive_application::usecase::directory_policy::{DirectoryChecker, DirectoryPolicy, Peers};
+use hive_domain::port::directory::DirectoryClient;
 use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use hive_domain::port::work_connection::IamWorkConnectionClient;
 use hive_infra::{
@@ -104,6 +107,8 @@ pub type IamSignerClient = Arc<dyn hive_domain::port::service::IamOrganizationSi
 /// Host-injected outbound adapters for Hive (ADR-0104). `Default` = HTTP clients.
 #[derive(Clone, Default)]
 pub struct HiveOutboundOverrides {
+    /// Dedicated source registration, reports and current access evidence.
+    pub directory: Option<Arc<dyn DirectoryClient>>,
     pub iam_work_connections: Option<Arc<dyn IamWorkConnectionClient>>,
     /// Dedicated close capability; not an organization-signer or S01 credential.
     pub iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>>,
@@ -117,7 +122,7 @@ pub struct Application {
     pub state: AppState,
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
     pub readiness: Arc<ReadinessProbe>,
-    directory_enrollment: Option<DirectoryEnrollmentCoordinator>,
+    directory_enrollment: Option<Arc<DirectoryEnrollmentCoordinator>>,
 }
 
 impl Application {
@@ -150,7 +155,16 @@ impl Application {
         );
         let writer = Arc::new(WriterAdministration(db_write.clone()));
         let directory_enrollment =
-            enrollment_coordinator(&config, writer.clone(), overrides.iam_enrollment_fence).await?;
+            enrollment_coordinator(&config, writer.clone(), overrides.iam_enrollment_fence)
+                .await?
+                .map(Arc::new);
+        let directory_policy = Arc::new(DirectoryPolicy {
+            writer: writer.clone(),
+            peers: directory_peers(&config, directory_enrollment.clone(), overrides.directory)
+                .await?,
+            uncached: raw_checker.clone(),
+            policy: principal_policy.clone(),
+        });
         let work_administration = WorkAdministrationHandler {
             iam: work_client(&config, overrides.iam_work_connections)?,
             writer,
@@ -181,22 +195,21 @@ impl Application {
             event_publisher,
             iam_signer_client,
             principal_policy,
+            directory_policy.clone(),
         )?;
 
-        let command_service = setup_commands(&config, use_cases, work_administration);
+        let command_service = setup_commands(
+            &config,
+            use_cases,
+            work_administration,
+            directory_policy.clone(),
+        );
 
-        // Centralized permission checker (OpenFGA). Built once and shared
-        // across every request through `AppState`. The checker chain is:
-        //   MetricsPermissionChecker
-        //     -> CachedPermissionChecker (short TTL LRU, optional)
-        //       -> OpenFgaPermissionChecker (network)
-        //
-        // The cache is the production default (15s) but can be disabled at
-        // test time by setting `openfga.cache_ttl_seconds = 0` so flows
-        // that need to observe a freshly re-arranged decision (or a
-        // wildcard subject from `optional_permission_middleware`) are not
-        // masked by a stale cached entry.
-        let permission_checker = metered_checker(raw_checker, config.openfga.cache_ttl_seconds);
+        // A current withdrawal must override even a previously cached allow.
+        let permission_checker = Arc::new(DirectoryChecker {
+            policy: directory_policy,
+            independent: metered_checker(raw_checker, config.openfga.cache_ttl_seconds),
+        });
 
         // Create application state
         let state = AppState::new(command_service, user_id_extractor, permission_checker);
@@ -217,10 +230,16 @@ impl Application {
         })
     }
 
-    /// Internal resume capability. No routes or scheduled work use it.
+    /// Internal resume capability shared with the directory administration command.
     #[must_use]
-    pub const fn directory_enrollment(&self) -> Option<&DirectoryEnrollmentCoordinator> {
-        self.directory_enrollment.as_ref()
+    pub fn directory_enrollment(&self) -> Option<&DirectoryEnrollmentCoordinator> {
+        self.directory_enrollment.as_deref()
+    }
+
+    /// Authoritative decision capability for the monolith's project boundary.
+    #[must_use]
+    pub fn project_access(&self) -> ProjectAccess {
+        ProjectAccess::new(self.state.command_service.clone())
     }
 
     /// Start the HTTP server.
@@ -235,7 +254,15 @@ impl Application {
         let mut server_handle = {
             let state = self.state.clone();
             let probe = self.readiness.clone();
+            let directory = self.config.directory_enrollment.clone();
             tokio::spawn(async move {
+                if directory.provisioning {
+                    let peer = directory
+                        .project_peer
+                        .ok_or_else(|| Error::msg("Missing project decision peer"))?;
+                    return hive_http::serve_with_directory(state, server_config, probe, peer)
+                        .await;
+                }
                 create_app_routes(state, server_config, probe)
                     .await
                     .map_err(|e| anyhow::anyhow!("Server startup failed: {e}"))
@@ -333,6 +360,7 @@ fn setup_application(
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     iam_signer_client: Option<IamSignerClient>,
     principal_policy: Arc<rustycog::permission::PrincipalPolicy>,
+    directory: Arc<DirectoryPolicy>,
 ) -> Result<ApplicationUseCases, Error> {
     let (
         organization_service,
@@ -343,17 +371,26 @@ fn setup_application(
         sync_service,
         iam_signer_client,
         organization_repo,
-    ) = setup_domain(&db, config, iam_signer_client, principal_policy)?;
+    ) = setup_domain(
+        &db,
+        config,
+        iam_signer_client,
+        principal_policy,
+        directory.clone(),
+    )?;
 
     let outbox_unit_of_work = Arc::new(HiveOutboxUnitOfWorkImpl::new(db, OutboxRecorder));
 
     // Create organization use case
-    let organization_usecase = Arc::new(OrganizationUseCaseImpl::new_with_outbox_unit_of_work(
-        organization_service.clone(),
-        member_service.clone(),
-        event_publisher.clone(),
-        outbox_unit_of_work.clone(),
-    ));
+    let organization_usecase = Arc::new(
+        OrganizationUseCaseImpl::new_with_outbox_unit_of_work(
+            organization_service.clone(),
+            member_service.clone(),
+            event_publisher.clone(),
+            outbox_unit_of_work.clone(),
+        )
+        .with_directory(directory),
+    );
 
     // Create member use case
     let member_usecase = Arc::new(MemberUseCaseImpl::new_with_outbox_unit_of_work(
@@ -403,6 +440,7 @@ fn setup_domain(
     config: &AppConfig,
     iam_signer_client: Option<IamSignerClient>,
     principal_policy: Arc<rustycog::permission::PrincipalPolicy>,
+    directory: Arc<DirectoryPolicy>,
 ) -> Result<DomainServices, Error> {
     let (
         organization_repo,
@@ -438,11 +476,14 @@ fn setup_domain(
         role_service.clone(),
     ));
 
-    let invitation_service = Arc::new(InvitationServiceImpl::new(
-        invitation_repo,
-        organization_service.clone(),
-        member_service.clone(),
-    ));
+    let invitation_service = Arc::new(
+        InvitationServiceImpl::new(
+            invitation_repo,
+            organization_service.clone(),
+            member_service.clone(),
+        )
+        .with_directory(directory),
+    );
 
     let external_provider_service = Arc::new(ExternalProviderServiceImpl::new(
         organization_repo.clone(),
@@ -481,6 +522,7 @@ fn setup_commands(
     config: &AppConfig,
     use_cases: ApplicationUseCases,
     work_administration: WorkAdministrationHandler,
+    directory: Arc<DirectoryPolicy>,
 ) -> Arc<GenericCommandService> {
     let (
         organization_usecase,
@@ -494,6 +536,7 @@ fn setup_commands(
     ) = use_cases;
     let registry = HiveCommandRegistryFactory::create_hive_registry(
         HiveCommandRegistryParams {
+            directory,
             work_administration,
             organization_usecase,
             member_usecase,
@@ -539,6 +582,34 @@ fn work_client(
     Ok(Some(Arc::new(
         HttpWorkConnectionClient::from_config(config).map_err(Error::msg)?,
     )))
+}
+
+async fn directory_peers(
+    config: &AppConfig,
+    coordinator: Option<Arc<DirectoryEnrollmentCoordinator>>,
+    injected: Option<Arc<dyn DirectoryClient>>,
+) -> Result<Option<Peers>, Error> {
+    if !config.directory_enrollment.provisioning {
+        return Ok(None);
+    }
+    let coordinator =
+        coordinator.ok_or_else(|| Error::msg("Directory provisioning requires IAM enrollment"))?;
+    let directory = if let Some(client) = injected {
+        client
+    } else {
+        let config = config.clone();
+        let client = tokio::task::spawn_blocking(move || {
+            hive_infra::work_directory::HttpDirectory::from_config(&config)
+        })
+        .await
+        .map_err(|_| Error::msg("Directory transport setup failed"))?
+        .map_err(Error::msg)?;
+        Arc::new(client)
+    };
+    Ok(Some(Peers {
+        coordinator,
+        directory,
+    }))
 }
 
 async fn enrollment_coordinator(
@@ -704,6 +775,7 @@ impl AppBuilder {
         Self {
             config,
             overrides: HiveOutboundOverrides {
+                directory: None,
                 iam_organization_signer: None,
                 iam_work_connections: None,
                 iam_enrollment_fence: None,
@@ -733,7 +805,7 @@ impl AppBuilder {
     ///
     /// Returns an error if application initialization fails.
     pub async fn build(self) -> Result<Application, anyhow::Error> {
-        Application::new(self.config, self.overrides).await
+        Box::pin(Application::new(self.config, self.overrides)).await
     }
 }
 

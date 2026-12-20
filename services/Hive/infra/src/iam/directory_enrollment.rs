@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use hive_configuration::AppConfig;
 use hive_domain::port::{
+    directory::{LinkEvidence, LinkLookup},
     repository::directory_enrollment::{EnrollmentError, IamFenceAcknowledgement},
     service::directory_enrollment::IamEnrollmentFence,
 };
@@ -10,6 +11,8 @@ use reqwest::{header::HeaderValue, redirect::Policy, Client, Identity, StatusCod
 use std::{fs, io::Read, time::Duration};
 
 const TOKEN_HEADER: &str = "x-iam-directory-enrollment-token";
+const LINK_HEADER: &str = "x-iam-directory-link-token";
+const LINK_PATH: &str = "/iam/internal/directory-enrollment/v1/confirmed-link";
 const CLOSE_PATH: &str = "/iam/internal/directory-enrollment/v1/close-s01";
 const MAX_BODY: usize = 512;
 const MAX_PEM_BYTES: u64 = 64 * 1024;
@@ -19,6 +22,7 @@ pub struct HttpIamEnrollmentFence {
     client: Client,
     url: Url,
     token: HeaderValue,
+    link: Option<HeaderValue>,
 }
 
 impl HttpIamEnrollmentFence {
@@ -69,11 +73,26 @@ impl HttpIamEnrollmentFence {
             .build()
             .map_err(|_| "Invalid IAM enrollment transport")?;
         let token = read_token(&http.token_file, &config.iam_service.api_key)?;
-        Ok(Self { client, url, token })
+        let link = http
+            .link_token_file
+            .as_deref()
+            .map(|path| read_token(path, &config.iam_service.api_key))
+            .transpose()?;
+        if link.as_ref() == Some(&token)
+            || (config.directory_enrollment.provisioning && link.is_none())
+        {
+            return Err("Missing or reused link evidence credential");
+        }
+        Ok(Self {
+            client,
+            url,
+            token,
+            link,
+        })
     }
 }
 
-fn read_token(path: &str, old: &str) -> Result<HeaderValue, &'static str> {
+pub(crate) fn read_token(path: &str, old: &str) -> Result<HeaderValue, &'static str> {
     let raw = String::from_utf8(read_local_file(path, MAX_TOKEN_FILE_BYTES)?)
         .map_err(|_| "Invalid directory enrollment credential")?;
     let token = raw.trim_end_matches(['\r', '\n']);
@@ -89,7 +108,7 @@ fn read_token(path: &str, old: &str) -> Result<HeaderValue, &'static str> {
     Ok(header)
 }
 
-fn read_local_file(path: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn read_local_file(path: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
     if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err("Directory enrollment configuration must be a regular file");
     }
@@ -107,6 +126,38 @@ fn read_local_file(path: &str, limit: u64) -> Result<Vec<u8>, &'static str> {
 
 #[async_trait]
 impl IamEnrollmentFence for HttpIamEnrollmentFence {
+    async fn confirmed_link(
+        &self,
+        lookup: LinkLookup,
+    ) -> Result<Option<LinkEvidence>, EnrollmentError> {
+        let mut url = self.url.clone();
+        url.set_path(LINK_PATH);
+        let credential = self.link.as_ref().ok_or(EnrollmentError::Unavailable)?;
+        let mut response = self
+            .client
+            .post(url)
+            .header(LINK_HEADER, credential.clone())
+            .json(&lookup)
+            .send()
+            .await
+            .map_err(|_| EnrollmentError::Unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(EnrollmentError::Unavailable);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| EnrollmentError::Unavailable)?
+        {
+            if chunk.len() > MAX_BODY - bytes.len() {
+                return Err(EnrollmentError::Unavailable);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| EnrollmentError::Unavailable)
+    }
+
     async fn close_s01(
         &self,
         intent: IamFenceAcknowledgement,

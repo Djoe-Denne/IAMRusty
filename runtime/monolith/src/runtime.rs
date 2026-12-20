@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::{load_monolith_config, MonolithConfig};
 use crate::in_process_binding_grant::InProcessBindingGrantClient;
-use crate::in_process_directory_enrollment::InProcessEnrollmentFence;
+use crate::in_process_directory_enrollment::{InProcessDirectory, InProcessEnrollmentFence};
 use crate::in_process_iam_signer::InProcessIamOrganizationSignerClient;
 use crate::in_process_reset_delivery::InProcessResetDeliveryGate;
 use crate::in_process_work_administration::InProcessWorkAdministration;
@@ -37,7 +37,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     // IAM first — InProcess signer requires the application façade (ADR-0306).
     let iam_app = Box::pin(iam_setup::app::build_app_state(iam, None)).await?;
-    let hive_outbound = hive_outbound(&iam_app, hive.directory_enrollment.enabled)?;
+    let hive_outbound = hive_outbound(&iam_app, work_connect.as_ref(), &hive.directory_enrollment)?;
 
     let telegraph_app = setup_telegraph(telegraph, &iam_app).await?;
     let hive_app = Box::pin(
@@ -46,7 +46,7 @@ pub async fn run() -> anyhow::Result<()> {
             .build(),
     )
     .await?;
-    let manifesto_app = Box::pin(manifesto_setup::Application::new(manifesto)).await?;
+    let manifesto_app = Box::pin(setup_manifesto(manifesto, &hive_app)).await?;
     let grants = grant_overrides(&manifesto_app)?;
     let lazaret = lazaret_setup::AppBuilder::new(lazaret).with_outbound(grants);
     let lazaret_app = Box::pin(lazaret.build()).await?;
@@ -123,11 +123,30 @@ pub async fn run() -> anyhow::Result<()> {
     combine_results(result, cleanup)
 }
 
+async fn setup_manifesto(
+    config: manifesto_configuration::AppConfig,
+    hive: &hive_setup::Application,
+) -> anyhow::Result<manifesto_setup::Application> {
+    let outbound = manifesto_setup::ManifestoOutboundOverrides {
+        directory: Some(Arc::new(
+            crate::in_process_directory_enrollment::ProjectDirectory(hive.project_access()),
+        )),
+    };
+    Box::pin(manifesto_setup::Application::with_outbound(
+        config,
+        None,
+        manifesto_setup::runtime_maintenance::RuntimeMaintenanceOverrides::default(),
+        outbound,
+    ))
+    .await
+}
+
 fn hive_outbound(
     iam: &iam_setup::app::IAMRustyApp,
-    enrollment_enabled: bool,
+    work: Option<&work_connect_setup::Application>,
+    enrollment: &hive_configuration::directory_enrollment::DirectoryEnrollmentConfig,
 ) -> anyhow::Result<hive_setup::HiveOutboundOverrides> {
-    let iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>> = if enrollment_enabled {
+    let iam_enrollment_fence: Option<Arc<dyn IamEnrollmentFence>> = if enrollment.enabled {
         let fence = iam.directory_enrollment_fence().ok_or_else(|| {
             anyhow::anyhow!("Enabled Hive enrollment requires the in-process IAM fence")
         })?;
@@ -136,6 +155,13 @@ fn hive_outbound(
         None
     };
     Ok(hive_setup::HiveOutboundOverrides {
+        directory: if enrollment.provisioning {
+            let app =
+                work.ok_or_else(|| anyhow::anyhow!("Directory provisioning requires WorkConnect"))?;
+            Some(Arc::new(InProcessDirectory(app.directory_control())))
+        } else {
+            None
+        },
         iam_organization_signer: Some(in_process_iam_signer(iam)?),
         iam_work_connections: Some(Arc::new(InProcessWorkAdministration(
             iam.work_administration(),

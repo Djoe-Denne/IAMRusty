@@ -1,3 +1,4 @@
+pub mod directory;
 pub mod repository;
 pub mod service;
 pub mod work_connection;

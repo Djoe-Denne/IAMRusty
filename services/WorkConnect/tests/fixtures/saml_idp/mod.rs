@@ -1,2 +1,2 @@
 mod testcontainer;
-pub use testcontainer::start;
+pub use testcontainer::{edition, start, Edition};

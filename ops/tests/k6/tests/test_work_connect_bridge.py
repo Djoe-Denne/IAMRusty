@@ -252,8 +252,9 @@ class BridgeTests(unittest.TestCase):
         campaign.receipt.side_effect = lambda kind, name: {"name": name, "uid": "owned"}
         campaign.r.k.return_value = b'[{"name":"config"}]'
         base = {"development.toml": "", "k6.toml": ""}
-        slot = bridge.create_enterprise(campaign, primary, tenant, base, base)
-        self.assertEqual(set(slot), {"registration", "connection", "issuer", "second", "saml", "oidc"})
+        archive = "00000000-0000-4000-8000-000000000002"
+        slot = bridge.create_enterprise(campaign, primary, tenant, archive, base, base)
+        self.assertEqual(set(slot), {"registration", "connection", "issuer", "second", "saml", "oidc", "archive"})
         self.assertEqual(set(slot["second"]), {"registration", "connection", "issuer", "directory_password"})
         self.assertTrue(slot["second"]["directory_password"] == "n" * 43)
         secrets = dict(c.args for c in campaign.secret.call_args_list)
@@ -261,21 +262,22 @@ class BridgeTests(unittest.TestCase):
         registrations = tomllib.loads(material["work-connect.toml"])["connections"]
         iam = tomllib.loads(secrets[NAME + "-iam-config-orion"]["k6.toml"])
         oauth = tomllib.loads(secrets[NAME + "-oauth-config-orion"]["k6.toml"])
-        self.assertEqual([entry["slug"] for entry in registrations], ["orion", "nova", "lyra"])
+        self.assertEqual([entry["slug"] for entry in registrations], ["orion", "nova", "lyra", "altair"])
         policies = {entry["slug"]: entry for entry in iam["work_connections"]}
         self.assertEqual({slug: p["protocol"] for slug, p in policies.items()},
-                         {"orion": "ldap", "nova": "ldap", "lyra": "saml", "vega": "oidc"})
+                         {"orion": "ldap", "nova": "ldap", "lyra": "saml", "vega": "oidc", "altair": "ldap"})
         for field in ("authority_id", "namespace", "connection_id", "registration_id"):
-            self.assertEqual(len({p[field] for p in policies.values()}), 4)
+            self.assertEqual(len({p[field] for p in policies.values()}), 5)
         vendors = {entry["id"]: entry for entry in oauth["providers"]}
         connectors = {entry["id"]: entry for entry in iam["idp"]["connectors"]}
-        for entry, directory, fixture in zip(registrations, (primary, nova, None),
-                                             (slot, slot["second"], slot["saml"]), strict=True):
+        for entry, directory, fixture in zip(registrations, (primary, nova, None, nova),
+                                             (slot, slot["second"], slot["saml"], slot["archive"]), strict=True):
             slug = entry["slug"]
             issuer = f"https://work-orion.{NS}.svc.cluster.local:18448/work-connect/{slug}"
             provider, connector, policy = vendors[slug], connectors[slug], policies[slug]
             self.assertEqual((fixture["issuer"], policy["issuer"], provider["profile"]["issuer"]), (issuer,) * 3)
-            self.assertEqual((entry["organization"], policy["organization_id"]), (tenant, tenant))
+            expected = archive if slug == "altair" else tenant
+            self.assertEqual((entry["organization"], policy["organization_id"]), (expected, expected))
             self.assertEqual((fixture["registration"], fixture["connection"]),
                              (policy["registration_id"], policy["connection_id"]))
             self.assertEqual((entry["client_id"], policy["client_id"], provider["client_id"]), (slug,) * 3)
@@ -302,8 +304,8 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(dex["oauth2"]["pkce"]["enforce"])
         self.assertEqual(dex["oauth2"]["grantTypes"], ["authorization_code"])
         for field in ("client_secret", "hmac_secret"):
-            self.assertEqual(len({vendor[field] for vendor in vendors.values()}), 4)
-        self.assertEqual(len({material[Path(e["signing_key_file"]).name] for e in registrations}), 3)
+            self.assertEqual(len({vendor[field] for vendor in vendors.values()}), 5)
+        self.assertEqual(len({material[Path(e["signing_key_file"]).name] for e in registrations}), 4)
         self.assertNotEqual(policies["orion"]["versions"][0]["approved_fingerprint"],
                             policies["nova"]["versions"][0]["approved_fingerprint"])
         listener, = json.loads(material["envoy.json"])["static_resources"]["listeners"]
@@ -314,7 +316,8 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(allowed, {("GET", "/work-connect/ready"), ("GET", "/work-connect/orion/authorize"),
                                    ("POST", "/work-connect/orion/ldap"), ("GET", "/work-connect/nova/authorize"),
                                    ("POST", "/work-connect/nova/ldap"), ("GET", "/work-connect/lyra/authorize"),
-                                   ("POST", "/work-connect/lyra/acs")})
+                                   ("POST", "/work-connect/lyra/acs"),
+                                   ("GET", "/work-connect/altair/authorize"), ("POST", "/work-connect/altair/ldap")})
         public = json.dumps([campaign.state, [c.args for c in campaign.create.call_args_list]])
         for private in ("n" * 43, "a" * 43, vendors["nova"]["client_secret"], connectors["nova"]["hmac_secret"],
                         vendors["vega"]["client_secret"], "dex-private-key"):

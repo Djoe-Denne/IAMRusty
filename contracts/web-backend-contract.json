@@ -21,6 +21,171 @@
     "SafePositiveInt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "SafeCasExpectedVersion": { "type": "integer", "minimum": 1, "maximum": 9007199254740990 },
     "SafeNonNegativeInt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "DirectoryReservation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["enrollment_id", "profile_id", "binding_id"],
+      "properties": {
+        "enrollment_id": { "$ref": "#/definitions/NonNilUuid" },
+        "profile_id": { "$ref": "#/definitions/NonNilUuid" },
+        "binding_id": { "$ref": "#/definitions/NonNilUuid" }
+      }
+    },
+    "DirectoryMapping": {
+      "type": "object", "additionalProperties": false, "required": ["group_id", "project_id", "access"],
+      "properties": {
+        "group_id": { "$ref": "#/definitions/NonNilUuid" },
+        "project_id": { "oneOf": [{ "$ref": "#/definitions/NonNilUuid" }, { "type": "null" }] },
+        "access": { "enum": ["read", "write"] }
+      }
+    },
+    "DirectoryRule": {
+      "type": "object", "additionalProperties": false, "required": ["id", "mapping", "revision", "confirmed"],
+      "properties": {
+        "id": { "$ref": "#/definitions/NonNilUuid" },
+        "mapping": { "$ref": "#/definitions/DirectoryMapping" },
+        "revision": { "$ref": "#/definitions/SafePositiveInt" },
+        "confirmed": { "type": "boolean" }
+      }
+    },
+    "DirectoryReport": {
+      "type": "object", "additionalProperties": false, "required": ["revision", "counts", "unresolved"],
+      "properties": {
+        "revision": { "$ref": "#/definitions/SafePositiveInt" },
+        "unresolved": { "$ref": "#/definitions/SafeNonNegativeInt" },
+        "counts": {
+          "type": "object", "additionalProperties": false, "required": ["people", "groups", "edges", "withdrawals"],
+          "properties": {
+            "people": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "groups": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "edges": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "withdrawals": { "$ref": "#/definitions/SafeNonNegativeInt" }
+          }
+        }
+      }
+    },
+    "DirectoryStatus": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "pending"],
+          "properties": {
+            "result": { "const": "enrollment" },
+            "pending": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/DirectoryReservation" }] }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["result", "kind", "profile_id", "binding_id", "state", "revision", "cursor", "report", "groups", "rules", "pending_approval"],
+          "properties": {
+            "result": { "const": "status" },
+            "kind": { "enum": ["Ldap", "Ad", "Scim"] },
+            "profile_id": { "$ref": "#/definitions/NonNilUuid" },
+            "binding_id": { "$ref": "#/definitions/NonNilUuid" },
+            "state": { "enum": ["ready", "reading", "complete", "incomplete", "review", "stale"] },
+            "revision": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "cursor": { "$ref": "#/definitions/SafeNonNegativeInt" },
+            "report": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/DirectoryReport" }] },
+            "groups": { "type": "array", "maxItems": 4096, "items": {
+              "type": "object", "additionalProperties": false, "required": ["id", "label"],
+              "properties": {
+                "id": { "$ref": "#/definitions/NonNilUuid" },
+                "label": { "type": "string", "minLength": 1, "maxLength": 1024 }
+              }
+            } },
+            "rules": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/definitions/DirectoryRule" } },
+            "pending_approval": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "DirectoryAction": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["action"],
+          "properties": { "action": { "enum": ["pull", "report", "review_empty", "settle"] } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["action", "enrollment_id", "profile_id", "binding_id"],
+          "properties": {
+            "action": { "const": "enroll" },
+            "enrollment_id": { "$ref": "#/definitions/NonNilUuid" },
+            "profile_id": { "$ref": "#/definitions/NonNilUuid" },
+            "binding_id": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "mapping"],
+          "properties": { "action": { "const": "preview" }, "mapping": { "$ref": "#/definitions/DirectoryMapping" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "preview_id"],
+          "properties": { "action": { "const": "confirm" }, "preview_id": { "$ref": "#/definitions/NonNilUuid" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "rule_id"],
+          "properties": { "action": { "const": "revoke" }, "rule_id": { "$ref": "#/definitions/NonNilUuid" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "issuer", "subject"],
+          "properties": {
+            "action": { "enum": ["check_withdrawal", "review_recovery"] },
+            "issuer": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "subject": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["action", "review_id"],
+          "properties": { "action": { "const": "approve" }, "review_id": { "$ref": "#/definitions/NonNilUuid" } }
+        }
+      ]
+    },
+    "DirectoryOutcome": {
+      "oneOf": [
+        { "$ref": "#/definitions/DirectoryStatus" },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["result", "enrollment_id", "profile_id", "binding_id"],
+          "properties": {
+            "result": { "const": "managed" },
+            "enrollment_id": { "$ref": "#/definitions/NonNilUuid" },
+            "profile_id": { "$ref": "#/definitions/NonNilUuid" },
+            "binding_id": { "$ref": "#/definitions/NonNilUuid" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "rule"],
+          "properties": { "result": { "const": "rule" }, "rule": { "$ref": "#/definitions/DirectoryRule" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "associated", "effective", "active"],
+          "properties": {
+            "result": { "const": "withdrawal" }, "associated": { "type": "boolean" },
+            "effective": { "type": "boolean" }, "active": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "preview"],
+          "properties": {
+            "result": { "const": "review" },
+            "preview": {
+              "type": "object", "additionalProperties": false, "required": ["id", "revision", "affected"],
+              "properties": {
+                "id": { "$ref": "#/definitions/NonNilUuid" },
+                "revision": { "$ref": "#/definitions/SafePositiveInt" },
+                "affected": { "$ref": "#/definitions/SafePositiveInt" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["result", "applied_revision"],
+          "properties": {
+            "result": { "const": "resolution" },
+            "applied_revision": { "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/SafePositiveInt" }] }
+          }
+        }
+      ]
+    },
     "PublicEcP256Jwk": {
       "type": "object",
       "additionalProperties": true,
@@ -787,6 +952,36 @@
             "otpauth_uri": { "$ref": "#/definitions/OtpAuthTotpUri" }
           }
         }
+      }
+    },
+    {
+      "id": "hive.directory.status",
+      "service": "hive",
+      "method": "GET",
+      "path_template": "/hive/api/organizations/{organizationId}/directory-provisioning",
+      "auth": "dpop_session",
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/DirectoryStatus" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/DirectoryStatus" }
+      }
+    },
+    {
+      "id": "hive.directory.change",
+      "service": "hive",
+      "method": "POST",
+      "path_template": "/hive/api/organizations/{organizationId}/directory-provisioning",
+      "auth": "dpop_session",
+      "request": {
+        "frontend_producer_schema": { "$ref": "#/definitions/DirectoryAction" },
+        "backend_consumer_schema": { "$ref": "#/definitions/DirectoryAction" }
+      },
+      "response": {
+        "status": 200,
+        "required_headers": { "cache-control": "no-store" },
+        "backend_producer_schema": { "$ref": "#/definitions/DirectoryOutcome" },
+        "frontend_consumer_schema": { "$ref": "#/definitions/DirectoryOutcome" }
       }
     },
     {

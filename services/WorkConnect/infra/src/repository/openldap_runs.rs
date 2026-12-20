@@ -340,7 +340,7 @@ async fn resolve_outcome(
 
 fn check_authority(authority: Authority, manifest: &SealedExport) -> Result<(), Reason> {
     if authority != Authority::Workload(manifest.binding)
-        || manifest.binding.kind != SourceKind::Ldap
+        || !matches!(manifest.binding.kind, SourceKind::Ldap | SourceKind::Ad)
         || !manifest.binding.enabled
     {
         return Err(Reason::Denied);

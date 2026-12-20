@@ -5,6 +5,7 @@ pub mod apparatus_mapping;
 pub mod apparatus_outbox;
 pub mod apparatus_runtime;
 pub mod binding_grant_snapshot;
+pub mod directory;
 pub mod error_mapper;
 pub mod event;
 pub mod repository;

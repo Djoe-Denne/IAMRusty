@@ -1,0 +1,261 @@
+//! Resolve the project's current owner on the local writer, then consult Hive
+//! outside every permission cache. A caller never supplies the owning organization.
+use async_trait::async_trait;
+use manifesto_domain::{DirectoryVerdict, DomainError, OrganizationDirectory};
+use reqwest::{header::HeaderValue, redirect::Policy, Client, Identity, StatusCode, Url};
+use rustycog::permission::{
+    Permission, PermissionChecker, PrincipalRef, ResourceRef, Subject, SubjectKind,
+};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use std::{fs::File, io::Read, sync::Arc, time::Duration};
+use uuid::Uuid;
+
+fn unavailable<T>(_: T) -> DomainError {
+    DomainError::internal_error("Organization directory decision unavailable")
+}
+
+/// Bind every replica on this writer to the same directory policy before serving requests.
+///
+/// # Errors
+/// Rejects a missing schema, writer failure or conflict with an established mode.
+pub async fn bind_directory_mode(
+    db: &DatabaseConnection,
+    uses_hive: bool,
+) -> Result<(), DomainError> {
+    db.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO manifesto_directory_mode(singleton, uses_hive) VALUES (true, $1)
+         ON CONFLICT (singleton) DO NOTHING",
+        [uses_hive.into()],
+    ))
+    .await
+    .map_err(unavailable)?;
+    // A separate statement observes the winner even when another replica
+    // initialized the row concurrently. No startup path changes its mode.
+    let current = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT uses_hive FROM manifesto_directory_mode WHERE singleton",
+        ))
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| unavailable(()))?;
+    if current
+        .try_get::<bool>("", "uses_hive")
+        .map_err(unavailable)?
+        != uses_hive
+    {
+        return Err(DomainError::invalid_input(
+            "Conflicting Manifesto directory mode",
+        ));
+    }
+    Ok(())
+}
+
+/// Authoritative project owner lookup for the HTTP authorization path.
+pub struct ProjectDirectoryChecker {
+    /// Manifesto writer, independent of the permission projection.
+    pub db: Arc<DatabaseConnection>,
+    /// Private Hive client.
+    pub directory: Arc<dyn OrganizationDirectory>,
+    /// Existing direct, inherited and public grant decisions.
+    pub independent: Arc<dyn PermissionChecker>,
+}
+
+impl ProjectDirectoryChecker {
+    async fn owner(&self, project: Uuid) -> Result<Option<(Uuid, bool)>, DomainError> {
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT owner_type,owner_id,status FROM projects WHERE id=$1",
+                [project.into()],
+            ))
+            .await
+            .map_err(unavailable)?;
+        let Some(row) = row else { return Ok(None) };
+        let kind: String = row.try_get("", "owner_type").map_err(unavailable)?;
+        match kind.as_str() {
+            "organization" => {
+                let status: String = row.try_get("", "status").map_err(unavailable)?;
+                Ok(Some((
+                    row.try_get("", "owner_id").map_err(unavailable)?,
+                    status == "suspended",
+                )))
+            }
+            "personal" => Ok(None),
+            _ => Err(unavailable(())),
+        }
+    }
+}
+
+#[async_trait]
+impl PermissionChecker for ProjectDirectoryChecker {
+    async fn check(
+        &self,
+        subject: Subject,
+        action: Permission,
+        resource: ResourceRef,
+    ) -> Result<bool, DomainError> {
+        if resource.object_type == "project" && !subject.is_wildcard() {
+            let SubjectKind::Principal(actor) = &subject.kind else {
+                return Ok(false);
+            };
+            if actor.subject != subject.user_id {
+                return Ok(false);
+            }
+            if let Some((org, suspended)) = self.owner(resource.object_id).await? {
+                match self
+                    .directory
+                    .decision(org, actor, Some(resource.object_id), action)
+                    .await
+                {
+                    Ok(DirectoryVerdict::Mapped) if !suspended => {
+                        return Ok(matches!(action, Permission::Read | Permission::Write))
+                    }
+                    Ok(DirectoryVerdict::Independent | DirectoryVerdict::Mapped) => (),
+                    Ok(DirectoryVerdict::Denied) | Err(_) => return Ok(false),
+                }
+            }
+        }
+        self.independent.check(subject, action, resource).await
+    }
+}
+
+/// Private HTTPS client with a dedicated trust store and a client identity.
+pub struct HttpOrganizationDirectory {
+    client: Client,
+    endpoint: Url,
+    token: HeaderValue,
+}
+
+fn file(path: &str, max: u64) -> Result<Vec<u8>, DomainError> {
+    let file = File::open(path).map_err(unavailable)?;
+    if !file.metadata().map_err(unavailable)?.is_file() {
+        return Err(unavailable(()));
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unavailable)?;
+    if bytes.is_empty() || bytes.len() as u64 > max {
+        return Err(unavailable(()));
+    }
+    Ok(bytes)
+}
+
+impl HttpOrganizationDirectory {
+    /// # Errors
+    /// Refuses untrusted destinations, invalid TLS inputs and weak credentials.
+    pub fn new(
+        origin: &str,
+        ca_file: &str,
+        identity_file: &str,
+        token_file: &str,
+    ) -> Result<Self, DomainError> {
+        let mut endpoint = Url::parse(origin).map_err(unavailable)?;
+        if endpoint.scheme() != "https"
+            || !endpoint.has_host()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.path() != "/"
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(unavailable(()));
+        }
+        endpoint.set_path("/hive/internal/directory/v1/project-access");
+        let identity = Identity::from_pem(&file(identity_file, 65536)?).map_err(unavailable)?;
+        let roots =
+            reqwest::Certificate::from_pem_bundle(&file(ca_file, 65536)?).map_err(unavailable)?;
+        if roots.is_empty() {
+            return Err(unavailable(()));
+        }
+        let raw = String::from_utf8(file(token_file, 258)?).map_err(unavailable)?;
+        let token = raw.trim_end_matches(['\r', '\n']);
+        if !(43..=256).contains(&token.len()) || !token.bytes().all(|v| v.is_ascii_graphic()) {
+            return Err(unavailable(()));
+        }
+        let mut token = HeaderValue::from_str(token).map_err(unavailable)?;
+        token.set_sensitive(true);
+        let mut builder = Client::builder()
+            .use_rustls_tls()
+            .https_only(true)
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .redirect(Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(8))
+            .identity(identity);
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+        Ok(Self {
+            client: builder.build().map_err(unavailable)?,
+            endpoint,
+            token,
+        })
+    }
+    async fn resolve<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: Url,
+        input: serde_json::Value,
+        limit: usize,
+    ) -> Result<T, DomainError> {
+        let mut response = self
+            .client
+            .post(endpoint)
+            .header("x-hive-directory-decision", self.token.clone())
+            .json(&input)
+            .send()
+            .await
+            .map_err(unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(unavailable(()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(part) = response.chunk().await.map_err(unavailable)? {
+            if part.len() > limit - bytes.len() {
+                return Err(unavailable(()));
+            }
+            bytes.extend_from_slice(&part);
+        }
+        serde_json::from_slice(&bytes).map_err(unavailable)
+    }
+}
+
+#[async_trait]
+impl OrganizationDirectory for HttpOrganizationDirectory {
+    async fn project_reads(
+        &self,
+        organization: Uuid,
+        actor: &PrincipalRef,
+    ) -> Result<Option<std::collections::BTreeSet<Uuid>>, DomainError> {
+        actor.validate().map_err(unavailable)?;
+        let mut endpoint = self.endpoint.clone();
+        endpoint.set_path("/hive/internal/directory/v1/project-reads");
+        let input = serde_json::json!({"organization":organization, "actor":actor});
+        // Hive permits at most 1024 confirmed rules per organization.
+        let ids: Option<Vec<Uuid>> = self.resolve(endpoint, input, 40 * 1024).await?;
+        ids.map(|ids| {
+            if ids.len() > 1024 || ids.iter().any(Uuid::is_nil) {
+                return Err(unavailable(()));
+            }
+            Ok(ids.into_iter().collect())
+        })
+        .transpose()
+    }
+
+    async fn decision(
+        &self,
+        organization: Uuid,
+        actor: &PrincipalRef,
+        project: Option<Uuid>,
+        action: Permission,
+    ) -> Result<DirectoryVerdict, DomainError> {
+        actor.validate().map_err(unavailable)?;
+        let input = serde_json::json!({"organization":organization,"actor":actor,"project":project,"action":action});
+        self.resolve(self.endpoint.clone(), input, 64).await
+    }
+}

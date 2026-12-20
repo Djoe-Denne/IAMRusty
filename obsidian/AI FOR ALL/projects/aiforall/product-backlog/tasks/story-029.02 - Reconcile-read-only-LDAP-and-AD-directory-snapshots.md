@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-19T11:04:58Z'
+updated_date: '2026-12-20T08:29:58Z'
 labels:
   - enterprise
   - technical
@@ -35,7 +35,7 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 E1 - Verify initial and subsequent imports, renames, membership changes and explicit deactivation with representative LDAP and AD fixtures. Confirm no writes to the source directory.
-- [ ] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
+- [x] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -54,4 +54,12 @@ Run processor checkpoint: the internal WorkConnect processor passed 9 native pro
 Qualification update: head ef1aa49e aligns the story branch with master d7cc708; test merge 63045f1c has the required parents. Producer CI 50476495341/1 passed all 60 jobs, and CodeQL Rust/automation passed. Hosted campaign 50476954224/1 and its independent revision verification passed on merge 63045f1c using producer 50476495341/1. All 16 cases completed; auth-work-ldap passed 108/108 checks in one iteration and 21 requests, including cancel-* and revoked-mfa-no-session. SAN restoration, sandbox/renderer observation and cleanup passed with zero owned running resources. Diagnostic commit ff0176cf adds a bounded refusal receipt without changing the oracle; 26 campaign and 10 scenario-contract tests passed locally. Earlier functional failures did not reproduce, and no failure receipt is published on a successful case, so no product root cause is claimed. The earlier 50476017617 admission failure was PR_E2E_MERGE_IDENTITY from a stale base and was fixed by the ef1aa49e alignment. PR #144 remains draft and unmerged. Activation, broker delivery, deployed provisioning k6 and Microsoft AD DS qualification remain outstanding; acceptance criteria are unchanged and unchecked.
 
 Delivery waiver: the user explicitly requested pushing this backlog update and merging PR #144 without waiting for a new check. The successful hosted campaign applies to head ef1aa49e and test merge 63045f1c, not to the new backlog-commit head. No admin bypass is authorized by this note.
+
+The sealed export reader now has a separate AD DS path for binary identity, explicit account status, member range continuation and primary group resolution. Representative BER fixtures are not a Microsoft qualification. See docs/contracts/controlled-directory-provisioning.md. Backend k6 E2E: required for E1–E2.
+
+2026-12-20 representative AD export: five native work-connect-infra AD tests passed, including interrupted read, restart at the original seal, same-GUID rename and explicit deactivation, removal of a direct membership, retained primary group, prior target and operation-tag checks. The LDAPS service is scripted. It does not qualify a Microsoft domain controller. See docs/contracts/controlled-directory-provisioning.md. The deployed OpenLDAP gate is tracked separately.
+
+E2: auth-work-ldap on [65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) temporarily removed the second sealed endpoint. The incomplete report preserved the published revision and group, showed zero withdrawals and retained prior access. The next complete pull after restoration established revision 2 and one effective withdrawal. The independent AD DS reader simulation also exercises resume from the identical seal. Actual Microsoft AD DS remains unqualified for E1. The hosted job's final base check requires a fresh run.
+
+Freshness correction: [50599380728](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) passed both jobs on c8708cc0. The interrupted second sealed read retained the old revision, group and access until a complete read. E1 remains open for an authorized Microsoft AD DS fixture.
 <!-- SECTION:NOTES:END -->

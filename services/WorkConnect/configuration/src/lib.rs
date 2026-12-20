@@ -27,6 +27,156 @@ pub struct Config {
     pub origin: String,
     /// The complete set of trusted connections.
     pub connections: Vec<Instance>,
+    /// Dedicated private provisioning sources. They cannot establish a sign-in.
+    #[serde(default)]
+    pub scim: Vec<ScimSource>,
+    /// Dedicated, independently sealed LDAP or AD DS sources.
+    #[serde(default)]
+    pub directory_exports: Vec<DirectoryExport>,
+    /// Private Hive caller. In-process composition requires no HTTP credential.
+    #[serde(default)]
+    pub directory_peer: Option<DirectoryPeer>,
+}
+
+/// Private control-plane authentication, independent of SCIM push credentials.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryPeer {
+    /// SHA-256 pin of the dedicated verified TLS client leaf.
+    pub client_leaf_sha256: [u8; 32],
+    /// Path to a separate workload token.
+    pub token_file: PathBuf,
+}
+
+/// One immutable, independently verified provisioning-to-sign-in correlation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Correlation {
+    /// Immutable UUID of the source record.
+    pub key: Uuid,
+    /// Base64url SHA-256 of a verified work provider subject.
+    pub subject_digest: String,
+}
+
+/// The selected IAM connection and an independent mapping for SCIM.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginBinding {
+    /// Immutable connection in the same organization.
+    pub connection: Uuid,
+    /// Exact provider issuer, used for LDAP/AD subject derivation.
+    pub issuer: String,
+    /// Trusted operator assertions for SCIM. Never derived from the push body.
+    #[serde(default)]
+    pub correlations: Vec<Correlation>,
+}
+
+/// Immutable connection and trust policy for an independently sealed read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryExport {
+    /// Authorized organization.
+    pub organization: Uuid,
+    /// Population ID bound at enrollment.
+    pub population: Uuid,
+    /// Approved source profile ID.
+    pub source: Uuid,
+    /// Scope fingerprint from the operator catalogue.
+    pub fingerprint: [u8; 32],
+    /// AD DS when true, `OpenLDAP` otherwise.
+    pub active_directory: bool,
+    /// Exact LDAPS URL, never browser-selected.
+    pub endpoint: String,
+    /// Approved search root.
+    pub suffix: String,
+    /// Read-only identity outside the population.
+    pub reader_dn: String,
+    /// Dedicated password file.
+    pub password_file: PathBuf,
+    /// Pinned private trust bundle.
+    pub ca_file: PathBuf,
+    /// Trusted manifest atomically replaced by the independent export producer.
+    pub manifest_file: PathBuf,
+    /// Optional explicit registration for user correlation.
+    pub login: Option<LoginBinding>,
+}
+
+/// Operator-controlled workload registration. The writer must already have
+/// the same active, administrator-confirmed binding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScimSource {
+    /// Owning organization.
+    pub organization: Uuid,
+    /// Managed population selected at enrollment.
+    pub population: Uuid,
+    /// Stable identity of the provisioner.
+    pub source: Uuid,
+    /// Approved scope digest.
+    pub fingerprint: [u8; 32],
+    /// Binding epoch to which this credential is restricted.
+    pub epoch: u64,
+    /// Expected active configuration version.
+    pub config_revision: u64,
+    /// Read-only secret mount dedicated to this provisioning credential.
+    pub token_file: PathBuf,
+    /// Optional independent subject-to-person correlation.
+    pub login: Option<LoginBinding>,
+}
+
+impl Config {
+    fn validate_scim(&self) -> Result<(), DomainError> {
+        let mut organizations = HashSet::new();
+        let mut paths = HashSet::from([&self.database_url_file]);
+        if self.scim.len() + self.directory_exports.len() > 128 {
+            return Err(invalid());
+        }
+        if let Some(peer) = &self.directory_peer {
+            if self.server.tls_client_ca_path.trim().is_empty()
+                || !peer.token_file.is_absolute()
+                || peer.client_leaf_sha256 == [0; 32]
+                || !paths.insert(&peer.token_file)
+            {
+                return Err(invalid());
+            }
+        }
+        for item in &self.directory_exports {
+            let address = endpoint(&item.endpoint, "ldaps")?;
+            if !matches!(address.path(), "" | "/")
+                || item.organization.is_nil()
+                || item.population.is_nil()
+                || item.source.is_nil()
+                || item.fingerprint == [0; 32]
+                || !organizations.insert(item.organization)
+                || !item.password_file.is_absolute()
+                || !item.ca_file.is_absolute()
+                || !item.manifest_file.is_absolute()
+                || !paths.insert(&item.password_file)
+                || item.password_file == item.ca_file
+                || item.password_file == item.manifest_file
+                || item.reader_dn == item.suffix
+            {
+                return Err(invalid());
+            }
+        }
+        for item in &self.scim {
+            if item.organization.is_nil()
+                || item.population.is_nil()
+                || item.source.is_nil()
+                || item.epoch == 0
+                || item.config_revision == 0
+                || i64::try_from(item.epoch).is_err()
+                || i64::try_from(item.config_revision).is_err()
+                || item.fingerprint == [0; 32]
+                || !item.token_file.is_absolute()
+                || !organizations.insert(item.organization)
+                || !paths.insert(&item.token_file)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Authority and back-channel client registration.
@@ -141,9 +291,14 @@ impl Config {
             return Err(invalid());
         }
         let origin = endpoint(&self.origin, "https")?;
-        if origin.origin().ascii_serialization() != self.origin || self.connections.is_empty() {
+        if origin.origin().ascii_serialization() != self.origin
+            || (self.connections.is_empty()
+                && self.scim.is_empty()
+                && self.directory_exports.is_empty())
+        {
             return Err(invalid());
         }
+        self.validate_scim()?;
         let mut slugs = HashSet::new();
         let mut clients = HashSet::new();
         let mut readers = HashSet::new();

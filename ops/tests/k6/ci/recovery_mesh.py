@@ -176,10 +176,8 @@ def create_companions(campaign):
     image = campaign.state["images"]["roles"][RECOVERY_ROLE]["tag"]
     name = campaign.state["name"] + "-companions"
     iam = f"https://iam.{NS}.svc.cluster.local:8443"
-    config = f"""[server]
-host = "0.0.0.0"
-port = 8080
-[auth.jwt]
+    listener = '[server]\nhost = "0.0.0.0"\nport = {port}\n'
+    config = f"""[auth.jwt]
 platform_issuer = "https://127.0.0.1:18443/iam"
 allow_historical_platform_issuer = false
 audience = "aiforall"
@@ -209,7 +207,7 @@ api_key = ""
 timeout_seconds = 10
 max_retries = 0
 """
-    data = {"k6.toml": config + '[queue]\ntype = "disabled"\nenabled = false\n',
+    data = {"k6.toml": listener.format(port=8080) + config + '[queue]\ntype = "disabled"\nenabled = false\n',
             "snapshot-key": secrets.token_hex(32),
             "iam-token": campaign.session_replica.internal_service_token}
     for service in COMPANIONS:
@@ -219,12 +217,17 @@ max_retries = 0
             f"postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{service_db}"
             "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
     campaign.secret(name, data)
-    hive_config = "work_administration_enabled = true\n" + config + projection_queue(values)
+    hive_config = "work_administration_enabled = true\n" + listener.format(port=0) + config + projection_queue(values)
     hive_config += '[queue.queues]\n' + ''.join(
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
             "organization_created", "organization_updated", "organization_deleted",
             "member_joined", "member_removed", "member_roles_updated"))
-    campaign.secret(name + "-hive", {"k6.toml": hive_config})
+    application_files = {
+        "hive": campaign.directory_material.hive(hive_config),
+        "manifesto": campaign.directory_material.manifesto(data["k6.toml"]),
+    }
+    for service, config_files in application_files.items():
+        campaign.secret(name + "-" + service, config_files)
     root = campaign.root / "private/pki"
     deployments = []
     for service in COMPANIONS:
@@ -261,14 +264,19 @@ max_retries = 0
                 {"name": "TELEGRAPH_COMMUNICATION__TEMPLATE__TEMPLATE_DIR", "value": "/tmp/k6-telegraph-templates"},
             ])
         main = container(service, image, [f"/app/bin/{service}-service"], env, [TLS_MOUNT, CONFIG_MOUNT])
-        main["readinessProbe"] = {"httpGet": {"path": f"/{service}/health", "port": 8080},
-                                  "periodSeconds": 2, "timeoutSeconds": 2}
+        # Hive's private project decision route requires a TLS-only listener.
+        # Kubelet has no workload identity; actual access is exercised through Envoy.
+        probe = ({"tcpSocket": {"port": "https"}} if service == "hive" else
+                 {"httpGet": {"path": f"/{service}/health", "port": 8080}})
+        main["readinessProbe"] = {**probe, "periodSeconds": 2, "timeoutSeconds": 2}
         main["ports"] = [{"name": "https", "containerPort": 8443}]
         migration = container(service + "-migration", image, ["/app/bin/" + service + "migration", "up"],
                               [*POSTGRES_ENV, secret_env(name, "DATABASE_URL", service + "-database-url")],
                               [TLS_MOUNT])
         labels = {"aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": role}
         deployment = campaign.state["name"] + "-" + role
+        config_name = name + "-" + service if service in application_files else name
+        config_keys = sorted(application_files.get(service, {"k6.toml": None}))
         campaign.create({
             "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": deployment},
             "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": {
@@ -278,7 +286,7 @@ max_retries = 0
                     "seccompProfile": {"type": "RuntimeDefault"}},
                     "initContainers": [migration], "containers": [main],
                     "volumes": [secret_volume("tls", tls_name, files),
-                                 secret_volume("config", name + "-hive" if service == "hive" else name, ["k6.toml"])]},
+                                 secret_volume("config", config_name, config_keys)]},
             }},
         })
         deployments.append(deployment)

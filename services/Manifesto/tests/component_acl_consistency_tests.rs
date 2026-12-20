@@ -70,6 +70,14 @@ impl ProjectService for StaticProjectService {
         ))
     }
 
+    async fn organization_owners(
+        &self,
+        _: &ProjectListFilters,
+        _: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, DomainError> {
+        Err(DomainError::internal_error("unexpected owner enumeration"))
+    }
+
     async fn list_projects(
         &self,
         _filters: ProjectListFilters,

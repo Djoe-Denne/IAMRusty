@@ -24,6 +24,7 @@ struct TestPki {
     client_cert_path: String,
     client_key_path: String,
     client_identity_pem: Vec<u8>,
+    client_der: Vec<u8>,
     foreign_identity_pem: Vec<u8>,
 }
 
@@ -107,6 +108,7 @@ fn generate_pki() -> TestPki {
         server_key_path,
         client_ca_path,
         client_identity_pem: identity_pem(&client_cert, &client_key),
+        client_der: client_cert.der().as_ref().to_vec(),
         foreign_identity_pem: identity_pem(&foreign_cert, &foreign_key),
         _dir: dir,
     }
@@ -366,3 +368,5 @@ async fn administration_transport_preserves_issuer_and_never_redirects_credentia
 }
 #[path = "https_mesh_optional_mtls/directory_enrollment.rs"]
 mod directory_enrollment;
+#[path = "https_mesh_optional_mtls/directory_transports.rs"]
+mod directory_transports;

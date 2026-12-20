@@ -1,11 +1,14 @@
 //! One-shot commands for the sign-in bridge and independent provisioning writer.
 
+mod directory;
 mod factory;
 mod provisioning;
 
+pub use directory::DirectoryControl;
 pub use factory::{CommandRegistryFactory, WorkConnectMetrics};
 pub use provisioning::{
-    ApplyProvisioningCommand, ClaimSourceCommand, DrainNextCommand, StageSnapshotCommand,
+    ApplyProvisioningCommand, ClaimSourceCommand, DrainNextCommand, ScimCommand,
+    StageSnapshotCommand,
 };
 
 use crate::{BeginFailure, BeginOutcome, Bridge, Tokens};

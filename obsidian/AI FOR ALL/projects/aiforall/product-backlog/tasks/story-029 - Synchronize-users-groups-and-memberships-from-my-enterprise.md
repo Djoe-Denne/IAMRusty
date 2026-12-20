@@ -1,10 +1,10 @@
 ---
 id: STORY-029
 title: Synchronize users, groups and memberships from my enterprise
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-19T00:18:03Z'
+updated_date: '2026-12-20T08:29:59Z'
 labels:
   - enterprise
   - business
@@ -17,6 +17,7 @@ documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://www.rfc-editor.org/rfc/rfc7643.html
   - https://www.rfc-editor.org/rfc/rfc7644.html
+  - docs/contracts/scim.md
 ordinal: 50000
 ---
 
@@ -33,14 +34,22 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [SCIM schema](ht
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - I can select one authoritative source per population. An overlapping source cannot silently take ownership. No changes are written back to the enterprise directory.
-- [ ] #2 E2 - Users, groups and memberships reflect confirmed changes. Renames and duplicate deliveries do not create duplicates. Synchronization alone neither signs someone in nor silently links a personal account.
-- [ ] #3 E3 - I can distinguish a successful synchronization from an incomplete one and see changes and unresolved entries. Missing data in a partial read is not a confirmed removal.
-- [ ] #4 E4 - A synchronized identity can receive its intended access only after a trusted association with the correct person. Ambiguous matches remain unresolved, including identical email addresses.
+- [x] #1 E1 - I can select one authoritative source per population. An overlapping source cannot silently take ownership. No changes are written back to the enterprise directory.
+- [x] #2 E2 - Users, groups and memberships reflect confirmed changes. Renames and duplicate deliveries do not create duplicates. Synchronization alone neither signs someone in nor silently links a personal account.
+- [x] #3 E3 - I can distinguish a successful synchronization from an incomplete one and see changes and unresolved entries. Missing data in a partial read is not a confirmed removal.
+- [x] #4 E4 - A synchronized identity can receive its intended access only after a trusted association with the correct person. Ambiguous matches remain unresolved, including identical email addresses.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 STORY-029.02 draft evidence: E1 has writer-level source conflict tests and a read-only OpenLDAP candidate; public authority selection remains unverified. E2 has reducer, PostgreSQL, and sealed OpenLDAP reader evidence; no deployed synchronization journey is qualified. E3 has reader-level incomplete detection; administrative visibility is pending. E4 still depends on trusted IAM association and explicit Hive access attribution. No parent acceptance criterion was changed or checked.
+
+17a686b8: reuse the existing writer, ordered reducer and durable withdrawal rules. Add a private, source-bound SCIM 2.0 profile with retry receipts and conditional edits. Backend k6 E2E: required for provisioning and isolation. The provider observation cannot prove a Hive access decision.
+
+E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527), 202/202 auth-work-ldap checks. Three populations used distinct bindings, overlapping ownership was refused, two sealed read-only LDAP generations and 15 SCIM changes were observed, and an unresolved identity remained unassociated until the exact trusted correlation. The next run adds an interrupted export and a separate read of the previous effective state for E3.
+
+E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) distinguished incomplete and completed imports with different writer and authorization outcomes. The administrative Web test also covers unresolved counts and the incomplete state. The proof covers OpenLDAP, with Microsoft qualification still open in STORY-029.02. The base advanced during the hosted campaign.
+
+The independent revision check and all 470 checks passed in [50599380728](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) after updating the base. The tested OpenLDAP and SCIM results are distinct from the pending Microsoft AD DS qualification.
 <!-- SECTION:NOTES:END -->

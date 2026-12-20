@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 
+use crate::port::directory::{LinkEvidence, LinkLookup};
 use crate::port::repository::directory_enrollment::{EnrollmentError, IamFenceAcknowledgement};
 
 /// Close the exact durable IAM latch, without forwarding browser credentials.
@@ -12,4 +13,10 @@ pub trait IamEnrollmentFence: Send + Sync {
         &self,
         intent: IamFenceAcknowledgement,
     ) -> Result<IamFenceAcknowledgement, EnrollmentError>;
+
+    /// Fetch current issuer-qualified link evidence under the committed latch.
+    async fn confirmed_link(
+        &self,
+        lookup: LinkLookup,
+    ) -> Result<Option<LinkEvidence>, EnrollmentError>;
 }

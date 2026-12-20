@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { TwinDirectory } from "./directory.ts";
 import {
   importPublicP256Jwk,
   isRecord,
@@ -86,6 +87,7 @@ interface PendingFlow {
 }
 
 interface TwinState {
+  directory: TwinDirectory;
   accounts: Map<string, TwinAccount>;
   projects: Map<string, ReturnType<typeof makeContractProjectResponse>>;
   registrationsByOrg: Map<
@@ -150,6 +152,7 @@ function createDefaultState(): TwinState {
   ]);
 
   return {
+    directory: new TwinDirectory(),
     accounts,
     projects,
     registrationsByOrg,
@@ -792,6 +795,22 @@ export async function startContractTwinServer(port = 0): Promise<ContractTwinHan
     res: ServerResponse,
     pathname: string,
   ): Promise<boolean> {
+    const directory = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/directory-provisioning$/.exec(pathname);
+    if (directory) {
+      const method = req.method ?? "GET";
+      const verified = await verifyOperationProof(req, pathname, true);
+      if (directory[1] !== DEFAULT_ORG || verified?.session?.accountId !== "61cf918a-419e-48dd-9b25-2c8321f06e90"
+        || verified.challenge.targetPath !== pathname || (method !== "GET" && method !== "POST")) {
+        recordAndSend(res, { method, path: pathname, status: 403 });
+        return true;
+      }
+      const write = method === "POST";
+      const requestBody = write ? (await readJsonBody(req)).value : undefined;
+      const reply = write ? state.directory.change(requestBody) : state.directory.report();
+      recordAndSend(res, { method, path: pathname, requestBody,
+        operationId: write ? "hive.directory.change" : "hive.directory.status", ...reply });
+      return true;
+    }
     const match = /^\/hive\/api\/organizations\/([0-9a-f-]{36})\/work-connections(\/.*)?$/i.exec(pathname);
     if (!match) return false;
     const orgId = match[1];

@@ -13,9 +13,18 @@ use work_connect_domain::{
 };
 
 use super::{publication, Store};
+use work_connect_domain::provisioning::scim;
 
 #[async_trait]
 impl ProvisioningRepository for Store {
+    async fn scim(
+        &self,
+        authority: Authority,
+        request: &scim::Request,
+    ) -> Result<scim::Reply, scim::Problem> {
+        publication::scim::execute(self, authority, request).await
+    }
+
     async fn claim(&self, authority: Authority, request: &Claim) -> Result<Head, Reason> {
         let Authority::Administrator(admin) = authority else {
             return Err(Reason::Denied);
@@ -66,7 +75,10 @@ pub(super) fn read_counter(row: &PgRow, column: &str) -> Result<u64, Reason> {
     u64::try_from(value).map_err(|_| Reason::Unavailable)
 }
 
-async fn lock_organization(db: &mut PgConnection, organization: Uuid) -> Result<(), Reason> {
+pub(super) async fn lock_organization(
+    db: &mut PgConnection,
+    organization: Uuid,
+) -> Result<(), Reason> {
     sqlx::query(
         "INSERT INTO work_connect_provisioning_organizations (organization_id)
          VALUES ($1) ON CONFLICT DO NOTHING",
@@ -152,7 +164,7 @@ async fn fetch_head(
     .transpose()
 }
 
-async fn selection(
+pub(super) async fn selection(
     db: &mut PgConnection,
     admin: Admin,
     population: Uuid,
@@ -204,7 +216,7 @@ fn read_head(row: &PgRow, organization: Uuid) -> Result<Head, Reason> {
     })
 }
 
-async fn record_binding(
+pub(super) async fn record_binding(
     db: &mut PgConnection,
     binding: &Binding,
     admin: Admin,
@@ -246,7 +258,7 @@ async fn record_binding(
     Ok(())
 }
 
-async fn advance_head(db: &mut PgConnection, head: &Head) -> Result<(), Reason> {
+pub(super) async fn advance_head(db: &mut PgConnection, head: &Head) -> Result<(), Reason> {
     let result = sqlx::query(
         "INSERT INTO work_connect_provisioning_heads AS old
              (organization_id, population_id, epoch, source_cursor, directory_revision, needs_cut)

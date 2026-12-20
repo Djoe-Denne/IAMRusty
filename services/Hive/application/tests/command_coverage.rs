@@ -15,6 +15,30 @@ use uuid::Uuid;
 
 const TEST_ISSUER: &str = "http://127.0.0.1/iam";
 
+#[test]
+fn organization_search_rejects_unbounded_pages_before_dispatch() {
+    for (size, valid) in [
+        (0, false),
+        (1, true),
+        (100, true),
+        (101, false),
+        (u32::MAX, false),
+    ] {
+        let request = hive_application::OrganizationSearchRequest {
+            query: "Acme".into(),
+            page_size: Some(size),
+            page: Some(0),
+            role_filter: None,
+        };
+        assert_eq!(
+            SearchOrganizationsCommand::new(request, None)
+                .validate()
+                .is_ok(),
+            valid
+        );
+    }
+}
+
 fn application_errors() -> Vec<ApplicationError> {
     vec![
         ApplicationError::Domain(DomainError::invalid_input("bad")),

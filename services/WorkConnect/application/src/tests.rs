@@ -190,8 +190,12 @@ fn registry(
 ) -> (GenericCommandService, Arc<WorkConnectMetrics>) {
     let mut config = CommandConfig::default();
     config.retry.max_attempts = 3;
-    let (registry, metrics) =
-        CommandRegistryFactory::create_work_connect_registry(connections, Some(writer), &config);
+    let (registry, metrics) = CommandRegistryFactory::create_work_connect_registry(
+        connections,
+        Some(writer),
+        None,
+        &config,
+    );
     (GenericCommandService::new(Arc::new(registry)), metrics)
 }
 

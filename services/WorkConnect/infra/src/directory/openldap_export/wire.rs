@@ -9,7 +9,7 @@ pub(super) const MAX_FRAME_BYTES: usize = FRAME_BYTES as usize;
 const MAX_DEPTH: u8 = 5; // Message, entry, attribute list, attribute, value set.
 const MAX_DIAGNOSTIC_BYTES: usize = 2048;
 const MAX_PAGING_VALUE: usize = 1024;
-const MAX_ATTRIBUTES: usize = 3;
+const MAX_ATTRIBUTES: usize = 5;
 
 pub(super) const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
@@ -115,17 +115,19 @@ fn page_cookie<'a>(message: &mut Fields<'a>) -> Result<&'a [u8], Issue> {
 }
 
 pub(super) struct Record<'a> {
-    attributes: [Option<(&'static str, Values<'a>)>; MAX_ATTRIBUTES],
+    pub(super) dn: &'a str,
+    attributes: Box<[Option<(&'a str, Values<'a>)>; MAX_ATTRIBUTES]>,
 }
 
 impl<'a> Record<'a> {
     fn decode(mut entry: Fields<'a>, allowed: &[&'static str]) -> Result<Self, Issue> {
-        if !valid_dn(entry.text(MAX_DN_BYTES)?) {
+        let dn = entry.text(MAX_DN_BYTES)?;
+        if !valid_dn(dn) {
             return Err(Issue::Proof);
         }
         let mut list = entry.nested(SEQUENCE)?;
         entry.finish()?;
-        let mut attributes = [None; MAX_ATTRIBUTES];
+        let mut attributes = Box::new([None; MAX_ATTRIBUTES]);
         let mut count = 0;
         while !list.empty() {
             if count >= allowed.len().min(MAX_ATTRIBUTES) {
@@ -133,10 +135,17 @@ impl<'a> Record<'a> {
             }
             count += 1;
             let mut field = list.nested(SEQUENCE)?;
-            let name = field.text("employeeType".len())?;
+            let name = field.text(48)?;
             let index = allowed
                 .iter()
-                .position(|attr| attr.eq_ignore_ascii_case(name))
+                .position(|attr| {
+                    attr.eq_ignore_ascii_case(name)
+                        || (*attr == "member;range=0-*"
+                            && (name.eq_ignore_ascii_case("member")
+                                || name
+                                    .get(..13)
+                                    .is_some_and(|p| p.eq_ignore_ascii_case("member;range="))))
+                })
                 .ok_or(Issue::Proof)?;
             let slot = attributes.get_mut(index).ok_or(Issue::Proof)?;
             if slot.is_some() {
@@ -144,9 +153,26 @@ impl<'a> Record<'a> {
             }
             let values = Values::decode(field.nested(SET)?, allowed[index])?;
             field.finish()?;
-            *slot = Some((allowed[index], values));
+            *slot = Some((name, values));
         }
-        Ok(Self { attributes })
+        Ok(Self { dn, attributes })
+    }
+
+    pub(super) fn members(&self) -> Option<(&'a str, Values<'a>)> {
+        self.attributes.iter().flatten().copied().find(|(name, _)| {
+            name.eq_ignore_ascii_case("member")
+                || name
+                    .get(..13)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("member;range="))
+        })
+    }
+
+    pub(super) fn binary(&self, name: &str) -> Result<&'a [u8], Issue> {
+        let values = self.values(name)?;
+        if values.len() != 1 {
+            return Err(Issue::Ambiguous);
+        }
+        Fields::new(values.encoded, 0).octets(OCTETS, values.limit)
     }
 
     pub(super) fn values(&self, name: &str) -> Result<Values<'a>, Issue> {
@@ -177,7 +203,10 @@ pub(super) struct Values<'a> {
 impl<'a> Values<'a> {
     fn decode(mut set: Fields<'a>, name: &str) -> Result<Self, Issue> {
         let limit = match name {
-            "member" => MAX_DN_BYTES,
+            "member" | "member;range=0-*" => MAX_DN_BYTES,
+            "objectGUID" => 16,
+            "objectSid" => 28,
+            "userAccountControl" | "primaryGroupID" => 10,
             "cn" => MAX_LABEL_BYTES,
             "employeeType" => "inactive".len(),
             "entryUUID" => 36,
@@ -190,10 +219,14 @@ impl<'a> Values<'a> {
             if count == MAX_RECORDS {
                 return Err(Issue::Pages);
             }
-            if name != "member" && count == 1 {
+            if !matches!(name, "member" | "member;range=0-*") && count == 1 {
                 return Err(Issue::Ambiguous);
             }
-            set.text(limit)?;
+            if matches!(name, "objectGUID" | "objectSid") {
+                set.octets(OCTETS, limit)?;
+            } else {
+                set.text(limit)?;
+            }
             count += 1;
         }
         Ok(Self {

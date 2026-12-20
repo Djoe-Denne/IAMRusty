@@ -204,6 +204,8 @@ Wiki (pointeurs, pas canon) : `obsidian/AI FOR ALL/projects/iamrusty/decisions/`
 | [0419](0419-enterprise-sign-in-bridge.md) | WorkConnect: translate LDAP and SAML to OIDC for OAuthConnect; [service contract](../contracts/work-connect.md) | Proposed | Partial |
 | [0420](0420-enterprise-provisioning-authority.md) | Enterprise provisioning authority, ordered reconciliation and recovery; [contract](../contracts/enterprise-provisioning.md) | Accepted | Unimplemented |
 | [0421](0421-organization-connections.md) | Organization sign-in policy, administration and admission; [contract](../contracts/organization-connections.md) | Proposed | Unimplemented |
+| [0422](0422-scim-directory-pushes.md) | Conditional SCIM changes and source-scoped retry receipts; [contract](../contracts/scim.md) | Proposed | In progress |
+| [0423](0423-managed-directory-decisions.md) | Managed enrollment, directory facts and current authorization decisions | Proposed | In progress |
 
 **0413 was accepted on 2026-11-06** after the user chose « Valider v2 et nonce
 (Recommandé) » and « Email primaire seul ». The v2 authorize/complete API,

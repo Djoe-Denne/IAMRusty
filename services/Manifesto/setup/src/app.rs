@@ -1,3 +1,4 @@
+pub use manifesto_domain::{DirectoryVerdict, OrganizationDirectory};
 use std::sync::Arc;
 
 use axum::Router;
@@ -95,7 +96,14 @@ pub async fn build_and_run(
     app.run(server_config).await
 }
 
-/// Application context for dependency injection
+/// Outbound dependencies injected by a host.
+#[derive(Default)]
+pub struct ManifestoOutboundOverrides {
+    /// Trusted host capability. Standalone clients use the private HTTPS profile.
+    pub directory: Option<Arc<dyn OrganizationDirectory>>,
+}
+
+/// Application context for dependency injection.
 pub struct Application {
     pub config: AppConfig,
     pub state: AppState,
@@ -128,11 +136,11 @@ impl Application {
         config: AppConfig,
         maybe_event_publisher: Option<Arc<dyn EventPublisher<DomainError>>>,
     ) -> Result<Self, Error> {
-        Self::new_with_runtime_maintenance(
+        Box::pin(Self::new_with_runtime_maintenance(
             config,
             maybe_event_publisher,
             crate::runtime_maintenance::RuntimeMaintenanceOverrides::default(),
-        )
+        ))
         .await
     }
 
@@ -147,11 +155,30 @@ impl Application {
         maybe_event_publisher: Option<Arc<dyn EventPublisher<DomainError>>>,
         maintenance: crate::runtime_maintenance::RuntimeMaintenanceOverrides,
     ) -> Result<Self, Error> {
+        Self::with_outbound(
+            config,
+            maybe_event_publisher,
+            maintenance,
+            ManifestoOutboundOverrides::default(),
+        )
+        .await
+    }
+
+    /// # Errors
+    /// Refuses unavailable directory peers and ordinary service startup errors.
+    pub async fn with_outbound(
+        config: AppConfig,
+        maybe_event_publisher: Option<Arc<dyn EventPublisher<DomainError>>>,
+        maintenance: crate::runtime_maintenance::RuntimeMaintenanceOverrides,
+        overrides: ManifestoOutboundOverrides,
+    ) -> Result<Self, Error> {
         tracing::info!("Initializing Manifesto application...");
+        let directory = directory_client(&config, overrides).await?;
 
         // Setup database connection
         let db = setup_database(&config).await?;
         let db_write = db.get_write_connection();
+        manifesto_infra::directory::bind_directory_mode(&db_write, directory.is_some()).await?;
         // Refuse false-config/persistent-fence rollback BEFORE any legacy tick
         // or consumer is started, not after a background task has escaped.
         let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
@@ -165,29 +192,8 @@ impl Application {
             tick_interval,
         );
 
-        // Setup event publisher for Telegraph + sentinel-sync communication
-        let (event_publisher, publisher_status, publisher_transport): EventPublisherSetup =
-            if let Some(ep) = maybe_event_publisher {
-                signal_queue_status(
-                    "manifesto",
-                    QueueRole::Publisher,
-                    &ComponentStatus::Injected,
-                );
-                (ep, ComponentStatus::Injected, None)
-            } else {
-                let signaled = create_signaled_multi_queue_event_publisher(
-                    "manifesto",
-                    &config.queue,
-                    None,
-                    Arc::new(ManifestoErrorMapper),
-                )
-                .await?;
-                (
-                    signaled.publisher,
-                    signaled.status,
-                    Some(signaled.transport),
-                )
-            };
+        let (event_publisher, publisher_status, publisher_transport) =
+            setup_publisher(&config, maybe_event_publisher).await?;
 
         let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
             config.auth.clone(),
@@ -211,28 +217,25 @@ impl Application {
             apparatus_event_consumer,
             consumer_status,
             binding_grant_snapshots,
-        ) = setup_application(db, &config, event_publisher, permission_checker.clone()).await?;
+        ) = setup_application(
+            db,
+            &config,
+            event_publisher,
+            permission_checker.clone(),
+            directory.clone(),
+        )
+        .await?;
 
-        // Setup command registry
-        let runtime_control: Arc<dyn apparatus_contracts::runtime::RuntimeControlPort> = Arc::new(
-            manifesto_infra::apparatus_runtime::runtime_control::SqlRuntimeControl::new(
-                db_write.clone(),
-            ),
+        let command_service = commands(
+            &config,
+            db_write.clone(),
+            project_usecase,
+            component_usecase,
+            member_usecase,
         );
-        let command_registry =
-            ManifestoCommandRegistryFactory::create_manifesto_registry_with_runtime(
-                project_usecase,
-                component_usecase,
-                member_usecase,
-                &config.command,
-                Some(runtime_control),
-            );
 
-        // Create command service
-        let command_service = Arc::new(GenericCommandService::new(Arc::new(command_registry)));
-
-        // Create application state
-        let state = AppState::new(command_service, user_id_extractor, permission_checker);
+        let checker = project_checker(db_write.clone(), directory, permission_checker);
+        let state = AppState::new(command_service, user_id_extractor, checker);
 
         let readiness = Arc::new(
             ReadinessProbe::new("manifesto")
@@ -450,6 +453,135 @@ impl Application {
     }
 }
 
+fn project_checker(
+    db: Arc<sea_orm::DatabaseConnection>,
+    directory: Option<Arc<dyn OrganizationDirectory>>,
+    independent: Arc<dyn PermissionChecker>,
+) -> Arc<dyn PermissionChecker> {
+    match directory {
+        Some(directory) => Arc::new(manifesto_infra::directory::ProjectDirectoryChecker {
+            db,
+            directory,
+            independent,
+        }),
+        None => independent,
+    }
+}
+
+async fn setup_publisher(
+    config: &AppConfig,
+    publisher: Option<Arc<dyn EventPublisher<DomainError>>>,
+) -> Result<EventPublisherSetup, Error> {
+    if let Some(publisher) = publisher {
+        signal_queue_status(
+            "manifesto",
+            QueueRole::Publisher,
+            &ComponentStatus::Injected,
+        );
+        return Ok((publisher, ComponentStatus::Injected, None));
+    }
+    let signaled = create_signaled_multi_queue_event_publisher(
+        "manifesto",
+        &config.queue,
+        None,
+        Arc::new(ManifestoErrorMapper),
+    )
+    .await?;
+    Ok((
+        signaled.publisher,
+        signaled.status,
+        Some(signaled.transport),
+    ))
+}
+
+fn commands(
+    config: &AppConfig,
+    db: Arc<sea_orm::DatabaseConnection>,
+    project: Arc<dyn manifesto_application::ProjectUseCase>,
+    component: Arc<dyn manifesto_application::ComponentUseCase>,
+    member: Arc<dyn manifesto_application::MemberUseCase>,
+) -> Arc<GenericCommandService> {
+    let runtime_control =
+        Arc::new(manifesto_infra::apparatus_runtime::runtime_control::SqlRuntimeControl::new(db));
+    let registry = ManifestoCommandRegistryFactory::create_manifesto_registry_with_runtime(
+        project,
+        component,
+        member,
+        &config.command,
+        Some(runtime_control),
+    );
+    Arc::new(GenericCommandService::new(Arc::new(registry)))
+}
+
+async fn directory_client(
+    config: &AppConfig,
+    overrides: ManifestoOutboundOverrides,
+) -> Result<Option<Arc<dyn OrganizationDirectory>>, Error> {
+    if let Some(client) = overrides.directory {
+        return Ok(Some(client));
+    }
+    let settings = match (
+        config.local_organizations_only,
+        config.directory_access.clone(),
+    ) {
+        (true, None) => return Ok(None),
+        (false, Some(settings)) => settings,
+        (false, None) => {
+            anyhow::bail!("Manifesto requires directory_access for managed organizations")
+        }
+        (true, Some(_)) => {
+            anyhow::bail!("local_organizations_only conflicts with directory_access")
+        }
+    };
+    let client = tokio::task::spawn_blocking(move || {
+        manifesto_infra::directory::HttpOrganizationDirectory::new(
+            &settings.origin,
+            &settings.ca_file,
+            &settings.identity_file,
+            &settings.token_file,
+        )
+    })
+    .await??;
+    Ok(Some(Arc::new(client)))
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn standalone_directory_is_required_unless_local_only_is_explicit() {
+        let mut config = AppConfig::default();
+        assert!(
+            directory_client(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+        config.local_organizations_only = true;
+        assert!(matches!(
+            directory_client(&config, ManifestoOutboundOverrides::default()).await,
+            Ok(None)
+        ));
+        config.directory_access = Some(manifesto_configuration::DirectoryAccessConfig {
+            origin: "http://invalid.example".into(),
+            ca_file: String::new(),
+            identity_file: String::new(),
+            token_file: String::new(),
+        });
+        assert!(
+            directory_client(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+        config.local_organizations_only = false;
+        assert!(
+            directory_client(&config, ManifestoOutboundOverrides::default())
+                .await
+                .is_err()
+        );
+    }
+}
+
 fn setup_permission_checker(config: &AppConfig) -> Result<Arc<dyn PermissionChecker>, Error> {
     let raw_checker: Arc<dyn PermissionChecker> = Arc::new(
         OpenFgaPermissionChecker::new(config.openfga.clone())
@@ -533,6 +665,7 @@ async fn setup_application(
     config: &AppConfig,
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     org_permission_checker: Arc<dyn PermissionChecker>,
+    directory: Option<Arc<dyn OrganizationDirectory>>,
 ) -> Result<ApplicationUseCases, Error> {
     let (project_service, component_service, member_service, permission_service) =
         setup_domain(&db, config)?;
@@ -562,6 +695,7 @@ async fn setup_application(
             org_permission_checker.clone(),
         )
         .with_project_authorization_uow(project_authorization_uow.clone())
+        .with_directory(directory.clone())
         .with_org_scope(org_scope),
     );
 
@@ -588,6 +722,7 @@ async fn setup_application(
             event_publisher.clone(),
             config.service.business.clone(),
         )
+        .with_directory(directory)
         .with_authorization_uow(project_authorization_uow),
     );
 
@@ -670,7 +805,8 @@ fn setup_domain(db: &DbConnectionPool, config: &AppConfig) -> Result<DomainServi
 }
 
 fn setup_repositories(db: &DbConnectionPool) -> RepositoryBundle {
-    let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_read_connection()));
+    // Project ownership and direct membership are authorization inputs.
+    let project_read_repo = Arc::new(ProjectReadRepositoryImpl::new(db.get_write_connection()));
     let project_write_repo = Arc::new(ProjectWriteRepositoryImpl::new(db.get_write_connection()));
     let project_repo = Arc::new(ProjectRepositoryImpl::new(
         project_read_repo,

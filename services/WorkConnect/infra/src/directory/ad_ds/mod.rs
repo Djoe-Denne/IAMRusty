@@ -340,7 +340,7 @@ fn single<'a>(attrs: &'a [StructureTag], name: &[u8]) -> Result<&'a [u8], Failur
     Err(Failure::Denied)
 }
 
-fn guid(raw: &[u8]) -> Result<Uuid, Failure> {
+pub(super) fn guid(raw: &[u8]) -> Result<Uuid, Failure> {
     let id = Uuid::from_bytes_le(raw.try_into().map_err(|_| Failure::Denied)?);
     if id.is_nil() {
         return Err(Failure::Denied);
@@ -348,7 +348,7 @@ fn guid(raw: &[u8]) -> Result<Uuid, Failure> {
     Ok(id)
 }
 
-fn account_sid(raw: &[u8]) -> Result<String, Failure> {
+pub(super) fn account_sid(raw: &[u8]) -> Result<String, Failure> {
     // Only a domain account SID: revision 1, NT authority, S-1-5-21-A-B-C-RID.
     let [1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, tail @ ..] = raw else {
         return Err(Failure::Denied);

@@ -313,7 +313,7 @@ async function requestJson(
   return { status: response.status, value };
 }
 
-async function boundedResponseText(response: Response): Promise<string> {
+async function boundedResponseText(response: Response, limit = 16_384): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return invalidResponse();
   const decoder = new TextDecoder();
@@ -324,7 +324,7 @@ async function boundedResponseText(response: Response): Promise<string> {
       const { done, value } = await reader.read();
       if (done) return text + decoder.decode();
       bytes += value.byteLength;
-      if (bytes > 16_384) {
+      if (bytes > limit) {
         await reader.cancel();
         return invalidResponse();
       }
@@ -721,24 +721,40 @@ export async function browserWorkRequest(keyId: string, path: string, signal: Ab
   if (!/^\/hive\/api\/organizations\/[a-f0-9-]{36}\/work-connections(?:\/[a-z0-9-]+)*$/.test(path)) {
     return invalidResponse();
   }
-  return withDeadline(signal, 10_000, async (deadline) => {
-    const method = change ? "POST" : "GET";
+  return hiveRequest(keyId, path, signal, change?.body, 10_000, 16_384, change);
+}
+
+export async function browserDirectoryRequest(keyId: string, organization: string, signal: AbortSignal, body?: unknown) {
+  if (!uuid.test(organization) || organization === "00000000-0000-0000-0000-000000000000") return invalidResponse();
+  const path = `/hive/api/organizations/${organization}/directory-provisioning`;
+  // Sealed reads have a 30-second source deadline. The bounded report may
+  // contain 4096 group labels plus rules, independently of login responses.
+  return hiveRequest(keyId, path, signal, body, 50_000, 6 * 1024 * 1024);
+}
+
+async function hiveRequest(
+  keyId: string, path: string, signal: AbortSignal, body: unknown, timeoutMs: number, limit: number,
+  change?: { id: string; version: number },
+) {
+  return withDeadline(signal, timeoutMs, async (deadline) => {
+    const method = body === undefined ? "GET" : "POST";
     const proof = await resourceProof(keyId, path, method, deadline);
     const response = await fetch(path, {
       method, signal: deadline, mode: "same-origin", credentials: "same-origin",
       referrerPolicy: "strict-origin", cache: "no-store", redirect: "error",
       headers: {
         Accept: "application/json", DPoP: proof,
-        ...(change ? { "Idempotency-Key": change.id, "Content-Type": "application/json" } : {}),
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(change ? { "Idempotency-Key": change.id } : {}),
         ...(change?.version ? { "If-Match": `"${String(change.version)}"` } : {}),
       },
-      ...(change ? { body: JSON.stringify(change.body) } : {}),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     let value: unknown;
     if (response.ok) {
       if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")
         || !/\bno-store\b/i.test(response.headers.get("cache-control") ?? "")) return invalidResponse();
-      value = JSON.parse(await boundedResponseText(response)) as unknown;
+      value = JSON.parse(await boundedResponseText(response, limit)) as unknown;
     }
     deadline.throwIfAborted();
     return { status: response.status, etag: response.headers.get("etag"), value };

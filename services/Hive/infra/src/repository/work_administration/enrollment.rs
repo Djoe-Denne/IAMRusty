@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 use super::WriterAdministration;
 
+mod policy;
+
 const INTENT_V1: &[u8] = b"hive.directory-enrollment.intent.v1\0";
 
 fn unavailable<T>(_: T) -> EnrollmentError {
