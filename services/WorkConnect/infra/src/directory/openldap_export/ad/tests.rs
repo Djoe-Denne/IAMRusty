@@ -6,6 +6,8 @@ use ldap_client_proto::MessageId;
 use uuid::Uuid;
 use work_connect_domain::provisioning::{Issue, Key, Scope, Snapshot};
 
+mod ldaps;
+
 fn field(tag: u8, data: &[u8]) -> Vec<u8> {
     let len = u16::try_from(data.len()).expect("small fixture");
     let mut buffer = vec![tag];
@@ -22,13 +24,17 @@ fn field(tag: u8, data: &[u8]) -> Vec<u8> {
 }
 
 fn entry(dn: &str, values: &[(&str, &[u8])]) -> Vec<u8> {
+    entry_with_id(1, dn, values)
+}
+
+fn entry_with_id(id: u8, dn: &str, values: &[(&str, &[u8])]) -> Vec<u8> {
     let mut attributes = Vec::new();
     for (name, value) in values {
         let pair = [field(4, name.as_bytes()), field(0x31, &field(4, value))].concat();
         attributes.extend(field(0x30, &pair));
     }
     let body = [field(4, dn.as_bytes()), field(0x30, &attributes)].concat();
-    field(0x30, &[field(2, &[1]), field(0x64, &body)].concat())
+    field(0x30, &[field(2, &[id]), field(0x64, &body)].concat())
 }
 
 fn decode<'a>(frame: &'a [u8], allowed: &[&'static str]) -> Result<Record<'a>, Issue> {

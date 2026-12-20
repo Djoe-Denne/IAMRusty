@@ -99,6 +99,22 @@ export function parseDirectory(value: unknown): Directory {
     report: report(value.report, revision), groups, rules };
 }
 
+function ruleReceipt(value: Record<string, unknown>, change: Extract<Change, { action: "preview" | "confirm" | "revoke" }>,
+  current: Publication): Rule {
+  check(value.result === "rule");
+  const result = rule(value.rule);
+  if (change.action === "preview") {
+    check(!result.confirmed && result.revision === current.revision
+      && result.mapping.group_id === change.mapping.group_id && result.mapping.access === change.mapping.access
+      && result.mapping.project_id === change.mapping.project_id);
+  } else if (change.action === "confirm") {
+    check(result.confirmed && result.id === change.preview_id && result.revision === current.revision);
+  } else {
+    check(!result.confirmed && result.id === change.rule_id);
+  }
+  return result;
+}
+
 export function parseChange(value: unknown, change: Change, current: Directory): Response {
   check(record(value));
   if (change.action === "enroll") {
@@ -117,20 +133,8 @@ export function parseChange(value: unknown, change: Change, current: Directory):
     }
     case "preview":
     case "confirm":
-    case "revoke": {
-      check(value.result === "rule");
-      const result = rule(value.rule);
-      if (change.action === "preview") {
-        check(!result.confirmed && result.revision === current.revision
-          && result.mapping.group_id === change.mapping.group_id && result.mapping.access === change.mapping.access
-          && result.mapping.project_id === change.mapping.project_id);
-      } else if (change.action === "confirm") {
-        check(result.confirmed && result.id === change.preview_id && result.revision === current.revision);
-      } else {
-        check(!result.confirmed && result.id === change.rule_id);
-      }
-      return { result: "rule", rule: result };
-    }
+    case "revoke":
+      return { result: "rule", rule: ruleReceipt(value, change, current) };
     case "check_withdrawal": {
       const { effective, active, associated } = value;
       check(value.result === "withdrawal" && typeof effective === "boolean" && typeof active === "boolean"

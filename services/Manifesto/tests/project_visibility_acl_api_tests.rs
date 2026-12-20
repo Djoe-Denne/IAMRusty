@@ -9,6 +9,8 @@
 mod common;
 #[path = "fixtures/custody.rs"]
 mod custody;
+#[path = "project_visibility_acl_api_tests/directory.rs"]
+mod directory;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
 #[path = "project_visibility_acl_api_tests/protection.rs"]
