@@ -1,10 +1,10 @@
 ---
 id: STORY-033
 title: Connect my enterprise's external KMS
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T14:32:02Z'
+updated_date: '2026-12-20T15:21:49Z'
 labels:
   - enterprise
   - business
@@ -45,4 +45,12 @@ Provider choice and boundaries: see docs/contracts/organization-custody.md and S
 E1–E3: [auth-organization-custody](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) exercised setup by reference, wrong-scope refusal, foreign administrator denial, failed replacement with an active key and a dated, redacted audit. Credentials and provider endpoints are operator inputs only. The Web preview used synthetic data. Final revision and visual review remain open.
 
 Provider-backed controls and the final revision check passed on [ad0a25c9](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599). The user-facing connection and status views await visual acceptance.
+
+2026-12-20: The owner approved the connection and status views with simulated credentials and responses. The [hosted campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565) separately verified the real OpenBao 2.6.2 provider, failed replacement, organization scope and redacted results on merge c36ea9a9.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+An administrator selects a scoped reference, verifies the connection and sees its status. A failed replacement leaves the active binding intact. Provider credentials remain with the operator.
+<!-- SECTION:FINAL_SUMMARY:END -->

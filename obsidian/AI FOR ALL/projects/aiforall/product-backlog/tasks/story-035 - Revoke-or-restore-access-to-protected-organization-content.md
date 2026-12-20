@@ -4,7 +4,7 @@ title: Revoke or restore access to protected organization content
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:33Z'
-updated_date: '2026-12-20T14:32:04Z'
+updated_date: '2026-12-20T15:21:50Z'
 labels:
   - enterprise
   - business
@@ -46,4 +46,6 @@ Withdrawal and recovery qualification tracked in STORY-035.01. No reusable autho
 E2–E4: the [hosted case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50596629738) exercised provider withdrawal between scheduling and execution, no fallback, recovery-only administration, independent availability and positively verified resumption. E1 was demonstrated on deployed project reads, writes, search and restore, and synthetic records only for AI. Independent AI processing remains unverified. Updated merge and visual review remain open.
 
 Freshness correction: [50600215599](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50600215599) passed the hosted run and final revision check. The real provider, project and application backup checks do not prove a separate AI integration. The rendered administration interface also awaits visual acceptance.
+
+2026-12-20: The owner approved the withdrawal, refusal and recovery views in the synthetic gallery. The [deployed provider campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565) confirmed immediate denial, deferred verification and explicit recovery. Independent AI processing remains unverified for E1.
 <!-- SECTION:NOTES:END -->

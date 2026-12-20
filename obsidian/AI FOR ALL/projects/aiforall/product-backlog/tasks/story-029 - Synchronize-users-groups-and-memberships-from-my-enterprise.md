@@ -4,7 +4,7 @@ title: Synchronize users, groups and memberships from my enterprise
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T08:29:59Z'
+updated_date: '2026-12-20T15:21:47Z'
 labels:
   - enterprise
   - business
@@ -52,4 +52,6 @@ E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/ac
 E3: [auth-work-ldap on 65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) distinguished incomplete and completed imports with different writer and authorization outcomes. The administrative Web test also covers unresolved counts and the incomplete state. The proof covers OpenLDAP, with Microsoft qualification still open in STORY-029.02. The base advanced during the hosted campaign.
 
 The independent revision check and all 470 checks passed in [50599380728](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) after updating the base. The tested OpenLDAP and SCIM results are distinct from the pending Microsoft AD DS qualification.
+
+2026-12-20: The owner approved the directory screens, including incomplete import, rule preview and recovery, using synthetic data. The [directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50627584517) passed the OpenLDAP and SCIM checks. Microsoft AD DS remains open in STORY-029.02.
 <!-- SECTION:NOTES:END -->

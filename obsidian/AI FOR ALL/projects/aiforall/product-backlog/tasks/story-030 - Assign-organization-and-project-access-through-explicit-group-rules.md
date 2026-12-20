@@ -1,10 +1,10 @@
 ---
 id: STORY-030
 title: Assign organization and project access through explicit group rules
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-20T08:29:59Z'
+updated_date: '2026-12-20T15:21:47Z'
 labels:
   - enterprise
   - business
@@ -45,4 +45,12 @@ Hive uses an exact administrator grant, version-bound preview, explicit confirma
 E1–E3 verified in [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) and the administrative Web tests. The Administrators label was inert, a stale preview was refused after rename, and the actual organization and Manifesto decisions followed independent support. See STORY-030.01. Rendered review of the directory administration screens is pending.
 
 The [current directory proof](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) passed on c8708cc0, including explicit confirmation, stale preview refusal and independent grant support. The rendered administration interface still awaits user review.
+
+2026-12-20: The owner approved the directory administration gallery, including rule preview and active rules, using synthetic accounts and responses. The [deployed directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50627584517) on merge 848a539b independently verified the explicit mapping, stale preview refusal and overlapping access paths.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Group names grant nothing by themselves. Administrators review and confirm the exact rule. Removing one source of access preserves independent grants unless the person is deactivated.
+<!-- SECTION:FINAL_SUMMARY:END -->

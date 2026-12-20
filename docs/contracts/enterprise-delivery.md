@@ -46,7 +46,8 @@ and protected actions. Keep the standalone bridge pilot separate.
 - **030 E1–3 and 031 E1–4:** current decisions honor overlapping rules and
   independent manual grants. A confirmed withdrawal blocks both sources of
   access. Recovery requires a fresh observation, a matching live IAM link
-  and explicit approval. Human review of the administration screens remains open.
+  and explicit approval. The owner accepted the directory administration
+  screens on 2026-12-20.
 
 **Backend k6 E2E: required** for all examples of 029–031. Observe actual
 authorization after directory and SCIM changes, including pre-existing
@@ -126,7 +127,22 @@ comment. The wording was corrected and all 25 local absence checks passed.
   production queue.
 
 **Backend k6 E2E: required** on the updated candidate with an isolated provider.
-Visual acceptance of the creation and administration screens remains open.
+
+## Visual acceptance and deployed evidence
+
+On 2026-12-20 the owner accepted both Chromium galleries: eight directory
+states and twenty organization protection states. The three appearances at
+360 and 1280 pixels used synthetic accounts, directories and provider
+responses. The review included incomplete imports, rule confirmation,
+recovery, organization creation, partial key loss and continued rotation
+of recoverable data.
+
+The [provider campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50633740565)
+tested merge `c36ea9a9` with all 551 checks passing, including 71 custody
+checks. The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50640209605)
+tested merge `8bbbcea2` with 557 checks passing. Both verified SAN
+restoration, independent cleanup and the final revision. The remaining
+Microsoft and independent data-service requirements stay open.
 
 ## Password verification and transport
 
