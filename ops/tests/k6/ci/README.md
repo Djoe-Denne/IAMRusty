@@ -532,8 +532,8 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   including restoration, `auth-oauth-browser` and any other unassigned cases.
 - `browser-account`: publishes `auth-browser-signup-setup`, then runs
   `auth-provider-link-email`, `auth-profile-email-request`,
-  `auth-profile-email-confirm`, `auth-browser-password-binding`,
-  `auth-browser-recovery-cutoff`, and `auth-browser-totp`.
+  `auth-profile-email-confirm`, `auth-browser-totp`, `auth-browser-password-binding`
+  and `auth-browser-recovery-cutoff`.
 - `enterprise-work`: seeds its own run-scoped signup accounts
   (`publish_case=False`), runs `auth-browser-logout`, `auth-work-organizations`,
   `auth-organization-custody`, the standalone `work-connect-browser` Chromium

@@ -150,7 +150,7 @@ Every cross-VM handoff in the framework follows the same four-step custody patte
 - **Shard partitioning (`campaign.py:shard_cases`)**:
   `jobs.e2e` fans out across three matrix shards (`fail-fast: false`), each provisioning its own isolated Kind cluster, ephemeral CA/PKI, PostgreSQL 15 logical replication pair, and companion deployments (created up front before waiting on rollouts):
   - **`transport-oauth`**: `iam-health`, all three `auth-envoy-san-*` cases, `auth-oauth-browser` (Chromium) and any new case without an explicit assignment.
-  - **`browser-account`**: publishes `auth-browser-signup-setup`, then runs `auth-provider-link-email`, `auth-profile-email-request`, `auth-profile-email-confirm`, `auth-browser-password-binding`, `auth-browser-recovery-cutoff` and `auth-browser-totp`.
+  - **`browser-account`**: publishes `auth-browser-signup-setup`, then runs `auth-provider-link-email`, `auth-profile-email-request`, `auth-profile-email-confirm`, `auth-browser-totp`, `auth-browser-password-binding` and `auth-browser-recovery-cutoff`.
   - **`enterprise-work`**: seeds its own run-scoped signup accounts (`publish_case=False`), runs `auth-browser-logout`, `auth-work-organizations`, `auth-organization-custody`, the standalone `work-connect-browser` Chromium pilot and `auth-work-ldap` (Chromium across OpenLDAP Orion/Nova, SimpleSAMLphp Lyra and Dex Vega).
 - **Per-shard upload**:
   After `campaign.py clean` (`if: always()`), each shard uploads only the 12 allowlisted sanitized files under `campaign/public/` as `k6-e2e-shard-<shard>-<run_id>-<attempt>` (never private logs, kubeconfigs, TLS keys, cookies, or OAuth URLs), plus `k6-packaging-evidence-<shard>-<run_id>-<attempt>`.

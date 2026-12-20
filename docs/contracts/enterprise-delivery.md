@@ -84,7 +84,13 @@ on merge `45526734` passed 16 cases, 478 checks and 459 HTTP requests.
 It covered a rejected intermediate SCIM rename, unchanged ETag, mapped-only
 discovery, overlapping support, withdrawal of project counts and continuation,
 and recovery. The three shard receipts agree on the five producer artifacts.
-The subsequent LDAP change addresses Clippy and needs its own qualification.
+
+The [LDAP correction](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50626705694)
+passed Clippy, coverage, SonarCloud and the final CI gate on `46fc2d15`.
+The [branch workflow](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50627584517)
+tested merge `848a539b` against `d0e75b46`. All 478 checks and 459 requests
+passed, including the unified report, SAN restoration, independent cleanup
+and final revision verification.
 
 ## Organization keys
 
@@ -92,6 +98,13 @@ The [custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50603
 on `29a152f0` passed 17 scenarios and 524 checks, including 52 organization
 checks. See the [custody contract](organization-custody.md) for the provider,
 writer and recovery boundaries. These results belong to that revision.
+
+The [review campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50629433370)
+on merge `3c863265` passed 17 scenarios, 551 checks and 598 HTTP requests.
+All 71 custody checks passed, including interrupted confirmation and
+partial key loss. Its producer ran the PostgreSQL and OpenBao integration
+tests successfully. Two separate Manifesto lexical checks failed on a
+comment. The wording was corrected and all 25 local absence checks passed.
 
 - **032:** the creation API records one immutable choice and requires a
   successful key test before use. Manifesto stores only references for
@@ -103,10 +116,14 @@ writer and recovery boundaries. These results belong to that revision.
   selection cannot displace the current key.
 - **034:** the writer distinguishes preparation from committed versions,
   rewraps recoverable dependencies in batches of four and retains explicit
-  loss. The new conflict and mixed-version cases require fresh evidence.
+  loss. A concurrent update published only the winning revision. The
+  dedicated-key exercise recovered surviving dependencies and refused a
+  complete restore when one copy was lost.
 - **035:** current checks gate protected reads, writes, search, deferred
-  verification and isolated restoration. The tests do not qualify a separate
-  inference service or production queue.
+  verification and isolated restoration. STORY-035.01 E2 covers immediate
+  withdrawal, recovery, isolation, redacted audit and provider request
+  counts. The tests do not qualify a separate inference service or
+  production queue.
 
 **Backend k6 E2E: required** on the updated candidate with an isolated provider.
 Visual acceptance of the creation and administration screens remains open.

@@ -126,9 +126,11 @@ Select provider location and replication regions before activation. Even
 opaque references, activity timing and wrapped keys are subject to residency
 rules. Budget at least one remote operation per object read or write, plus
 metadata and readiness checks. A search over N protected objects can require
-N unwraps. Measure latency, throughput, retries, rate limits and actual
-provider or self-hosting cost separately. Never reduce these costs by
-caching an authorization or a reusable data key. Current authorization
+N unwraps. Each provider call depends on network and provider availability.
+Hive sets a two-second connect timeout and a four-second request timeout
+and disables automatic retries. These are client settings. End-to-end
+latency and metered costs remain unqualified. Never cache an authorization
+or a reusable data key to avoid the provider call. Current authorization
 applies when work is admitted; completed disclosure and already admitted
 in-memory processing cannot be undone by a subsequent refusal.
 
@@ -253,3 +255,19 @@ the complete 17-case catalogue, SAN restoration and both cleanups.
 In the separate native run `it-7982c202b1cf4173b0e3b8127741e6f1`, deliberate
 destruction of an old version made the dependent snapshot unrecoverable;
 loss of connectivity alone left the dependency status undetermined.
+
+The [review campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50629433370)
+tested merge `3c863265` with the five artifacts from producer `50628612360`,
+attempt 1. Its 71 custody checks passed. The two writers agreed on the
+pending revision while Hive could not confirm it. The public response
+withheld project text and the inventory retained the original version.
+After the dispatcher recovered that exact record, a separate edit succeeded.
+The enterprise inventory contained three confirmed revisions and one
+discard decision, with no pending preparation or delivery.
+
+The dedicated organization retained a lost record and a lost backup copy.
+One surviving record and two backup envelopes moved to version three.
+The surviving project remained readable and complete restoration was
+refused. Withdrawal separately blocked a deferred verification until an
+explicit positive check. All three sandboxed browser receipts, SAN
+restoration, independent cleanup and the final revision check passed.
