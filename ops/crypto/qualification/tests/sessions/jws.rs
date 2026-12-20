@@ -1,5 +1,4 @@
-//! RFC 9964 single-signature size and processing comparator. No platform
-//! issuer, endpoint or key registry accepts this laboratory type.
+//! RFC 9964 functional checks for an isolated test issuer.
 use super::admission::{Checked, Current, Snapshot};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 use ml_dsa::{Generate, KeyInit, MlDsa87, Signature, SigningKey, VerifyingKey};
@@ -11,7 +10,6 @@ pub struct Comparator {
     key: SigningKey<MlDsa87>,
     public: VerifyingKey<MlDsa87>,
     header: String,
-    pub jwks_bytes: usize,
 }
 
 impl Comparator {
@@ -34,7 +32,6 @@ impl Comparator {
             key,
             public,
             header,
-            jwks_bytes: jwks.len(),
         })
     }
 

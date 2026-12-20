@@ -4,7 +4,7 @@ title: Exercise profile retirement and cryptographic failure containment
 status: In Progress
 assignee: []
 created_date: '2026-12-08T17:48:55Z'
-updated_date: '2026-12-20T09:36:59Z'
+updated_date: '2026-12-20T10:11:05Z'
 labels: []
 dependencies:
   - STORY-022.04
@@ -34,5 +34,5 @@ E6, E7, E8, E9. Integrate the qualification decisions, capacity and surviving gu
 <!-- SECTION:NOTES:BEGIN -->
 Backend k6 E2E: required for deployed rotation and recovery. Use disposable profiles and offline negative policy tests for rejection and retirement. Preserve all earlier qualification boundaries; unsupported profiles must remain disabled.
 
-Release tests in ops/crypto/qualification/src/bin/sessions/rotation.rs exercised bounded overlap, immediate key replacement, whole-profile retirement, reactivation only at a new epoch and refusal of partial issuance. ops/crypto/test_policy.py exercised mandatory CI policy rejection for changed production inputs. See docs/contracts/cryptography-results.md. This is a test-profile exercise. Separate hardware, backup, live user journeys and the full containment matrix remain unqualified.
+The functional tests in ops/crypto/qualification/tests/sessions/rotation.rs cover bounded overlap, immediate key replacement, whole-profile retirement, reactivation only at a new epoch and refusal of partial issuance. ops/crypto/test_policy.py checks policy rejection against production inputs. Hardware, backups, user journeys and the full containment matrix remain open.
 <!-- SECTION:NOTES:END -->

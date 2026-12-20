@@ -1,4 +1,4 @@
-//! Synthetic writer and proof decisions. No transport, cookie or production issuer.
+//! Synthetic writer and proof decisions for the session conformance tests.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
 use hmac::{Hmac, Mac as _};
 use oodhive_crypto_qualification::paired::{Pins, Purpose, Suite};

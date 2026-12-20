@@ -1,9 +1,6 @@
 //! A test owner selects the only eligible verification keys. Untrusted CMS
 //! bytes and cache entries cannot select an authority or extend overlap.
-use super::{
-    admission::{Checked, Current, Snapshot},
-    full,
-};
+use super::admission::{Checked, Current, Snapshot};
 use oodhive_crypto_qualification::paired::{Pair, Purpose, Suite};
 
 struct Deployment<P: Suite> {
@@ -56,7 +53,10 @@ impl<P: Suite> Deployment<P> {
             }
             prior
         };
-        full(keys, value, state, signed)
+        state.require(value)?;
+        let pins = keys.pins();
+        let content = pins.content(Purpose::Session, value.policy, &value.bytes()?)?;
+        pins.verify(&content, signed)
     }
 }
 

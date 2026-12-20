@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import urllib.request
 
-from measure import SIGNATURES
+from conformance import SIGNATURES
 
 REVISION = "a7f283cdc87d2d6dd93c1bac59e5622c5f9f8324"
 ROOT = f"https://raw.githubusercontent.com/usnistgov/ACVP-Server/{REVISION}/gen-val/json-files/"

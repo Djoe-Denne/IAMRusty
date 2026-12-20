@@ -1,12 +1,10 @@
-"""Disposable session lookup fixture; private data travels only over the local TLS connection and child pipe."""
+"""Functional checks for reference encoding, lookup and retirement on disposable OpenBao."""
 import base64
-from contextlib import contextmanager
 import json
 import secrets
 import sys
-import time
 
-from measure import ROOT, percentiles
+from conformance import ROOT
 
 sys.path.insert(0, str(ROOT / "ops/tests"))
 from custody.openbao import FixtureError, require, temporary_authority
@@ -45,39 +43,28 @@ def request(reference, version):
 
 def lookup(provider, token, reference, version):
     body = request(reference, version)
-    start = time.perf_counter_ns()
     result = provider.request("POST", PATH, body, token=token)
-    elapsed = time.perf_counter_ns() - start
     tag = result["data"]["hmac"]
     require(tag.startswith((f"bao:v{version}:", f"vault:v{version}:")), "lookup version")
     index = base64.b64decode(tag.split(":")[-1], validate=True)
     require(len(index) == 64, "lookup width")
-    return index, elapsed
+    return index
 
 
-def samples(provider, token, size):
+def check_reference(provider, token, size):
     require(size in (32, 64), "reference length")
-    observations = []
-    indices = []
-    for _ in range(11):
-        reference = base64.urlsafe_b64encode(secrets.token_bytes(size)).rstrip(b"=")
-        first, elapsed = lookup(provider, token, reference, 1)
-        second, repeated = lookup(provider, token, reference, 1)
-        require(secrets.compare_digest(first, second) and first not in indices, "lookup correlation")
-        indices.append(first)
-        observations.extend((elapsed, repeated))
+    reference = base64.urlsafe_b64encode(secrets.token_bytes(size)).rstrip(b"=")
     require(len(reference) == (43 if size == 32 else 86), "reference encoding")
-    return b"".join(indices), reference, {
-        "reference_bytes": size, "encoded_bytes": len(reference), "cold_ns": observations[0],
-        "warm": percentiles(observations[1:]), "lookup_ns": observations,
-    }
+    index = lookup(provider, token, reference, 1)
+    require(secrets.compare_digest(index, lookup(provider, token, reference, 1)), "lookup correlation")
+    return reference, index
 
 
 def rollover(provider, token, reference):
-    first, _ = lookup(provider, token, reference, 1)
+    first = lookup(provider, token, reference, 1)
     provider.rotate(KEY)
-    next_id, _ = lookup(provider, token, reference, 2)
-    during, _ = lookup(provider, token, reference, 1)
+    next_id = lookup(provider, token, reference, 2)
+    during = lookup(provider, token, reference, 1)
     require(secrets.compare_digest(during, first) and not secrets.compare_digest(next_id, first),
             "lookup overlap")
     permission(provider, False)
@@ -86,27 +73,24 @@ def rollover(provider, token, reference):
     provider.request("POST", f"transit/keys/{KEY}/config",
                      {"min_encryption_version": 2, "min_decryption_version": 2})
     provider.request("POST", PATH, request(reference, 1), token=token, status=(400,))
-    active, _ = lookup(provider, token, reference, 2)
+    active = lookup(provider, token, reference, 2)
     require(secrets.compare_digest(active, next_id), "current lookup after retirement")
 
 
-@contextmanager
-def experiment():
+def main():
     with temporary_authority() as (provider, _, _):
         token = provision(provider)
-        first, reference, small = samples(provider, token, 32)
-        second, _, large = samples(provider, token, 64)
-        summary = {"lookup": [small, large], "provider": "OpenBao 2.6.2"}
-        yield (first, second), summary
+        reference, first = check_reference(provider, token, 32)
+        _, second = check_reference(provider, token, 64)
+        require(not secrets.compare_digest(first, second), "independent references")
         rollover(provider, token, reference)
-        summary.update(overlap=True, refusal=True, retirement=True)
+    print(json.dumps({"provider": "OpenBao 2.6.2", "reference_bytes": [32, 64],
+                      "overlap": True, "refusal": True, "retirement": True}))
 
 
 if __name__ == "__main__":
     try:
-        with experiment() as (_, summary):
-            pass
-        print(json.dumps(summary))
+        main()
     except FixtureError as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

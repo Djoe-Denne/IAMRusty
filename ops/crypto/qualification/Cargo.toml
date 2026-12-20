@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
-description = "Disposable cryptographic conformance and capacity measurements"
+description = "Isolated cryptographic conformance and interoperability checks"
 
 [workspace]
 

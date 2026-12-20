@@ -48,7 +48,7 @@ function Resolve-ItTestBinary {
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'iam' -and
         $Binary -cin @(
             'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
-            'auth_totp', 'auth_password_authority', 'auth_login_capacity',
+            'auth_totp', 'auth_password_authority',
             'auth_email_password', 'auth_complete_registration', 'auth_password_reset',
             'browser_recovery_race', 'jwks', 'sqs_event_routing_tests', 'user',
             'internal_provider_token', 'password_reset_cooldown',
@@ -85,7 +85,7 @@ if ($IamOpenApi) {
 }
 $testThreads = Resolve-ItTestThreads $env:AIFORALL_IT_TEST_THREADS
 $testBinary = Resolve-ItTestBinary -Suites $Suite -Binary $TestBinary
-$usesTransit = $testBinary -cin @('organization_custody', 'auth_password_authority', 'auth_login_capacity')
+$usesTransit = $testBinary -cin @('organization_custody', 'auth_password_authority')
 if ($usesTransit) {
     if (-not $env:OODHIVE_TEST_BAO -or $env:OODHIVE_TEST_BAO -cnotmatch '^[A-Za-z]:[\\/]' -or
         -not (Test-Path -LiteralPath $env:OODHIVE_TEST_BAO -PathType Leaf)) {
@@ -356,13 +356,6 @@ try {
                 $cargoArgs = @(
                     'test', '--locked', '-p', 'iam-service', '--test', 'auth_password_reset',
                     'iam_openapi_contract', '--', '--ignored', '--exact'
-                )
-                & cargo @cargoArgs 2>&1
-            }
-            elseif ($testBinary -ceq 'auth_login_capacity') {
-                $cargoArgs = @(
-                    'test', '--locked', '--release', '-p', 'iam-service', '--test', 'auth_login_capacity',
-                    'authenticated_read_and_login_capacity', '--', '--ignored', '--exact', '--nocapture'
                 )
                 & cargo @cargoArgs 2>&1
             }

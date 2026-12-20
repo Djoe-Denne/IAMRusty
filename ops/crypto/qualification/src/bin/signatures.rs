@@ -12,7 +12,6 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Instant,
 };
 use zeroize::Zeroizing;
 
@@ -148,8 +147,8 @@ where
     root.close().map_err(|_| "public fixture cleanup")
 }
 
-fn measure<K, S>(
-    generate: impl Fn() -> K,
+fn check_signature<K, S>(
+    generate: impl FnOnce() -> K,
     algorithm: &str,
     bytes: usize,
     cross: bool,
@@ -160,35 +159,24 @@ where
     S: SignatureEncoding,
 {
     let payload = message();
-    let mut keygen = Vec::new();
-    let mut sign = Vec::new();
-    let mut verify = Vec::new();
-    for _ in 0..if cross { 1 } else { 11 } {
-        let start = Instant::now();
-        let signing = generate();
-        let public = signing.verifying_key();
-        keygen.push(start.elapsed().as_nanos());
-        let start = Instant::now();
-        let signature = signing.try_sign(&payload).map_err(|_| "sign")?;
-        sign.push(start.elapsed().as_nanos());
-        drop(signing);
-        if signature.encoded_len() != bytes {
-            return Err("wrong wire size");
-        }
-        let start = Instant::now();
-        public.verify(&payload, &signature).map_err(|_| "verify")?;
-        verify.push(start.elapsed().as_nanos());
-        let mut unrelated = payload;
-        unrelated[0] ^= 1;
-        if public.verify(&unrelated, &signature).is_ok() {
-            return Err("wrong message accepted");
-        }
-        if cross {
-            interop(algorithm, &public, &signature)?;
-        }
+    let signing = generate();
+    let public = signing.verifying_key();
+    let signature = signing.try_sign(&payload).map_err(|_| "sign")?;
+    drop(signing);
+    if signature.encoded_len() != bytes {
+        return Err("wrong wire size");
+    }
+    public.verify(&payload, &signature).map_err(|_| "verify")?;
+    let mut unrelated = payload;
+    unrelated[0] ^= 1;
+    if public.verify(&unrelated, &signature).is_ok() {
+        return Err("wrong message accepted");
+    }
+    if cross {
+        interop(algorithm, &public, &signature)?;
     }
     report(&json!({
-        "algorithm": algorithm, "keygen_ns": keygen, "sign_ns": sign, "verify_ns": verify,
+        "algorithm": algorithm,
         "verified": true, "interop":cross, "signature_bytes": bytes, "message_bytes":payload.len(),
     }))
 }
@@ -202,7 +190,7 @@ fn run() -> Checked<()> {
     };
     macro_rules! slh {
         ($p:ty, $size:expr) => {
-            measure::<_, slh_dsa::Signature<$p>>(
+            check_signature::<_, slh_dsa::Signature<$p>>(
                 || slh_dsa::SigningKey::<$p>::new(&mut rand::rng()),
                 name,
                 $size,
@@ -211,7 +199,7 @@ fn run() -> Checked<()> {
         };
     }
     match name {
-        "ML-DSA-87" => measure::<_, ml_dsa::Signature<MlDsa87>>(
+        "ML-DSA-87" => check_signature::<_, ml_dsa::Signature<MlDsa87>>(
             ml_dsa::SigningKey::<MlDsa87>::generate,
             name,
             4627,

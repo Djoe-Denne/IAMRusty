@@ -95,9 +95,9 @@ or is cancelled. The worker deadline is 12 seconds; each provider call
 allows two seconds for connection establishment within four seconds total.
 These are component bounds, not an end-to-end response guarantee.
 
-**Capacity limitation accepted for this delivery (2026-12-20).** The
-two-worker software profile falls short of 60 eligible logins/s on the
-[measured host](cryptography-results.md#sustained-password-verification).
+**Known limitation (2026-12-20).** The owner accepts the current
+two-worker restriction. The 60 successful logins/s objective remains
+unqualified and belongs to the separate STORY-036.
 An established session can read its account without acquiring a password
 worker. The default HTTP admission pool has eight permits for rate-limited
 operations, including password sign-in. Its default 60-second window
@@ -105,7 +105,6 @@ allows 30 attempts per source, 10 per account and 60 browser challenges
 per source. Clients sharing a source also share its budgets. A challenge
 and a signed account read are separate requests. Check the effective
 deployment configuration before sizing a particular installation.
-STORY-022.07 tracks improvements under the existing security policy.
 
 Metadata is checked before work and after the MAC operation. A normal
 write or verification therefore makes three provider calls. The provider
@@ -157,10 +156,6 @@ Only the selected provider test binary enables its ignored test in CI.
 `session_writer_concurrency` covers competing upgrades, changes and
 disablement. The hosted `auth-browser-password-binding` scenario exercises
 the gateway and independent credential authority.
-
-The separate opt-in `auth_login_capacity` target measures direct IAM
-requests with [explicit fixture budgets](cryptography-qualification.md#iam-sign-in-and-authenticated-reads).
-It is a local measurement and does not run as a hosted capacity gate.
 
 References: [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html),
 [OpenBao Transit API](https://openbao.org/docs/2.6.x/api/secret/transit/),

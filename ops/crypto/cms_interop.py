@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from measure import SIGNATURES
+from conformance import SIGNATURES
 
 
 class FixtureError(Exception):

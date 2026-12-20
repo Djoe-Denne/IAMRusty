@@ -4,8 +4,7 @@ STORY-022, baseline `4280ea35b97204eeee46a1064acb33484824f2b6`,
 RustyCog `3c712be9259f6a7c89aed6fd1a12da967da6c68e`. The owner selected
 **524288 KiB per Argon2id operation**. This overrides the open memory
 choice in the [qualification plan](../plans/story-022-security-max-qualification.md).
-Other memory bands are controls in a disposable experiment. An unsupported
-deployment must fail closed. There is no production deployment, credential
+An unsupported deployment must fail closed. There is no production deployment, credential
 backfill or legacy acceptance period in this exercise.
 
 ## Reproducible inventory
@@ -21,11 +20,6 @@ secret files, lockfile contents, vendored code and the experiment harness
 are outside this lexical pass. Review the resolved versions in `Cargo.lock`
 and the SDK pin separately. The scanner cannot attest remote policy,
 dynamic dispatch or the effective settings of a running peer.
-
-The staged delivery on `c0e48de4` inspected 1,840 inputs and matched
-981 files, including 446 fixtures. Relative to the earlier 1,838-input
-candidate, both additional matches are the local IAM capacity test and
-its observation helper. The application policy check covered 964 inputs.
 
 ### Owners and trust boundaries
 
@@ -125,41 +119,22 @@ remains outstanding.
   the sensitive MAX gate. HQC remains a tracking item. A provider with
   unverified key custody or negotiation remains unqualified.
 
-## Frozen experiment envelope
+## Functional qualification
 
-The current [IAM verifier candidate](password-verifier.md) is a separate
-fresh-install change. See [component results](cryptography-results.md)
-for the measurements and the boundaries that remain unqualified.
+The [IAM verifier](password-verifier.md) targets fresh installations.
+See the [conformance record](cryptography-results.md) for verified
+behavior and remaining limitations. Performance work belongs to the
+separate STORY-036. GitHub CI must not run performance tests.
 
-The only targets are disposable local processes and the repository's
-authorized isolated test fixtures. Windows 11 build 26300, Ryzen 9 9950X
-(16 cores, 32 logical CPUs), two 32 GiB DDR5 modules configured at 6000,
-native Rust 1.99.1, Windows MSVC x64, default OS scheduling. Record actual
-versions and admission counts per attempt. No cloud fees are incurred by
-the local provider. Electricity, operator, storage and hardware acquisition
-prices are unknown. Report CPU time per completion, operations and bytes;
-never turn unknown prices into a zero-cost estimate. No hardware counters
-or firmware state are inferred from the nominal DIMM rate.
-
-1. Use generated disposable keys, fresh random salts and fixed non-secret
-   message shapes. The workload label is `oodhive-022-v1`. Check correctness
-   before measuring. Do not emit passwords, verifiers, inputs to the MAC
-   service, authorization values, keys or provider responses. Capture
-   only timings, sizes, counters, versions and closed errors.
-2. Measure release software Argon2id v19, 16-byte salt, 32-byte output,
-   64/128/256/512/1024/2048 MiB, passes 1/2/3 and lanes 1/2/4. These
-   include the two [RFC 9106 controls](https://www.rfc-editor.org/rfc/rfc9106.html#section-4).
-   Include allocation and cleanup. Record a cold operation and at least
-   ten further samples per combination. The application candidate is
-   512 MiB with no variable memory from input. Compare work throughput
-   separately from hardware DRAM traffic. Use a fixed worker limit,
-   explicit rejection before expensive work, and an isolated MAC service.
-3. Use the same release build, CPU and 1,024-byte context-bound message
-   for ML-DSA-87 and category-5 SLH-DSA SHAKE-256s/256f and SHA2-256s/256f.
-   Record key generation, signing and verification separately. Verify
-   independent OpenSSL fixtures and published controls. For each pair
-   require independent keys and the same exact message. A successful
-   component measurement alone cannot authorize an application format.
+1. Use disposable keys, fresh random salts and public or synthetic inputs
+   in isolated fixtures. Do not emit passwords, verifiers, inputs to the
+   MAC service, authorization values, keys or private provider responses.
+2. Verify the [RFC 9106 section 5.3 control](https://www.rfc-editor.org/rfc/rfc9106.html#section-5.3).
+   The installed profile keeps fixed memory, bounded admission, workspace
+   erasure and a separate MAC authority.
+3. Check each ML-DSA-87 and category-5 SLH-DSA variant against independent
+   OpenSSL fixtures and published controls. Require independent keys and
+   signatures over the same message for each pair.
 4. Compare opaque references of 32 and 64 random bytes. Bind a candidate
    authorization to its purpose, profile, issuer, audience, subject,
    authorization ID, session lookup, browser key, account and policy epochs,
@@ -167,60 +142,20 @@ or firmware state are inferred from the nominal DIMM rate.
    authority; retired keys, wrong purpose, stale state, incomplete issuance
    and unavailable authorities must deny. Cache results never extend
    authority. No real account data or bearer credentials are used.
-5. Target 60 successful eligible logins/s with P95 ≤1,000 ms. Count every offered
-   operation including refusals and timeouts. Separately measure cold
-   and warm latency, CPU, peak process working set and memory bandwidth
-   where observable. A component run is a screening measurement. Full
-   capacity qualification requires three two-minute warmups followed by
-   ten-minute steady runs, overload and recovery under the common
-   login/renewal/read mix. Insufficient capacity, missing hardware,
-   incomplete interop or a missing measurement yields **unqualified**.
-   Do not reduce the requested memory or remove a required check to pass.
-6. Repeat in a clean deployment through the browser-bound API. Retain the
+5. Verify a clean deployment through the browser-bound API. Retain the
    existing account, factor, recovery, renewal, revocation and gateway
    decisions. **Backend k6 E2E: required** for changed deployed behavior.
    Use separate local evidence for the inventory, provider and algorithms.
    Capture a failed run and its correction as separate results.
 
-### Password component workload (fixed before the first run)
+### Isolated session conformance
 
-Use the release `iam-service` test target `password_capacity`. The controller
-`ops/crypto/capacity.py` has no target URL or credential input. The fixture
-creates a fresh account identifier, fixed synthetic input, independent salt
-and real disposable OpenBao 2.6.2 Transit authority for each process. The
-four-thread Tokio runtime invokes the installed verifier in process. Timing
-includes the provider's metadata checks, MAC verification and workspace
-erasure. The scheduler has no queue: a ticket late by a full interval counts
-as missed, a full worker pool sheds it immediately, and nothing retries it.
-
-Use 1, 2, 4 and 8 worker pilots (3 s at 60/s, 12 s at 60/s, 2 s at
-120/s). For the two-worker deployment profile perform three separate trials
-of 120 s at 60/s, 600 s at 60/s and 10 s at 120/s. Drain each phase; report
-in-window completions and total completions through drain separately.
-Require a successful cold control, a successful verification after overload
-and refusal with MAC access withdrawn. Count all offered tickets, outcomes
-and dispatch lag. Durations use nearest-rank percentiles. Observe total
-process CPU and peak working set before acknowledging the test result.
-Neither includes the provider's process. Physical memory bandwidth, traffic
-outside the host, the browser, database, factors, signing, liveness and
-authorization are outside this component screen. No component result can
-qualify the end-to-end envelope.
-
-The initial Windows pilots missed 112–118 of 240 overload dispatch
-deadlines with the Tokio timer. Keep those observations separate. A second
-driver uses native deadline waits on the producer thread, with no change
-to the host timer configuration, offer rate, deadline for counting a miss,
-worker limits or outcome checks. Repeat the pilots before the steady runs.
-
-### Isolated session comparison
-
-The test owner generates eleven independent references per width. The
+The fixture generates one independent reference per width. The
 lookup service sees `oodhive:lab:session-lookup:v1`, a zero byte, four
 big-endian version bytes and the unpadded base64url reference. A separate
 TLS OpenBao identity can request only the `session-lookup` HMAC-SHA-512
-operation. The in-memory verifier receives only the resulting 64-byte
-indices. Repeating the lookup must give the same result. After the
-comparison, verify version overlap, denied use, retirement of version 1
+operation. The result is a 64-byte index. Repeating the lookup must
+give the same result. Verify version overlap, denied use, retirement of version 1
 and continued version 2 lookup. No raw reference is recoverable from the
 index to re-index an absent client; require reauthentication at retirement.
 
@@ -245,47 +180,6 @@ checks; a corrupt entry is refused. Recheck proof, factor, committed state,
 current scope, policy, account epoch, profile, key status, expiry and
 checkpoint independently at every use.
 
-The model uses controlled writer and proof decisions and the same eleven
-lookup results per width across all modes. Compare issue, full check,
-cache fill, positive read and cache-unavailable processing separately.
-Physical storage, live browser proof generation, login, permission
-propagation and gateway transport are outside this model. The real browser
+The model uses synthetic writer, index and proof inputs. The real browser
 keeps its existing 32-byte opaque reference and proof contract. No public
 bearer route or alternate production session format is introduced.
-
-### IAM sign-in and authenticated reads
-
-STORY-022.07 starts with a local diagnostic. Use the `auth_login_capacity`
-release test, one native IAM TLS listener, eight Tokio threads, the
-PostgreSQL testcontainer, a fixture event publisher and a separate real
-OpenBao 2.6.2 process. Set up 16 synthetic verified accounts with no
-enrolled factor. Establish 128 independent sessions, including an initial
-read for each one. The native client implements the browser protocol;
-there is no Web rendering, public gateway or external network in this test.
-The test does not measure an enrolled user's MFA journey or the replica
-path. It must not be used to qualify the deployed service.
-
-Keep the eight HTTP permits and two STANDARD workers. One source generates
-all traffic. In this fixture alone, use one-second rate windows for 180
-source attempts, 10 per account and 4,096 challenges. These values allow
-the test to distinguish capacity from per-source policy. Never use these
-budgets to describe the default service or change deployed limits.
-
-- Use waves of 1, 4, 8, 16, 32, 64 and 128 sessions. Run at least ten
-  waves and at least 128 observations per width. Measure challenge, proof
-  creation, GET and confirmed identity together. In a separate sweep,
-  obtain each fresh proof first and time the synchronized GETs alone.
-  Record HTTP entries, status categories and peak handlers from router
-  entry to response creation. Include I/O waits. Count any proof or
-  identity failure; client wave size and peak handlers are separate.
-- Offer 60 new password sign-ins/s for ten seconds. Repeat for five
-  seconds with ten waves of 32 established readers at 500 ms intervals.
-  No retries. Count missed dispatches and drain all operations. Record
-  issuance and first protected read from the scheduled start, including
-  proof creation. Require the issued cookie, expected identity, successful
-  independent read and matching writer session delta. Record HTTP 429 and
-  503 separately. A 503 alone cannot identify a specific internal cause.
-- Verify that established reads overlapped password handlers and that an
-  additional sign-in and protected read succeed after pressure. Quantiles
-  use successful observations; report all denominators and failures
-  separately. Sequential waves do not establish maximum sustained throughput.
