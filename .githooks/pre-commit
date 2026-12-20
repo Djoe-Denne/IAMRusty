@@ -10,5 +10,14 @@ if ! git diff --cached --quiet -- Cargo.lock ':(glob)**/Cargo.toml' .github/ci/i
     fi
 fi
 
+if ! git diff --cached --quiet -- ops/tests/k6/scenarios/catalog.json ops/tests/k6/ci/campaign.py ops/tests/k6/ci/reporting.py ops/ci/pipeline.py ops/ci/budget_check.py .github/workflows/ci.yml .github/workflows/ci-coverage.yml .github/workflows/k6-e2e.yml ':(glob)**/tests/*.rs'; then
+    echo "Checking mechanical CI shard budgets and workflow invariants..."
+    if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+        python3 -B ops/ci/budget_check.py
+    else
+        python -B ops/ci/budget_check.py
+    fi
+fi
+
 echo "Checking Rust formatting with cargo fmt..."
 cargo fmt --all -- --check

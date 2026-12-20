@@ -249,7 +249,7 @@ def save_images(tags, path):
                     child.wait(timeout=10)
 
 
-def package(acquired, source, output):
+def package(acquired, source, output, *, local_daemon=False):
     output = Path(output)
     require(output.is_absolute() and not output.exists(), "PACKAGING_OUTPUT_EXISTS")
     output.mkdir(mode=0o700)
@@ -283,9 +283,13 @@ def package(acquired, source, output):
             tag, identity, abi_receipt = results[role]
             record.update(image_id=identity, tag=tag, abi=abi_receipt)
             tags.append(tag)
-        archive = output / "images.tar.gz"
-        save_images(tags, archive)
-        provenance["archive_sha256"] = sha(archive)
+        if local_daemon:
+            provenance["archive_mode"] = "local_daemon"
+            provenance["archive_sha256"] = None
+        else:
+            archive = output / "images.tar.gz"
+            save_images(tags, archive)
+            provenance["archive_sha256"] = sha(archive)
         provenance["qualification"] = "PACKAGING_AND_ABI_ONLY_NOT_E2E"
     except Refused as error:
         provenance["failure"] = str(error)
@@ -306,9 +310,11 @@ def main():
     parser.add_argument("--acquired", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--local-daemon", action="store_true",
+                        help="Keep verified images in the local Docker daemon without writing images.tar.gz")
     args = parser.parse_args()
     try:
-        package(args.acquired, args.source, args.output)
+        package(args.acquired, args.source, args.output, local_daemon=args.local_daemon)
     except Refused as error:
         raise SystemExit("Verified image packaging failed: " + str(error)) from None
     except Exception:

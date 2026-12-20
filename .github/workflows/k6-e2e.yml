@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [transport-oauth, browser-account, enterprise-work]
+        shard: [transport-oauth, browser-account, browser-protection, enterprise-custody, enterprise-ldap]
     outputs:
       pr_number: ${{ steps.pr.outputs.pr_number }}
       target_sha: ${{ steps.pr.outputs.target_sha }}
@@ -128,7 +128,7 @@ jobs:
         env:
           APP_SOURCE: ${{ steps.pr.outputs.target_sha != '' && '.k6-pr-source' || '.' }}
         run: >-
-          python3 -B ops/tests/k6/ci/package.py
+          python3 -B ops/tests/k6/ci/package.py --local-daemon
           --acquired "$RUNNER_TEMP/k6-e2e-private/acquired" --source "$GITHUB_WORKSPACE/$APP_SOURCE"
           --output "$RUNNER_TEMP/k6-e2e-private/packaged"
 
@@ -168,6 +168,7 @@ jobs:
           k6_entry="$(python3 -B -c 'import json; print(json.load(open("ops/tests/k6/config/tools.lock.json"))["k6"]["executable"])')"
           export AIFORALL_K6="$RUNNER_TEMP/k6-e2e-private/browser/$k6_entry"
           test -x "$AIFORALL_K6"
+          python3 -B ops/ci/budget_check.py
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_scenario_*.py'
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_pr_qualification.py'
 
@@ -233,7 +234,7 @@ jobs:
           retention-days: 7
 
   report:
-    name: Merge 3 Kind shards and project unified Allure report
+    name: Merge 5 Kind shards and project unified Allure report
     needs: e2e
     if: ${{ always() && !cancelled() && ( !(inputs.pr_qualification || inputs.pr_number != '') || needs.e2e.outputs.admitted == 'success' ) }}
     runs-on: ubuntu-24.04
@@ -282,7 +283,7 @@ jobs:
           digest-mismatch: error
           path: ${{ runner.temp }}/k6-e2e-shards
 
-      - name: Merge and cross-check all 3 shard receipts without mutating raw evidence
+      - name: Merge and cross-check all 5 shard receipts without mutating raw evidence
         id: merge
         working-directory: ${{ needs.e2e.outputs.target_sha != '' && '.k6-pr-source' || '.' }}
         env:
@@ -341,7 +342,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Require all 3 Kind shards and the unified evidence to pass after publishing diagnostics
+      - name: Require all 5 Kind shards and the unified evidence to pass after publishing diagnostics
         if: ${{ always() && (needs.e2e.result != 'success' || steps.report.outputs.e2e_status != 'passed') }}
         run: exit 1
 

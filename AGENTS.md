@@ -30,6 +30,11 @@
   authorize data deletion or environment resets.
 - Use the [Rust architecture check](docs/guides/agent-workflows.md#rust-architecture-check)
   for placement and dependency diagnostics.
+- Run the mechanical CI shard-budget check (`python3 -B ops/ci/budget_check.py`)
+  whenever adding or expanding k6 E2E scenarios (`catalog.json`), Rust
+  integration test targets (`services/*/tests/`), or CI workflows. Never raise
+  ceilings in `ops/ci/budget_check.py` to silence a violation without explicit
+  user approval; split heavy scenarios or add and rebalance shards instead.
 
 ## Explore and verify
 
