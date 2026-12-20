@@ -4,7 +4,7 @@ title: Sign in through my organization's OpenID Connect provider
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T00:42:24Z'
+updated_date: '2026-12-20T06:15:27Z'
 labels:
   - enterprise
   - business
@@ -34,7 +34,7 @@ References: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - I select my organization's provider and return to my destination after it confirms my identity and oodhive completes the required checks.
+- [x] #1 E1 - I select my organization's provider and return to my destination after it confirms my identity and oodhive completes the required checks.
 - [ ] #2 E2 - A changed email does not change my linked account. Identical subject identifiers from different issuers do not link accounts. First use offers explicit signup or linking.
 - [ ] #3 E3 - Cancellation, provider failure or an unconfirmed response opens no session. Signing in alone grants no organization membership, project access or administrative role.
 <!-- AC:END -->
@@ -43,4 +43,6 @@ References: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1
 
 <!-- SECTION:NOTES:BEGIN -->
 Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+
+E1: [hosted k6 50588054831](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588054831) on ec648a51, test merge 7ccaa3e5, CI producer 50587546628 attempt 1. Dex issued the identity using its synthetic upstream. Chromium confirmed Test, unlinked refusal, explicit linking, local TOTP, exact account at the requested destination, other-organization denial and logout. All 128 auth-work-ldap checks, sandbox, writer correlation, SAN restoration and cleanup passed. This run does not qualify a Windows device.
 <!-- SECTION:NOTES:END -->
