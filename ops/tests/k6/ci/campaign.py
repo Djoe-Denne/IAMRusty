@@ -2,6 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from functools import partial
 from hashlib import sha256
 import json
@@ -1145,11 +1146,16 @@ class Campaign:
             require(grant == "organization:read", "E2E_WORK_NOVA_PERMISSION")
             self.require_projection(organization, "member_joined")
 
-        def advance():
-            self.require_projection(other, "member_joined")
-            lab.advance()
+        def advance(phase):
+            if phase == "managed":
+                self.require_projection(other, "member_joined")
+                lab.advance()
+                outage.enter_context(lab.withhold_next())
+            else:
+                require(phase == "resume", "E2E_DIRECTORY_PHASE")
+                outage.close()
 
-        with directory_phases(self, verify_test_only, verify_membership, advance) as phases:
+        with ExitStack() as outage, directory_phases(self, verify_test_only, verify_membership, advance) as phases:
             write_json(path, dict(run_id=run, owner=owner, organization=organization, other=other,
                                   archive_org=archive, archive_admin=self.archive_admin, managed=lab.inputs(),
                                   directory_password=password, directory_phases=phases, **slot))

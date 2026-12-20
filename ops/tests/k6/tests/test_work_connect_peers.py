@@ -146,7 +146,7 @@ class DirectoryPhaseTests(unittest.TestCase):
                 self.assertEqual(self.post(fixture, index), 403)
         checked.assert_called_once_with()
         verified.assert_called_once_with()
-        advanced.assert_called_once_with()
+        self.assertEqual([item.args for item in advanced.call_args_list], [("managed",), ("resume",)])
 
     @patch.object(peers, "_Directory")
     def test_outage_without_verified_restoration_is_not_complete(self, directory):

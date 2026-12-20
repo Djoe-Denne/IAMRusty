@@ -93,10 +93,48 @@ class DirectoryFixtureTests(unittest.TestCase):
             self.assertNotIn(material.control, json.dumps(instance.inputs()))
             campaign.forward.assert_called_once_with("scim", 18450, 8443)
 
+    def test_the_same_sealed_peer_is_restored_even_on_failure_or_missing_evidence(self):
+        run = uid(12)
+        org = uid(13)
+        for outcome in ("interrupted", "stale", "client-error", "lost-ack"):
+            with self.subTest(outcome=outcome), patch.object(lab, "_DirectoryEndpoint") as endpoint:
+                peer = endpoint.return_value
+                instance = lab.DirectoryLab.__new__(lab.DirectoryLab)
+                instance.campaign = Mock()
+                instance.db = "disposable"
+                instance.generations = [{}, {"manifest": {"export_id": run}}]
+                instance.bindings = [{}, {}, {"scope": {"organization": org}}]
+                instance.campaign.sql.return_value = "0" if outcome == "stale" else "1"
+                if outcome == "lost-ack":
+                    peer._exec.side_effect = [Refused("ack unavailable"), b""]
+
+                def exercise():
+                    with instance.withhold_next():
+                        peer._endpoint.assert_called_once_with(False)
+                        if outcome == "client-error":
+                            raise Refused("client")
+                if outcome == "interrupted":
+                    exercise()
+                else:
+                    with self.assertRaisesRegex(Refused, {"stale": "INTERRUPTION", "client-error": "client",
+                                                         "lost-ack": "ack unavailable"}[outcome]):
+                        exercise()
+                endpoint.assert_called_once_with(instance.campaign, "sealed-next")
+                peer._endpoint.assert_called_with(True)
+                self.assertEqual(peer._exec.call_count, 2)
+                self.assertEqual(peer._exec.call_args_list[0].args, ("mkdir", "/run/k6-offline"))
+                self.assertIn("rmdir /run/k6-offline", peer._exec.call_args_list[-1].args[-1])
+                if outcome in ("interrupted", "stale"):
+                    statement = instance.campaign.sql.call_args.args[0]
+                    for expected in (run, org, "Incomplete", "Interrupted", "attempt IS NULL"):
+                        self.assertIn(expected, statement)
+                else:
+                    instance.campaign.sql.assert_not_called()
+
     def test_directory_proof_has_a_bounded_case_only_allowance(self):
         catalog = evidence.CATALOG
-        self.assertEqual(len(catalog[evidence.LDAP_CASE]["checks"]), 206)
-        self.assertEqual(catalog[evidence.LDAP_CASE]["requests"], 124)
+        self.assertEqual(len(catalog[evidence.LDAP_CASE]["checks"]), 209)
+        self.assertEqual(catalog[evidence.LDAP_CASE]["requests"], 131)
         for name, case in catalog.items():
             with self.subTest(case=name):
                 self.assertLessEqual(len(case["checks"]), 256 if name == evidence.LDAP_CASE else 128)

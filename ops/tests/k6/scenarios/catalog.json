@@ -406,7 +406,7 @@
       "phase": "Chromium",
       "lifecycle": "work-ldap",
       "timeout_seconds": 540,
-      "requests": 124,
+      "requests": 131,
       "checks": {
         "browser-version": "functional",
         "public-web-login": "functional",
@@ -576,6 +576,9 @@
         "scim-import-unresolved": "functional",
         "project-owned-by-organization": "functional",
         "directory-next-generation": "functional",
+        "sealed-incomplete": "functional",
+        "sealed-prior-access-retained": "functional",
+        "sealed-endpoint-restored": "functional",
         "sealed-deactivation": "functional",
         "sealed-live-session-denied": "functional",
         "scim-trusted-correlation": "functional",

@@ -4,7 +4,7 @@ title: Sign in through my organization's SAML provider
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T06:15:14Z'
+updated_date: '2026-12-20T06:29:06Z'
 labels:
   - enterprise
   - business
@@ -34,7 +34,7 @@ References: [SAML 2.0](https://www.oasis-open.org/standard/saml/)
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 E1 - After I choose the connection, complete provider sign-in and satisfy the required local checks, I return to my original page or home.
-- [ ] #2 E2 - The same stable identity returns to my linked account after a name or email change. A first-time identity follows explicit signup or linking. An email match alone never links, moves or merges accounts.
+- [x] #2 E2 - The same stable identity returns to my linked account after a name or email change. A first-time identity follows explicit signup or linking. An email match alone never links, moves or merges accounts.
 - [ ] #3 E3 - Cancellation, an unavailable provider or a response that cannot be verified for this connection and attempt opens no session. I can retry or choose another available method.
 <!-- AC:END -->
 
@@ -44,4 +44,6 @@ References: [SAML 2.0](https://www.oasis-open.org/standard/saml/)
 Delivery baseline 17a686b8: reuse the SP and issuer-scoped IAM flow. Backend k6 E2E: required for E1–E3 through auth-work-ldap with an independent SimpleSAMLphp IdP. Unverified until the deployed journey passes.
 
 E1: [hosted k6 50588054831](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588054831) on ec648a51, test merge 7ccaa3e5, CI producer 50587546628 attempt 1. SimpleSAMLphp supplied the signed response. Chromium confirmed Test, refusal before linking, explicit association, local TOTP before any session, the requested account page, denial in the other organization and confirmed logout. All 128 auth-work-ldap checks, sandbox, writer correlation, SAN restoration and cleanup passed. Separate evidence covers attribute continuity and interruptions.
+
+E2: the independent SimpleSAMLphp rotation test in STORY-026.01 preserved the stable subject across a mail change. [The deployed browser case](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) refused the unlinked identity and required a separate owner confirmation before returning that person to the existing account. Only Nova's explicit signup created an account. No vendor credential was stored.
 <!-- SECTION:NOTES:END -->

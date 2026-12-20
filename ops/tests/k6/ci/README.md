@@ -242,7 +242,13 @@ No email, name or `externalId` enters that decision. Two immutable OpenLDAP
 fixtures use independent read credentials, sealed markers, stable UUIDs and
 an expected projection computed from the producer's LDIF. The operator
 switches the controller to the second export and new correlation together
-using a UID-checked, run-owned configuration change.
+using a UID-checked, run-owned configuration change. On the first attempt,
+the second export is deliberately unready. The administrator must see
+`incomplete` with the previous publication and no effective withdrawal.
+The same browser must retain the original grant. The parent verifies the
+interrupted attempt on the writer and restores readiness on the same Pod
+before the retry. Failure paths also restore readiness. Neither export
+accepts directory writes.
 
 Require an explicit group preview and confirmation, an inert privileged
 name, independent justifications, loss of the final supporting grant,
@@ -252,7 +258,7 @@ recovery against newer positive evidence and a new login through Altair.
 The parent correlates writer effects including blocks and consumed permits.
 This fixture does not establish Microsoft AD DS or managed-device behavior.
 
-The expanded case declares 206 checks and 124 k6 HTTP requests. It has a
+The expanded case declares 209 checks and 131 k6 HTTP requests. It has a
 540-second process deadline including the owned controller rollout. The
 previous 360-second envelope covered only the sign-in flow. The parent
 continues to require exactly one passing observation per declared check.

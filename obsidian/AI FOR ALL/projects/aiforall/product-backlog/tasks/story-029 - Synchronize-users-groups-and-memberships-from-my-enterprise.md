@@ -4,7 +4,7 @@ title: Synchronize users, groups and memberships from my enterprise
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T00:53:18Z'
+updated_date: '2026-12-20T06:29:08Z'
 labels:
   - enterprise
   - business
@@ -34,10 +34,10 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [SCIM schema](ht
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - I can select one authoritative source per population. An overlapping source cannot silently take ownership. No changes are written back to the enterprise directory.
-- [ ] #2 E2 - Users, groups and memberships reflect confirmed changes. Renames and duplicate deliveries do not create duplicates. Synchronization alone neither signs someone in nor silently links a personal account.
+- [x] #1 E1 - I can select one authoritative source per population. An overlapping source cannot silently take ownership. No changes are written back to the enterprise directory.
+- [x] #2 E2 - Users, groups and memberships reflect confirmed changes. Renames and duplicate deliveries do not create duplicates. Synchronization alone neither signs someone in nor silently links a personal account.
 - [ ] #3 E3 - I can distinguish a successful synchronization from an incomplete one and see changes and unresolved entries. Missing data in a partial read is not a confirmed removal.
-- [ ] #4 E4 - A synchronized identity can receive its intended access only after a trusted association with the correct person. Ambiguous matches remain unresolved, including identical email addresses.
+- [x] #4 E4 - A synchronized identity can receive its intended access only after a trusted association with the correct person. Ambiguous matches remain unresolved, including identical email addresses.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -46,4 +46,6 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [SCIM schema](ht
 STORY-029.02 draft evidence: E1 has writer-level source conflict tests and a read-only OpenLDAP candidate; public authority selection remains unverified. E2 has reducer, PostgreSQL, and sealed OpenLDAP reader evidence; no deployed synchronization journey is qualified. E3 has reader-level incomplete detection; administrative visibility is pending. E4 still depends on trusted IAM association and explicit Hive access attribution. No parent acceptance criterion was changed or checked.
 
 17a686b8: reuse the existing writer, ordered reducer and durable withdrawal rules. Add a private, source-bound SCIM 2.0 profile with retry receipts and conditional edits. Backend k6 E2E: required for provisioning and isolation. The provider observation cannot prove a Hive access decision.
+
+E1, E2 and E4: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527), 202/202 auth-work-ldap checks. Three populations used distinct bindings, overlapping ownership was refused, two sealed read-only LDAP generations and 15 SCIM changes were observed, and an unresolved identity remained unassociated until the exact trusted correlation. The next run adds an interrupted export and a separate read of the previous effective state for E3.
 <!-- SECTION:NOTES:END -->

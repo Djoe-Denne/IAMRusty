@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-20T06:16:05Z'
+updated_date: '2026-12-20T06:29:04Z'
 labels:
   - enterprise
   - epic
@@ -68,4 +68,6 @@ References: [Account and trust domains](../../../../../../docs/adr/0305-account-
 Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
 
 Enterprise browser access: [CI 50587546628](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50587546628) and [hosted k6 50588054831](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588054831), attempt 1, ec648a51 + 37a5ea7f tested as 7ccaa3e5. All 16 cases, 388 named checks and 345 expected HTTP requests passed. This includes both federated logouts, recovery cutoff, the Chromium sandbox and writer checks. SAN restoration, package and campaign cleanup passed. The new browser interruption checks, directory and key custody extensions require their own current verdicts. The Microsoft and independent content integration limits remain open.
+
+Directory deployment: [hosted k6 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527), attempt 1, e68fbe79 + 37a5ea7f tested as afea7257. All 16 cases, 463 checks and 450 HTTP requests passed. The writer reported three managed sources, two confirmed targets, 15 SCIM changes, two sealed publications, three withdrawals, one recovery and zero open work sessions. Sandbox, SAN restoration, package and campaign cleanup passed. CI 50587546551 separately failed the OAuth cleanup observer; the next revision isolates that actor. The Microsoft profiles, additional interruption tests and organization protection require their own evidence.
 <!-- SECTION:NOTES:END -->
