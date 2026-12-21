@@ -8,12 +8,37 @@ and return 404. Use hyphens in header names: the HTTP/1 listener returns
 400 for a name containing an underscore. Requests have 15 seconds to arrive
 and a 30-second stream idle limit.
 
-The first HTTP filter buffers at most **16,384 bytes** of request body,
-including whitespace and UTF-8 encoding, before any Check call. This applies
-to every route, including public routes. A larger request returns 413.
+The first HTTP filter buffers at most **16,384 bytes** of request body by
+default, including whitespace and UTF-8 encoding, before any Check call.
+Public routes share this default. A larger request returns 413.
 Reduce the body before retrying. An endpoint can impose a smaller limit.
 Adding a larger route requires a documented contract and a bounded
 `BufferPerRoute` with coverage in every relevant profile.
+
+The [WorkConnect SAML form](../../../services/WorkConnect/http/src/lib.rs)
+accepts **524,288 bytes** including form encoding. The disposable WorkConnect
+gateway applies this limit to `POST /work-connect/northwindsso/acs` in the
+pilot and `POST /work-connect/lyra/acs` in the enterprise profile. For an
+already registered local SAML instance, use an exact method and literal
+path, select the `work-connect` cluster and allowlist the slug as described
+in the [native launcher guide](../kind-minimal.md). The following fragment
+shows the buffer setting for an existing route; retain all applicable
+authentication, transport and response controls:
+
+```yaml
+match:
+  path: /work-connect/lyra/acs
+  headers: [{name: ':method', string_match: {exact: POST}}]
+route: {cluster: work-connect}
+typed_per_filter_config:
+  envoy.filters.http.buffer:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+    buffer: {max_request_bytes: 524288}
+```
+
+The [SCIM contract](../../../docs/contracts/scim.md) uses a separate private
+HTTPS path. Its group PATCH limit is **65,536 bytes**. Keep SCIM outside
+the public gateway. No public SCIM buffer exception is permitted.
 
 References for the pinned Envoy 1.31.2:
 [HTTP connection manager](https://www.envoyproxy.io/docs/envoy/v1.31.2/api-v3/extensions/filters/network/http_connection_manager/v3/http_connection_manager.proto.html),

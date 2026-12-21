@@ -228,6 +228,18 @@ impl Wire<'_> {
         key: Uuid,
         etag: Option<&str>,
     ) -> Result<Response> {
+        let body = (!body.is_null()).then(|| body.to_string());
+        self.write_encoded(method, path, body, key, etag).await
+    }
+
+    async fn write_encoded(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        key: Uuid,
+        etag: Option<&str>,
+    ) -> Result<Response> {
         let mut request = self
             .client
             .request(method, format!("{}/{path}", self.base))
@@ -236,10 +248,10 @@ impl Wire<'_> {
         if let Some(tag) = etag {
             request = request.header(header::IF_MATCH, tag);
         }
-        if !body.is_null() {
+        if let Some(body) = body {
             request = request
                 .header(header::CONTENT_TYPE, "application/scim+json")
-                .body(body.to_string());
+                .body(body);
         }
         let response = request.send().await?;
         ensure!(response
@@ -327,8 +339,32 @@ impl Wire<'_> {
         ensure!(resource(self.get(&path).await?).await?.0 == original);
         let remove = json!({"schemas":[PATCH],"Operations":[
             {"op":"remove","path":format!("members[value eq \"{id}\"]")}]});
+        // Keep one valid group mutation and vary only legal JSON whitespace.
+        let mut bounded = remove.to_string();
+        let padding = (64_usize * 1024)
+            .checked_sub(bounded.len())
+            .context("SCIM fixture exceeds the request budget")?;
+        bounded.extend(std::iter::repeat_n(' ', padding));
+        ensure!(bounded.len() == 64 * 1024);
+        let oversized = self
+            .write_encoded(
+                Method::PATCH,
+                &path,
+                Some(format!("{bounded} ")),
+                Uuid::new_v4(),
+                Some(&etag),
+            )
+            .await?;
+        ensure!(oversized.status() == StatusCode::BAD_REQUEST);
+        ensure!(resource(self.get(&path).await?).await?.0 == original);
         let updated = self
-            .write(Method::PATCH, &path, &remove, Uuid::new_v4(), Some(&etag))
+            .write_encoded(
+                Method::PATCH,
+                &path,
+                Some(bounded),
+                Uuid::new_v4(),
+                Some(&etag),
+            )
             .await?;
         let (empty, latest) = resource(updated).await?;
         ensure!(empty["members"] == json!([]));

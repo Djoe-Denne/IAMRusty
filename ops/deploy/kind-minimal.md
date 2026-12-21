@@ -21,13 +21,24 @@ déjà servir des conteneurs Linux : le lanceur ne le démarre/redémarre pas.
 Les builds Linux sont des images de livraison Kind, pas des tests de développement.
 Un seul lancement/build Cargo à la fois ; laisser les **24 jobs** du dépôt.
 
-For an enabled Envoy deployment, install the
-[Windows amd64 yq v4.55.1 binary](https://github.com/mikefarah/yq/releases/tag/v4.55.1)
-as `yq.exe` on PATH or set `AIFORALL_YQ` to its absolute path. The launcher
-checks the release SHA-256 before parsing. It uses yq only for local YAML
-decoding. It passes no private configuration to Helm. To check the parser
-against synthetic input without starting the lab, run
-`& ./ops/tests/test-kind-local-ingress.ps1` from the repository root.
+For an enabled Envoy deployment, use
+[`yq_windows_amd64.exe` from yq v4.55.1](https://github.com/mikefarah/yq/releases/tag/v4.55.1).
+Run `& ./ops/deploy/kind-local-yq.ps1 -Pin` once with that version on PATH
+or set `AIFORALL_YQ` to its absolute path for this command. Clear the override
+after pinning. This copies a verified binary into the checkout's ignored
+`.tmp/tools/yq/v4.55.1/windows_amd64/` directory. The decoder resolver checks
+the explicit override first, then the pinned copy, then PATH. A package
+manager upgrade on PATH leaves the pinned copy intact. A wrong digest fails
+closed; no automatic download or fallback occurs after a mismatch.
+The [resolver](kind-local-yq.ps1) checks the Windows x64 release hash on
+every use. Keep the executable out of Git.
+
+Run `& ./ops/tests/test-kind-local-ingress.ps1` from the repository root
+for an offline check with synthetic inputs. Validation uses local YAML
+decoding and keeps private inputs out of Helm. Errors identify the rule,
+for example `document`, `authority`, `request-buffer`, `route-buffer` or
+`route-idle-timeout`. Check the corresponding setting in the private file;
+never paste the file or a decoder error into CI logs or support reports.
 
 Tous les inputs privés restent **hors checkout/contexte Docker**, par exemple :
 
@@ -109,7 +120,12 @@ de compte externe et ne qualifie ni OAuth ni l'autorisation organization-signer.
   listener, chain, HTTP manager and virtual host. Include `127.0.0.1` and
   `envoy-mesh` (readiness Host); `localhost` and
   `envoy-mesh.aiforall-local-full.svc.cluster.local` are optional.
-  Leave the buffer enabled on all routes. The launcher rejects incompatible
+  Leave the buffer enabled on all routes. Only an exact SAML POST to a
+  registered ACS may use the [larger per-route limit](mesh/public-routes.md#request-limits).
+  Set `KIND_LOCAL_SAML_SLUGS` to the comma-separated registered names
+  (for example `lyra,northwindsso`) for such a configuration. The default
+  permits no overrides. This setting does not register routes or providers.
+  The launcher rejects incompatible
   inputs before a rebuild of an existing lab and rechecks the exact Secret
   payload before applying it. It never rewrites existing private files.
 - ext-authz : fournir notamment `EXT_AUTHZ_AUDIENCE`, `EXT_AUTHZ_JWKS_URL` HTTPS,

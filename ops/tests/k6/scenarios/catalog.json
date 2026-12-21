@@ -553,6 +553,7 @@
         "northwind-public-key": "functional",
         "northwind-signature": "functional",
         "northwind-identity": "functional",
+        "northwindsso-bounded-large-assertion": "functional",
         "northwindsso-return": "functional",
         "northwindsso-code": "functional",
         "northwindsso-discovery": "functional",

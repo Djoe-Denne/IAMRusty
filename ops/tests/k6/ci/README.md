@@ -586,6 +586,11 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   authority, header syntax and both sides of the 16 KiB request limit.
   It uses a read-only health route and the protected method fallback, then
   verifies that a fresh connection still serves the `/login` HTML entry.
+  The WorkConnect pilot sends an assertion with 80 synthetic entitlements.
+  Chromium must observe exactly one successful POST redirect from the
+  registered ACS with a request body over 16 KiB and at most 512 KiB.
+  [Request.size()](https://grafana.com/docs/k6/latest/javascript-api/k6-browser/request/size/)
+  supplies the length. The published check contains no assertion contents.
 - `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
   then runs `auth-provider-link-email`, `auth-profile-email-request`,
   and `auth-profile-email-confirm`.

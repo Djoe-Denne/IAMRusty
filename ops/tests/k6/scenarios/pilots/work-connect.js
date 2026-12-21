@@ -61,10 +61,15 @@ function observeReturn(page, issuer, callback, cancel) {
     postCount: 0, postStatus: null, redirectMatches: false, callbackResponses: 0,
   };
   const locationReads = [];
+  const assertionSizes = [];
   const returned = new Promise((resolve) => {
     page.on('response', (response) => {
       const url = response.url();
       const request = response.request();
+      if (url === `${issuer}/acs` && request.method() === 'POST' && response.status() === 303) {
+        // Retain a length only. Never copy or publish an assertion.
+        assertionSizes.push(Promise.resolve(request.size()).then(({ body }) => body, () => 0));
+      }
       if (cancel && url === `${issuer}/ldap` && request.method() === 'POST') {
         observed.postCount += 1;
         observed.postStatus = response.status();
@@ -79,7 +84,7 @@ function observeReturn(page, issuer, callback, cancel) {
       }
     });
   });
-  return { returned, observed, locationReads };
+  return { returned, observed, locationReads, assertionSizes };
 }
 
 async function waitForReturn(returned) {
@@ -142,6 +147,11 @@ async function journey(slug, cancel) {
       }
     }
     if (!returned) throw new Error('WORK_BROWSER_RETURN_FAILED');
+    if (slug === 'northwindsso') {
+      const sizes = await Promise.all(observation.assertionSizes);
+      expect('northwindsso-bounded-large-assertion',
+        sizes.length === 1 && sizes[0] > 16 * 1024 && sizes[0] <= 512 * 1024);
+    }
     const pairs = returnFields(returned, callback);
     const fields = Object.fromEntries(pairs);
     expect(cancel ? 'cancel-return' : `${slug}-return`, fields.state === state && pairs.length === 2);
