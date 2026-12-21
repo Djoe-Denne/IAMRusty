@@ -387,6 +387,12 @@ def domain_sign_in(env, inputs, run_id):
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
     require(result.returncode == 0 and cache.is_file() and cache.stat().st_uid == os.getuid()
             and cache.stat().st_mode & 0o077 == 0, "E2E_AD_DOMAIN_SIGN_IN")
+    # Resolve the one service principal while the client can reach the TCP
+    # forward. The provider still requires a fresh browser Negotiate exchange.
+    service = "HTTP/work-dex.aiforall-local-full.svc.cluster.local@EXAMPLE.ORG"
+    ticket = subprocess.run(["/usr/bin/kvno", "-q", service], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+    require(ticket.returncode == 0, "E2E_AD_SERVICE_TICKET")
 
 
 def end_domain_sign_in(runtime):

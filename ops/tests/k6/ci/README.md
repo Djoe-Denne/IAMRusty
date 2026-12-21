@@ -607,9 +607,13 @@ Require an interrupted read, unchanged access, a complete restart, effective
 withdrawal and an unrelated organization control.
 
 The managed browser container uses a private, non-forwardable Kerberos
-ticket obtained from the run's KDC via TCP loopback port 18452. The browser
+ticket obtained from the run's KDC via TCP loopback port 18452. Before
+Chromium starts, [kvno](https://web.mit.edu/kerberos/krb5-1.20/doc/user/user_commands/kvno.html)
+requests the provider's HTTP service ticket in that private cache. The browser
 allowlist contains only the provider. A cookie-free readiness endpoint
 initializes [Linux Chromium's GSSAPI support](https://github.com/chromium/chromium/blob/main/chrome/browser/net/system_network_context_manager.cc#L230-L259).
+Allow the cold network service to settle on this endpoint only. Never
+repeat the OIDC transaction. Every callback requires its own negotiation.
 Chromium can restart its network service without its network sandbox for
 Kerberos; retain the container controls, renderer sandbox and witness checks.
 Do not install this policy on a workstation. At the provider, Apache

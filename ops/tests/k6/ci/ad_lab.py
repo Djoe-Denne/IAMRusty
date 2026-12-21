@@ -184,7 +184,17 @@ def run(campaign, accounts, case, expected):
                               organization=organization, other=other, directory_password=seed["password"],
                               directory_phases=phases, source=dict(binding_id=scope["population"], profile_id=scope["source"]),
                               **{k: slot[k] for k in ("registration", "connection", "issuer", "second", "oidc")}))
-        campaign.scenario(case)
+        try:
+            campaign.scenario(case)
+        except Exception:
+            process = state["process_evidence"].get(case)
+            if process is not None:
+                try:
+                    process["provider_readiness"] = samba_lab.readiness_status(campaign, provider)
+                    campaign.publish("processes.json", state["process_evidence"])
+                except Exception:
+                    process["provider_readiness"] = None
+            raise
     advance("closed")
     faults = peer._exec("cat", "/run/ad/faults").decode("ascii").splitlines()
     facts = verify_peer(observations, faults, callbacks, samba_lab.callback_status(campaign, provider))

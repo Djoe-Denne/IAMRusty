@@ -224,6 +224,16 @@ def read_san_response(path, run_id, case):
     return value
 
 
+def read_domain_readiness(path, run_id):
+    flags = {"initial_clean", "clean", "marker"}
+    value = read_response_receipt(path, run_id, evidence.AD_CASE, flags | {"first"})
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    if type(value["first"]) is not int or not 100 <= value["first"] <= 599:
+        return None
+    return value
+
+
 def read_factor_logout_response(path, run_id, case):
     value = read_response_receipt(path, run_id, case, {"duration_ms", "no_store", "sets_cookie"})
     if (value is None or type(value["duration_ms"]) is not int or not 0 <= value["duration_ms"] <= 30_000
@@ -849,6 +859,11 @@ class Campaign:
                 if case == evidence.CUSTODY_CASE and child.cleanup is True:
                     from custody_lab import failure_observation
                     process["custody_observation"] = failure_observation(self)
+                if case == evidence.AD_CASE and child.cleanup is True:
+                    process["domain_readiness"] = read_domain_readiness(
+                        output / "private/summary.json.domain.json", self.state["run_id"])
+                    process["federation_observation"] = read_federation_observation(
+                        output / "private/summary.json.federation.json", self.state["run_id"], case)
                 if record["lifecycle"] == "san" and child.cleanup is True:
                     observed = read_san_response(output / "private/summary.json.san.json", self.state["run_id"], case)
                     if observed is not None:

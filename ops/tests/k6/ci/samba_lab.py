@@ -91,11 +91,24 @@ def integrated_provider(config, credential, person, crt, key):
             "httpd.conf": template.replace("__AD_PERSON__", person)}
 
 
-def callback_status(campaign, uid):
+def _provider_log(campaign, uid, path):
     pod = campaign.pod("dex")
     require(pod["metadata"]["uid"] == uid, "E2E_SAMBA_PROVIDER_ID")
-    raw = campaign.r.k(["exec", pod["metadata"]["name"], "-c", "negotiate", "--",
-                        "/bin/sh", "-ec", 'test "$K6_PROVIDER_UID" = "$1"; cat /tmp/kerberos-status',
-                        "status", uid], timeout=8)
+    require(path in ("/tmp/kerberos-status", "/tmp/kerberos-ready-status"), "E2E_SAMBA_LOG")
+    return campaign.r.k(["exec", pod["metadata"]["name"], "-c", "negotiate", "--",
+                         "/bin/sh", "-ec", 'test "$K6_PROVIDER_UID" = "$1"; head -c 513 "$2"',
+                         "status", uid, path], timeout=8)
+
+
+def readiness_status(campaign, uid):
+    """Only HTTP statuses and presence of Negotiate; never read credentials or request URLs."""
+    raw = _provider_log(campaign, uid, "/tmp/kerberos-ready-status")
+    require(len(raw) <= 512 and re.fullmatch(rb"(?:[1-5][0-9]{2} [-1]\n){0,16}", raw),
+            "E2E_SAMBA_READINESS_STATUS")
+    return [{"status": int(line[:3]), "negotiate": line[4:] == b"1"} for line in raw.splitlines()]
+
+
+def callback_status(campaign, uid):
+    raw = _provider_log(campaign, uid, "/tmp/kerberos-status")
     require(0 < len(raw) <= 512 and re.fullmatch(rb"(?:(?:401|30[237])\n)+", raw), "E2E_SAMBA_HTTP_STATUS")
     return [int(line) for line in raw.splitlines()]

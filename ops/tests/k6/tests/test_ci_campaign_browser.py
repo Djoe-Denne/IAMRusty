@@ -44,6 +44,27 @@ def runtime(root):
 
 
 class ResultTests(unittest.TestCase):
+    def test_domain_readiness_contains_only_run_bound_statuses_and_flags(self):
+        import samba_lab
+        observed = dict(first=401, initial_clean=True, status=200, clean=True, marker=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "domain.json"
+            sample = dict(case=c.AD, run_id=RUN, **observed)
+            path.write_text(json.dumps(sample))
+            self.assertEqual(campaign.read_domain_readiness(path, RUN), observed)
+            for change in (dict(case=c.LDAP), dict(run_id="f" * 32), dict(first=11),
+                           dict(clean=1), dict(marker="true"), dict(extra="private")):
+                path.write_text(json.dumps(sample | change))
+                self.assertIsNone(campaign.read_domain_readiness(path, RUN))
+        with patch.object(samba_lab, "_provider_log", return_value=b"401 -\n200 1\n") as read:
+            self.assertEqual(samba_lab.readiness_status(None, "owned"), [
+                {"status": 401, "negotiate": False}, {"status": 200, "negotiate": True},
+            ])
+            for raw in (b"401 private\n", b"401 1\n" * 17, b"600 -\n", b"401 0\n"):
+                read.return_value = raw
+                with self.assertRaises(b.Refused):
+                    samba_lab.readiness_status(None, "owned")
+
     def test_interrupted_saml_requires_a_pair_and_an_empty_writer_after_expiry(self):
         sql = Mock(return_value="2")
         self.assertEqual(campaign.abandoned_saml(sql, "owned"), 2)

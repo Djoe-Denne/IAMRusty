@@ -49,6 +49,9 @@ RequestHeader unset X-Forwarded-For early
 RequestHeader unset X-Forwarded-Host early
 RequestHeader set X-Forwarded-Proto "https"
 SetEnvIf Request_URI "^/dex/callback/kerberos$" kerberos_callback
+SetEnvIf Request_URI "^/kerberos-ready$" kerberos_ready
+SetEnvIfNoCase Authorization "^Negotiate " negotiate_attempt=1
+CustomLog /tmp/kerberos-ready-status "%>s %{negotiate_attempt}e" env=kerberos_ready
 CustomLog /tmp/kerberos-status "%>s" env=kerberos_callback
 <LocationMatch "^/(dex/callback/kerberos|kerberos-ready)$">
     AuthType GSSAPI

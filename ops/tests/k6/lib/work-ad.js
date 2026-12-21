@@ -60,17 +60,26 @@ async function configure(fixture, h, provider) {
 }
 
 async function domainReady(provider, h) {
-  // On Linux the first Negotiate challenge initializes Chromium's GSSAPI
-  // support. Neither request enters Dex or shares a browser context with IAM.
+  // A fresh Linux profile can restart Chromium's network service after the
+  // first Negotiate challenge. Only the cookie-free readiness endpoint may
+  // wait for that transition. Never retry a sign-in or an OIDC callback.
   const url = provider.issuer.replace(/\/dex$/, '/kerberos-ready');
   const probe = () => inBrowser(async (page, context) => {
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 5000 });
     const ready = await page.evaluate(() => document.body.textContent === 'ready');
-    return { status: response.status(), ready, clean: (await context.cookies()).length === 0 };
+    return { status: response.status(), ready, clean: page.url() === url && (await context.cookies()).length === 0 };
   });
   const first = await probe();
-  const active = await probe();
-  h.expect('kerberos-domain-ready', first.clean && [401, 200].includes(first.status)
+  if (first.status === 401) await new Promise(resolve => setTimeout(resolve, 250));
+  let active = await probe();
+  for (const delay of [500, 1000]) {
+    if (!active.clean || active.status !== 401) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    active = await probe();
+  }
+  h.observeDomain({ first: first.status, initial_clean: first.clean, status: active.status,
+    clean: active.clean, marker: active.ready });
+  h.expect('kerberos-domain-ready', first.clean && (first.status === 401 || (first.status === 200 && first.ready))
     && active.clean && active.status === 200 && active.ready);
 }
 
