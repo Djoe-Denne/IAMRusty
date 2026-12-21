@@ -86,6 +86,7 @@ fn cipher(key: &DataKey) -> Result<RandomizedNonceKey, VaultError> {
 
 impl<A> BoundRecord<A> {
     /// Opaque provider context. The same bytes authenticate the payload.
+    #[must_use]
     pub const fn context(&self) -> &[u8; 32] {
         &self.context
     }

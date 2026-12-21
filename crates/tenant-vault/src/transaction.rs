@@ -61,11 +61,13 @@ impl<A: TenantAuthority> VerifiedTenantCap<A> {
 
 impl<A> ScopedTenantTxn<A> {
     /// The organization attached to this transaction.
+    #[must_use]
     pub const fn organization(&self) -> Uuid {
         self.cap.organization
     }
 
     /// Borrow the initialized transaction, never the underlying pool.
+    #[must_use]
     pub const fn transaction(&self) -> &DatabaseTransaction {
         &self.transaction
     }
