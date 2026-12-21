@@ -3,9 +3,10 @@ id: STORY-040.02
 title: >-
   Replace static S2S tokens with short-lived X.509 mTLS peer SAN allowlists in
   rustycog-http
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
+updated_date: '2026-12-21T22:04:52Z'
 labels:
   - security
   - technical
@@ -49,3 +50,9 @@ Retire all static shared service-to-service header secrets across the workspace 
 - [ ] #1 E1 - rustycog-http enforces per-route TLS peer X.509 SAN allowlists (< 1 µs on pooled HTTP/2 connections) and rejects x-principal-iss / x-principal-sub headers from any peer SAN other than envoy-mesh with 403.
 - [ ] #2 E2 - All five static shared S2S header tokens are removed from service code and deployment manifests, and live certificate rotation (TTL <= 1 h) completes with zero dropped requests and exported expiry telemetry.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Short-lived workload PKI and isolated hive-address mTLS identity merged via PR #169 (8fe9bba4, CI 54/54 PASS, SonarCloud PASS) and qualified end-to-end in hosted /k6-e2e run 50897208958. E1/E2 remain open for full per-route SAN enforcement across services and parity-gated retirement of the five static S2S header tokens.
+<!-- SECTION:NOTES:END -->
