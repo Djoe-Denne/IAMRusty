@@ -5,6 +5,7 @@ use crate::runtime::{
     wait_for_background_failure, OwnedTaskAbortGuard,
 };
 use axum::Router;
+use delivery_envelope::OpeningKey;
 use readiness::{
     attach_ready, create_signaled_multi_queue_event_publisher, ComponentStatus, ReadinessProbe,
     SignaledPublisher,
@@ -69,6 +70,7 @@ impl TelegraphApp {
         Box::pin(Self::new_with_outbound(
             config,
             TelegraphOutboundOverrides::default(),
+            None,
         ))
         .await
     }
@@ -76,6 +78,7 @@ impl TelegraphApp {
     async fn new_with_outbound(
         config: TelegraphConfig,
         outbound: TelegraphOutboundOverrides,
+        delivery_key: Option<OpeningKey>,
     ) -> Result<Self, anyhow::Error> {
         info!("Starting Telegraph service and initializing components");
 
@@ -85,12 +88,8 @@ impl TelegraphApp {
         let db_pool = Box::pin(DbConnectionPool::new(&config.database)).await?;
         let db_write = db_pool.get_write_connection();
         info!(
-            "Database connection pool initialized with {} read replicas",
-            if config.database.read_replicas.is_empty() {
-                0
-            } else {
-                config.database.read_replicas.len()
-            }
+            replicas = config.database.read_replicas.len(),
+            "Database pool initialized"
         );
 
         let (notification_service, signaled_publisher) =
@@ -111,7 +110,7 @@ impl TelegraphApp {
             info!(status = ?signaled_publisher.status, "Telegraph outbox dispatch suspended; intentions remain durable");
             None
         };
-        let communication_factory = setup_communication_factory(&config)?;
+        let communication_factory = setup_communication_factory(&config, delivery_key)?;
         let event_handler_config = EventHandlerConfig {
             event_mapping: setup_event_mapping(&config)?,
         };
@@ -403,12 +402,32 @@ fn setup_reset_delivery_gate(
 
 fn setup_communication_factory(
     config: &TelegraphConfig,
+    delivery_key: Option<OpeningKey>,
 ) -> Result<Arc<CommunicationFactory>, anyhow::Error> {
     let template_service: Arc<dyn TemplateService> = Arc::new(
         TeraTemplateService::new(config.communication.template.clone())
             .map_err(|e| anyhow::anyhow!("Failed to create template service: {e}"))?,
     );
-    let event_extractor: Arc<dyn EventExtractor> = Arc::new(JsonEventExtractor::new());
+    let mut keys = Vec::new();
+    if let Some(key) = delivery_key {
+        keys.push(key);
+    } else if let Some(path) = &config.delivery_private_key_file {
+        keys.push(OpeningKey::read(path)?);
+    }
+    if let Some(path) = &config.delivery_previous_key_file {
+        anyhow::ensure!(
+            !keys.is_empty(),
+            "A retiring key requires a current delivery key"
+        );
+        keys.push(OpeningKey::read(path)?);
+    }
+    if keys.is_empty() {
+        tracing::warn!("Private email delivery unavailable: missing receiver key");
+    }
+    let event_extractor: Arc<dyn EventExtractor> = Arc::new(JsonEventExtractor::with_delivery(
+        keys,
+        config.invitation_landing_url.as_deref(),
+    )?);
     let descriptor_dir = std::path::PathBuf::from(&config.communication.template.descriptor_dir);
     Ok(Arc::new(CommunicationFactory::new(
         template_service,
@@ -438,6 +457,9 @@ fn setup_event_mapping(
                 })?
                 .modes
                 .clone();
+            if telegraph_domain::is_private_delivery(event_name) && modes != ["email"] {
+                anyhow::bail!("Private delivery events require email-only routing");
+            }
             info!("Adding event mapping for event: {event_name} with modes: {modes:?}");
             event_mapping.insert(event_name.clone(), modes);
         }
@@ -475,6 +497,7 @@ fn setup_permission_checker(
 pub struct AppBuilder {
     config: TelegraphConfig,
     outbound: TelegraphOutboundOverrides,
+    delivery_key: Option<OpeningKey>,
 }
 
 /// Outbound capabilities supplied by the monolith composition root.
@@ -492,6 +515,7 @@ impl AppBuilder {
             outbound: TelegraphOutboundOverrides {
                 reset_delivery_gate: None,
             },
+            delivery_key: None,
         }
     }
 
@@ -501,12 +525,24 @@ impl AppBuilder {
         self
     }
 
+    /// Supply the private receiver capability directly in isolated compositions.
+    #[must_use]
+    pub const fn with_delivery_key(mut self, key: OpeningKey) -> Self {
+        self.delivery_key = Some(key);
+        self
+    }
+
     /// Build the Telegraph application
     ///
     /// # Errors
     ///
     /// Returns an error when [`TelegraphApp::new`] fails.
     pub async fn build(self) -> Result<TelegraphApp, anyhow::Error> {
-        Box::pin(TelegraphApp::new_with_outbound(self.config, self.outbound)).await
+        Box::pin(TelegraphApp::new_with_outbound(
+            self.config,
+            self.outbound,
+            self.delivery_key,
+        ))
+        .await
     }
 }

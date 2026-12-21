@@ -213,6 +213,13 @@ impl IAMRustyApp {
         self.http_security.directory_enrollment_fence()
     }
 
+    #[must_use]
+    pub fn verified_address(
+        &self,
+    ) -> Option<Arc<dyn iam_domain::port::verified_address::VerifiedAddressAuthority>> {
+        self.http_security.verified_address()
+    }
+
     /// Organization-signer application façade (ADR-0306 `InProcess` injection).
     ///
     /// Present when JWT/signing registry was wired at build time. Callers in the
@@ -462,6 +469,7 @@ fn install_oauth_state_secret(config: &AppConfig) -> Result<()> {
 async fn open_iam_signing_pool<EP>(
     config: &AppConfig,
     event_publisher: Arc<EP>,
+    delivery_available: bool,
     signing_keys: &[iam_domain::entity::signing_key::SigningKey],
 ) -> Result<IamSigningPool>
 where
@@ -491,7 +499,7 @@ where
     }
     let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
         db_pool.clone(),
-        Arc::new(IamOutboxPublisher::new(event_publisher)),
+        Arc::new(IamOutboxPublisher::new(event_publisher, delivery_available)),
         OutboxConfig::default(),
     ));
     info!(
@@ -673,7 +681,7 @@ where
 }
 
 async fn build_iam_app<EP>(
-    config: AppConfig,
+    mut config: AppConfig,
     event_publisher: Arc<EP>,
     queue_status: ComponentStatus,
     queue_transport: Option<Arc<rustycog::events::ConcreteEventPublisher>>,
@@ -684,6 +692,7 @@ async fn build_iam_app<EP>(
 where
     EP: EventPublisher<DomainError> + Send + Sync + 'static,
 {
+    let available = configure_delivery(&mut config, &queue_status);
     let work_connections = Arc::new(WorkConnectionCatalogue::from_config(&config)?);
     seed_isolated_signing_keys(&config, signing_keys)?;
     install_oauth_state_secret(&config)?;
@@ -696,7 +705,7 @@ where
         db_write,
         signing_registry,
         outbox_dispatcher,
-    } = open_iam_signing_pool(&config, event_publisher.clone(), signing_keys).await?;
+    } = open_iam_signing_pool(&config, event_publisher.clone(), available, signing_keys).await?;
 
     let (repos, idp, oauth_clients, password_service, password_service_adapter) =
         setup_iam_identity_stack(&config, &db_pool, signing_registry.clone(), fixture_idp).await?;
@@ -704,10 +713,7 @@ where
     let (http_verifier_auth, _inline_jwks, token_service, registration_token_service, signer_ctx) =
         setup_jwt(&config, db_write.clone(), signing_registry.clone()).await?;
 
-    let outbox_unit_of_work = Arc::new(IamOutboxUnitOfWorkImpl::new(
-        db_pool.clone(),
-        OutboxRecorder,
-    ));
+    let outbox_unit_of_work = iam_outbox(&config, &db_pool)?;
     let (oauth_transaction_writer, oauth_cleanup) = setup_oauth_cleanup(&db_pool)?;
     let totp_store = Arc::new(iam_infra::repository::totp::SeaOrmTotpStore::new(
         db_write.clone(),
@@ -743,13 +749,8 @@ where
         totp_store,
         work_connections,
     )?;
-    let reset_delivery_authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
-        Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(db_write.clone()));
-    let http_security = attach_session_checkpoint(http_security, &config, &db_write)?;
-    let http_security =
-        attach_session_fallback(http_security, &config, &db_write, fallback_probe).await?;
-    let http_security =
-        attach_reset_delivery(http_security, &config, reset_delivery_authority.clone())?;
+    let (http_security, reset_delivery_authority) =
+        attach_writer_capabilities(http_security, &config, &db_write, fallback_probe).await?;
     let app_state = setup_iam_http_app_state(&config, usecases, http_verifier_auth).await?;
     let http_security = http_security
         .with_directory_enrollment(&config, app_state.command_service.clone())
@@ -771,6 +772,23 @@ where
     }))
 }
 
+async fn attach_writer_capabilities(
+    security: IamHttpSecurityContext,
+    config: &AppConfig,
+    writer: &Arc<sea_orm::DatabaseConnection>,
+    fallback_probe: Option<&mut Option<(PgPool, PgPool)>>,
+) -> Result<(
+    IamHttpSecurityContext,
+    Arc<dyn iam_domain::port::ResetDeliveryAuthority>,
+)> {
+    let authority: Arc<dyn iam_domain::port::ResetDeliveryAuthority> =
+        Arc::new(iam_infra::reset_delivery::PostgresResetDeliveryAuthority::new(writer.clone()));
+    let security = attach_session_checkpoint(security, config, writer)?;
+    let security = attach_session_fallback(security, config, writer, fallback_probe).await?;
+    let security = attach_reset_delivery(security, config, authority.clone())?;
+    Ok((security, authority))
+}
+
 fn iam_readiness(
     writer: Arc<sea_orm::DatabaseConnection>,
     status: ComponentStatus,
@@ -783,6 +801,32 @@ fn iam_readiness(
     )
 }
 
+fn configure_delivery(config: &mut AppConfig, status: &ComponentStatus) -> bool {
+    let available = matches!(
+        status,
+        ComponentStatus::Live { .. } | ComponentStatus::Injected
+    );
+    if !available {
+        config.delivery_public_key = None;
+    }
+    available
+}
+
+fn iam_outbox(config: &AppConfig, db: &DbConnectionPool) -> Result<Arc<IamOutboxUnitOfWorkImpl>> {
+    Ok(Arc::new(
+        IamOutboxUnitOfWorkImpl::new(db.clone(), OutboxRecorder)
+            .with_delivery(delivery_key(config)?),
+    ))
+}
+
+fn delivery_key(config: &AppConfig) -> Result<Option<delivery_envelope::SealingKey>> {
+    Ok(config
+        .delivery_public_key
+        .as_deref()
+        .map(delivery_envelope::SealingKey::from_base64)
+        .transpose()?)
+}
+
 fn setup_browser_http_security(
     config: &AppConfig,
     writer: &Arc<sea_orm::DatabaseConnection>,
@@ -793,9 +837,16 @@ fn setup_browser_http_security(
     work_connections: Arc<WorkConnectionCatalogue>,
 ) -> Result<IamHttpSecurityContext> {
     let (issuer, limiter, oauth) = identity;
+    let addresses = iam_infra::repository::verified_address::PostgresVerifiedAddress::new(
+        writer.clone(),
+        issuer.as_str().to_owned(),
+    );
     let profile = Arc::new(
         ProfileEmailVerification::new(
-            Arc::new(PostgresProfileEmailVerification::new(writer.clone())),
+            Arc::new(PostgresProfileEmailVerification::new(
+                writer.clone(),
+                delivery_key(config)?,
+            )),
             config.profile_email_verification.landing_url.as_deref(),
         )
         .map_err(anyhow::Error::msg)?,
@@ -831,6 +882,8 @@ fn setup_browser_http_security(
     };
     IamHttpSecurityContext::new(issuer, limiter, oauth, profile, login)
         .with_browser_sessions(browser)
+        .with_verified_address(config, Arc::new(addresses))
+        .map_err(anyhow::Error::msg)?
         .with_work_administration(config)
         .map_err(anyhow::Error::msg)
 }
@@ -1142,7 +1195,7 @@ where
             iam_domain::service::auth_service::AuthServiceDependencies {
                 user_repository: Arc::new(user_repo.clone()),
                 user_email_repository: Arc::new(user_email_repo.clone()),
-                email_verification_repository: Arc::new(email_verification_repo.clone()),
+                email_verification_repository: Arc::new(email_verification_repo),
                 password_service: password_service_adapter,
                 registration_token_service: registration_token_service.clone(),
                 event_publisher: event_publisher.clone(),
@@ -1154,19 +1207,11 @@ where
         .with_session_writer(session_writer.clone()),
     );
     let login_auth = Arc::new(LoginUseCaseImpl::new(auth_service));
-    let registration_service = Arc::new(
-        iam_domain::service::RegistrationServiceImpl::new_with_outbox_unit_of_work(
-            iam_domain::service::registration_service::RegistrationServiceDependencies {
-                user_read_repo: Arc::new(user_repo.clone()),
-                user_email_repo: Arc::new(user_email_repo.clone()),
-                email_verification_repo: Arc::new(email_verification_repo),
-                registration_token_service,
-                event_publisher: event_publisher.clone(),
-            },
-            outbox_unit_of_work.clone(),
-        )
-        .with_session_writer(session_writer.clone()),
-    );
+    let registration_service = Arc::new(iam_domain::service::RegistrationServiceImpl::new(
+        Arc::new(user_repo.clone()),
+        registration_token_service,
+        session_writer.clone(),
+    ));
     let registration = Arc::new(RegistrationUseCaseImpl::new(
         registration_service,
         identity_repo,
@@ -1174,6 +1219,7 @@ where
     ));
     let password_reset_service_adapter =
         Arc::new(PasswordResetServiceAdapter::new(password_service));
+    let delivery = outbox_unit_of_work.delivery_key();
     let password_reset = Arc::new(
         PasswordResetUseCaseImpl::new_with_outbox_unit_of_work(
             Arc::new(user_repo),
@@ -1183,6 +1229,7 @@ where
             password_reset_service_adapter,
             outbox_unit_of_work,
         )
+        .with_delivery(delivery)
         .with_session_writer(session_writer),
     );
     (login_auth, registration, password_reset)
@@ -1262,7 +1309,8 @@ where
         platform_issuer,
     } = repos;
     let session_writer: Arc<dyn AuthenticationSessionWriter> = Arc::new(
-        SeaOrmAuthenticationSessionWriter::new(db_pool.get_write_connection()),
+        SeaOrmAuthenticationSessionWriter::new(db_pool.get_write_connection())
+            .with_delivery(outbox_unit_of_work.delivery_key()),
     );
     let oauth = setup_oauth(
         db_pool,

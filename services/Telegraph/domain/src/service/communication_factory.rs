@@ -57,6 +57,16 @@ impl CommunicationFactory {
             .event_extractor
             .extract_variables(event.event.as_ref())
             .await?;
+        if crate::is_private_delivery(event.event.event_type())
+            && variables.contains_key("email")
+            && (event.event_id != event.event.event_id()
+                || event.event_type != event.event.event_type()
+                || variables.get("email") != event.recipient.email.as_ref())
+        {
+            return Err(DomainError::InvalidRecipient(
+                "Private delivery mismatch".into(),
+            ));
+        }
         if !email_desc.subject.is_empty() {
             variables
                 .entry("subject".to_string())

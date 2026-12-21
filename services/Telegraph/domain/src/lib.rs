@@ -30,3 +30,15 @@ pub use service::{CommunicationFactory, EmailService, NotificationService};
 
 // Re-export IAM events for convenience
 pub use iam_events::*;
+
+/// These messages are never database notifications.
+#[must_use]
+pub fn is_private_delivery(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "invitation_created"
+            | "user_signed_up"
+            | PASSWORD_RESET_REQUESTED
+            | PROFILE_EMAIL_VERIFICATION_REQUESTED
+    )
+}

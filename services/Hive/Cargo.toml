@@ -55,6 +55,8 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+hive-setup = { path = "setup", features = ["test-utils"] }
+delivery-envelope = { path = "../../crates/delivery-envelope", features = ["test-keys"] }
 sha2.workspace = true
 # Local, independent RS256 identities for the authority-collision regression.
 jsonwebtoken.workspace = true

@@ -296,7 +296,7 @@ pub async fn oauth_signup_callback(
     .unwrap_or_else(IntoResponse::into_response))
 }
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
 pub struct VerifyEmailQuery {
     #[validate(custom(
         function = "crate::validation::validate_email_format",
@@ -308,6 +308,12 @@ pub struct VerifyEmailQuery {
         message = "Invalid verification token format"
     ))]
     pub token: String,
+}
+
+impl std::fmt::Debug for VerifyEmailQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyEmailQuery").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -333,9 +339,8 @@ pub async fn verify_email(
     State(state): State<AppState>,
     Valid(Query(request)): Valid<Query<VerifyEmailQuery>>,
 ) -> Result<Json<SuccessResponse>, AuthError> {
-    let context = CommandContext::new()
-        .with_metadata("operation".to_string(), "verify_email".to_string())
-        .with_metadata("email".to_string(), request.email.clone());
+    let context =
+        CommandContext::new().with_metadata("operation".to_string(), "verify_email".to_string());
     let command = VerifyEmailCommand::new(request.email, request.token);
     let response = state
         .command_service
@@ -355,12 +360,10 @@ pub async fn resend_verification_email(
     State(state): State<AppState>,
     ValidatedJson(request): ValidatedJson<ResendVerificationEmailRequest>,
 ) -> Json<SuccessResponse> {
-    let context = CommandContext::new()
-        .with_metadata(
-            "operation".to_string(),
-            "resend_verification_email".to_string(),
-        )
-        .with_metadata("email".to_string(), request.email.clone());
+    let context = CommandContext::new().with_metadata(
+        "operation".to_string(),
+        "resend_verification_email".to_string(),
+    );
     let command = ResendVerificationEmailCommand::new(request.email);
     if let Ok(response) = state.command_service.execute(command, context).await {
         Json(SuccessResponse {

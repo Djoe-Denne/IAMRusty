@@ -100,13 +100,10 @@ fn context() -> EventContext {
             user_id: Some(Uuid::from_u128(42)),
             email: Some("ada@example.test".into()),
         },
-        event: Arc::new(UserSignedUpEvent::new(
+        event: Arc::new(UserSignedUpEvent::verified(
             Uuid::from_u128(42),
             "ada@example.test".into(),
             "ada".into(),
-            true,
-            None,
-            None,
         )),
         attempt: 1,
         metadata: HashMap::new(),

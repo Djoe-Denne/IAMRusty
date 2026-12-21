@@ -543,6 +543,33 @@ async fn test_resend_verification_case_insensitive_email() {
     }
 }
 
+async fn verification_count(db: &sea_orm::DatabaseConnection, email: &str) -> i64 {
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT COUNT(*) AS count FROM user_email_verification WHERE email = $1",
+            [email.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    row.try_get("", "count").unwrap()
+}
+
+async fn current_digest(db: &sea_orm::DatabaseConnection, email: &str) -> String {
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT token_digest FROM user_email_verification
+         WHERE email = $1 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
+            [email.into()],
+        ))
+        .await
+        .unwrap()
+        .expect("current verifier");
+    row.try_get("", "token_digest").unwrap()
+}
+
 #[tokio::test]
 #[serial]
 async fn test_resend_verification_database_consistency() {
@@ -568,22 +595,7 @@ async fn test_resend_verification_database_consistency() {
         .await
         .expect("Failed to create user email");
 
-    // Get initial verification token count
-    let initial_count = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
-                user_email.email()
-            ),
-        ))
-        .await
-        .expect("Failed to count initial verification tokens")
-        .unwrap();
-
-    let initial_count_val: i64 = initial_count
-        .try_get("", "count")
-        .expect("Failed to get initial count");
+    assert_eq!(verification_count(&db, user_email.email()).await, 0);
 
     // Make resend request
     let resend_data = json!({
@@ -600,28 +612,7 @@ async fn test_resend_verification_database_consistency() {
 
     assert_eq!(response.status(), 200, "Resend should succeed");
 
-    // ✅ Verify database state after resend
-    let final_count = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
-                user_email.email()
-            ),
-        ))
-        .await
-        .expect("Failed to count final verification tokens")
-        .unwrap();
-
-    let final_count_val: i64 = final_count
-        .try_get("", "count")
-        .expect("Failed to get final count");
-
-    // ✅ Should have at least one verification token after resend
-    assert!(
-        final_count_val > initial_count_val,
-        "Should have more verification tokens after resend: initial={initial_count_val}, final={final_count_val}"
-    );
+    assert_eq!(verification_count(&db, user_email.email()).await, 1);
 
     // ✅ Verify user email record is unchanged (still unverified)
     assert!(user_email
@@ -632,32 +623,26 @@ async fn test_resend_verification_database_consistency() {
     // ✅ Verify user record is unchanged
     assert!(user.check(db.clone()).await.expect("Failed to check user"));
 
-    // ✅ Check verification token properties
-    let token_data = db
-        .query_one_raw(sea_orm::Statement::from_string(
+    let digest = current_digest(&db, user_email.email()).await;
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_sql_and_values(
             sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT verification_token, expires_at, created_at FROM user_email_verification WHERE email = '{}' ORDER BY created_at DESC LIMIT 1", 
-                user_email.email()
-            ),
+            "SELECT payload_json FROM rustycog_outbox_events
+         WHERE aggregate_id=$1 AND event_type='user_signed_up' AND version=2",
+            [user.id().into()],
         ))
         .await
-        .expect("Failed to query verification token")
-        .unwrap();
-
-    let verification_token: String = token_data
-        .try_get("", "verification_token")
-        .expect("Failed to get token");
-    assert!(
-        !verification_token.is_empty(),
-        "Verification token should not be empty"
+        .unwrap()
+        .expect("resend must commit a sealed intent");
+    let payload: Value = row.try_get("", "payload_json").unwrap();
+    let raw =
+        delivery_envelope::open_fixture(&payload, delivery_envelope::Purpose::SignUp).unwrap();
+    assert!(!payload.to_string().contains(raw.as_str()));
+    assert_eq!(raw.len(), 64);
+    assert_eq!(
+        digest,
+        iam_domain::entity::email_verification::EmailVerification::digest(&raw)
     );
-    assert!(
-        verification_token.len() > 10,
-        "Verification token should be substantial length"
-    );
-
-    // Note: We could also verify expires_at is in the future, but that would require timestamp parsing
 }
 
 #[tokio::test]
@@ -694,28 +679,10 @@ async fn test_resend_verification_invalidates_old_tokens() {
         .await
         .expect("Failed to create initial verification token");
 
-    let initial_token = initial_verification.verification_token().to_string();
+    let initial_token = initial_verification.token_digest().to_string();
 
-    // Verify initial token exists
-    let initial_count = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
-                user_email.email()
-            ),
-        ))
-        .await
-        .expect("Failed to count initial verification tokens")
-        .unwrap();
-
-    let initial_count_val: i64 = initial_count
-        .try_get("", "count")
-        .expect("Failed to get initial count");
-    assert_eq!(
-        initial_count_val, 1,
-        "Should have exactly one initial verification token"
-    );
+    assert_eq!(verification_count(&db, user_email.email()).await, 1);
+    assert_eq!(current_digest(&db, user_email.email()).await, initial_token);
 
     // Make resend verification request
     let resend_data = json!({
@@ -737,71 +704,12 @@ async fn test_resend_verification_invalidates_old_tokens() {
         "Should return 200 OK for successful verification resend"
     );
 
-    // ✅ Verify only one token exists after resend (old token should be invalidated)
-    let final_count = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT COUNT(*) as count FROM user_email_verification WHERE email = '{}'",
-                user_email.email()
-            ),
-        ))
-        .await
-        .expect("Failed to count final verification tokens")
-        .unwrap();
-
-    let final_count_val: i64 = final_count
-        .try_get("", "count")
-        .expect("Failed to get final count");
-    assert_eq!(
-        final_count_val, 1,
-        "Should have exactly one verification token after resend (old token invalidated)"
-    );
-
-    // ✅ Verify the token is different from the initial one (new token created)
-    let current_token_data = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT verification_token FROM user_email_verification WHERE email = '{}' LIMIT 1",
-                user_email.email()
-            ),
-        ))
-        .await
-        .expect("Failed to query current verification token")
-        .unwrap();
-
-    let current_token: String = current_token_data
-        .try_get("", "verification_token")
-        .expect("Failed to get current token");
-    assert_ne!(
-        current_token, initial_token,
-        "New token should be different from the initial token"
-    );
+    assert_eq!(verification_count(&db, user_email.email()).await, 1);
+    let current_token = current_digest(&db, user_email.email()).await;
+    assert_ne!(current_token, initial_token);
+    assert_eq!(current_token.len(), 64);
     assert!(
-        !current_token.is_empty(),
-        "New verification token should not be empty"
+        user_email.check(db).await.unwrap(),
+        "The address must remain unverified"
     );
-    assert!(
-        current_token.len() > 10,
-        "New verification token should be substantial length"
-    );
-
-    // ✅ Verify email is still unverified (only resend, not auto-verify)
-    let email_status = db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            format!(
-                "SELECT is_verified FROM user_emails WHERE email = '{}'",
-                user_email.email()
-            ),
-        ))
-        .await
-        .expect("Failed to query email verification status")
-        .unwrap();
-
-    let is_verified: bool = email_status
-        .try_get("", "is_verified")
-        .expect("Failed to get verification status");
-    assert!(!is_verified, "Email should remain unverified after resend");
 }

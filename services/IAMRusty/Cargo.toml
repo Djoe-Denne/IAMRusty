@@ -59,6 +59,7 @@ tower = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+delivery-envelope = { path = "../../crates/delivery-envelope", features = ["test-keys"] }
 browser-session-proof = { path = "../../crates/browser-session-proof", features = ["postgres-replay"] }
 iam-setup = { path = "setup", features = ["test-fallback-probe", "test-idp-transport"] }
 axum-server = { workspace = true }

@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use delivery_envelope::{Binding, DeliveryError, Envelope, Purpose, SealingKey};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,7 +19,7 @@ pub struct InvitationCreatedEvent {
     pub email: String,
     pub roles: Vec<Role>,
     pub invited_by_user_id: Uuid,
-    pub invitation_token: String,
+    pub delivery: Envelope,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -32,6 +33,8 @@ pub struct InvitationAcceptedEvent {
     pub organization_name: String,
     pub invitation_id: Uuid,
     pub user_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
     pub accepted_at: DateTime<Utc>,
 }
 
@@ -55,7 +58,6 @@ pub struct InvitationCreatedEventData {
     pub email: String,
     pub roles: Vec<Role>,
     pub invited_by_user_id: Uuid,
-    pub invitation_token: String,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -64,19 +66,35 @@ pub struct InvitationCreatedEventData {
 // =============================================================================
 
 impl InvitationCreatedEvent {
-    #[must_use]
-    pub fn new(data: InvitationCreatedEventData) -> Self {
-        Self {
-            base: BaseEvent::new("invitation_created".to_string(), data.organization_id),
+    /// # Errors
+    /// Returns an error if the invitation cannot be sealed for the exact target.
+    pub fn new(
+        data: InvitationCreatedEventData,
+        proof: &str,
+        key: &SealingKey,
+    ) -> Result<Self, DeliveryError> {
+        let mut base = BaseEvent::new("invitation_created".to_string(), data.organization_id);
+        base.version = 2;
+        let binding = Binding {
+            purpose: Purpose::Invitation,
+            event_id: base.event_id,
+            aggregate_id: data.organization_id,
+            invitation_id: Some(data.invitation_id),
+            recipient: &data.email,
+            expires_at: data.expires_at,
+        };
+        let delivery = key.seal(&binding, proof)?;
+        Ok(Self {
+            base,
             organization_id: data.organization_id,
             organization_name: data.organization_name,
             invitation_id: data.invitation_id,
             email: data.email,
             roles: data.roles,
             invited_by_user_id: data.invited_by_user_id,
-            invitation_token: data.invitation_token,
+            delivery,
             expires_at: data.expires_at,
-        }
+        })
     }
 }
 
@@ -95,6 +113,7 @@ impl InvitationAcceptedEvent {
             organization_name,
             invitation_id,
             user_id,
+            issuer: None,
             accepted_at,
         }
     }

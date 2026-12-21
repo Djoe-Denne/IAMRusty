@@ -3,10 +3,10 @@ use iam_domain::entity::{
 };
 use iam_domain::error::DomainError;
 use iam_domain::service::auth_service::SignupTransaction;
-use sea_orm::{ActiveModelTrait, ActiveValue, DatabaseConnection, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, Set, TransactionTrait};
 use std::sync::Arc;
 
-use super::entity::{user_email_verification, user_emails, users};
+use super::entity::{user_emails, users};
 
 #[derive(Clone)]
 pub struct SignupTransactionImpl {
@@ -63,18 +63,23 @@ impl SignupTransaction for SignupTransactionImpl {
                 .await
                 .map_err(|e| to_domain_error(&e))?;
 
-            let verification_model = user_email_verification::ActiveModel {
-                id: ActiveValue::Set(email_verification.id),
-                email: ActiveValue::Set(email_verification.email.clone()),
-                verification_token: ActiveValue::Set(email_verification.verification_token.clone()),
-                expires_at: ActiveValue::Set(email_verification.expires_at.into()),
-                created_at: ActiveValue::Set(email_verification.created_at.into()),
-            };
-
-            verification_model
-                .insert(&txn)
-                .await
-                .map_err(|e| to_domain_error(&e))?;
+            if user_email.user_id != user.id {
+                return Err(DomainError::RepositoryError(
+                    "Inconsistent signup address".into(),
+                ));
+            }
+            if email_verification.email != user_email.email {
+                return Err(DomainError::RepositoryError(
+                    "Inconsistent signup address".into(),
+                ));
+            }
+            crate::transaction::verification::save_digest(
+                &txn,
+                email_verification,
+                user_email.id,
+                user.id,
+            )
+            .await?;
 
             Ok::<_, DomainError>(user)
         }

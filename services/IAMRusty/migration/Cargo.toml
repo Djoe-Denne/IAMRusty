@@ -13,6 +13,7 @@ name = "iammigration"
 path = "src/main.rs"
 
 [dependencies]
+delivery-envelope = { path = "../../../crates/delivery-envelope", features = ["migration"] }
 async-std = { version = "1", features = ["attributes", "tokio1"] }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 

@@ -9,9 +9,7 @@ pub mod role;
 pub mod sync_job;
 
 use crate::ApplicationError;
-use hive_domain::{
-    ExternalLink, Organization, OrganizationInvitation, OrganizationMember, RolePermission, SyncJob,
-};
+use hive_domain::{ExternalLink, Organization, OrganizationMember, RolePermission, SyncJob};
 use rustycog::events::DomainEvent;
 use uuid::Uuid;
 
@@ -91,12 +89,6 @@ pub trait HiveOutboxUnitOfWork: Send + Sync {
             .await
     }
 
-    async fn save_invitation(
-        &self,
-        invitation: OrganizationInvitation,
-        event: Box<dyn DomainEvent + 'static>,
-    ) -> Result<OrganizationInvitation, ApplicationError>;
-
     /// Atomically mark a pending invitation accepted, persist the resulting
     /// membership and grants, and record `MemberJoined` + `InvitationAccepted`
     /// in one writer transaction.
@@ -105,7 +97,8 @@ pub trait HiveOutboxUnitOfWork: Send + Sync {
         token: &str,
         user_id: Uuid,
         issuer: &str,
-        directory: Option<&dyn hive_domain::port::directory::DirectoryAdmission>,
+        directory: &dyn hive_domain::port::directory::DirectoryAdmission,
+        addresses: &dyn hive_domain::port::invitation::VerifiedAddress,
     ) -> Result<OrganizationMember, ApplicationError>;
 
     async fn save_external_link(

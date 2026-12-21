@@ -430,39 +430,6 @@ impl InvitationService for Probe {
         panic!("unexpected invitation creation");
     }
 
-    async fn prepare_invitation_by_email(
-        &self,
-        _: Uuid,
-        _: String,
-        _: Vec<RolePermission>,
-        _: Uuid,
-        _: Option<String>,
-        _: Option<i64>,
-    ) -> Result<OrganizationInvitation, DomainError> {
-        panic!("unexpected invitation preparation");
-    }
-
-    async fn create_invitation_by_user(
-        &self,
-        _: Uuid,
-        _: Uuid,
-        _: Vec<RolePermission>,
-        _: Uuid,
-        _: Option<String>,
-        _: Option<i64>,
-    ) -> Result<OrganizationInvitation, DomainError> {
-        panic!("unexpected invitation creation");
-    }
-
-    async fn accept_invitation(
-        &self,
-        _: String,
-        _: Uuid,
-        _: &str,
-    ) -> Result<OrganizationMember, DomainError> {
-        panic!("unexpected invitation acceptance");
-    }
-
     async fn cancel_invitation(&self, _: Uuid, _: Uuid) -> Result<(), DomainError> {
         panic!("unexpected invitation cancellation");
     }
@@ -597,20 +564,13 @@ impl HiveOutboxUnitOfWork for Probe {
         panic!("unexpected member role replacement");
     }
 
-    async fn save_invitation(
-        &self,
-        _: OrganizationInvitation,
-        _: Box<dyn DomainEvent + 'static>,
-    ) -> Result<OrganizationInvitation, ApplicationError> {
-        panic!("unexpected invitation mutation");
-    }
-
     async fn accept_invitation(
         &self,
         _: &str,
         _: Uuid,
         _: &str,
-        _: Option<&dyn hive_domain::port::directory::DirectoryAdmission>,
+        _: &dyn hive_domain::port::directory::DirectoryAdmission,
+        _: &dyn hive_domain::port::invitation::VerifiedAddress,
     ) -> Result<OrganizationMember, ApplicationError> {
         panic!("unexpected invitation acceptance");
     }

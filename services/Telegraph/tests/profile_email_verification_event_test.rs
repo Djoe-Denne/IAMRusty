@@ -11,6 +11,62 @@ use uuid::Uuid;
 
 #[tokio::test]
 #[serial]
+async fn invitation_event_targets_the_mailbox_and_never_uses_an_organization_as_a_user() {
+    use hive_events::{HiveDomainEvent, InvitationCreatedEvent, InvitationCreatedEventData};
+
+    let scenario = SqsEventScenario::start()
+        .await
+        .expect("isolated Telegraph fixture");
+    let recipient = "invited.account@example.test";
+    let raw = "f".repeat(64);
+    let event = HiveDomainEvent::InvitationCreated(
+        InvitationCreatedEvent::new(
+            InvitationCreatedEventData {
+                organization_id: Uuid::new_v4(),
+                organization_name: "Synthetic invitations".into(),
+                invitation_id: Uuid::new_v4(),
+                email: recipient.into(),
+                roles: vec![],
+                invited_by_user_id: Uuid::new_v4(),
+                expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+            },
+            &raw,
+            &delivery_envelope::fixture_key().public_key(),
+        )
+        .expect("seal invitation"),
+    );
+    let observed = tokio::time::timeout(Duration::from_secs(25), async {
+        if scenario.fixture.sqs().send_event(&event).await.is_err() {
+            return false;
+        }
+        loop {
+            let Ok(messages) = scenario.fixture.smtp().get_emails().await else {
+                return false;
+            };
+            if let Some(message) = messages.first() {
+                let text = message
+                    .text
+                    .replace("=\r\n", "")
+                    .replace("=\n", "")
+                    .replace("=3D", "=");
+                return messages.len() == 1
+                    && message.to.len() == 1
+                    && message.to[0].address == recipient
+                    && text.contains(&format!("https://web.example.test/invitations#token={raw}"));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    scenario.stop().await.expect("stop owned tasks");
+    assert!(
+        matches!(observed, Ok(true)),
+        "expected one invitation in the selected mailbox"
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn profile_verification_intent_sends_to_the_exact_address() {
     let scenario = SqsEventScenario::start()
         .await
@@ -21,8 +77,11 @@ async fn profile_verification_intent_sends_to_the_exact_address() {
         let event = ProfileEmailVerificationRequested::new(
             Uuid::new_v4(),
             recipient.to_owned(),
-            link.clone(),
-        );
+            &link,
+            chrono::Utc::now() + chrono::Duration::hours(24),
+            &delivery_envelope::fixture_key().public_key(),
+        )
+        .expect("seal test delivery");
         if scenario.fixture.sqs().send_event(&event).await.is_err() {
             return false;
         }

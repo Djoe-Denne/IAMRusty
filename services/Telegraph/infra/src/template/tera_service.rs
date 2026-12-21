@@ -202,9 +202,6 @@ impl TeraTemplateService {
                     error
                 }
             })?;
-        if !private_link {
-            info!("rendered text template: {}", body);
-        }
         Ok(body)
     }
 
@@ -308,13 +305,17 @@ impl TemplateService for TeraTemplateService {
         let private_link = matches!(
             template_name,
             PASSWORD_RESET_REQUESTED | PROFILE_EMAIL_VERIFICATION_REQUESTED | AUTHENTICATOR_CHANGED
-        ) || variables.contains_key("reset_token")
-            || variables.contains_key("verification_token");
-        if !private_link {
-            debug!(
-                "rendering template: {} with variables: {:?}",
-                template_name, merged_variables
-            );
+        ) || telegraph_domain::is_private_delivery(template_name)
+            || [
+                "reset_token",
+                "verification_token",
+                "verification_url",
+                "invitation_url",
+            ]
+            .iter()
+            .any(|key| variables.contains_key(*key));
+        if private_link && !matches!(mode, CommunicationMode::Email) {
+            return Err(DomainError::InvalidMessage("Email-only delivery".into()));
         }
 
         let (text_template, html_template) = self.get_template_paths(template_name, mode);

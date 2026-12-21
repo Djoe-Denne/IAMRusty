@@ -58,14 +58,23 @@ impl ProcessEventCommand {
     /// Extract recipient information from IAM domain event
     fn extract_recipient_from_event(event: &Arc<dyn DomainEvent>) -> SendMessageRecipient {
         // Use aggregation_id as user_id (BaseEvent attribute)
-        let user_id = Some(event.aggregate_id());
+        // A Hive aggregate is an organization, never the invitation recipient.
+        let user_id = (event.event_type() != "invitation_created").then(|| event.aggregate_id());
 
         // Convert event to JSON and look for email field
         let email = event
             .to_json()
             .ok()
-            .and_then(|json_str| serde_json::from_str(&json_str).ok())
-            .and_then(|json_value| Self::extract_email_from_json(&json_value));
+            .and_then(|json_str| serde_json::from_str::<serde_json::Value>(&json_str).ok())
+            .and_then(|value| {
+                if telegraph_domain::is_private_delivery(event.event_type()) {
+                    value.get("data").unwrap_or(&value)["email"]
+                        .as_str()
+                        .map(str::to_owned)
+                } else {
+                    Self::extract_email_from_json(&value)
+                }
+            });
 
         SendMessageRecipient { user_id, email }
     }

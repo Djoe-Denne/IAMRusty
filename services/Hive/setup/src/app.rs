@@ -8,6 +8,7 @@ use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordina
 use hive_application::usecase::directory_policy::{DirectoryChecker, DirectoryPolicy, Peers};
 pub use hive_domain::port::custody::{MaterialPart, Purpose as MaterialPurpose};
 use hive_domain::port::directory::DirectoryClient;
+use hive_domain::port::invitation::VerifiedAddress;
 use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use hive_domain::port::work_connection::IamWorkConnectionClient;
 use hive_infra::{
@@ -49,7 +50,7 @@ use hive_infra::{
         RolePermissionRepositoryImpl, RolePermissionWriteRepositoryImpl, SyncJobReadRepositoryImpl,
         SyncJobRepositoryImpl, SyncJobWriteRepositoryImpl,
     },
-    HiveErrorMapper, HiveOutboxUnitOfWorkImpl,
+    HiveErrorMapper, HiveOutboxPublisher, HiveOutboxUnitOfWorkImpl,
 };
 
 // Rustycog
@@ -112,6 +113,7 @@ pub type IamSignerClient = Arc<dyn hive_domain::port::service::IamOrganizationSi
 /// Host-injected outbound adapters for Hive (ADR-0104). `Default` = HTTP clients.
 #[derive(Clone, Default)]
 pub struct HiveOutboundOverrides {
+    pub verified_address: Option<Arc<dyn VerifiedAddress>>,
     /// Dedicated source registration, reports and current access evidence.
     pub directory: Option<Arc<dyn DirectoryClient>>,
     pub iam_work_connections: Option<Arc<dyn IamWorkConnectionClient>>,
@@ -137,19 +139,18 @@ impl Application {
     ///
     /// Returns an error if database, event publisher, auth, or `OpenFGA` setup fails.
     pub async fn new(config: AppConfig, overrides: HiveOutboundOverrides) -> Result<Self, Error> {
+        Self::assemble(config, overrides, false).await
+    }
+
+    async fn assemble(
+        config: AppConfig,
+        overrides: HiveOutboundOverrides,
+        record_only: bool,
+    ) -> Result<Self, Error> {
         tracing::info!("Initializing Hive application...");
         let iam_signer_client = overrides.iam_organization_signer;
 
-        // Share the verifier's exact policy with internal UUID-only consumers.
-        let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
-            config.auth.clone(),
-        ))
-        .map(platform_user_auth::retire_platform_user_bearer)
-        .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
-        let principal_policy = user_id_extractor
-            .principal_policy()
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("PRINCIPAL_POLICY_UNAVAILABLE"))?;
+        let (user_id_extractor, principal_policy) = principal_verifier(&config)?;
 
         // Setup database connection
         let db = setup_database(&config).await?;
@@ -178,30 +179,33 @@ impl Application {
         };
 
         // Setup event publisher for Telegraph + sentinel-sync communication
-        let signaled = create_signaled_multi_queue_event_publisher(
-            "hive",
-            &config.queue,
-            None,
-            Arc::new(HiveErrorMapper),
-        )
-        .await?;
+        let signaled = hive_publisher(&config).await?;
+        let route_live = matches!(&signaled.status, readiness::ComponentStatus::Live { .. })
+            && invitation_route(&config);
         let event_publisher = signaled.publisher;
-        let publisher_status = signaled.status;
-        let publisher_transport = signaled.transport;
         let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
             db.clone(),
-            event_publisher.clone(),
+            Arc::new(HiveOutboxPublisher::new(
+                event_publisher.clone(),
+                route_live,
+            )),
             OutboxConfig::default(),
         ));
 
         let custody = setup_custody(&db, &config, directory_policy.clone()).await?;
+        let invitations = invitation_setup(
+            &config,
+            overrides.verified_address,
+            route_live || record_only,
+        )?;
         let use_cases = setup_application(
-            db,
+            &db,
             &config,
             event_publisher,
             iam_signer_client,
             principal_policy,
             directory_policy.clone(),
+            invitations,
         )?;
 
         let command_service = setup_commands(&config, use_cases, work_administration, custody);
@@ -217,7 +221,7 @@ impl Application {
         let readiness = Arc::new(
             ReadinessProbe::new("hive")
                 .with_database(db_write)
-                .with_publisher(publisher_status, Some(publisher_transport)),
+                .with_publisher(signaled.status, Some(signaled.transport)),
         );
 
         tracing::info!("Hive application initialized successfully");
@@ -354,15 +358,84 @@ async fn setup_database(config: &AppConfig) -> Result<DbConnectionPool, Error> {
     Ok(db_pool)
 }
 
+fn principal_verifier(
+    config: &AppConfig,
+) -> anyhow::Result<(UserIdExtractor, Arc<rustycog::permission::PrincipalPolicy>)> {
+    let extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
+        config.auth.clone(),
+    ))
+    .map(platform_user_auth::retire_platform_user_bearer)
+    .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
+    let policy = extractor
+        .principal_policy()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("PRINCIPAL_POLICY_UNAVAILABLE"))?;
+    Ok((extractor, policy))
+}
+
+async fn hive_publisher(
+    config: &AppConfig,
+) -> anyhow::Result<readiness::SignaledPublisher<DomainError>> {
+    Ok(create_signaled_multi_queue_event_publisher(
+        "hive",
+        &config.queue,
+        None,
+        Arc::new(HiveErrorMapper),
+    )
+    .await?)
+}
+
+struct InvitationSetup {
+    addresses: Option<Arc<dyn VerifiedAddress>>,
+    key: Option<delivery_envelope::SealingKey>,
+}
+
+fn invitation_route(config: &AppConfig) -> bool {
+    let rustycog::config::QueueConfig::Sqs(sqs) = &config.queue else {
+        return false;
+    };
+    sqs.queues.get("invitation_created").is_some_and(|targets| {
+        matches!(targets.as_slice(), [name] if name == "telegraph-events" || name == "test-telegraph-events")
+    })
+}
+
+fn invitation_setup(
+    config: &AppConfig,
+    injected: Option<Arc<dyn VerifiedAddress>>,
+    available: bool,
+) -> anyhow::Result<InvitationSetup> {
+    let addresses: Option<Arc<dyn VerifiedAddress>> = match (injected, &config.verified_address) {
+        (Some(port), _) => Some(port),
+        (None, Some(source)) => Some(Arc::new(
+            hive_infra::iam::verified_address::HttpVerifiedAddress::from_config(source)
+                .map_err(Error::msg)?,
+        )),
+        (None, None) => None,
+    };
+    let parsed = config
+        .delivery_public_key
+        .as_deref()
+        .map(delivery_envelope::SealingKey::from_base64)
+        .transpose()?;
+    let key = (available && addresses.is_some())
+        .then_some(parsed)
+        .flatten();
+    Ok(InvitationSetup { addresses, key })
+}
+
 /// Setup use cases with their dependencies
 fn setup_application(
-    db: DbConnectionPool,
+    db: &DbConnectionPool,
     config: &AppConfig,
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     iam_signer_client: Option<IamSignerClient>,
     principal_policy: Arc<rustycog::permission::PrincipalPolicy>,
     directory: Arc<DirectoryPolicy>,
+    invitations: InvitationSetup,
 ) -> Result<ApplicationUseCases, Error> {
+    let outbox_unit_of_work = Arc::new(
+        HiveOutboxUnitOfWorkImpl::new(db.clone(), OutboxRecorder).with_delivery(invitations.key),
+    );
     let (
         organization_service,
         member_service,
@@ -373,14 +446,12 @@ fn setup_application(
         iam_signer_client,
         organization_repo,
     ) = setup_domain(
-        &db,
+        db,
         config,
         iam_signer_client,
         principal_policy,
-        directory.clone(),
+        outbox_unit_of_work.clone(),
     )?;
-
-    let outbox_unit_of_work = Arc::new(HiveOutboxUnitOfWorkImpl::new(db, OutboxRecorder));
 
     // Create organization use case
     let organization_usecase = Arc::new(
@@ -402,15 +473,14 @@ fn setup_application(
     ));
 
     // Create invitation use case
-    let invitation_usecase = Arc::new(
-        InvitationUseCaseImpl::new_with_outbox_unit_of_work(
-            invitation_service.clone(),
-            event_publisher.clone(),
-            outbox_unit_of_work.clone(),
-        )
-        .with_membership_guard(member_service.clone(), organization_service.clone())
-        .with_directory(directory),
-    );
+    let invitation_usecase = Arc::new(InvitationUseCaseImpl::new(
+        invitation_service,
+        outbox_unit_of_work.clone(),
+        member_service,
+        organization_service,
+        directory,
+        invitations.addresses,
+    ));
 
     // Create external link use case
     let external_link_usecase = Arc::new(ExternalLinkUseCaseImpl::new_with_outbox_unit_of_work(
@@ -445,7 +515,7 @@ fn setup_domain(
     config: &AppConfig,
     iam_signer_client: Option<IamSignerClient>,
     principal_policy: Arc<rustycog::permission::PrincipalPolicy>,
-    directory: Arc<DirectoryPolicy>,
+    issuer: Arc<dyn hive_domain::port::invitation::InvitationIssuer>,
 ) -> Result<DomainServices, Error> {
     let (
         organization_repo,
@@ -481,14 +551,11 @@ fn setup_domain(
         role_service.clone(),
     ));
 
-    let invitation_service = Arc::new(
-        InvitationServiceImpl::new(
-            invitation_repo,
-            organization_service.clone(),
-            member_service.clone(),
-        )
-        .with_directory(directory),
-    );
+    let invitation_service = Arc::new(InvitationServiceImpl::new(
+        invitation_repo,
+        organization_service.clone(),
+        issuer,
+    ));
 
     let external_provider_service = Arc::new(ExternalProviderServiceImpl::new(
         organization_repo.clone(),
@@ -799,6 +866,7 @@ impl AppBuilder {
         Self {
             config,
             overrides: HiveOutboundOverrides {
+                verified_address: None,
                 directory: None,
                 iam_organization_signer: None,
                 iam_work_connections: None,
@@ -830,6 +898,19 @@ impl AppBuilder {
     /// Returns an error if application initialization fails.
     pub async fn build(self) -> Result<Application, anyhow::Error> {
         Box::pin(Application::new(self.config, self.overrides)).await
+    }
+
+    /// Allow isolated SQL fixtures to inspect durable intents without a live broker.
+    ///
+    /// # Errors
+    /// Refuses an enabled transport and propagates setup failures.
+    #[cfg(feature = "test-utils")]
+    pub async fn build_recording_only(self) -> Result<Application, anyhow::Error> {
+        anyhow::ensure!(
+            !self.config.queue.is_enabled(),
+            "Expected an isolated fixture"
+        );
+        Box::pin(Application::assemble(self.config, self.overrides, true)).await
     }
 }
 

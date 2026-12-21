@@ -146,6 +146,7 @@ async fn assert_signup_and_reset_events(fixture: &TestFixture, base_url: &str, c
             .is_some());
     }
     assert!(event["occurred_at"].is_string());
+    assert_sealed_message(&event, delivery_envelope::Purpose::SignUp);
     let payload = event_payload(&event);
     assert_eq!(payload["user_id"], event["aggregate_id"]);
     assert_eq!(payload["email_verified"], false);
@@ -174,10 +175,25 @@ async fn assert_signup_and_reset_events(fixture: &TestFixture, base_url: &str, c
     assert_eq!(response.status(), StatusCode::OK);
 
     let event = wait_for_single_event(fixture, "password_reset_requested").await;
+    assert_sealed_message(&event, delivery_envelope::Purpose::PasswordReset);
     assert_eq!(
         event_payload(&event)["email"].as_str(),
         Some(email.as_str())
     );
+}
+
+fn assert_sealed_message(event: &serde_json::Value, purpose: delivery_envelope::Purpose) {
+    let data = event_payload(event);
+    assert_eq!(event["version"], 2);
+    assert_eq!(event["event_id"], data["event_id"]);
+    assert_eq!(event["aggregate_id"], data["aggregate_id"]);
+    let proof = delivery_envelope::open_fixture(&event["data"], purpose)
+        .expect("Telegraph can open the test delivery");
+    let wire = event.to_string();
+    assert!(!wire.contains(proof.as_str()));
+    assert!(data.get("reset_token").is_none());
+    assert!(data.get("verification_token").is_none());
+    assert!(data.get("verification_url").is_none());
 }
 
 #[tokio::test]
@@ -214,14 +230,16 @@ async fn assert_email_verified_event(fixture: &TestFixture, base_url: &str, clie
         .expect("failed to create user email");
 
     let verification_token = "sqs_verification_token";
-    db.execute_raw(sea_orm::Statement::from_string(
+    db.execute_raw(sea_orm::Statement::from_sql_and_values(
         sea_orm::DatabaseBackend::Postgres,
-        format!(
-            "INSERT INTO user_email_verification (id, email, verification_token, expires_at, created_at)
-             VALUES ('{id}', '{email}', '{verification_token}', NOW() + INTERVAL '1 hour', NOW())",
-            id = Uuid::new_v4(),
-            email = user_email.email(),
-        ),
+        "INSERT INTO user_email_verification (id, email, token_digest, expires_at, created_at, address_id, user_id)
+         SELECT $1, email, $2, NOW() + INTERVAL '1 hour', NOW(), id, user_id
+           FROM user_emails WHERE email = $3",
+        [
+            Uuid::new_v4().into(),
+            iam_domain::entity::email_verification::EmailVerification::digest(verification_token).into(),
+            user_email.email().into(),
+        ],
     ))
     .await
     .expect("failed to create verification record");

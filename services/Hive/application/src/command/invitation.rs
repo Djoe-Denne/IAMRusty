@@ -8,7 +8,7 @@ use crate::{
         CreateInvitationRequest, InvitationDetailsResponse, InvitationListResponse,
         InvitationResponse, PaginationRequest,
     },
-    usecase::InvitationUseCase,
+    usecase::{invitation::EMAIL_MISMATCH, InvitationUseCase},
     ApplicationError,
 };
 
@@ -89,6 +89,9 @@ impl CommandHandler<CreateInvitationCommand> for CreateInvitationCommandHandler 
                 crate::ApplicationError::Domain(
                     rustycog::core::error::DomainError::PermissionDenied { .. },
                 ) => CommandError::business("PERMISSION_DENIED", "Access forbidden"),
+                ApplicationError::Domain(
+                    rustycog::core::error::DomainError::ExternalServiceError { .. },
+                ) => CommandError::business("invitation_unavailable", "Invitation unavailable"),
                 other => CommandError::business("create_invitation_failed", other.to_string()),
             })
     }
@@ -241,12 +244,20 @@ impl CommandHandler<CancelInvitationCommand> for CancelInvitationCommandHandler 
 }
 
 // Accept Invitation Command
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AcceptInvitationCommand {
     pub command_id: Uuid,
     pub token: String,
     pub user_id: Uuid,
     pub issuer: String,
+}
+
+impl std::fmt::Debug for AcceptInvitationCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcceptInvitationCommand")
+            .field("command_id", &self.command_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AcceptInvitationCommand {
@@ -311,16 +322,37 @@ impl CommandHandler<AcceptInvitationCommand> for AcceptInvitationCommandHandler 
                 crate::ApplicationError::Domain(
                     rustycog::core::error::DomainError::PermissionDenied { .. },
                 ) => CommandError::business("PERMISSION_DENIED", "Access forbidden"),
-                other => CommandError::business("accept_invitation_failed", other.to_string()),
+                ApplicationError::Domain(rustycog::core::error::DomainError::EntityNotFound {
+                    ..
+                }) => CommandError::business("invitation_not_found", "Invitation unavailable"),
+                ApplicationError::ValidationError(errors)
+                    if errors
+                        .iter()
+                        .any(|issue| issue.code.as_deref() == Some(EMAIL_MISMATCH)) =>
+                {
+                    CommandError::business(EMAIL_MISMATCH, "Address verification required")
+                }
+                ApplicationError::ExternalService { .. } => {
+                    CommandError::business("invitation_unavailable", "Invitation unavailable")
+                }
+                _ => CommandError::business("accept_invitation_failed", "Invitation unavailable"),
             })
     }
 }
 
 // Get Invitation By Token Command
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GetInvitationByTokenCommand {
     pub command_id: Uuid,
     pub token: String,
+}
+
+impl std::fmt::Debug for GetInvitationByTokenCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GetInvitationByTokenCommand")
+            .field("command_id", &self.command_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GetInvitationByTokenCommand {

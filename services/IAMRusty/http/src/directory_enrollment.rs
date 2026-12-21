@@ -147,7 +147,7 @@ fn matches_peer(der: &[u8], peer: &EnrollmentPeer) -> bool {
     )
 }
 
-fn valid_dns_name(san: &str) -> bool {
+pub fn valid_dns_name(san: &str) -> bool {
     san.len() <= 253
         && san.split('.').all(|label| {
             !label.is_empty()

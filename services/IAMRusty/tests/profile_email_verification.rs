@@ -262,15 +262,18 @@ fn capability(payload: &Value, row: &user_emails::Model) -> String {
         payload["email"].as_str() == Some(row.email.as_str()),
         "delivery must use exactly the saved address"
     );
-    let mut link = payload["verification_url"]
-        .as_str()
-        .and_then(|url| url::Url::parse(url).ok())
-        .expect("delivery intent contains a valid verification URL");
+    assert!(payload.get("verification_url").is_none());
+    let url =
+        delivery_envelope::open_fixture(payload, delivery_envelope::Purpose::ProfileVerification)
+            .expect("open synthetic profile delivery");
+    let mut link =
+        url::Url::parse(&url).expect("delivery intent contains a valid verification URL");
     let token = link
         .fragment()
         .expect("capability is in the fragment")
         .to_owned();
     link.set_fragment(None);
+    assert!(!payload.to_string().contains(&token));
     assert_eq!(link.as_str(), LANDING, "only the configured HTTPS landing");
     assert!(
         token.len() >= 32
@@ -398,6 +401,62 @@ async fn same_account_confirms_exact_saved_address_without_enabling_login() {
             1,
             "confirmation and replay send no mail"
         );
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn invitation_attestation_uses_exact_issuer_and_current_saved_address_proof() {
+    use iam_domain::port::verified_address::VerifiedAddressAuthority;
+    use iam_infra::repository::verified_address::PostgresVerifiedAddress;
+    use rustycog::permission::PrincipalRef;
+
+    let (fixture, api) = Box::pin(setup(Some(LANDING))).await;
+    Box::pin(fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let user = seed_user(&db, "invitationowner").await;
+        let login = seed_address(&db, user, "Login", true, true).await;
+        let pending = seed_address(&db, user, "Invited", false, false).await;
+        let issuer = "https://platform.example.test/iam";
+        let owner = PrincipalRef::new(issuer, user).unwrap();
+        let collision = PrincipalRef::new("https://other.example.test/iam", user).unwrap();
+        let authority = PostgresVerifiedAddress::new(db.clone(), issuer.into());
+        assert!(authority.owns(&owner, &login.email).await.unwrap());
+        assert!(!authority.owns(&collision, &login.email).await.unwrap());
+        assert!(!authority.owns(&owner, &pending.email).await.unwrap());
+
+        let access = platform_session(&api, &login).await;
+        assert_empty(
+            api.request(Some(&access), pending.id).await,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let token = capability(&intents(db.as_ref(), user).await[0], &pending);
+        assert!(!authority.owns(&owner, &pending.email).await.unwrap());
+        assert_empty(
+            api.confirm(Some(&access), &token).await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        assert!(authority.owns(&owner, &pending.email).await.unwrap());
+        assert!(!authority
+            .owns(&owner, &pending.email.to_lowercase())
+            .await
+            .unwrap());
+        assert!(!authority.owns(&collision, &pending.email).await.unwrap());
+        db.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE user_emails SET email = 'changed-invitation@example.invalid' WHERE id = $1",
+            [pending.id.into()],
+        ))
+        .await
+        .unwrap();
+        assert!(!authority.owns(&owner, &pending.email).await.unwrap());
+        assert!(!authority
+            .owns(&owner, "changed-invitation@example.invalid")
+            .await
+            .unwrap());
     }))
     .await;
 }

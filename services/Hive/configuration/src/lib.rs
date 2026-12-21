@@ -77,6 +77,14 @@ pub struct ExternalProviderServiceConfig {
 }
 
 /// Main application configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedAddressConfig {
+    pub origin: String,
+    pub iam_ca_file: String,
+    pub identity_file: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     /// Server configuration
@@ -88,6 +96,10 @@ pub struct AppConfig {
     pub database: DatabaseConfig,
     /// IAM service configuration
     pub iam_service: IamServiceConfig,
+    #[serde(default)]
+    pub verified_address: Option<VerifiedAddressConfig>,
+    #[serde(default)]
+    pub delivery_public_key: Option<String>,
     /// Opt in only with the IAM work administration capability available.
     #[serde(default)]
     pub work_administration_enabled: bool,

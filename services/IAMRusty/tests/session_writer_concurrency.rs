@@ -192,6 +192,11 @@ async fn latched_registration_can_finish_without_enabling_password_sign_in() {
             .await
             .expect("incomplete account");
         let id = user.id();
+        DbFixtures::user_email()
+            .primary_verified(id)
+            .commit(db.clone())
+            .await
+            .expect("primary");
         let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
         assert!(writer
             .can_continue_password_registration(id, hash)

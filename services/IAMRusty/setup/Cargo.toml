@@ -8,6 +8,7 @@ test-fallback-probe = []
 test-idp-transport = []
 
 [dependencies]
+delivery-envelope = { path = "../../../crates/delivery-envelope" }
 # Internal workspace crates
 iam-domain = { path = "../domain" }
 iam-application = { path = "../application" }

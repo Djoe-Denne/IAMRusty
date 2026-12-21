@@ -248,16 +248,22 @@ async fn reset_email_template_does_not_log_the_recipient_or_token() {
         .finish();
 
     let rendered = async {
-        let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
-            Uuid::new_v4(),
-            address.to_owned(),
-            token.to_owned(),
-            Utc::now() + Duration::hours(1),
-        ));
-        let mut variables = JsonEventExtractor::new()
-            .extract_variables(&event)
-            .await
-            .expect("extract reset communication variables");
+        let event = IamDomainEvent::PasswordResetRequested(
+            PasswordResetRequestedEvent::new(
+                Uuid::new_v4(),
+                address.to_owned(),
+                token,
+                Utc::now() + Duration::hours(1),
+                &delivery_envelope::fixture_key().public_key(),
+            )
+            .expect("seal synthetic reset proof"),
+        );
+        let mut variables =
+            JsonEventExtractor::with_delivery(vec![delivery_envelope::fixture_key().clone()], None)
+                .expect("test receiver")
+                .extract_variables(&event)
+                .await
+                .expect("extract reset communication variables");
         variables.insert("subject".to_owned(), RESET_SUBJECT.to_owned());
         let template_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/templates");
         let service = TeraTemplateService::new(TemplateConfig {
@@ -327,12 +333,16 @@ async fn test_password_reset_requested_event_sends_email() {
 
     let user_id = Uuid::new_v4();
     let test_email = "reset.user@example.com";
-    let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
-        user_id,
-        test_email.to_string(),
-        "reset-token-abc".to_string(),
-        Utc::now() + Duration::hours(1),
-    ));
+    let event = IamDomainEvent::PasswordResetRequested(
+        PasswordResetRequestedEvent::new(
+            user_id,
+            test_email.to_string(),
+            "reset-token-abc",
+            Utc::now() + Duration::hours(1),
+            &delivery_envelope::fixture_key().public_key(),
+        )
+        .expect("seal synthetic reset proof"),
+    );
     register_reset(&db, event.event_id(), test_email, 0)
         .await
         .expect("register reset intent");
@@ -375,12 +385,16 @@ async fn reset_replays_and_delayed_intents_do_not_send_again() {
     let user_id = Uuid::new_v4();
     let recipient = format!("reset-replay-{}@example.test", user_id.simple());
     let event = |address: String, marker: &str| {
-        IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
-            user_id,
-            address,
-            marker.to_owned(),
-            Utc::now() + Duration::hours(1),
-        ))
+        IamDomainEvent::PasswordResetRequested(
+            PasswordResetRequestedEvent::new(
+                user_id,
+                address,
+                marker,
+                Utc::now() + Duration::hours(1),
+                &delivery_envelope::fixture_key().public_key(),
+            )
+            .expect("seal synthetic reset proof"),
+        )
     };
     let first = event(recipient.clone(), "synthetic-replay-probe");
     let delayed = event(recipient.to_ascii_uppercase(), "synthetic-delayed-probe");
@@ -494,9 +508,10 @@ async fn observe_fresh_reset_after_replay_window(
     let fresh = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
         Uuid::new_v4(),
         recipient.to_owned(),
-        "synthetic-fresh-probe".to_owned(),
+        "synthetic-fresh-probe",
         Utc::now() + Duration::hours(1),
-    ));
+        &delivery_envelope::fixture_key().public_key(),
+    )?);
     register_reset(db, fresh.event_id(), recipient, 0).await?;
     sqs.send_event(delayed)
         .await
@@ -739,6 +754,7 @@ fn prepare_composed_iam(
     sqs.queues.clear();
     let mut iam: AppConfig = toml::from_str(include_str!("../../IAMRusty/config/test.toml"))
         .map_err(|_| anyhow::anyhow!("invalid IAM fixture configuration"))?;
+    iam.delivery_public_key = Some(delivery_envelope::fixture_key().public_key().to_base64());
     let directory = tempfile::tempdir()?;
     let token_file = directory.path().join("capability");
     std::fs::write(
@@ -1152,7 +1168,7 @@ async fn verify_smtp_receipt(
     let row = db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT o.event_id, o.payload_json #>> '{data,reset_token}' AS reset_token
+            "SELECT o.event_id, o.payload_json
          FROM rustycog_outbox_events o
          JOIN password_reset_delivery_events e USING (event_id)
          WHERE o.aggregate_id = $1 AND o.status = 'published'
@@ -1161,7 +1177,10 @@ async fn verify_smtp_receipt(
         ))
         .await?
         .ok_or_else(|| anyhow::anyhow!("missing published reset intent"))?;
-    let token = row.try_get::<String>("", "reset_token")?;
+    let payload: serde_json::Value = row.try_get("", "payload_json")?;
+    let token =
+        delivery_envelope::open_fixture(&payload, delivery_envelope::Purpose::PasswordReset)?;
+    anyhow::ensure!(!payload.to_string().contains(token.as_str()));
     anyhow::ensure!(
         !token.is_empty() && has_reset_link(&receipt.message, &token),
         "SMTP receipt does not match the newest published reset event"

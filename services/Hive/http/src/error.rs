@@ -31,6 +31,12 @@ pub enum HttpError {
     #[error("Conflict: {message}")]
     Conflict { message: String },
 
+    #[error("Address verification required")]
+    EmailMismatchRequiresLinking,
+
+    #[error("Invitation service unavailable")]
+    InvitationUnavailable,
+
     #[error("Request entity too large")]
     PayloadTooLarge,
 
@@ -52,43 +58,36 @@ fn error_body(error_type: &str, message: impl Into<String>) -> ApiErrorResponse 
     }
 }
 
+fn domain_response(error: DomainError) -> (StatusCode, ApiErrorResponse) {
+    let status = match &error {
+        DomainError::EntityNotFound { .. } => StatusCode::NOT_FOUND,
+        DomainError::InvalidInput { .. } => StatusCode::BAD_REQUEST,
+        DomainError::BusinessRuleViolation { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+        DomainError::Unauthorized { .. } => StatusCode::UNAUTHORIZED,
+        DomainError::ResourceAlreadyExists { .. } => StatusCode::CONFLICT,
+        DomainError::PermissionDenied { .. } => StatusCode::FORBIDDEN,
+        DomainError::ExternalServiceError { .. } => StatusCode::BAD_GATEWAY,
+        DomainError::Internal { .. } => {
+            tracing::error!("Hive internal domain error");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                error_body("internal_error", "Internal server error"),
+            );
+        }
+    };
+    (
+        status,
+        ApiErrorResponse::from(ApplicationError::Domain(error)),
+    )
+}
+
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (status, error_response) = match self {
             Self::Application(app_error) => {
                 // Convert ApplicationError to appropriate HTTP status and response
-                match &app_error {
-                    ApplicationError::Domain(domain_error) => match domain_error {
-                        DomainError::EntityNotFound { .. } => {
-                            (StatusCode::NOT_FOUND, ApiErrorResponse::from(app_error))
-                        }
-                        DomainError::InvalidInput { .. } => {
-                            (StatusCode::BAD_REQUEST, ApiErrorResponse::from(app_error))
-                        }
-                        DomainError::BusinessRuleViolation { .. } => (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            ApiErrorResponse::from(app_error),
-                        ),
-                        DomainError::Unauthorized { .. } => {
-                            (StatusCode::UNAUTHORIZED, ApiErrorResponse::from(app_error))
-                        }
-                        DomainError::ResourceAlreadyExists { .. } => {
-                            (StatusCode::CONFLICT, ApiErrorResponse::from(app_error))
-                        }
-                        DomainError::PermissionDenied { .. } => {
-                            (StatusCode::FORBIDDEN, ApiErrorResponse::from(app_error))
-                        }
-                        DomainError::ExternalServiceError { .. } => {
-                            (StatusCode::BAD_GATEWAY, ApiErrorResponse::from(app_error))
-                        }
-                        DomainError::Internal { .. } => {
-                            tracing::error!(error = %app_error, "Hive internal domain error");
-                            (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                error_body("internal_error", "Internal server error"),
-                            )
-                        }
-                    },
+                match app_error {
+                    ApplicationError::Domain(domain_error) => domain_response(domain_error),
                     ApplicationError::ValidationError(_) => {
                         (StatusCode::BAD_REQUEST, ApiErrorResponse::from(app_error))
                     }
@@ -128,6 +127,17 @@ impl IntoResponse for HttpError {
                 error_body("not_found", "Resource not found"),
             ),
             Self::Conflict { message } => (StatusCode::CONFLICT, error_body("conflict", message)),
+            Self::EmailMismatchRequiresLinking => (
+                StatusCode::CONFLICT,
+                error_body(
+                    hive_application::usecase::invitation::EMAIL_MISMATCH,
+                    "Verify the invited address or switch accounts",
+                ),
+            ),
+            Self::InvitationUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                error_body("invitation_unavailable", "Invitation service unavailable"),
+            ),
             Self::PayloadTooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 error_body("payload_too_large", "Request entity too large"),

@@ -110,9 +110,10 @@ async fn seed_verification(
     let hours = if valid { 1_i32 } else { -1 };
     db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
-        "INSERT INTO user_email_verification (id, email, verification_token, expires_at, created_at)
-         VALUES ($1, $2, $3, NOW() + make_interval(hours => $4), NOW() - INTERVAL '2 hours')",
-        [id.into(), email.into(), token.into(), hours.into()],
+        "INSERT INTO user_email_verification (id, email, token_digest, expires_at, created_at, address_id, user_id)
+         SELECT $1, email, $3, NOW() + make_interval(hours => $4), NOW() - INTERVAL '2 hours', id, user_id
+           FROM user_emails WHERE email = $2",
+        [id.into(), email.into(), iam_domain::entity::email_verification::EmailVerification::digest(token).into(), hours.into()],
     )).await?;
     Ok(id)
 }
@@ -160,8 +161,10 @@ async fn public_verification_checks_email_token_lifetime_and_consumes_only_a_val
             seed_email(&db, "expiredverification", expired, false).await?;
             let id = seed_verification(&db, email, token, true).await?;
             let expired_id = seed_verification(&db, expired, expired_token, false).await?;
+            let digest = iam_domain::entity::email_verification::EmailVerification::digest(token);
             for (address, proof, status) in [
                 (email, "wrong-verification-fixture", StatusCode::BAD_REQUEST),
+                (email, digest.as_str(), StatusCode::BAD_REQUEST),
                 (expired, expired_token, StatusCode::BAD_REQUEST),
                 (
                     "unknown-verification@example.com",
@@ -193,15 +196,15 @@ async fn public_verification_checks_email_token_lifetime_and_consumes_only_a_val
                     "SELECT
                (SELECT is_verified FROM user_emails WHERE email=$1) AS verified,
                (SELECT is_verified FROM user_emails WHERE email=$2) AS expired_verified,
-               EXISTS (SELECT 1 FROM user_email_verification WHERE id=$3) AS valid_token_exists,
-               EXISTS (SELECT 1 FROM user_email_verification WHERE id=$4) AS expired_token_exists",
+               EXISTS (SELECT 1 FROM user_email_verification WHERE id=$3 AND consumed_at IS NOT NULL) AS valid_token_consumed,
+               EXISTS (SELECT 1 FROM user_email_verification WHERE id=$4 AND consumed_at IS NULL) AS expired_token_exists",
                     [email.into(), expired.into(), id.into(), expired_id.into()],
                 ))
                 .await?
                 .context("verification state")?;
             ensure!(row.try_get::<bool>("", "verified")?);
             ensure!(!row.try_get::<bool>("", "expired_verified")?);
-            ensure!(!row.try_get::<bool>("", "valid_token_exists")?);
+            ensure!(row.try_get::<bool>("", "valid_token_consumed")?);
             ensure!(row.try_get::<bool>("", "expired_token_exists")?);
             Ok(())
         }),

@@ -109,6 +109,42 @@ impl DomainEvent for BadEvent {
     }
 }
 
+#[tokio::test]
+async fn invitation_delivery_cannot_be_acknowledged_on_a_disabled_route() {
+    use hive_events::{InvitationCreatedEvent, InvitationCreatedEventData};
+    use hive_infra::HiveOutboxPublisher;
+
+    let delivery = InvitationCreatedEvent::new(
+        InvitationCreatedEventData {
+            organization_id: Uuid::new_v4(),
+            organization_name: "Synthetic workspace".into(),
+            invitation_id: Uuid::new_v4(),
+            email: "fixture@example.test".into(),
+            roles: vec![],
+            invited_by_user_id: Uuid::new_v4(),
+            expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+        },
+        &"b".repeat(64),
+        &delivery_envelope::fixture_key().public_key(),
+    )
+    .unwrap();
+    let mut event = HiveDomainEvent::InvitationCreated(delivery);
+    let transport = Arc::new(TestPublisher::success());
+    let disabled = HiveOutboxPublisher::new(transport.clone(), false);
+    assert!(disabled.publish(&event).await.is_err());
+    assert!(transport.published_event_ids.lock().unwrap().is_empty());
+    let live = HiveOutboxPublisher::new(transport.clone(), true);
+    live.publish(&event).await.unwrap();
+    if let HiveDomainEvent::InvitationCreated(ref mut intent) = event {
+        intent.base.version = 1;
+    }
+    assert!(live.publish(&event).await.is_err());
+    assert_eq!(
+        *transport.published_event_ids.lock().unwrap(),
+        vec![event.event_id()]
+    );
+}
+
 fn organization_created_event() -> HiveDomainEvent {
     let organization_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();

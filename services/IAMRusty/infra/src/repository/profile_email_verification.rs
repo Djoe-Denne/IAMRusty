@@ -14,12 +14,16 @@ use uuid::Uuid;
 
 pub struct PostgresProfileEmailVerification {
     writer: Arc<DatabaseConnection>,
+    delivery: Option<delivery_envelope::SealingKey>,
 }
 
 impl PostgresProfileEmailVerification {
     #[must_use]
-    pub const fn new(writer: Arc<DatabaseConnection>) -> Self {
-        Self { writer }
+    pub const fn new(
+        writer: Arc<DatabaseConnection>,
+        delivery: Option<delivery_envelope::SealingKey>,
+    ) -> Self {
+        Self { writer, delivery }
     }
 }
 
@@ -87,6 +91,11 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
         digest: [u8; 32],
         verification_url: String,
     ) -> VerificationResult<()> {
+        let key = self
+            .delivery
+            .as_ref()
+            .ok_or(ProfileVerificationError::Unavailable)?;
+        let verification_url = zeroize::Zeroizing::new(verification_url);
         let txn = writer_failure(
             self.writer
                 .begin_with_config(Some(IsolationLevel::ReadCommitted), None)
@@ -110,8 +119,8 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
                 return Err(ProfileVerificationError::Cooldown);
             }
         }
-        writer_failure(
-            txn.execute_raw(sql(
+        let issued = writer_failure(
+            txn.query_one_raw(sql(
                 "WITH stamp AS (SELECT clock_timestamp() AS stamped_at)
                  INSERT INTO profile_email_verifications
                      (address_id, user_id, email, token_digest, issued_at, expires_at, confirmed_at)
@@ -120,7 +129,8 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
                  ON CONFLICT (address_id) DO UPDATE SET
                      user_id = EXCLUDED.user_id, email = EXCLUDED.email,
                      token_digest = EXCLUDED.token_digest, issued_at = EXCLUDED.issued_at,
-                     expires_at = EXCLUDED.expires_at, confirmed_at = NULL",
+                    expires_at = EXCLUDED.expires_at, confirmed_at = NULL
+                 RETURNING expires_at",
                 [
                     address_id.into(),
                     user_id.into(),
@@ -129,8 +139,17 @@ impl ProfileEmailVerificationRepository for PostgresProfileEmailVerification {
                 ],
             ))
             .await,
-        )?;
-        let event = ProfileEmailVerificationRequested::new(user_id, email, verification_url);
+        )?
+        .ok_or(ProfileVerificationError::Internal)?;
+        let expires_at = writer_failure(issued.try_get("", "expires_at"))?;
+        let event = writer_failure(ProfileEmailVerificationRequested::new(
+            user_id,
+            email,
+            &verification_url,
+            expires_at,
+            key,
+        ))?;
+        drop(verification_url);
         writer_failure(OutboxRecorder.record(&txn, &event).await)?;
         writer_failure(txn.commit().await)
     }

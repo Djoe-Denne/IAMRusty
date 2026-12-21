@@ -13,7 +13,7 @@ pub struct Model {
     pub aggregate_id: String,
     pub invited_by_user_id: Uuid,
     pub role_permissions: Json,
-    pub token: String,
+    pub token_digest: String,
     pub status: String,
     pub expires_at: DateTime<Utc>,
     pub accepted_at: Option<DateTime<Utc>>,

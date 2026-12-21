@@ -1,3 +1,5 @@
+use chrono::{DateTime, Utc};
+use delivery_envelope::{Binding, DeliveryError, Envelope, Purpose, SealingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -36,10 +38,10 @@ pub struct UserSignedUpEvent {
     pub username: String,
     /// Whether the email is verified
     pub email_verified: bool,
-    /// Email verification token (for unverified emails)
-    pub verification_token: Option<String>,
-    /// Email verification URL (for unverified emails)
-    pub verification_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Envelope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// Event triggered when a user verifies their email
@@ -78,33 +80,52 @@ pub struct PasswordResetRequestedEvent {
     pub user_id: Uuid,
     /// User's email address
     pub email: String,
-    /// Raw reset token (not hashed)
-    pub reset_token: String,
+    pub delivery: Envelope,
     /// When the token expires
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 // Event constructors
 impl UserSignedUpEvent {
-    /// Create a new `UserSignedUp` event
+    /// An already verified account has no verification capability.
     #[must_use]
-    pub fn new(
-        user_id: Uuid,
-        email: String,
-        username: String,
-        email_verified: bool,
-        verification_token: Option<String>,
-        verification_url: Option<String>,
-    ) -> Self {
+    pub fn verified(user_id: Uuid, email: String, username: String) -> Self {
+        let mut base = BaseEvent::new("user_signed_up".to_string(), user_id);
+        base.version = 2;
         Self {
-            base: BaseEvent::new("user_signed_up".to_string(), user_id),
+            base,
             user_id,
             email,
             username,
-            email_verified,
-            verification_token,
-            verification_url,
+            email_verified: true,
+            delivery: None,
+            expires_at: None,
         }
+    }
+
+    /// # Errors
+    /// Returns an error if the verification proof cannot be sealed for Telegraph.
+    pub fn verification(
+        user_id: Uuid,
+        email: String,
+        username: String,
+        proof: &str,
+        expires_at: DateTime<Utc>,
+        key: &SealingKey,
+    ) -> Result<Self, DeliveryError> {
+        let mut event = Self::verified(user_id, email, username);
+        let binding = Binding {
+            purpose: Purpose::SignUp,
+            event_id: event.base.event_id,
+            aggregate_id: user_id,
+            invitation_id: None,
+            recipient: &event.email,
+            expires_at,
+        };
+        event.delivery = Some(key.seal(&binding, proof)?);
+        event.expires_at = Some(expires_at);
+        event.email_verified = false;
+        Ok(event)
     }
 }
 
@@ -134,21 +155,33 @@ impl UserLoggedInEvent {
 }
 
 impl PasswordResetRequestedEvent {
-    /// Create a new `PasswordResetRequested` event
-    #[must_use]
+    /// # Errors
+    /// Returns an error if the reset proof cannot be sealed for Telegraph.
     pub fn new(
         user_id: Uuid,
         email: String,
-        reset_token: String,
-        expires_at: chrono::DateTime<chrono::Utc>,
-    ) -> Self {
-        Self {
-            base: BaseEvent::new(PASSWORD_RESET_REQUESTED.to_owned(), user_id),
+        proof: &str,
+        expires_at: DateTime<Utc>,
+        key: &SealingKey,
+    ) -> Result<Self, DeliveryError> {
+        let mut base = BaseEvent::new(PASSWORD_RESET_REQUESTED.to_owned(), user_id);
+        base.version = 2;
+        let binding = Binding {
+            purpose: Purpose::PasswordReset,
+            event_id: base.event_id,
+            aggregate_id: user_id,
+            invitation_id: None,
+            recipient: &email,
+            expires_at,
+        };
+        let delivery = key.seal(&binding, proof)?;
+        Ok(Self {
+            base,
             user_id,
             email,
-            reset_token,
+            delivery,
             expires_at,
-        }
+        })
     }
 }
 

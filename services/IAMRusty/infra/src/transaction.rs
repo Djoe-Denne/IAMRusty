@@ -1,11 +1,14 @@
+pub(crate) mod verification;
+
 use async_trait::async_trait;
+use delivery_envelope::SealingKey;
 use iam_domain::{
     entity::{
         events::{IamDomainEvent, PasswordResetRequestedEvent},
         password_reset_token::PasswordResetToken,
     },
     error::DomainError,
-    service::{IamOutboxUnitOfWork, PasswordResetRequestOutcome},
+    service::{EmailConfirmation, IamOutboxUnitOfWork, PasswordResetRequestOutcome},
 };
 use rustycog::db::DbConnectionPool;
 use rustycog::events::event::DomainEvent;
@@ -18,11 +21,27 @@ use crate::repository::password_reset_token_write::PasswordResetTokenWriteReposi
 pub struct IamOutboxUnitOfWorkImpl {
     db: DbConnectionPool,
     outbox: OutboxRecorder,
+    delivery: Option<SealingKey>,
 }
 
 impl IamOutboxUnitOfWorkImpl {
     pub const fn new(db: DbConnectionPool, outbox: OutboxRecorder) -> Self {
-        Self { db, outbox }
+        Self {
+            db,
+            outbox,
+            delivery: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_delivery(mut self, key: Option<SealingKey>) -> Self {
+        self.delivery = key;
+        self
+    }
+
+    #[must_use]
+    pub fn delivery_key(&self) -> Option<SealingKey> {
+        self.delivery.clone()
     }
 
     async fn persist_reset_intent(
@@ -99,7 +118,10 @@ async fn eligible_reset_recipient(
     token: &PasswordResetToken,
     event: &PasswordResetRequestedEvent,
 ) -> Result<bool, DomainError> {
-    if token.user_id != event.user_id || normalized_email != event.email.trim().to_lowercase() {
+    if token.user_id != event.user_id
+        || token.expires_at != event.expires_at
+        || normalized_email != event.email.trim().to_lowercase()
+    {
         return Ok(false);
     }
     // Follow IAM's account -> address -> cooldown order on the primary writer.
@@ -136,6 +158,31 @@ fn reset_issue_error(stage: &str) -> DomainError {
 
 #[async_trait]
 impl IamOutboxUnitOfWork for IamOutboxUnitOfWorkImpl {
+    async fn resend_verification(&self, email: &str) -> Result<(), DomainError> {
+        let txn = self
+            .db
+            .begin_write_transaction()
+            .await
+            .map_err(|_| verification::failure())?;
+        verification::resend(&txn, email, self.delivery.as_ref()).await?;
+        txn.commit().await.map_err(|_| verification::failure())
+    }
+
+    async fn confirm_email(
+        &self,
+        email: &str,
+        digest: &str,
+    ) -> Result<EmailConfirmation, DomainError> {
+        let txn = self
+            .db
+            .begin_write_transaction()
+            .await
+            .map_err(|_| verification::failure())?;
+        let result = verification::confirm(&txn, email, digest).await?;
+        txn.commit().await.map_err(|_| verification::failure())?;
+        Ok(result)
+    }
+
     async fn record_event(&self, event: Box<dyn DomainEvent + 'static>) -> Result<(), DomainError> {
         let txn = self.db.begin_write_transaction().await.map_err(|e| {
             DomainError::RepositoryError(format!("failed to begin outbox transaction: {e}"))

@@ -64,7 +64,15 @@ impl ServiceTestDescriptor<TestFixture> for HiveSqsTestDescriptor {
         server_config: ServerConfig,
     ) -> anyhow::Result<()> {
         common::browser_gateway::configure(&mut config.auth)?;
-        let app = AppBuilder::new(config).build().await?;
+        config.delivery_public_key =
+            Some(delivery_envelope::fixture_key().public_key().to_base64());
+        let app = AppBuilder::new(config)
+            .with_outbound(hive_setup::HiveOutboundOverrides {
+                verified_address: Some(Arc::new(common::invitation::Addresses)),
+                ..Default::default()
+            })
+            .build()
+            .await?;
         let browser = common::browser_gateway::start(
             axum::Router::new().nest(SERVICE_PREFIX, app.router()),
             SERVICE_PREFIX,
@@ -192,6 +200,61 @@ fn assert_payload_uuid(event: &serde_json::Value, field: &str, expected_id: Uuid
 
 fn event_payload(event: &serde_json::Value) -> &serde_json::Value {
     &event["data"]["data"]
+}
+
+#[tokio::test]
+#[serial]
+async fn invitation_is_sealed_for_telegraph_and_absent_from_authorization_queues() {
+    let (fixture, base, client, openfga) = setup_sqs_test_server().await.unwrap();
+    clear_routing_queues(&fixture).await;
+    let owner = Uuid::new_v4();
+    let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner)
+        .await
+        .unwrap();
+    openfga
+        .allow(
+            common::browser_subject(owner),
+            Permission::Write,
+            ResourceRef::new("organization", org.id),
+        )
+        .await
+        .unwrap();
+    let recipient = "invitation-routing@example.test";
+    let response = client.post(format!("{base}/api/organizations/{}/invitations", org.id))
+        .browser_as(owner)
+        .json(&serde_json::json!({
+            "email": recipient,
+            "roles": [{"organization_id": org.id, "resource": "organization", "permissions": "Read"}]
+        }))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let created: serde_json::Value = response.json().await.unwrap();
+    assert!(created.get("token").is_none());
+    let sqs = fixture.sqs();
+    let messages = sqs
+        .wait_for_messages_from_queue("test-telegraph-events", 1, 10)
+        .await
+        .expect("Telegraph receives the committed intent");
+    let event: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
+    assert_eq!(event["event_type"], "invitation_created");
+    assert_eq!(event["version"], 2);
+    assert_aggregate_id(&event, org.id);
+    let data = event_payload(&event);
+    assert_eq!(data["invitation_id"], created["id"]);
+    assert_eq!(data["event_id"], event["event_id"]);
+    assert_eq!(data["email"], recipient);
+    let proof =
+        delivery_envelope::open_fixture(&event["data"], delivery_envelope::Purpose::Invitation)
+            .expect("open fixture delivery");
+    assert!(!messages[0].contains(proof.as_str()));
+    assert!(!created.to_string().contains(proof.as_str()));
+    for queue in [DEFAULT_QUEUE, SENTINEL_SYNC_QUEUE] {
+        let unrelated = sqs.get_all_messages_from_queue(queue, 1).await.unwrap();
+        assert!(
+            unrelated.is_empty(),
+            "An invitation reached an unrelated queue"
+        );
+    }
 }
 
 #[tokio::test]

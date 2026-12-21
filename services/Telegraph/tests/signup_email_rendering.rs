@@ -1,8 +1,9 @@
 //! STORY-001 and STORY-003: actual event extraction, Tera renderer and IAM email templates.
 //! In-process proof only; no SMTP, queue, database or local runtime.
 use anyhow::{ensure, Context as _};
+use delivery_envelope::fixture_key;
 use iam_events::{IamDomainEvent, PasswordResetRequestedEvent, UserSignedUpEvent};
-use rustycog::events::event::BaseEvent;
+use rustycog::events::DomainEvent;
 use std::{
     collections::BTreeMap,
     io::{self, Write},
@@ -21,18 +22,123 @@ use uuid::Uuid;
 const EMAIL: &str = "signup+fixture@example.invalid";
 const TOKEN: &str = "synthetic-signup-token+42/=";
 
+fn extractor() -> anyhow::Result<JsonEventExtractor> {
+    Ok(JsonEventExtractor::with_delivery(
+        vec![fixture_key().clone()],
+        Some("https://web.example.test/invitations"),
+    )?)
+}
+
+fn invitation() -> anyhow::Result<hive_events::HiveDomainEvent> {
+    use hive_events::{HiveDomainEvent, InvitationCreatedEvent, InvitationCreatedEventData};
+
+    Ok(HiveDomainEvent::InvitationCreated(
+        InvitationCreatedEvent::new(
+            InvitationCreatedEventData {
+                organization_id: Uuid::new_v4(),
+                organization_name: "Synthetic workspace".into(),
+                invitation_id: Uuid::new_v4(),
+                email: EMAIL.into(),
+                roles: vec![],
+                invited_by_user_id: Uuid::new_v4(),
+                expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+            },
+            &"a".repeat(64),
+            &fixture_key().public_key(),
+        )?,
+    ))
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn invitation_delivers_only_to_the_bound_mailbox_in_text_and_html() -> anyhow::Result<()> {
+    use telegraph_application::ProcessEventCommand;
+    use telegraph_domain::{CommunicationFactory, EventContext};
+
+    let event = invitation()?;
+    let encoded = event.to_json()?;
+    ensure!(!encoded.contains(&"a".repeat(64)) && !encoded.contains("invitation_token"));
+    ensure!(JsonEventExtractor::new()
+        .extract_variables(&event)
+        .await
+        .is_err());
+    let mut changed = event.clone();
+    if let hive_events::HiveDomainEvent::InvitationCreated(e) = &mut changed {
+        e.email = "other@example.test".into();
+    }
+    ensure!(extractor()?.extract_variables(&changed).await.is_err());
+    let command = ProcessEventCommand::new(Arc::new(event));
+    ensure!(command.user_id().is_none());
+    let mut context: EventContext = command.into();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let templates = TeraTemplateService::new(TemplateConfig {
+        template_dir: root.join("templates").to_string_lossy().into_owned(),
+        ..TemplateConfig::default()
+    })?;
+    let factory = CommunicationFactory::new(
+        Arc::new(templates),
+        Arc::new(extractor()?),
+        root.join("communication_descriptor"),
+    );
+    let mail = factory.build_email_communication(&context).await?;
+    ensure!(mail.recipient.email.as_deref() == Some(EMAIL));
+    let expected = format!(
+        "https://web.example.test/invitations#token={}",
+        "a".repeat(64)
+    );
+    ensure!(text_links(&mail.text_body) == [expected.as_str()]);
+    ensure!(html_links(&mail.html_body.context("HTML")?)? == [expected]);
+    ensure!(factory
+        .build_notification_communication(&context)
+        .await
+        .is_err());
+    context.recipient.email = Some("other@example.test".into());
+    ensure!(factory.build_email_communication(&context).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn receiver_rotation_retains_only_the_configured_keys_and_requires_a_safe_page() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use delivery_envelope::OpeningKey;
+
+    let current = OpeningKey::from_base64(&URL_SAFE_NO_PAD.encode([7_u8; 32])).unwrap();
+    let event = invitation().unwrap();
+    let page = Some("https://web.example.test/invitations");
+    let unknown = JsonEventExtractor::with_delivery(vec![current.clone()], page).unwrap();
+    assert!(unknown.extract_variables(&event).await.is_err());
+    let retained =
+        JsonEventExtractor::with_delivery(vec![current, fixture_key().clone()], page).unwrap();
+    assert!(retained.extract_variables(&event).await.is_ok());
+    let missing_page =
+        JsonEventExtractor::with_delivery(vec![fixture_key().clone()], None).unwrap();
+    assert!(missing_page.extract_variables(&event).await.is_err());
+    for rejected in [
+        "http://web.example.test/invitations",
+        "https://@web.example.test/invitations",
+        "https://web.example.test/invitations?next=extra",
+        "https://web.example.test/invitations#extra",
+        "https://web.example.test\\invitations",
+    ] {
+        assert!(JsonEventExtractor::with_delivery(Vec::new(), Some(rejected)).is_err());
+    }
+}
+
 async fn render_signup() -> anyhow::Result<(String, String)> {
     let user_id = Uuid::new_v4();
-    let event = IamDomainEvent::UserSignedUp(UserSignedUpEvent {
-        base: BaseEvent::new("user_signed_up".to_owned(), user_id),
+    let event = IamDomainEvent::UserSignedUp(UserSignedUpEvent::verification(
         user_id,
-        email: EMAIL.to_owned(),
-        username: "signup-render-fixture".to_owned(),
-        email_verified: false,
-        verification_token: Some(TOKEN.to_owned()),
-        verification_url: Some("/verify-email".to_owned()),
-    });
-    let variables = JsonEventExtractor::new().extract_variables(&event).await?;
+        EMAIL.to_owned(),
+        "signup-render-fixture".to_owned(),
+        TOKEN,
+        chrono::Utc::now() + chrono::Duration::hours(24),
+        &fixture_key().public_key(),
+    )?);
+    let variables = extractor()?.extract_variables(&event).await?;
+    ensure!(
+        variables.get("user_id") == Some(&user_id.to_string()),
+        "signup rendering must use the verified event aggregate"
+    );
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/templates");
     let service = TeraTemplateService::new(TemplateConfig {
         template_dir: directory.to_string_lossy().into_owned(),
@@ -90,14 +196,14 @@ fn html_links(body: &str) -> anyhow::Result<Vec<String>> {
 #[serial_test::serial]
 async fn password_reset_delivers_the_same_fragment_link_in_html_and_text() -> anyhow::Result<()> {
     let user_id = Uuid::new_v4();
-    let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent {
-        base: BaseEvent::new("password_reset_requested".to_owned(), user_id),
+    let event = IamDomainEvent::PasswordResetRequested(PasswordResetRequestedEvent::new(
         user_id,
-        email: EMAIL.to_owned(),
-        reset_token: TOKEN.to_owned(),
-        expires_at: chrono::Utc::now(),
-    });
-    let mut variables = JsonEventExtractor::new().extract_variables(&event).await?;
+        EMAIL.to_owned(),
+        TOKEN,
+        chrono::Utc::now() + chrono::Duration::hours(24),
+        &fixture_key().public_key(),
+    )?);
+    let mut variables = extractor()?.extract_variables(&event).await?;
     variables.insert("subject".to_owned(), "Password reset requested".to_owned());
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/templates");
     let service = TeraTemplateService::new(TemplateConfig {

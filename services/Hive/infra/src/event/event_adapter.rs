@@ -12,7 +12,7 @@ use rustycog::core::error::DomainError;
 use rustycog::core::error::ServiceError;
 use rustycog::events::{
     adapter::{ErrorMapper, MultiQueueEventPublisher},
-    create_event_publisher_from_queue_config, ConcreteEventPublisher,
+    create_event_publisher_from_queue_config, ConcreteEventPublisher, DomainEvent, EventPublisher,
 };
 use std::collections::HashSet;
 use std::hash::BuildHasher;
@@ -20,6 +20,56 @@ use std::sync::Arc;
 
 /// Hive-specific error mapper implementation
 pub struct HiveErrorMapper;
+
+/// Prevent a disabled transport or a missing private route from acknowledging
+/// an invitation already committed by an earlier application instance.
+pub struct HiveOutboxPublisher {
+    inner: Arc<dyn EventPublisher<DomainError>>,
+    invitation_route_live: bool,
+}
+
+impl HiveOutboxPublisher {
+    #[must_use]
+    pub const fn new(
+        inner: Arc<dyn EventPublisher<DomainError>>,
+        invitation_route_live: bool,
+    ) -> Self {
+        Self {
+            inner,
+            invitation_route_live,
+        }
+    }
+
+    fn check(&self, event: &dyn DomainEvent) -> Result<(), DomainError> {
+        if event.event_type() == "invitation_created"
+            && (!self.invitation_route_live || event.version() != 2)
+        {
+            return Err(DomainError::internal_error(
+                "Invitation transport unavailable",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl EventPublisher<DomainError> for HiveOutboxPublisher {
+    async fn publish(&self, event: &dyn DomainEvent) -> Result<(), DomainError> {
+        self.check(event)?;
+        self.inner.publish(event).await
+    }
+
+    async fn publish_batch(&self, events: &[Box<dyn DomainEvent>]) -> Result<(), DomainError> {
+        for event in events {
+            self.check(event.as_ref())?;
+        }
+        self.inner.publish_batch(events).await
+    }
+
+    async fn health_check(&self) -> Result<(), DomainError> {
+        self.inner.health_check().await
+    }
+}
 
 impl ErrorMapper<DomainError> for HiveErrorMapper {
     fn to_service_error(&self, error: DomainError) -> ServiceError {

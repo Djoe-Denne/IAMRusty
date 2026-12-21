@@ -15,6 +15,7 @@ telegraph-http_server = { path = "../http" }
 telegraph-configuration = { path = "../configuration" }
 
 # Shared crates
+delivery-envelope = { path = "../../../crates/delivery-envelope", features = ["telegraph"] }
 readiness = { path = "../../../crates/readiness" }
 platform-user-auth = { path = "../../../crates/platform-user-auth" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }

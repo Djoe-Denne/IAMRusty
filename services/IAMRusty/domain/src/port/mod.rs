@@ -9,6 +9,7 @@ pub mod service;
 pub mod session_fallback;
 pub mod signing;
 pub mod totp;
+pub mod verified_address;
 
 pub use reset_delivery::ResetDeliveryAuthority;
 

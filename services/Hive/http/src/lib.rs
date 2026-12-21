@@ -1,4 +1,4 @@
-use axum::Router;
+use axum::{extract::DefaultBodyLimit, routing::post, Router};
 use hive_configuration::ServerConfig;
 use readiness::{attach_ready, ReadinessProbe};
 use rustycog::http::{AppState, RouteBuilder};
@@ -23,9 +23,10 @@ pub const SERVICE_PREFIX: &str = "/hive";
 /// routes check `"organization"`. Nested member/role/invitation routes bind
 /// `{organization_id}` via `with_permission_on_param` so the last UUID
 /// (`user_id`, `role_id`, `invitation_id`) is not used as the object id.
-/// `POST /api/invitations/{token}/accept` is authenticated but not org-scoped.
+/// Both invitation acceptance routes require an authenticated principal.
+/// Membership is decided by the invitation writer after recipient verification.
 pub fn create_router(state: AppState) -> Router {
-    with_organization_signer_routes(
+    let builder = with_invitation_routes(
         RouteBuilder::new(state)
             .health_check()
             // Search remains public (Public orgs only). GET by id requires membership.
@@ -86,22 +87,10 @@ pub fn create_router(state: AppState) -> Router {
                 update_member,
             )
             .authenticated()
-            .with_permission_on_param(Permission::Write, "organization", "organization_id")
-            // Invitation routes
-            .post(
-                "/api/organizations/{organization_id}/invitations",
-                create_invitation,
-            )
-            .authenticated()
-            .with_permission_on(Permission::Write, "organization")
-            .delete(
-                "/api/organizations/{organization_id}/invitations/{invitation_id}",
-                cancel_invitation,
-            )
-            .authenticated()
-            .with_permission_on_param(Permission::Write, "organization", "organization_id")
-            .post("/api/invitations/{token}/accept", accept_invitation)
-            .authenticated()
+            .with_permission_on_param(Permission::Write, "organization", "organization_id"),
+    );
+    with_organization_signer_routes(
+        builder
             // External link routes (admin-only action on the parent organization)
             .post(
                 "/api/organizations/{organization_id}/external-links",
@@ -111,6 +100,30 @@ pub fn create_router(state: AppState) -> Router {
             .with_permission_on(Permission::Admin, "organization"),
     )
     .into_router()
+}
+
+fn with_invitation_routes(builder: RouteBuilder) -> RouteBuilder {
+    builder
+        .post(
+            "/api/organizations/{organization_id}/invitations",
+            create_invitation,
+        )
+        .authenticated()
+        .with_permission_on(Permission::Write, "organization")
+        .delete(
+            "/api/organizations/{organization_id}/invitations/{invitation_id}",
+            cancel_invitation,
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Write, "organization", "organization_id")
+        .route(
+            "/api/invitations/accept",
+            post(accept_invitation_json)
+                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(1024)),
+        )
+        .authenticated()
+        .post("/api/invitations/{token}/accept", accept_invitation)
+        .authenticated()
 }
 
 fn with_organization_signer_routes(builder: RouteBuilder) -> RouteBuilder {

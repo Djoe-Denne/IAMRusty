@@ -10,7 +10,10 @@ pub struct Model {
     #[sea_orm(unique)]
     pub email: String,
     #[sea_orm(unique)]
-    pub verification_token: String,
+    pub token_digest: String,
+    pub address_id: Option<Uuid>,
+    pub user_id: Option<Uuid>,
+    pub consumed_at: Option<DateTimeWithTimeZone>,
     pub expires_at: DateTimeWithTimeZone,
     pub created_at: DateTimeWithTimeZone,
 }

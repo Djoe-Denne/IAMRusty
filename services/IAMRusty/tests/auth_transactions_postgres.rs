@@ -4,6 +4,8 @@ mod common;
 mod fixture_cleanup;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
+#[path = "../../../crates/delivery-envelope/tests/support/legacy_outbox.rs"]
+mod legacy_outbox;
 #[path = "support/owned_task.rs"]
 mod owned_task;
 mod utils;
@@ -25,6 +27,7 @@ use iam_infra::repository::{
     authentication_session::SeaOrmAuthenticationSessionWriter,
     oauth_transaction_write::SeaOrmOAuthTransactionWriteRepository,
 };
+use iammigration as delivery_migration;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use serial_test::serial;
 use std::sync::Arc;
@@ -32,6 +35,12 @@ use uuid::Uuid;
 
 // G-2/G-3: canonical base64url encoding of 32 zero octets, not a live secret.
 const AUTHENTICATION_NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+const DELIVERY_STEPS: &[&str] = &[
+    "m20220101_000001_initial_schema",
+    "m20261123_000008_profile_email_verifications",
+    "m20261221_000001_email_delivery",
+];
 
 // G-3: reuse RustyCog's DB/container ownership without starting an IAM app or
 // resetting the shared database. The test migrates a fresh owned schema below.
@@ -593,7 +602,14 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
             .commit(db.clone())
             .await
             .expect("incomplete account");
-        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
+        DbFixtures::user_email()
+            .primary_verified(applicant.id())
+            .with_verified(false)
+            .commit(db.clone())
+            .await
+            .expect("primary address");
+        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone())
+            .with_delivery(Some(delivery_envelope::fixture_key().public_key()));
         // Bypass the availability probe: the same collision can occur after a successful probe.
         let result = writer
             .complete_registration(
@@ -639,6 +655,330 @@ async fn registration_writer_maps_username_collision_without_changing_account_or
         );
     })
     .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn unavailable_sealing_rolls_back_registration_and_preserves_the_previous_digest() {
+    let (fixture, _, _) = Box::pin(common::setup_test_server())
+        .await
+        .expect("Postgres harness");
+    fixture_cleanup::run(&fixture, async {
+        let db = fixture.db();
+        let user = DbFixtures::user()
+            .password_hash("synthetic-draft-proof")
+            .commit(db.clone())
+            .await
+            .unwrap();
+        let address = DbFixtures::user_email()
+            .primary_verified(user.id())
+            .with_verified(false)
+            .commit(db.clone())
+            .await
+            .unwrap();
+        let before = DbFixtures::email_verification()
+            .email(address.email())
+            .verification_token("synthetic-previous-proof")
+            .commit(db.clone())
+            .await
+            .unwrap();
+        let writer = SeaOrmAuthenticationSessionWriter::new(db.clone());
+        let refused = writer
+            .complete_registration(
+                user.id(),
+                user.model().password_hash.clone(),
+                "unsealedregistration".into(),
+                0,
+            )
+            .await;
+        assert!(matches!(
+            refused,
+            Err(iam_domain::error::DomainError::RepositoryError(_))
+        ));
+        assert!(before.check(db.clone()).await.unwrap());
+        assert!(user.check(db.clone()).await.unwrap());
+        let state = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT count(*) AS total FROM rustycog_outbox_events
+              WHERE event_type='user_signed_up' AND aggregate_id=$1",
+                [user.id().into()],
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.try_get::<i64>("", "total").unwrap(), 0);
+    })
+    .await;
+}
+
+struct LegacyEmail {
+    user: Uuid,
+    address: Uuid,
+    occurred: chrono::DateTime<chrono::Utc>,
+    expiry: chrono::DateTime<chrono::Utc>,
+    signup: String,
+    reset: String,
+    profile: String,
+}
+
+impl LegacyEmail {
+    async fn prepare(tx: &sea_orm::DatabaseTransaction) -> Result<Self, sea_orm::DbErr> {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use chrono::{Duration, Timelike, Utc};
+        use sha2::{Digest, Sha256};
+
+        legacy_outbox::prepare(tx).await?;
+        let occurred = Utc::now().with_nanosecond(0).unwrap() - Duration::minutes(1);
+        // The verifier was saved before the event. Reconstructing the expiry
+        // from the event timestamp would silently extend the link lifetime.
+        let expiry = occurred + Duration::hours(24) - Duration::seconds(11);
+        let user = Uuid::new_v4();
+        let address = Uuid::new_v4();
+        let signup = Uuid::new_v4().to_string();
+        let reset = "4sYNtheTic7tOkEn".repeat(2);
+        let fragment = URL_SAFE_NO_PAD.encode([17_u8; 32]);
+        let profile = format!("https://app.example.test/profile/verify-email#{fragment}");
+        for (sql, params) in [
+            (
+                "INSERT INTO users (id,username) VALUES ($1,'original')",
+                vec![user.into()],
+            ),
+            (
+                "INSERT INTO user_emails (id,user_id,email,is_primary)
+                 VALUES ($1,$2,'Original@example.test',true)",
+                vec![address.into(), user.into()],
+            ),
+            (
+                "INSERT INTO user_email_verification (id,email,verification_token,expires_at)
+                 VALUES (gen_random_uuid(),'Original@example.test',$1,$2)",
+                vec![signup.as_str().into(), expiry.into()],
+            ),
+            (
+                "INSERT INTO password_reset_tokens (id,user_id,token_hash,expires_at)
+                 VALUES (gen_random_uuid(),$1,$2,$3)",
+                vec![
+                    user.into(),
+                    format!("{:x}", Sha256::digest(reset.as_bytes())).into(),
+                    expiry.into(),
+                ],
+            ),
+            (
+                "INSERT INTO profile_email_verifications
+                   (address_id,user_id,email,token_digest,issued_at,expires_at)
+                 VALUES ($1,$2,'Original@example.test',$3,$4,$5)",
+                vec![
+                    address.into(),
+                    user.into(),
+                    Sha256::digest(fragment.as_bytes()).to_vec().into(),
+                    (expiry - Duration::hours(24)).into(),
+                    expiry.into(),
+                ],
+            ),
+        ] {
+            tx.execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                sql,
+                params,
+            ))
+            .await?;
+        }
+        Ok(Self {
+            user,
+            address,
+            occurred,
+            expiry,
+            signup,
+            reset,
+            profile,
+        })
+    }
+
+    fn events(&self) -> Vec<legacy_outbox::Event> {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use legacy_outbox::Event;
+        use serde_json::json;
+
+        let mut events = Vec::new();
+        let other_profile = format!(
+            "https://app.example.test/profile/verify-email#{}",
+            URL_SAFE_NO_PAD.encode([18_u8; 32])
+        );
+        for (kind, field, proof, replaced) in [
+            (
+                "user_signed_up",
+                "verification_token",
+                &self.signup,
+                Uuid::new_v4().to_string(),
+            ),
+            (
+                "password_reset_requested",
+                "reset_token",
+                &self.reset,
+                "aB1x".repeat(8),
+            ),
+            (
+                "profile_email_verification_requested",
+                "verification_url",
+                &self.profile,
+                other_profile,
+            ),
+        ] {
+            for (status, token) in [
+                ("pending", proof),
+                ("pending", &replaced),
+                ("published", proof),
+            ] {
+                let mut fields = json!({"email": "Original@example.test", "user_id": self.user});
+                fields[field] = json!(token);
+                if kind == "user_signed_up" {
+                    fields["username"] = json!("original");
+                    fields["email_verified"] = json!(false);
+                    fields["verification_url"] = json!("/verify-email");
+                } else if kind == "password_reset_requested" {
+                    fields["expires_at"] = json!(self.expiry);
+                }
+                events.push(Event {
+                    kind,
+                    aggregate: self.user,
+                    status,
+                    occurred_at: self.occurred,
+                    fields,
+                });
+            }
+        }
+        // Verified signups have neither a proof nor a link expiry. The last
+        // record is deliberately on the next page for the rollback control.
+        while events.len() < 129 {
+            let user = Uuid::new_v4();
+            events.push(Event {
+                kind: "user_signed_up",
+                aggregate: user,
+                occurred_at: self.occurred,
+                status: "pending",
+                fields: json!({
+                    "user_id": user, "email": format!("{user}@example.test"),
+                    "username": "verified", "email_verified": true,
+                    "verification_token": null, "verification_url": null,
+                }),
+            });
+        }
+        events
+    }
+
+    fn assert_deliveries(&self, payloads: &[serde_json::Value]) {
+        use delivery_envelope::{open_fixture, Purpose};
+        use serde_json::json;
+
+        assert_eq!(payloads.len(), 129);
+        let (triples, _) = payloads[..9].as_chunks::<3>();
+        for (triple, (purpose, proof)) in triples.iter().zip([
+            (Purpose::SignUp, &self.signup),
+            (Purpose::PasswordReset, &self.reset),
+            (Purpose::ProfileVerification, &self.profile),
+        ]) {
+            for (index, payload) in triple.iter().enumerate() {
+                let data = payload.get("data").unwrap_or(payload);
+                assert_eq!(data["delivery"]["issued_at"], self.occurred.timestamp());
+                let result = open_fixture(payload, purpose);
+                if index == 0 {
+                    assert_eq!(result.unwrap().as_str(), proof);
+                    assert_eq!(
+                        data["delivery"]["not_after"],
+                        self.occurred.timestamp() + 900
+                    );
+                } else {
+                    assert!(result.is_err());
+                    assert_eq!(data["delivery"]["not_after"], self.occurred.timestamp());
+                }
+                if index != 1 || purpose == Purpose::PasswordReset {
+                    assert_eq!(data["expires_at"], json!(self.expiry));
+                }
+            }
+        }
+        for payload in &payloads[9..] {
+            let data = &payload["data"];
+            assert_eq!(data["email_verified"], true);
+            assert!(data.get("delivery").is_none() && data.get("expires_at").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn legacy_verification_link_still_matches_once_and_cannot_follow_a_replaced_address() {
+    use iam_domain::entity::email_verification::EmailVerification;
+    use sha2::{Digest, Sha256};
+
+    let fixture = common::TestFixture::new(Arc::new(UpgradeDatabaseDescriptor))
+        .await
+        .unwrap();
+    fixture_cleanup::run(&fixture, async {
+        let tx = fixture.db().begin().await.unwrap();
+        let old = LegacyEmail::prepare(&tx).await.unwrap();
+        legacy_outbox::seed(&tx, old.events()).await.unwrap();
+        let payloads = legacy_outbox::upgrade_twice(&tx).await.unwrap();
+        old.assert_deliveries(&payloads);
+        let fragment = old.profile.split_once('#').unwrap().1;
+        let unchanged = tx.query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*) AS intact FROM password_reset_tokens t
+              JOIN profile_email_verifications p ON p.user_id=t.user_id
+             WHERE t.user_id=$1 AND p.address_id=$2 AND t.token_hash=$3 AND p.token_digest=$4
+               AND t.expires_at=$5 AND p.expires_at=$5 AND t.used_at IS NULL AND p.confirmed_at IS NULL",
+            [old.user.into(), old.address.into(), format!("{:x}", Sha256::digest(old.reset.as_bytes())).into(),
+             Sha256::digest(fragment.as_bytes()).to_vec().into(), old.expiry.into()],
+        )).await.unwrap().unwrap();
+        assert_eq!(unchanged.try_get::<i64>("", "intact").unwrap(), 1);
+        let live = || Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT count(*) AS live FROM user_email_verification v
+               JOIN user_emails e ON e.id=v.address_id AND e.user_id=v.user_id
+                AND e.email=v.email WHERE token_digest=$1 AND consumed_at IS NULL AND expires_at>now()
+                AND v.user_id=$2 AND v.address_id=$3 AND expires_at=$4",
+            [EmailVerification::digest(&old.signup).into(), old.user.into(), old.address.into(),
+             old.expiry.into()],
+        );
+        let before = tx.query_one_raw(live()).await.unwrap().unwrap();
+        assert_eq!(before.try_get::<i64>("", "live").unwrap(), 1);
+        tx.execute_unprepared("UPDATE user_emails SET email='Changed@example.test';
+            UPDATE user_emails SET email='Original@example.test';").await.unwrap();
+        let after = tx.query_one_raw(live()).await.unwrap().unwrap();
+        assert_eq!(after.try_get::<i64>("", "live").unwrap(), 0);
+        tx.rollback().await.unwrap();
+    }).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn unverified_signup_without_proof_rolls_back_the_whole_upgrade() {
+    let fixture = common::TestFixture::new(Arc::new(UpgradeDatabaseDescriptor))
+        .await
+        .unwrap();
+    fixture_cleanup::run(&fixture, async {
+        let tx = fixture.db().begin().await.unwrap();
+        let old = LegacyEmail::prepare(&tx).await.unwrap();
+        let mut events = old.events();
+        let invalid = events.last_mut().unwrap();
+        invalid.fields["email_verified"] = serde_json::json!(false);
+        invalid.fields["email"] = serde_json::json!("missing-proof@example.test");
+        legacy_outbox::seed(&tx, events).await.unwrap();
+        let before = legacy_outbox::snapshot(&tx).await.unwrap();
+        let migrations = applied_migrations(&tx).await;
+        let error = legacy_outbox::upgrade(&tx).await.expect_err("missing signup proof");
+        assert!(matches!(error, sea_orm::DbErr::Custom(ref message)
+            if message == "Cannot seal v1 delivery; verify IAM_DELIVERY_PUBLIC_KEY and the historical event schema"));
+        // The registered migrator owns the nested transaction. No manual
+        // rollback between its failure and these observations.
+        assert_eq!(before, legacy_outbox::snapshot(&tx).await.unwrap());
+        assert_eq!(applied_migrations(&tx).await, migrations);
+        let row = tx.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
+            "SELECT verification_token,expires_at FROM user_email_verification
+             WHERE email='Original@example.test'")).await.unwrap().unwrap();
+        assert_eq!(row.try_get::<String>("", "verification_token").unwrap(), old.signup);
+        assert_eq!(row.try_get::<chrono::DateTime<chrono::Utc>>("", "expires_at").unwrap(), old.expiry);
+        tx.rollback().await.unwrap();
+    }).await;
 }
 
 #[tokio::test]

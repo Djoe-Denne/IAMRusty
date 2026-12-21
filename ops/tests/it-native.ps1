@@ -34,7 +34,7 @@ function Resolve-ItTestBinary {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'hive' -and
-        $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
+        $Binary -cin @('invitation_api_tests', 'coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
                         'organization_custody', 'sqs_event_routing_tests', 'hive_custody_scope')) {
         return $Binary
     }
@@ -42,14 +42,15 @@ function Resolve-ItTestBinary {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'telegraph' -and
-        $Binary -cin @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test')) {
+        $Binary -cin @('outbox_runtime_tests', 'outbox_tests', 'profile_email_verification_event_test', 'password_reset_requested_event_test',
+                        'user_signup_event_test', 'event_consumer_resilience_test')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'iam' -and
         $Binary -cin @(
             'auth_transactions_postgres', 'oauth_cleanup_lifecycle',
             'auth_totp', 'auth_password_authority',
-            'auth_email_password', 'auth_complete_registration', 'auth_password_reset',
+            'auth_email_password', 'auth_complete_registration', 'auth_password_reset', 'auth_resend_verification',
             'browser_recovery_race', 'jwks', 'sqs_event_routing_tests', 'user',
             'internal_provider_token', 'password_reset_cooldown',
             'verified_idp_https', 'organization_account_guard', 'work_connection_writer',
@@ -99,7 +100,8 @@ if ($usesTransit) {
 # its fresh fixture ledgers, never a name match or a before/after inventory diff.
 Get-Command cargo -ErrorAction Stop | Out-Null
 Get-Command docker -ErrorAction Stop | Out-Null
-if ($IamOpenApi -or $usesTransit -or $testBinary -ceq 'hive_custody_scope') {
+if ($IamOpenApi -or $usesTransit -or
+    $testBinary -cin @('hive_custody_scope', 'invitation_api_tests', 'auth_resend_verification', 'user_signup_event_test', 'event_consumer_resilience_test')) {
     # Check Docker CLI metadata without contacting an Engine. The shared
     # inventory and testcontainers must not follow remote host overrides.
     if ($env:DOCKER_HOST -or $env:TESTCONTAINERS_HOST_OVERRIDE -or $env:TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE) {

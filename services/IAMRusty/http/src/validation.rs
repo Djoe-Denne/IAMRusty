@@ -50,9 +50,9 @@ pub static HAS_DIGIT_REGEX: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"\
 pub static VERIFICATION_TOKEN_REGEX: LazyLock<Regex> =
     LazyLock::new(|| compile_regex(r"^[a-zA-Z0-9_-]{10,100}$"));
 
-/// Regex for password reset tokens (same format as generated tokens)
+/// Outstanding 32-character production links and newly issued 256-bit proofs.
 pub static RESET_TOKEN_REGEX: LazyLock<Regex> =
-    LazyLock::new(|| compile_regex(r"^[a-zA-Z0-9]{32}$"));
+    LazyLock::new(|| compile_regex(r"^(?:[a-zA-Z0-9]{32}|[a-f0-9]{64})$"));
 
 // Common weak passwords to reject
 const COMMON_WEAK_PASSWORDS: &[&str] = &[
@@ -270,7 +270,7 @@ pub fn validate_reset_token_format(token: &str) -> Result<(), ValidationError> {
     }
 
     // For now, accept any reasonable token format - business logic will validate the rest
-    // The generated tokens are 32 chars of alphanumeric, but we'll be more lenient for testing
+    // Both the original 32-character and the new 64-character proofs fit this bound.
     if token.is_empty() || token.len() > 100 {
         warn!("Reset token invalid length: {} characters", token.len());
         return Err(ValidationError::new("invalid_reset_token_length"));

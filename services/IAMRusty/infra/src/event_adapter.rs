@@ -7,7 +7,10 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
 use async_trait::async_trait;
-use iam_domain::{entity::events::PROFILE_EMAIL_VERIFICATION_REQUESTED, error::DomainError};
+use iam_domain::{
+    entity::events::{PASSWORD_RESET_REQUESTED, PROFILE_EMAIL_VERIFICATION_REQUESTED},
+    error::DomainError,
+};
 use rustycog::config::QueueConfig;
 use rustycog::core::error::ServiceError;
 use rustycog::events::{
@@ -18,49 +21,69 @@ use rustycog::events::{
 };
 use uuid::Uuid;
 
-/// Single-event publisher for the IAM outbox dispatcher. Reconstructed profile
-/// intents may carry a private capability in both payload and metadata.
-pub struct IamOutboxPublisher(Arc<dyn EventPublisher<DomainError>>);
+/// Stored envelopes and recipient metadata must stay out of diagnostic formatting.
+pub struct IamOutboxPublisher {
+    inner: Arc<dyn EventPublisher<DomainError>>,
+    available: bool,
+}
 
 impl IamOutboxPublisher {
     #[must_use]
-    pub const fn new(inner: Arc<dyn EventPublisher<DomainError>>) -> Self {
-        Self(inner)
+    pub const fn new(inner: Arc<dyn EventPublisher<DomainError>>, available: bool) -> Self {
+        Self { inner, available }
+    }
+
+    fn private(event: &dyn DomainEvent) -> bool {
+        matches!(
+            event.event_type(),
+            "user_signed_up" | PASSWORD_RESET_REQUESTED | PROFILE_EMAIL_VERIFICATION_REQUESTED
+        )
     }
 }
 
 #[async_trait]
 impl EventPublisher<DomainError> for IamOutboxPublisher {
     async fn publish(&self, event: &dyn DomainEvent) -> Result<(), DomainError> {
-        if event.event_type() == PROFILE_EMAIL_VERIFICATION_REQUESTED {
-            self.0.publish(&PrivateProfileEvent(event)).await
+        if Self::private(event) {
+            if !self.available || event.version() != 2 {
+                return Err(DomainError::RepositoryError(
+                    "Email transport unavailable".into(),
+                ));
+            }
+            self.inner.publish(&PrivateDeliveryEvent(event)).await
         } else {
-            self.0.publish(event).await
+            self.inner.publish(event).await
         }
     }
 
     async fn publish_batch(&self, events: &[Box<dyn DomainEvent>]) -> Result<(), DomainError> {
-        self.0.publish_batch(events).await
+        if !events.iter().any(|event| Self::private(event.as_ref())) {
+            return self.inner.publish_batch(events).await;
+        }
+        for event in events {
+            self.publish(event.as_ref()).await?;
+        }
+        Ok(())
     }
 
     async fn health_check(&self) -> Result<(), DomainError> {
-        self.0.health_check().await
+        self.inner.health_check().await
     }
 }
 
 /// A borrowed view that changes only diagnostic formatting, never transport.
-struct PrivateProfileEvent<'a>(&'a dyn DomainEvent);
+struct PrivateDeliveryEvent<'a>(&'a dyn DomainEvent);
 
-impl fmt::Debug for PrivateProfileEvent<'_> {
+impl fmt::Debug for PrivateDeliveryEvent<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PrivateProfileEvent")
-            .field("event_type", &PROFILE_EMAIL_VERIFICATION_REQUESTED)
+        f.debug_struct("PrivateDeliveryEvent")
+            .field("event_type", &self.0.event_type())
             .field("event_id", &self.0.event_id())
             .finish_non_exhaustive()
     }
 }
 
-impl DomainEvent for PrivateProfileEvent<'_> {
+impl DomainEvent for PrivateDeliveryEvent<'_> {
     fn event_type(&self) -> &str {
         self.0.event_type()
     }

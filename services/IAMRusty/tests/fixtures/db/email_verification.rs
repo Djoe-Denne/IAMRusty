@@ -171,11 +171,17 @@ impl DbFixture<EmailVerificationEntity, EmailVerificationModel, EmailVerificatio
         EmailVerificationActiveModel {
             id: ActiveValue::Set(self.id.unwrap_or_else(TestData::uuid)),
             email: ActiveValue::Set(self.email.clone().unwrap_or_else(TestData::email)),
-            verification_token: ActiveValue::Set(
-                self.verification_token
-                    .clone()
-                    .unwrap_or_else(Self::generate_verification_token),
+            token_digest: ActiveValue::Set(
+                iam_domain::entity::email_verification::EmailVerification::digest(
+                    &self
+                        .verification_token
+                        .clone()
+                        .unwrap_or_else(Self::generate_verification_token),
+                ),
             ),
+            address_id: ActiveValue::NotSet,
+            user_id: ActiveValue::NotSet,
+            consumed_at: ActiveValue::NotSet,
             expires_at: ActiveValue::Set(self.expires_at.unwrap_or_else(Self::default_expiry)),
             created_at: ActiveValue::Set(self.created_at.unwrap_or(now)),
         }
@@ -203,7 +209,7 @@ impl EmailVerificationFixture {
                 // Compare all fields
                 Ok(verification.id == self.model().id
                     && verification.email == self.model().email
-                    && verification.verification_token == self.model().verification_token
+                    && verification.token_digest == self.model().token_digest
                     && verification.expires_at == self.model().expires_at
                     && verification.created_at == self.model().created_at)
             }
@@ -227,8 +233,8 @@ impl EmailVerificationFixture {
     }
 
     /// Get the verification token
-    pub fn verification_token(&self) -> &str {
-        &self.model().verification_token
+    pub fn token_digest(&self) -> &str {
+        &self.model().token_digest
     }
 
     /// Get the `expires_at` timestamp

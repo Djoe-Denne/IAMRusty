@@ -105,8 +105,13 @@ async fn assert_authoritative_recipient_gate(
     // delivery-link traversal or credential-changing operation is exercised.
     let raw = PasswordResetToken::generate_raw_token();
     let token = PasswordResetToken::new(owner.id(), &raw, 24);
-    let event =
-        PasswordResetRequestedEvent::new(owner.id(), secondary.to_owned(), raw, token.expires_at);
+    let event = PasswordResetRequestedEvent::new(
+        owner.id(),
+        secondary.to_owned(),
+        &raw,
+        token.expires_at,
+        &delivery_envelope::fixture_key().public_key(),
+    )?;
     let outcome = authority
         .issue_password_reset_email(secondary, &token, event)
         .await?;

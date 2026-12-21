@@ -131,7 +131,15 @@ impl SqsEventScenario {
         outbound: TelegraphOutboundOverrides,
     ) -> Result<Self, Box<dyn Error>> {
         LOGGING.call_once(|| telegraph_configuration::setup_logging(&config));
-        let app = Box::pin(AppBuilder::new(config).with_outbound(outbound).build()).await?;
+        let mut config = config;
+        config.invitation_landing_url = Some("https://web.example.test/invitations".into());
+        let app = Box::pin(
+            AppBuilder::new(config)
+                .with_delivery_key(delivery_envelope::fixture_key().clone())
+                .with_outbound(outbound)
+                .build(),
+        )
+        .await?;
         let tasks = app.start_background_tasks();
         let abort = OwnedTaskAbortGuard::new(&tasks);
         if tasks.len() != 2 {

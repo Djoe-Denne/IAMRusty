@@ -160,6 +160,12 @@ fn hive_outbound(
         None
     };
     Ok(hive_setup::HiveOutboundOverrides {
+        verified_address: Some(Arc::new(
+            crate::in_process_verified_address::InProcessVerifiedAddress(
+                iam.verified_address()
+                    .ok_or_else(|| anyhow::anyhow!("IAM verified-address authority unavailable"))?,
+            ),
+        )),
         directory: if enrollment.provisioning {
             let app =
                 work.ok_or_else(|| anyhow::anyhow!("Directory provisioning requires WorkConnect"))?;
