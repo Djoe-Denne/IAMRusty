@@ -87,6 +87,9 @@ impl IntoResponse for HttpError {
             Self::Application(app_error) => {
                 // Convert ApplicationError to appropriate HTTP status and response
                 match app_error {
+                    ApplicationError::OrganizationAdmission(refusal) => {
+                        return crate::organization_admission::refusal(refusal);
+                    }
                     ApplicationError::Domain(domain_error) => domain_response(domain_error),
                     ApplicationError::ValidationError(_) => {
                         (StatusCode::BAD_REQUEST, ApiErrorResponse::from(app_error))

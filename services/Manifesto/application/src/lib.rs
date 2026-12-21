@@ -5,6 +5,7 @@
 pub mod command;
 pub mod dto;
 pub mod error;
+pub mod organization_budget;
 pub mod usecase;
 
 // Re-export commonly used types

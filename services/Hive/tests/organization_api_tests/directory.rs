@@ -192,6 +192,55 @@ impl DirectoryClient for Peers {
 
 #[tokio::test]
 #[serial]
+async fn fresh_admin_decision_precedes_one_shared_organization_read_budget() {
+    let (mut fixture, _, _, fga) = common::setup_direct_test_server().await.unwrap();
+    let peers = Peers::new();
+    let adapters = hive_setup::HiveOutboundOverrides {
+        iam_enrollment_fence: Some(peers.clone()),
+        directory: Some(peers),
+        ..Default::default()
+    };
+    let budget = hive_infra::organization_admission::Client::fixture(1, 1);
+    let (url, client) = common::with_directory_budget(&mut fixture, adapters, budget)
+        .await
+        .unwrap();
+    with_organization_oracle_cleanup(&fixture, async {
+        let owner = Uuid::new_v4();
+        let first = create_scoped_role_test_organization(&client, &url, &owner, "first").await;
+        let other = create_scoped_role_test_organization(&client, &url, &owner, "second").await;
+        let base = format!("{url}/api/organizations/{}", first.id);
+        let read = |suffix: &str| client.get(format!("{base}/{suffix}")).browser_as(owner);
+        let before = read("directory-provisioning").send().await.unwrap();
+        assert_eq!(before.status(), StatusCode::FORBIDDEN);
+        grant(&fga, owner, first.id, Permission::Admin).await;
+        grant(&fga, owner, other.id, Permission::Read).await;
+        let report = read("directory-provisioning").send().await.unwrap();
+        assert_eq!(report.status(), StatusCode::OK);
+        for suffix in ["members", "roles", "work-connections", "protection"] {
+            let reply = read(suffix).send().await.unwrap();
+            assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS, "{suffix}");
+            let delay: u32 = reply.headers()["retry-after"]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((1..=60).contains(&delay));
+        }
+        for path in [format!("/{}", other.id), String::new()] {
+            let response = client
+                .get(format!("{url}/api/organizations{path}"))
+                .browser_as(owner)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
 async fn explicit_rules_and_withdrawals_override_a_live_cached_grant_only_in_the_selected_org() {
     let (mut fixture, _, _, fga) = common::setup_direct_test_server()
         .await

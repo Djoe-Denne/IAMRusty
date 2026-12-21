@@ -5,7 +5,7 @@ use axum::{
     http::{Extensions, HeaderMap, Method, StatusCode},
 };
 use iam_application::usecase::browser_session::BrowserSessionUseCase;
-use iam_domain::port::browser_session::BrowserSessionError;
+use iam_domain::port::browser_session::{BrowserOperation, BrowserSessionError};
 use rustycog::http::PeerClientCertificate;
 use std::{
     collections::HashMap,
@@ -121,12 +121,6 @@ impl BrowserHttpContext {
         {
             return Err(invalid_request());
         }
-        if request.method() == "POST"
-            && (request.uri().path().ends_with("/challenge")
-                || request.uri().path().ends_with("/enterprise/connections"))
-        {
-            self.charge(self.source(request)?)?;
-        }
         Ok(())
     }
 
@@ -138,14 +132,52 @@ impl BrowserHttpContext {
         secure_transport(&self.origin, extensions)
     }
 
-    fn charge(&self, peer: IpAddr) -> Result<(), BrowserRejection> {
+    pub(super) async fn charge_pending(
+        &self,
+        extensions: &Extensions,
+        headers: &HeaderMap,
+    ) -> Result<(), BrowserRejection> {
+        let peer = self
+            .limiter
+            .source_from(extensions, headers)
+            .map_err(|_| unavailable())?;
+        self.charge(peer).await
+    }
+
+    pub(super) async fn charge(&self, peer: IpAddr) -> Result<(), BrowserRejection> {
+        self.limiter
+            .admit_anonymous_challenge(peer)
+            .await
+            .map_err(admission_error)?;
         charge_attempts(
             &self.attempts,
-            peer,
+            peer.to_canonical(),
             self.limiter.window(),
             self.limiter.browser_challenge_limit(),
         )
     }
+}
+
+pub(super) const fn admission_error(status: StatusCode) -> BrowserSessionError {
+    match status {
+        StatusCode::TOO_MANY_REQUESTS => BrowserSessionError::Throttled,
+        _ => BrowserSessionError::Unavailable,
+    }
+}
+
+/// A pending proof, including MFA, never inherits authority from a cookie.
+/// A session challenge has no proof yet and cannot spend a principal's quota.
+pub(super) fn challenge_reference(
+    operation: BrowserOperation,
+    reference: Option<&str>,
+) -> Result<Option<[u8; 32]>, BrowserSessionError> {
+    if operation.uses_pending_reference() {
+        return Ok(None);
+    }
+    let reference = reference.ok_or(BrowserSessionError::SessionUnavailable)?;
+    browser_session_proof::reference::session_digest(reference)
+        .map(Some)
+        .map_err(|_| BrowserSessionError::SessionUnavailable)
 }
 
 fn charge_attempts(
@@ -213,6 +245,43 @@ mod tests {
     use crate::browser_session::BrowserRejection;
     use axum::http::{Extensions, HeaderMap, Method, StatusCode};
     use rustycog::http::PeerClientCertificate;
+
+    #[test]
+    fn pending_factor_and_login_cannot_select_an_established_challenge_budget() {
+        use super::challenge_reference;
+        use iam_domain::port::browser_session::BrowserOperation as Op;
+
+        let session = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        for operation in [
+            Op::Password,
+            Op::Signup,
+            Op::Mfa,
+            Op::Complete,
+            Op::GithubStart,
+        ] {
+            assert_eq!(challenge_reference(operation, Some(session)).unwrap(), None);
+        }
+        for operation in [Op::Account, Op::Authenticator, Op::Renew, Op::Logout] {
+            assert!(challenge_reference(operation, Some(session))
+                .unwrap()
+                .is_some());
+            assert!(challenge_reference(operation, None).is_err());
+            assert!(challenge_reference(operation, Some("invalid")).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_budget_failure_is_not_a_credential_or_throttling_error() {
+        use axum::response::IntoResponse as _;
+        let down = BrowserRejection::from(super::admission_error(StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(down.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(down.1, "authentication_unavailable");
+        let exhausted =
+            BrowserRejection::from(super::admission_error(StatusCode::TOO_MANY_REQUESTS));
+        let response = exhausted.into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], "60");
+    }
 
     fn headers(origin: Option<&str>, site: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -307,7 +376,7 @@ mod tests {
                 browser_challenge_limit: 2,
                 ..iam_configuration::security::AuthRateLimitConfig::default()
             },
-            iam_configuration::security::SecurityMode::Verified,
+            iam_configuration::security::SecurityMode::IsolatedTest,
         )
         .unwrap();
         let attempts = std::sync::Mutex::new(std::collections::HashMap::new());

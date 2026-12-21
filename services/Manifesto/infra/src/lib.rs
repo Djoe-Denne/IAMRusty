@@ -8,6 +8,7 @@ pub mod binding_grant_snapshot;
 pub mod directory;
 pub mod error_mapper;
 pub mod event;
+pub mod organization_budget;
 pub mod repository;
 pub mod transaction;
 

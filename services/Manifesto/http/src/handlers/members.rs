@@ -74,7 +74,7 @@ pub async fn join_project(
 
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
 
@@ -357,7 +357,7 @@ pub async fn transfer_ownership(
     let context = CommandContext::new().with_user_id(auth_user.user_id);
     let result = state
         .command_service
-        .execute(command, context)
+        .execute_once(command, context)
         .await
         .map_err(error_mapper)?;
     Ok(Json(result))

@@ -927,6 +927,53 @@ async fn org_member_gets_internal_but_not_private_and_anonymous_internal_is_403(
 
 #[tokio::test]
 #[serial]
+async fn authenticated_reads_share_owner_budget_after_permission_without_charging_listings() {
+    use std::sync::atomic::Ordering;
+
+    let records = std::sync::Arc::new(custody::Records::default());
+    let (fixture, base, client, fga, _components) = setup_with_organization_budget(
+        manifesto_setup::ManifestoOutboundOverrides {
+            custody: Some(records.clone()),
+            ..Default::default()
+        },
+        manifesto_infra::organization_budget::Client::fixture(1, 1),
+    )
+    .await
+    .unwrap();
+    let org = Uuid::new_v4();
+    let actor = Uuid::new_v4();
+    let user = browser_subject(actor);
+    let creator = Uuid::new_v4();
+    let a = seed_org_project(fixture.db(), &records, org, creator, "private", "Budget A").await;
+    let b = seed_org_project(fixture.db(), &records, org, creator, "private", "Budget B").await;
+    for project in [a, b] {
+        link_project_to_org(&fga, project, org).await;
+    }
+    assert_eq!(
+        authenticated_get(&client, &base, &user, a).await,
+        StatusCode::FORBIDDEN
+    );
+    grant_org_admin(&fga, actor, org).await;
+    assert!(authenticated_list_contains(&client, &base, &user, a, "Budget A").await);
+    assert_eq!(
+        authenticated_get(&client, &base, &user, a).await,
+        StatusCode::OK
+    );
+    let before = records.reads.load(Ordering::SeqCst);
+    let response = client
+        .get(format!("{base}/api/projects/{b}/details"))
+        .browser_session(&user)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key("retry-after"));
+    assert_eq!(records.reads.load(Ordering::SeqCst), before);
+    assert!(authenticated_list_contains(&client, &base, &user, b, "Budget B").await);
+}
+
+#[tokio::test]
+#[serial]
 async fn org_admin_gets_private_org_owned_project() {
     let records = std::sync::Arc::new(custody::Records::default());
     let (fixture, base_url, client, openfga, _components) =

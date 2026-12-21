@@ -22,6 +22,8 @@ use rustycog::permission::{
 use uuid::Uuid;
 #[path = "fixtures/custody.rs"]
 mod custody;
+#[path = "project_visibility_event_tests/organization_admission.rs"]
+mod organization_admission;
 
 fn unused<T>(name: &'static str) -> Result<T, DomainError> {
     Err(DomainError::internal_error(name))
@@ -210,6 +212,7 @@ impl ComponentService for UnusedComponentService {
 struct OwnerMemberService {
     project_id: Uuid,
     owner_id: Uuid,
+    recipient: Option<Uuid>,
 }
 
 impl OwnerMemberService {
@@ -217,6 +220,7 @@ impl OwnerMemberService {
         Self {
             project_id: project.id,
             owner_id: project.created_by,
+            recipient: None,
         }
     }
 
@@ -241,6 +245,13 @@ impl MemberService for OwnerMemberService {
     ) -> Result<ProjectMember, DomainError> {
         if project_id == self.project_id && user_id == self.owner_id {
             Ok(self.owner_member())
+        } else if project_id == self.project_id && self.recipient == Some(user_id) {
+            Ok(ProjectMember::new(
+                project_id,
+                user_id,
+                MemberSource::Direct,
+                None,
+            ))
         } else {
             Err(DomainError::entity_not_found(
                 "ProjectMember",

@@ -7,7 +7,7 @@ description = "Manifesto infrastructure layer"
 license.workspace = true
 
 [features]
-test-utils = []
+test-utils = ["rate-budget/test-fixtures"]
 
 [dependencies]
 # Internal dependencies
@@ -20,6 +20,7 @@ apparatus-events = { path = "../../../crates/apparatus-events" }
 apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 
 # Shared crates
+rate-budget = { package = "rate-admission", path = "../../../crates/rate-admission" }
 readiness = { path = "../../../crates/readiness" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 

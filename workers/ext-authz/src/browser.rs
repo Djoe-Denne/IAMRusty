@@ -1,3 +1,4 @@
+use crate::admission::{admit_principal, AdmissionError};
 use crate::iam_fallback::BrowserFallback;
 use crate::replica_proof::{BrowserDecision, BrowserSession, Proof, ReplicaAdmission};
 use axum::{
@@ -14,6 +15,7 @@ use browser_session_proof::{
     verify_established_browser_proof, BrowserPublicKey,
 };
 use chrono::Utc;
+use rate_admission::Admission;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -27,6 +29,7 @@ const DENIED: StatusCode = StatusCode::FORBIDDEN;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 pub struct BrowserEdge {
+    admission: Admission,
     origin: String,
     key: ChallengeKey,
     ledger: ReplayLedger,
@@ -44,6 +47,7 @@ type ReplayProbe = std::sync::Arc<
 impl BrowserEdge {
     pub(super) fn from_env(
         fallback: Option<BrowserFallback>,
+        admission: Admission,
     ) -> Result<Option<Self>, &'static str> {
         let origin = match std::env::var("EXT_AUTHZ_BROWSER_ORIGIN") {
             Ok(value) => value,
@@ -71,6 +75,7 @@ impl BrowserEdge {
         let ledger = ReplayLedger::from_dsn(&dsn).map_err(|_| "invalid replay DSN")?;
         let fallback = fallback.ok_or("browser admission requires the reserved IAM fallback")?;
         Ok(Some(Self {
+            admission,
             origin,
             key: ChallengeKey::new(secret, *generation.as_bytes()),
             ledger,
@@ -89,10 +94,10 @@ impl BrowserEdge {
         uri: &Uri,
         headers: &HeaderMap,
         digest: [u8; 32],
-    ) -> Result<(BrowserSession, bool), StatusCode> {
+    ) -> Result<(BrowserSession, bool), AdmissionError> {
         let target = Target::from_check(method, uri)?;
         if headers.contains_key(header::AUTHORIZATION) {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         self.check_origin(headers, !target.is_read())?;
         let signed_proof = one_header(headers, "dpop")?.ok_or(DENIED)?;
@@ -109,15 +114,22 @@ impl BrowserEdge {
             verify_established_browser_proof(signed_proof, &key, &self.key, &binding, Utc::now())
                 .map_err(|_| DENIED)?;
         if !self.consume(&digest, &challenge).await? {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
-        let now = Utc::now();
-        if !session.unexpired(now) || now < challenge.issued_at || now >= challenge.expires_at {
-            return Err(DENIED);
-        }
-        if proof.is_some_and(|proof| !replica.proof_still_valid(proof)) {
-            return Err(UNAVAILABLE);
-        }
+        let still_live = || {
+            let now = Utc::now();
+            if !session.unexpired(now) || now < challenge.issued_at || now >= challenge.expires_at {
+                return Err(DENIED);
+            }
+            if proof.is_some_and(|proof| !replica.proof_still_valid(proof)) {
+                return Err(UNAVAILABLE);
+            }
+            Ok(())
+        };
+        still_live()?;
+        admit_principal(&self.admission, method, &session.issuer, session.user_id).await?;
+        // The extra await cannot extend either a proof or a replica lease.
+        still_live()?;
         Ok((session, proof.is_some()))
     }
 
@@ -143,15 +155,15 @@ impl BrowserEdge {
         uri: &Uri,
         headers: &HeaderMap,
         body: &Bytes,
-    ) -> Result<Response, StatusCode> {
+    ) -> Result<Response, AdmissionError> {
         if uri.query().is_some() || headers.contains_key(header::AUTHORIZATION) {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         if !one_header(headers, "content-type")?
             .and_then(|value| value.split(';').next())
             .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
         {
-            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE.into());
         }
         self.check_origin(headers, true)?;
         let request = ChallengeRequest::parse(body)?;
@@ -162,6 +174,9 @@ impl BrowserEdge {
         let (session, proof) = self
             .live_session(replica, platform_issuer, digest, confirming_logout)
             .await?;
+        // Possession is not proven until Check. Never spend the principal's
+        // read or write quota for a challenge or charge a NAT for this session.
+        self.admission.session_challenge(&digest).await?;
         let key = BrowserPublicKey::parse(&session.public_jwk).map_err(|_| UNAVAILABLE)?;
         let thumbprint = key.thumbprint_digest().map_err(|_| UNAVAILABLE)?;
         let uri = format!("{}{}", self.origin, target.path_and_query);
@@ -169,10 +184,10 @@ impl BrowserEdge {
         let now = Utc::now();
         let nonce = self.key.issue(&binding, now).map_err(|_| UNAVAILABLE)?;
         if proof.is_some_and(|proof| !replica.proof_still_valid(proof)) {
-            return Err(UNAVAILABLE);
+            return Err(UNAVAILABLE.into());
         }
         if !session.usable_for(Utc::now(), confirming_logout) {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         Ok(Json(ChallengeReply {
             nonce,
@@ -299,6 +314,7 @@ mod tests {
     use browser_session_proof::{challenge::ChallengeKey, replay::ReplayLedger};
     use chrono::{TimeDelta, Utc};
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use rate_admission::{Admission, Operation, OperationPolicy, Refusal, Service};
     use rustycog::testing::http::jwt::TEST_JWT_AUDIENCE;
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
@@ -385,6 +401,7 @@ mod tests {
             .mount(&server)
             .await;
         let edge = BrowserEdge {
+            admission: Admission::fixture(Service::ExtAuthz, OperationPolicy::default()),
             origin: "https://browser.example.invalid".into(),
             key: ChallengeKey::new([2; 32], [3; 16]),
             ledger: ReplayLedger::from_dsn(
@@ -514,7 +531,7 @@ mod tests {
         jwk: &Value,
         reference: &str,
         consumed: Arc<Mutex<HashSet<[u8; 32]>>>,
-    ) -> axum_test::TestServer {
+    ) -> (axum_test::TestServer, Admission) {
         let proof = Proof {
             challenge: Uuid::new_v4(),
             generation: Uuid::new_v4(),
@@ -530,7 +547,16 @@ mod tests {
             }),
         });
         let expected: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
+        let admission = Admission::fixture(
+            Service::ExtAuthz,
+            OperationPolicy {
+                read_limit: 1,
+                challenge_limit: 1,
+                ..Default::default()
+            },
+        );
         let edge = BrowserEdge {
+            admission: admission.clone(),
             origin: "https://browser.example.invalid".into(),
             key: ChallengeKey::new([2; 32], [3; 16]),
             ledger: ReplayLedger::from_dsn(
@@ -551,10 +577,12 @@ mod tests {
                     .insert(challenge.nonce_digest)
             })),
         };
-        let state = AuthzState::new(check_config(fallback))
+        let state = AuthzState::with_admission(check_config(fallback), admission.clone())
             .expect("fixture Check config")
             .with_browser_fixture(edge, replica);
-        axum_test::TestServer::new(check_router(Arc::new(state))).expect("fixture Check router")
+        let router = axum_test::TestServer::new(check_router(Arc::new(state)))
+            .expect("fixture Check router");
+        (router, admission)
     }
 
     fn check_config(mock: &MockServer) -> ExtAuthzConfig {
@@ -564,6 +592,45 @@ mod tests {
             platform_issuer: ISSUER.into(),
             ..ExtAuthzConfig::default()
         }
+    }
+
+    #[allow(clippy::future_not_send)]
+    async fn first_challenge_only(check: &axum_test::TestServer, cookie: &str) -> Value {
+        let padded_challenge = |size| {
+            let mut body = br#"{"operation":"account"}"#.to_vec();
+            body.resize(size, b' ');
+            check
+                .post(CHALLENGE_PATH)
+                .add_header(header::COOKIE, cookie)
+                .add_header("sec-fetch-site", "same-origin")
+                .add_header("origin", "https://browser.example.invalid")
+                .content_type("application/json")
+                .bytes(body.into())
+        };
+        padded_challenge(2049)
+            .await
+            .assert_status(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+        for origins in [
+            &[][..],
+            &["https://foreign.example.invalid"][..],
+            &["https://browser.example.invalid"; 2][..],
+        ] {
+            let mut request = account_challenge_request(check, cookie)
+                .add_header("sec-fetch-site", "same-origin");
+            for origin in origins {
+                request = request.add_header("origin", *origin);
+            }
+            request
+                .await
+                .assert_status(axum::http::StatusCode::FORBIDDEN);
+        }
+        let challenge = padded_challenge(2048).await;
+        challenge.assert_status_ok();
+        let limited = padded_challenge(2048).await;
+        limited.assert_status(axum::http::StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.maybe_header("retry-after").is_some());
+        assert!(limited.maybe_header("x-principal-sub").is_none());
+        challenge.json::<Value>()
     }
 
     #[tokio::test]
@@ -585,39 +652,10 @@ mod tests {
         let user_id = Uuid::new_v4();
         let reference = URL_SAFE_NO_PAD.encode([7; 32]);
         let consumed = Arc::new(Mutex::new(HashSet::new()));
-        let check = account_check_fixture(&fallback, user_id, &jwk, &reference, consumed.clone());
+        let (check, admission) =
+            account_check_fixture(&fallback, user_id, &jwk, &reference, consumed.clone());
         let cookie = format!("{SESSION_COOKIE}={reference}");
-        let padded_challenge = |size| {
-            let mut body = br#"{"operation":"account"}"#.to_vec();
-            body.resize(size, b' ');
-            check
-                .post(CHALLENGE_PATH)
-                .add_header(header::COOKIE, &cookie)
-                .add_header("sec-fetch-site", "same-origin")
-                .add_header("origin", "https://browser.example.invalid")
-                .content_type("application/json")
-                .bytes(body.into())
-        };
-        padded_challenge(2049)
-            .await
-            .assert_status(axum::http::StatusCode::PAYLOAD_TOO_LARGE);
-        for origins in [
-            &[][..],
-            &["https://foreign.example.invalid"][..],
-            &["https://browser.example.invalid"; 2][..],
-        ] {
-            let mut request = account_challenge_request(&check, &cookie)
-                .add_header("sec-fetch-site", "same-origin");
-            for origin in origins {
-                request = request.add_header("origin", *origin);
-            }
-            request
-                .await
-                .assert_status(axum::http::StatusCode::FORBIDDEN);
-        }
-        let challenge = padded_challenge(2048).await;
-        challenge.assert_status_ok();
-        let issued = challenge.json::<Value>();
+        let issued = first_challenge_only(&check, &cookie).await;
         let signed = signed_account_proof(
             &pair,
             &jwk,
@@ -644,6 +682,10 @@ mod tests {
         let duplicate = request("same-origin").await;
         duplicate.assert_status(axum::http::StatusCode::FORBIDDEN);
         assert!(duplicate.maybe_header("x-principal-sub").is_none());
+        assert!(matches!(
+            admission.principal(ISSUER, user_id, Operation::Read).await,
+            Err(Refusal::Exhausted(_))
+        ));
         assert_eq!(
             consumed
                 .lock()

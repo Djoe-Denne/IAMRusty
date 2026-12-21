@@ -37,6 +37,56 @@ use uuid::Uuid;
 
 #[tokio::test]
 #[serial]
+async fn writer_separates_missing_personal_and_organization_projects_without_directory() {
+    use super::fixtures::DbFixtures;
+    use manifesto_application::organization_budget::{Operation, Refusal, Scope};
+    use manifesto_infra::organization_budget::Client;
+
+    let (fixture, _, _, _, _) = Box::pin(setup_test_server()).await.unwrap();
+    let db = fixture.db();
+    let author = Uuid::new_v4();
+    let personal = DbFixtures::project()
+        .personal(author)
+        .commit(db.clone())
+        .await
+        .unwrap()
+        .id();
+    let org = Uuid::new_v4();
+    let records = super::custody::Records::default();
+    let a = seed_org_project(db.clone(), &records, org, author, "private", "Budget A").await;
+    let b = seed_org_project(db.clone(), &records, org, author, "private", "Budget B").await;
+    let client = Client::fixture(1, 1);
+    let one = client.clone().bind(db.clone());
+    let two = client.bind(db);
+    assert_eq!(
+        one.charge(Scope::Project(Uuid::new_v4()), Operation::Read)
+            .await,
+        Err(Refusal::Missing)
+    );
+    for replica in [&one, &two] {
+        replica
+            .charge(Scope::Project(personal), Operation::Read)
+            .await
+            .unwrap();
+    }
+    one.charge(Scope::Project(a), Operation::Read)
+        .await
+        .unwrap();
+    assert!(matches!(
+        two.charge(Scope::Project(b), Operation::Read).await,
+        Err(Refusal::Exhausted(1..=60))
+    ));
+    two.charge(Scope::Organization(org), Operation::Write)
+        .await
+        .unwrap();
+    assert!(matches!(
+        one.charge(Scope::Project(a), Operation::Write).await,
+        Err(Refusal::Exhausted(1..=60))
+    ));
+}
+
+#[tokio::test]
+#[serial]
 async fn project_pages_count_independent_and_mapped_reasons_only_after_current_owner_admission() {
     use super::fixtures::DbFixtures;
     use manifesto_domain::{ProjectListFilters, ProjectReadRepository, ProjectReadScope};

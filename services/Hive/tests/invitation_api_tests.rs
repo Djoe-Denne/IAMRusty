@@ -19,6 +19,63 @@ const DELIVERY_STEPS: &[&str] = &[
     "m20261221_000001_invitation_delivery",
 ];
 
+#[tokio::test]
+#[serial]
+async fn invitation_charges_only_after_eligibility_and_refusal_preserves_the_pending_row() {
+    use hive_application::{
+        organization_admission::{Operation, Refusal},
+        ApplicationError, HiveOutboxUnitOfWork,
+    };
+    use hive_infra::{organization_admission::Client, HiveOutboxUnitOfWorkImpl};
+    use rustycog::outbox::OutboxRecorder;
+
+    let (fixture, _, _, _) = setup_test_server().await.unwrap();
+    let owner = Uuid::new_v4();
+    let recipient = Uuid::new_v4();
+    let org = DbFixtures::create_org_with_owner(fixture.db().as_ref(), owner)
+        .await
+        .unwrap();
+    let invitation = DbFixtures::organization_invitation()
+        .organization_id(org.id)
+        .invited_by_user_id(owner)
+        .aggregate_id(recipient.to_string())
+        .commit(fixture.db())
+        .await
+        .unwrap();
+    let budget = Client::fixture(1, 1).bind(fixture.db());
+    let pool = fixture.fixture.database.as_ref().unwrap().pool.clone();
+    let uow = HiveOutboxUnitOfWorkImpl::new(pool, OutboxRecorder::new())
+        .with_organization_budget(budget.clone());
+    let issuer = "https://platform.example/iam";
+    assert!(uow
+        .accept_invitation(&invitation.token, owner, issuer, None)
+        .await
+        .is_err());
+    budget.charge(org.id, Operation::Write).await.unwrap();
+    let refused = uow
+        .accept_invitation(&invitation.token, recipient, issuer, None)
+        .await;
+    assert!(matches!(
+        refused,
+        Err(ApplicationError::OrganizationAdmission(Refusal::Exhausted(
+            1..=60
+        )))
+    ));
+    let row = organization_invitations::Entity::find_by_id(invitation.id)
+        .one(fixture.db().as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.accepted_at.is_none());
+    assert!(organization_members::Entity::find()
+        .filter(organization_members::Column::OrganizationId.eq(org.id))
+        .filter(organization_members::Column::UserId.eq(recipient))
+        .one(fixture.db().as_ref())
+        .await
+        .unwrap()
+        .is_none());
+}
+
 fn invitation_body(organization_id: Uuid, email: &str) -> serde_json::Value {
     serde_json::json!({
         "email": email,

@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use manifesto_configuration::ManifestoConfig;
 use manifesto_infra::ManifestoErrorMapper;
 use manifesto_migration::{Migrator, MigratorTrait};
-use manifesto_setup::build_and_run;
 use reqwest::{Client, StatusCode};
 use rustycog::config::{QueueConfig, ServerConfig};
 use rustycog::events::create_multi_queue_event_publisher;
@@ -57,7 +56,7 @@ impl ServiceTestDescriptor<TestFixture> for ManifestoSqsTestDescriptor {
         let mut config_without_consumer = config;
         config_without_consumer.queue = QueueConfig::Disabled;
 
-        Box::pin(build_and_run(
+        Box::pin(common::build_and_run_fixture(
             config_without_consumer,
             server_config,
             Some(event_publisher),

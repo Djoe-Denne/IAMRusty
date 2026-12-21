@@ -1,3 +1,4 @@
+use crate::organization_admission::{Operation, SharedBudget};
 use async_trait::async_trait;
 use hive_domain::port::{
     repository::WorkAdministrationRepository,
@@ -61,6 +62,7 @@ impl Command for AdministerWorkConnections {
 }
 
 pub struct WorkAdministrationHandler {
+    pub budget: SharedBudget,
     pub iam: Option<Arc<dyn IamWorkConnectionClient>>,
     pub writer: Arc<dyn WorkAdministrationRepository>,
     pub uncached: Arc<dyn PermissionChecker>,
@@ -86,6 +88,13 @@ impl CommandHandler<AdministerWorkConnections> for WorkAdministrationHandler {
         {
             return Err(command_error(WorkError::Forbidden));
         }
+        let operation = match &command.request {
+            WorkRequest::List | WorkRequest::Get { .. } | WorkRequest::Receipt { .. } => {
+                Operation::Read
+            }
+            _ => Operation::Write,
+        };
+        self.budget.charge(command.organization, operation).await?;
         // No database transaction spans the private call. Each retry, receipt,
         // Finish and Enable must obtain a new decision.
         self.iam

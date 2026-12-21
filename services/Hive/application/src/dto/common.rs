@@ -166,6 +166,26 @@ impl PaginationRequest {
     }
 }
 
+fn admission_error(
+    refusal: crate::organization_admission::Refusal,
+    timestamp: DateTime<Utc>,
+) -> ApiErrorResponse {
+    use crate::organization_admission::Refusal;
+    let error_type = match refusal {
+        Refusal::Missing => "not_found",
+        Refusal::Exhausted(_) => "rate_limit",
+        Refusal::Unavailable => "admission_unavailable",
+    };
+    ApiErrorResponse {
+        error_type: error_type.to_owned(),
+        message: refusal.to_string(),
+        timestamp,
+        request_id: None,
+        details: None,
+        validation_errors: None,
+    }
+}
+
 impl From<ApplicationError> for ApiErrorResponse {
     fn from(error: ApplicationError) -> Self {
         let timestamp = Utc::now();
@@ -242,6 +262,7 @@ impl From<ApplicationError> for ApiErrorResponse {
                 details: None,
                 validation_errors: None,
             },
+            ApplicationError::OrganizationAdmission(refusal) => admission_error(refusal, timestamp),
             ApplicationError::RateLimit { message } => Self {
                 error_type: "rate_limit".to_string(),
                 message,

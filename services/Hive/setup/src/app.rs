@@ -20,6 +20,7 @@ use std::sync::Arc;
 use axum::Router;
 
 // Hive
+use hive_application::organization_admission::SharedBudget;
 use hive_application::{
     ExternalLinkUseCaseImpl, HiveCommandRegistryFactory, HiveCommandRegistryParams,
     InvitationUseCaseImpl, MemberUseCaseImpl, OrganizationUseCaseImpl, RoleUseCaseImpl,
@@ -33,6 +34,7 @@ use hive_domain::service::{
     sync_service::SyncServiceImpl,
 };
 use hive_http::{create_app_routes, create_router};
+use hive_infra::organization_admission::Client as AdmissionClient;
 use hive_infra::{
     external_provider::external_provider_client::HttpExternalProviderClient,
     iam::{compose_workload_identity, HttpIamOrganizationSignerClient},
@@ -125,6 +127,7 @@ pub struct HiveOutboundOverrides {
 
 /// Application context for dependency injection
 pub struct Application {
+    organization_budget: SharedBudget,
     pub config: AppConfig,
     pub state: AppState,
     pub outbox_dispatcher: Arc<OutboxDispatcher<DomainError>>,
@@ -139,12 +142,22 @@ impl Application {
     ///
     /// Returns an error if database, event publisher, auth, or `OpenFGA` setup fails.
     pub async fn new(config: AppConfig, overrides: HiveOutboundOverrides) -> Result<Self, Error> {
-        Self::assemble(config, overrides, false).await
+        let client = AdmissionClient::from_env().map_err(Error::msg)?;
+        Box::pin(Self::assemble(config, overrides, client, false)).await
+    }
+
+    async fn with_organization_admission(
+        config: AppConfig,
+        overrides: HiveOutboundOverrides,
+        client: AdmissionClient,
+    ) -> Result<Self, Error> {
+        Box::pin(Self::assemble(config, overrides, client, false)).await
     }
 
     async fn assemble(
         config: AppConfig,
         overrides: HiveOutboundOverrides,
+        client: AdmissionClient,
         record_only: bool,
     ) -> Result<Self, Error> {
         tracing::info!("Initializing Hive application...");
@@ -155,6 +168,7 @@ impl Application {
         // Setup database connection
         let db = setup_database(&config).await?;
         let db_write = db.get_write_connection();
+        let organization_budget = client.bind(db_write.clone());
         let raw_checker: Arc<dyn PermissionChecker> = Arc::new(
             OpenFgaPermissionChecker::new(config.openfga.clone())
                 .map_err(|e| anyhow::anyhow!("Invalid OpenFGA configuration: {e}"))?,
@@ -165,6 +179,7 @@ impl Application {
                 .await?
                 .map(Arc::new);
         let directory_policy = Arc::new(DirectoryPolicy {
+            budget: organization_budget.clone(),
             writer: writer.clone(),
             peers: directory_peers(&config, directory_enrollment.clone(), overrides.directory)
                 .await?,
@@ -172,6 +187,7 @@ impl Application {
             policy: principal_policy.clone(),
         });
         let work_administration = WorkAdministrationHandler {
+            budget: organization_budget.clone(),
             iam: work_client(&config, overrides.iam_work_connections)?,
             writer,
             uncached: raw_checker.clone(),
@@ -227,6 +243,7 @@ impl Application {
         tracing::info!("Hive application initialized successfully");
 
         Ok(Self {
+            organization_budget,
             config,
             state,
             outbox_dispatcher,
@@ -259,16 +276,23 @@ impl Application {
         let mut server_handle = {
             let state = self.state.clone();
             let probe = self.readiness.clone();
+            let budget = self.organization_budget.clone();
             let directory = self.config.directory_enrollment.clone();
             tokio::spawn(async move {
                 if directory.provisioning || directory.project_peer.is_some() {
                     let peer = directory
                         .project_peer
                         .ok_or_else(|| Error::msg("Missing project decision peer"))?;
-                    return hive_http::serve_with_directory(state, server_config, probe, peer)
-                        .await;
+                    return hive_http::serve_with_directory(
+                        state,
+                        server_config,
+                        probe,
+                        peer,
+                        budget,
+                    )
+                    .await;
                 }
-                create_app_routes(state, server_config, probe)
+                create_app_routes(state, server_config, probe, budget)
                     .await
                     .map_err(|e| anyhow::anyhow!("Server startup failed: {e}"))
             })
@@ -314,7 +338,9 @@ impl Application {
     }
 
     pub fn router(&self) -> Router {
-        attach_ready(create_router(self.state.clone()), self.readiness.clone())
+        let routes = create_router(self.state.clone())
+            .layer(axum::Extension(self.organization_budget.clone()));
+        attach_ready(routes, self.readiness.clone())
     }
 
     #[must_use]
@@ -434,7 +460,9 @@ fn setup_application(
     invitations: InvitationSetup,
 ) -> Result<ApplicationUseCases, Error> {
     let outbox_unit_of_work = Arc::new(
-        HiveOutboxUnitOfWorkImpl::new(db.clone(), OutboxRecorder).with_delivery(invitations.key),
+        HiveOutboxUnitOfWorkImpl::new(db.clone(), OutboxRecorder)
+            .with_delivery(invitations.key)
+            .with_organization_budget(directory.budget.clone()),
     );
     let (
         organization_service,
@@ -857,6 +885,7 @@ fn setup_infra(
 pub struct AppBuilder {
     config: AppConfig,
     overrides: HiveOutboundOverrides,
+    admission: Option<AdmissionClient>,
 }
 
 impl AppBuilder {
@@ -865,6 +894,7 @@ impl AppBuilder {
     pub const fn new(config: AppConfig) -> Self {
         Self {
             config,
+            admission: None,
             overrides: HiveOutboundOverrides {
                 verified_address: None,
                 directory: None,
@@ -879,6 +909,13 @@ impl AppBuilder {
     #[must_use]
     pub fn with_outbound(mut self, bag: HiveOutboundOverrides) -> Self {
         self.overrides = bag;
+        self
+    }
+
+    /// Inject an explicitly constructed Hive client. The default loads mandatory Redis settings.
+    #[must_use]
+    pub fn with_organization_admission(mut self, client: AdmissionClient) -> Self {
+        self.admission = Some(client);
         self
     }
 
@@ -897,7 +934,17 @@ impl AppBuilder {
     ///
     /// Returns an error if application initialization fails.
     pub async fn build(self) -> Result<Application, anyhow::Error> {
-        Box::pin(Application::new(self.config, self.overrides)).await
+        match self.admission {
+            Some(client) => {
+                Box::pin(Application::with_organization_admission(
+                    self.config,
+                    self.overrides,
+                    client,
+                ))
+                .await
+            }
+            None => Box::pin(Application::new(self.config, self.overrides)).await,
+        }
     }
 
     /// Allow isolated SQL fixtures to inspect durable intents without a live broker.
@@ -910,7 +957,17 @@ impl AppBuilder {
             !self.config.queue.is_enabled(),
             "Expected an isolated fixture"
         );
-        Box::pin(Application::assemble(self.config, self.overrides, true)).await
+        let client = match self.admission {
+            Some(client) => client,
+            None => AdmissionClient::from_env().map_err(Error::msg)?,
+        };
+        Box::pin(Application::assemble(
+            self.config,
+            self.overrides,
+            client,
+            true,
+        ))
+        .await
     }
 }
 

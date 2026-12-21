@@ -146,6 +146,7 @@ pub trait MemberUseCase: Send + Sync {
 
 /// Default [`MemberUseCase`] implementation.
 pub struct MemberUseCaseImpl {
+    organization_budget: Option<crate::organization_budget::SharedBudget>,
     directory: Option<Arc<dyn manifesto_domain::OrganizationDirectory>>,
     member_service: Arc<dyn MemberService>,
     project_service: Arc<dyn ProjectService>,
@@ -165,6 +166,7 @@ impl MemberUseCaseImpl {
         business_config: BusinessConfig,
     ) -> Self {
         Self {
+            organization_budget: None,
             directory: None,
             member_service,
             project_service,
@@ -173,6 +175,16 @@ impl MemberUseCaseImpl {
             business_config,
             authorization_uow: None,
         }
+    }
+
+    /// Use the same organization budget for eligible joins and transfers.
+    #[must_use]
+    pub fn with_organization_budget(
+        mut self,
+        budget: crate::organization_budget::SharedBudget,
+    ) -> Self {
+        self.organization_budget = Some(budget);
+        self
     }
 
     /// Apply organization withdrawal before a public-project self join.
@@ -502,6 +514,12 @@ impl MemberUseCase for MemberUseCaseImpl {
 
         self.enforce_member_quota(&project_id).await?;
 
+        crate::organization_budget::admit_owner_write(
+            self.organization_budget.as_ref(),
+            project.owner_type,
+            project.owner_id,
+        )
+        .await?;
         let member = ProjectMember::new(project_id, user_id, MemberSource::Direct, Some(user_id));
         let created = self
             .persist_restore_or_insert(member, "project", "read", user_id)
@@ -900,6 +918,13 @@ impl MemberUseCase for MemberUseCaseImpl {
             .member_service
             .get_member(project_id, request.user_id)
             .await?;
+        // Charge the current project owner before any owner field or revision changes.
+        crate::organization_budget::admit_owner_write(
+            self.organization_budget.as_ref(),
+            project.owner_type,
+            project.owner_id,
+        )
+        .await?;
         if project.owner_type == manifesto_domain::value_objects::OwnerType::Personal {
             project.owner_id = request.user_id;
         }

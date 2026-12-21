@@ -1,9 +1,11 @@
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post, put},
-    Router,
+    routing::{delete, get, patch, post, put},
+    Extension, Router,
 };
+use manifesto_application::organization_budget::SharedBudget;
+use organization_budget::{optional_read, scoped};
 use readiness::{attach_ready, ReadinessProbe};
 use rustycog::config::ServerConfig;
 use rustycog::http::{auth_middleware, AppState, RouteBuilder, UserIdExtractor};
@@ -12,6 +14,7 @@ use std::sync::Arc;
 
 pub mod error;
 pub mod handlers;
+mod organization_budget;
 pub mod runtime_service_origin;
 pub use runtime_service_origin::{
     RejectRuntimeServiceOrigin, RuntimeServiceOriginAuth, RuntimeServiceOriginAuthenticator,
@@ -25,10 +28,10 @@ pub const SERVICE_PREFIX: &str = "/manifesto";
 /// Create the application routes using the fluent builder API.
 ///
 /// Every guarded route delegates to the centralized `PermissionChecker`
-/// wired into `AppState` (`OpenFGA` in production). Project-scoped routes use
-/// the `"project"` object type; component-scoped routes use `"component"`.
-/// Members, permission grants, and archives all collapse to project-level
-/// relations.
+/// wired into `AppState`. The inner budget layers resolve the project
+/// owner after permission checks. Creation, joining and transfer resolve
+/// their eligible owner inside the use case. Collections and private
+/// workload routes have no organization debit here.
 ///
 /// The binding grant snapshot GET is verified with a dedicated platform
 /// extractor (`grant_snapshot_auth`), not IAM `[auth.jwt]`.
@@ -125,44 +128,62 @@ fn attach_project_routes(builder: RouteBuilder) -> RouteBuilder {
         // Project routes
         .get("/api/projects", list_projects)
         .might_be_authenticated()
-        .get("/api/projects/{project_id}", get_project)
+        .route(
+            "/api/projects/{project_id}",
+            optional_read(get(get_project)),
+        )
         .might_be_authenticated()
         .with_permission_on(Permission::Read, "project")
-        .get("/api/projects/{project_id}/details", get_project_detail)
+        .route(
+            "/api/projects/{project_id}/details",
+            optional_read(get(get_project_detail)),
+        )
         .might_be_authenticated()
         .with_permission_on(Permission::Read, "project")
         // Consent write stays IAM + project Admin. Snapshot GET is merged below.
-        .put(
+        .route(
             "/api/projects/{project_id}/bindings/{component_id}/consents",
-            upsert_binding_consent,
+            scoped(put(upsert_binding_consent)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
         // Authenticated project routes
         .post("/api/projects", create_project)
         .authenticated()
-        .post(
+        .route(
             "/api/projects/{project_id}/private-content",
-            private_project_content,
+            scoped(post(private_project_content)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Write, "project", "project_id")
-        .put("/api/projects/{project_id}", update_project)
+        .route("/api/projects/{project_id}", scoped(put(update_project)))
         .authenticated()
         .with_permission_on(Permission::Write, "project")
-        .delete("/api/projects/{project_id}", delete_project)
+        .route("/api/projects/{project_id}", scoped(delete(delete_project)))
         .authenticated()
         .with_permission_on(Permission::Owner, "project")
-        .post("/api/projects/{project_id}/publish", publish_project)
+        .route(
+            "/api/projects/{project_id}/publish",
+            scoped(post(publish_project)),
+        )
         .authenticated()
         .with_permission_on(Permission::Admin, "project")
-        .post("/api/projects/{project_id}/archive", archive_project)
+        .route(
+            "/api/projects/{project_id}/archive",
+            scoped(post(archive_project)),
+        )
         .authenticated()
         .with_permission_on(Permission::Admin, "project")
-        .post("/api/projects/{project_id}/suspend", suspend_project)
+        .route(
+            "/api/projects/{project_id}/suspend",
+            scoped(post(suspend_project)),
+        )
         .authenticated()
         .with_permission_on(Permission::Admin, "project")
-        .post("/api/projects/{project_id}/resume", resume_project)
+        .route(
+            "/api/projects/{project_id}/resume",
+            scoped(post(resume_project)),
+        )
         .authenticated()
         .with_permission_on(Permission::Admin, "project")
         .post(
@@ -178,27 +199,33 @@ fn attach_component_routes(builder: RouteBuilder) -> RouteBuilder {
         // Component GET/PATCH/DELETE take a component UUID after `{project_id}`.
         // Bind the check to `project_id` so AuthZ is project-scoped, not
         // `project:{component_id}`.
-        .get("/api/projects/{project_id}/components", list_components)
+        .route(
+            "/api/projects/{project_id}/components",
+            optional_read(get(list_components)),
+        )
         .might_be_authenticated()
         .with_permission_on(Permission::Read, "project")
-        .get(
+        .route(
             "/api/projects/{project_id}/components/{component_id}",
-            get_component,
+            optional_read(get(get_component)),
         )
         .might_be_authenticated()
         .with_permission_on_param(Permission::Read, "project", "project_id")
-        .post("/api/projects/{project_id}/components", add_component)
+        .route(
+            "/api/projects/{project_id}/components",
+            scoped(post(add_component)),
+        )
         .authenticated()
         .with_permission_on(Permission::Admin, "project")
-        .patch(
+        .route(
             "/api/projects/{project_id}/components/{component_id}",
-            update_component_status,
+            scoped(patch(update_component_status)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
-        .delete(
+        .route(
             "/api/projects/{project_id}/components/{component_id}",
-            remove_component,
+            scoped(delete(remove_component)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
@@ -206,28 +233,37 @@ fn attach_component_routes(builder: RouteBuilder) -> RouteBuilder {
 
 fn attach_member_routes(builder: RouteBuilder) -> RouteBuilder {
     builder
-        // Join is JWT-only: public active projects, no project Admin grant.
+        // Join checks public/active eligibility before charging in the use case.
         .post("/api/projects/{project_id}/join", join_project)
         .authenticated()
         // Member routes (project-scoped)
-        .get("/api/projects/{project_id}/members", list_members)
+        .route(
+            "/api/projects/{project_id}/members",
+            scoped(get(list_members)),
+        )
         .authenticated()
         .with_permission_on(Permission::Read, "project")
-        .get("/api/projects/{project_id}/members/{user_id}", get_member)
+        .route(
+            "/api/projects/{project_id}/members/{user_id}",
+            scoped(get(get_member)),
+        )
         .authenticated()
         .with_permission_on_param(Permission::Read, "project", "project_id")
-        .post("/api/projects/{project_id}/members", add_member)
+        .route(
+            "/api/projects/{project_id}/members",
+            scoped(post(add_member)),
+        )
         .authenticated()
         .with_permission_on(Permission::Admin, "project")
-        .put(
+        .route(
             "/api/projects/{project_id}/members/{user_id}",
-            update_member,
+            scoped(put(update_member)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
-        .delete(
+        .route(
             "/api/projects/{project_id}/members/{user_id}",
-            remove_member,
+            scoped(delete(remove_member)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
@@ -236,27 +272,27 @@ fn attach_member_routes(builder: RouteBuilder) -> RouteBuilder {
 fn attach_permission_routes(builder: RouteBuilder) -> RouteBuilder {
     builder
         // Permission management routes (project-admin only)
-        .post(
+        .route(
             "/api/projects/{project_id}/members/{user_id}/permissions/{resource}",
-            grant_permission,
+            scoped(post(grant_permission)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
-        .delete(
+        .route(
             "/api/projects/{project_id}/members/{user_id}/permissions/{resource}",
-            revoke_permission,
+            scoped(delete(revoke_permission)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
-        .post(
+        .route(
             "/api/projects/{project_id}/members/{user_id}/permissions/{resource}/{resource_id}",
-            grant_permission_specific,
+            scoped(post(grant_permission_specific)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
-        .delete(
+        .route(
             "/api/projects/{project_id}/members/{user_id}/permissions/{resource}/{resource_id}",
-            revoke_permission_specific,
+            scoped(delete(revoke_permission_specific)),
         )
         .authenticated()
         .with_permission_on_param(Permission::Admin, "project", "project_id")
@@ -289,9 +325,11 @@ pub async fn create_app_routes(
     runtime_origin_auth: RuntimeServiceOriginAuth,
     config: ServerConfig,
     probe: Arc<ReadinessProbe>,
+    budget: SharedBudget,
 ) -> anyhow::Result<()> {
     rustycog::http::serve_router(
-        create_prefixed_router(state, grant_snapshot_auth, runtime_origin_auth, probe),
+        create_prefixed_router(state, grant_snapshot_auth, runtime_origin_auth, probe)
+            .layer(Extension(budget)),
         config,
     )
     .await

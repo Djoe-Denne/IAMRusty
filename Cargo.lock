@@ -2232,7 +2232,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfc320937d09e6de266b31b9afb480f197d7a861be86be7cb2ea7e5d1bfffc5e"
 dependencies = [
  "bytes",
+ "futures-core",
  "memchr",
+ "pin-project-lite",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3351,6 +3355,7 @@ dependencies = [
  "hex",
  "iam-domain",
  "jsonwebtoken 12.0.0",
+ "rate-admission",
  "rcgen",
  "reqwest 0.12.28",
  "rustix",
@@ -4007,6 +4012,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "uuid",
  "validator",
@@ -4027,6 +4033,7 @@ dependencies = [
  "hive-domain",
  "iam-events",
  "lettre",
+ "rate-admission",
  "rcgen",
  "readiness",
  "reqwest 0.12.28",
@@ -4590,6 +4597,7 @@ dependencies = [
  "lazy_static",
  "rand 0.10.4",
  "rand 0.8.6",
+ "rate-admission",
  "rcgen",
  "readiness",
  "regex",
@@ -6049,6 +6057,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apparatus-contracts",
+ "async-trait",
  "axum 0.8.9",
  "manifesto-application",
  "manifesto-configuration",
@@ -6081,6 +6090,7 @@ dependencies = [
  "manifesto-application",
  "manifesto-domain",
  "manifesto-events",
+ "rate-admission",
  "readiness",
  "reqwest 0.12.28",
  "rsa",
@@ -7811,6 +7821,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rate-admission"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac 0.12.1",
+ "redis",
+ "rustls",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "rcgen"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7846,11 +7871,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09d8f99a4090c89cc489a94833c901ead69bfbf3877b4867d5482e321ee875bc"
 dependencies = [
  "arc-swap",
+ "async-trait",
+ "bytes",
  "combine",
+ "futures-util",
  "itertools 0.13.0",
  "itoa",
  "num-bigint 0.4.6",
  "percent-encoding",
+ "pin-project-lite",
  "rustls",
  "rustls-native-certs 0.7.3",
  "rustls-pemfile 2.2.0",
@@ -7858,6 +7887,9 @@ dependencies = [
  "ryu",
  "sha1_smol",
  "socket2 0.5.10",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
  "url",
 ]
 

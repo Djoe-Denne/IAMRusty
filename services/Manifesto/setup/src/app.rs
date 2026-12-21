@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::Router;
 
 // Manifesto
+use manifesto_application::organization_budget::SharedBudget;
 use manifesto_application::{
     ComponentUseCaseImpl, ManifestoCommandRegistryFactory, MemberUseCaseImpl, ProjectAccess,
     ProjectUseCaseImpl,
@@ -14,6 +15,7 @@ use manifesto_application::{
 use manifesto_configuration::AppConfig;
 use manifesto_domain::service::{ComponentServiceImpl, MemberServiceImpl, ProjectServiceImpl};
 use manifesto_http_server::{create_app_routes, create_router};
+use manifesto_infra::organization_budget::Client as BudgetClient;
 use manifesto_infra::{
     adapters::ComponentServiceClient,
     apparatus_runtime::InProcessApparatusRuntime,
@@ -58,6 +60,12 @@ type EventPublisherSetup = (
     Arc<dyn EventPublisher<DomainError>>,
     ComponentStatus,
     Option<Arc<rustycog::events::ConcreteEventPublisher>>,
+);
+
+type HttpAuthority = (
+    UserIdExtractor,
+    Arc<UserIdExtractor>,
+    Arc<dyn PermissionChecker>,
 );
 
 type ApplicationUseCases = (
@@ -112,6 +120,7 @@ pub struct ManifestoOutboundOverrides {
 
 /// Application context for dependency injection.
 pub struct Application {
+    organization_budget: SharedBudget,
     pub config: AppConfig,
     pub state: AppState,
     pub apparatus_event_consumer: Option<Arc<ApparatusEventConsumer>>,
@@ -180,12 +189,35 @@ impl Application {
         maintenance: crate::runtime_maintenance::RuntimeMaintenanceOverrides,
         overrides: ManifestoOutboundOverrides,
     ) -> Result<Self, Error> {
+        let client = BudgetClient::from_env().map_err(Error::msg)?;
+        Box::pin(Self::with_organization_budget(
+            config,
+            maybe_event_publisher,
+            maintenance,
+            overrides,
+            client,
+        ))
+        .await
+    }
+
+    /// Inject a service-scoped client without changing directory or workload policy.
+    ///
+    /// # Errors
+    /// Refuses unavailable directory peers and ordinary service startup errors.
+    pub async fn with_organization_budget(
+        config: AppConfig,
+        maybe_event_publisher: Option<Arc<dyn EventPublisher<DomainError>>>,
+        maintenance: crate::runtime_maintenance::RuntimeMaintenanceOverrides,
+        overrides: ManifestoOutboundOverrides,
+        client: BudgetClient,
+    ) -> Result<Self, Error> {
         tracing::info!("Initializing Manifesto application...");
         let peers = organization_clients(&config, overrides).await?;
         let directory = peers.directory.clone();
 
         let db = setup_database(&config, directory.is_some()).await?;
         let db_write = db.get_write_connection();
+        let organization_budget = client.bind(db_write.clone());
         // Refuse false-config/persistent-fence rollback BEFORE any legacy tick
         // or consumer is started, not after a background task has escaped.
         let runtime_maintenance = crate::runtime_maintenance::RuntimeMaintenanceRunner::new(
@@ -202,14 +234,8 @@ impl Application {
         let (event_publisher, publisher_status, publisher_transport) =
             setup_publisher(&config, maybe_event_publisher).await?;
 
-        let user_id_extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
-            config.auth.clone(),
-        ))
-        .map(platform_user_auth::retire_platform_user_bearer)
-        .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
-        let grant_snapshot_extractor = grant_snapshot_user_id_extractor(&config)?;
-
-        let permission_checker = setup_permission_checker(&config)?;
+        let (user_id_extractor, grant_snapshot_extractor, permission_checker) =
+            http_authority(&config)?;
 
         let outbox_dispatcher = Arc::new(OutboxDispatcher::new(
             db.clone(),
@@ -230,6 +256,7 @@ impl Application {
             event_publisher,
             project_access(&user_id_extractor, permission_checker.clone())?,
             peers,
+            organization_budget.clone(),
         )
         .await?;
 
@@ -260,6 +287,7 @@ impl Application {
         tracing::info!("Manifesto application initialized successfully");
 
         Ok(Self {
+            organization_budget,
             config,
             state,
             apparatus_event_consumer,
@@ -273,32 +301,37 @@ impl Application {
         })
     }
 
+    fn spawn_http(
+        &self,
+        server_config: ServerConfig,
+    ) -> Result<tokio::task::JoinHandle<Result<(), Error>>, Error> {
+        let state = self.state.clone();
+        let probe = self.readiness.clone();
+        let grant_snapshot_auth = self.grant_snapshot_extractor.clone();
+        let budget = self.organization_budget.clone();
+        let runtime_origin_auth =
+            crate::runtime_service_origin::build_runtime_service_origin(&server_config)?;
+        Ok(tokio::spawn(async move {
+            create_app_routes(
+                state,
+                grant_snapshot_auth,
+                runtime_origin_auth,
+                server_config,
+                probe,
+                budget,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("HTTP server failed: {e}"))
+        }))
+    }
+
     /// Start the HTTP server
     ///
     /// # Errors
     ///
     /// Returns an error if the HTTP server or a background task fails.
     pub async fn run(self, server_config: ServerConfig) -> Result<(), Error> {
-        let mut server_handle = {
-            let state = self.state.clone();
-            let probe = self.readiness.clone();
-            let grant_snapshot_auth = self.grant_snapshot_extractor.clone();
-            let server_config = server_config.clone();
-            let runtime_origin_auth =
-                crate::runtime_service_origin::build_runtime_service_origin(&server_config)?;
-
-            tokio::spawn(async move {
-                create_app_routes(
-                    state,
-                    grant_snapshot_auth,
-                    runtime_origin_auth,
-                    server_config,
-                    probe,
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!("HTTP server failed: {e}"))
-            })
-        };
+        let mut server_handle = self.spawn_http(server_config)?;
 
         let background_tasks = self.start_background_tasks();
         if !background_tasks.is_empty() {
@@ -393,7 +426,8 @@ impl Application {
                 self.state.clone(),
                 self.grant_snapshot_extractor.clone(),
                 Arc::new(manifesto_http_server::RejectRuntimeServiceOrigin),
-            ),
+            )
+            .layer(axum::Extension(self.organization_budget.clone())),
             self.readiness.clone(),
         )
     }
@@ -465,6 +499,19 @@ impl Application {
             }
         }
     }
+}
+
+fn http_authority(config: &AppConfig) -> Result<HttpAuthority, Error> {
+    let extractor = UserIdExtractor::new(platform_user_auth::resource_auth_config(
+        config.auth.clone(),
+    ))
+    .map(platform_user_auth::retire_platform_user_bearer)
+    .map_err(|e| anyhow::anyhow!("Invalid auth configuration: {e}"))?;
+    Ok((
+        extractor,
+        grant_snapshot_user_id_extractor(config)?,
+        setup_permission_checker(config)?,
+    ))
 }
 
 fn project_access(
@@ -713,6 +760,7 @@ async fn setup_application(
     event_publisher: Arc<dyn EventPublisher<DomainError>>,
     access: ProjectAccess,
     peers: ManifestoOutboundOverrides,
+    organization_budget: SharedBudget,
 ) -> Result<ApplicationUseCases, Error> {
     let ManifestoOutboundOverrides { directory, custody } = peers;
     let publications = custody.map(|peer| {
@@ -750,6 +798,7 @@ async fn setup_application(
             access,
         )
         .with_project_authorization_uow(project_authorization_uow.clone())
+        .with_organization_budget(organization_budget.clone())
         .with_directory(directory.clone())
         .with_publications(publications.clone())
         .with_org_scope(org_scope),
@@ -779,6 +828,7 @@ async fn setup_application(
             config.service.business.clone(),
         )
         .with_directory(directory)
+        .with_organization_budget(organization_budget)
         .with_authorization_uow(project_authorization_uow),
     );
 

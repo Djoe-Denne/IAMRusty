@@ -4,7 +4,10 @@ mod invitation;
 use async_trait::async_trait;
 use chrono::Utc;
 use delivery_envelope::SealingKey;
-use hive_application::{ApplicationError, HiveOutboxUnitOfWork};
+use hive_application::{
+    organization_admission::{Operation, Refusal, SharedBudget},
+    ApplicationError, HiveOutboxUnitOfWork,
+};
 use hive_domain::{
     port::repository::directory_enrollment::PENDING_DELETION_RULE, Organization,
     OrganizationInvitation, OrganizationMember, OrganizationMemberRolePermission, RolePermission,
@@ -34,6 +37,7 @@ pub struct HiveOutboxUnitOfWorkImpl {
     db: DbConnectionPool,
     outbox: OutboxRecorder,
     delivery: Option<SealingKey>,
+    organization_budget: Option<SharedBudget>,
 }
 
 impl HiveOutboxUnitOfWorkImpl {
@@ -42,12 +46,19 @@ impl HiveOutboxUnitOfWorkImpl {
             db,
             outbox,
             delivery: None,
+            organization_budget: None,
         }
     }
 
     #[must_use]
     pub const fn with_delivery(mut self, key: Option<SealingKey>) -> Self {
         self.delivery = key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_organization_budget(mut self, budget: SharedBudget) -> Self {
+        self.organization_budget = Some(budget);
         self
     }
 
@@ -958,9 +969,14 @@ impl HiveOutboxUnitOfWork for HiveOutboxUnitOfWorkImpl {
         let preflight =
             invitation::Snapshot::read(self.db.get_write_connection().as_ref(), &digest, false)
                 .await?;
-        // Both external checks finish before beginning the write transaction.
+        // External checks and Redis budget finish before beginning the write transaction.
         let deadline =
             invitation::admit(&preflight.invitation, &actor, directory, addresses).await?;
+        self.organization_budget
+            .as_ref()
+            .ok_or(Refusal::Unavailable)?
+            .charge(preflight.invitation.organization_id, Operation::Write)
+            .await?;
         let txn = self.begin().await?;
         let result = self
             .accept_invitation_in_txn(&txn, &preflight, &actor, deadline)

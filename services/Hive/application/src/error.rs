@@ -16,6 +16,9 @@ pub enum ApplicationError {
     #[error("Rate limit exceeded: {message}")]
     RateLimit { message: String },
 
+    #[error(transparent)]
+    OrganizationAdmission(#[from] crate::organization_admission::Refusal),
+
     #[error("Internal application error: {message}")]
     Internal { message: String },
 }

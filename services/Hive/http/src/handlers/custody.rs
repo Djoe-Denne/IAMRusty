@@ -57,15 +57,20 @@ async fn dispatch(
         return Err(StatusCode::BAD_REQUEST);
     };
     let command = Administration::new(organization, actor.principal, operation);
-    let report = state
+    let result = state
         .command_service
         .execute_once(command, CommandContext::new())
-        .await
-        .map_err(|error| match error {
-            CommandError::Validation { .. } => StatusCode::BAD_REQUEST,
-            CommandError::Authentication { .. } => StatusCode::FORBIDDEN,
-            CommandError::Business { .. } => StatusCode::CONFLICT,
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        })?;
+        .await;
+    if let Err(error) = &result {
+        if let Some(response) = crate::organization_admission::command_refusal(error) {
+            return Ok(response);
+        }
+    }
+    let report = result.map_err(|error| match error {
+        CommandError::Validation { .. } => StatusCode::BAD_REQUEST,
+        CommandError::Authentication { .. } => StatusCode::FORBIDDEN,
+        CommandError::Business { .. } => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    })?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response())
 }

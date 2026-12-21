@@ -3,11 +3,13 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use manifesto_application::organization_budget::Refusal;
 use rustycog::command::CommandError;
 use serde_json::json;
 
 #[derive(Debug)]
 pub enum HttpError {
+    OrganizationBudget(Refusal),
     ProtectionUnavailable,
     BadRequest { message: String },
     Unauthorized { message: String },
@@ -21,6 +23,9 @@ pub enum HttpError {
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let (status, error_message) = match self {
+            Self::OrganizationBudget(refusal) => {
+                return crate::organization_budget::refusal(refusal);
+            }
             Self::ProtectionUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Protected project unavailable".into(),
@@ -51,6 +56,9 @@ impl IntoResponse for HttpError {
 /// Map `CommandError` to `HttpError`
 #[must_use]
 pub fn error_mapper(error: CommandError) -> HttpError {
+    if let Some(refusal) = Refusal::from_command(&error) {
+        return HttpError::OrganizationBudget(refusal);
+    }
     match error {
         CommandError::Validation { message, .. } => HttpError::Validation { message },
         CommandError::Authentication { code, message } => match code.as_str() {
@@ -74,6 +82,23 @@ pub fn error_mapper(error: CommandError) -> HttpError {
 mod tests {
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
     use rustycog::command::CommandError;
+
+    #[test]
+    fn organization_refusals_keep_status_and_bounded_retry_through_commands() {
+        let response =
+            error_mapper(CommandError::business("organization_rate_limited", "17")).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], "17");
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        for (code, message) in [
+            ("organization_budget_unavailable", "Unavailable"),
+            ("organization_rate_limited", "not a delay"),
+        ] {
+            let response = error_mapper(CommandError::business(code, message)).into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!response.headers().contains_key("retry-after"));
+        }
+    }
 
     use super::{error_mapper, HttpError};
 

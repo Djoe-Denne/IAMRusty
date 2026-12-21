@@ -66,30 +66,43 @@ pub struct ProjectDirectoryChecker {
     pub independent: Arc<dyn PermissionChecker>,
 }
 
-impl ProjectDirectoryChecker {
-    async fn owner(&self, project: Uuid) -> Result<Option<(Uuid, bool)>, DomainError> {
-        let row = self
-            .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT owner_type,owner_id,status FROM projects WHERE id=$1",
-                [project.into()],
-            ))
-            .await
-            .map_err(unavailable)?;
-        let Some(row) = row else { return Ok(None) };
-        let kind: String = row.try_get("", "owner_type").map_err(unavailable)?;
-        match kind.as_str() {
-            "organization" => {
-                let status: String = row.try_get("", "status").map_err(unavailable)?;
-                Ok(Some((
-                    row.try_get("", "owner_id").map_err(unavailable)?,
-                    status == "suspended",
-                )))
-            }
-            "personal" => Ok(None),
-            _ => Err(unavailable(())),
+pub(crate) enum ProjectOwner {
+    Missing,
+    Personal,
+    Organization { id: Uuid, suspended: bool },
+}
+
+/// The permission path and the budget adapter use the same writer semantics.
+pub(crate) async fn project_owner(
+    db: &DatabaseConnection,
+    project: Uuid,
+) -> Result<ProjectOwner, DomainError> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT owner_type,owner_id,status FROM projects WHERE id=$1",
+            [project.into()],
+        ))
+        .await
+        .map_err(unavailable)?;
+    let Some(row) = row else {
+        return Ok(ProjectOwner::Missing);
+    };
+    let kind: String = row.try_get("", "owner_type").map_err(unavailable)?;
+    let id: Uuid = row.try_get("", "owner_id").map_err(unavailable)?;
+    if id.is_nil() {
+        return Err(unavailable(()));
+    }
+    match kind.as_str() {
+        "organization" => {
+            let status: String = row.try_get("", "status").map_err(unavailable)?;
+            Ok(ProjectOwner::Organization {
+                id,
+                suspended: status == "suspended",
+            })
         }
+        "personal" => Ok(ProjectOwner::Personal),
+        _ => Err(unavailable(())),
     }
 }
 
@@ -108,7 +121,11 @@ impl PermissionChecker for ProjectDirectoryChecker {
             if actor.subject != subject.user_id {
                 return Ok(false);
             }
-            if let Some((org, suspended)) = self.owner(resource.object_id).await? {
+            let owner = project_owner(&self.db, resource.object_id).await?;
+            if matches!(owner, ProjectOwner::Missing) {
+                return Ok(false);
+            }
+            if let ProjectOwner::Organization { id: org, suspended } = owner {
                 match self
                     .directory
                     .decision(org, actor, Some(resource.object_id), action)

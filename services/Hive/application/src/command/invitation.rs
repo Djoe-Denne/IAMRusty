@@ -319,6 +319,7 @@ impl CommandHandler<AcceptInvitationCommand> for AcceptInvitationCommandHandler 
             .accept_invitation(command.token, command.user_id, &command.issuer)
             .await
             .map_err(|error| match error {
+                crate::ApplicationError::OrganizationAdmission(refusal) => refusal.into(),
                 crate::ApplicationError::Domain(
                     rustycog::core::error::DomainError::PermissionDenied { .. },
                 ) => CommandError::business("PERMISSION_DENIED", "Access forbidden"),
@@ -494,6 +495,7 @@ impl CommandErrorMapper for InvitationErrorMapper {
                 ApplicationError::ExternalService { .. } => {
                     CommandError::infrastructure("external_error", error.to_string())
                 }
+                ApplicationError::OrganizationAdmission(refusal) => (*refusal).into(),
                 ApplicationError::RateLimit { .. } => {
                     CommandError::business("rate_limit", error.to_string())
                 }

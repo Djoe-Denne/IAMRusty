@@ -1,6 +1,7 @@
-//! Envoy HTTP Check: 200 with recreated principal, 403 for rejection, or 503
-//! when session liveness cannot be established.
+//! Envoy HTTP Check: 200 with a verified principal, 403 for rejection, 429
+//! on exhaustion, or 503 for indeterminate liveness or admission.
 
+use crate::admission::{admit_principal, budget_refusal, AdmissionError};
 use crate::browser::{self, BrowserEdge};
 use crate::clock::{boot_time, within_boot_budget};
 use crate::config::{reserved_fallback_from_env, ExtAuthzConfig};
@@ -16,6 +17,7 @@ use axum::routing::post;
 use axum::Router;
 use browser_session_proof::reference::ADMITTED_BROWSER_SESSION;
 use jsonwebtoken::decode_header;
+use rate_admission::{Admission, Service};
 use rustycog::http::UserIdExtractor;
 use rustycog::permission::PrincipalPolicy;
 use serde_json::Value;
@@ -60,6 +62,7 @@ impl DecisionCounts {
 /// Check service state: local JWKS cache + optional test kid registry.
 #[derive(Clone)]
 pub struct AuthzState {
+    admission: Admission,
     cache: Arc<JwksCache>,
     audience: String,
     registry: HashMap<String, KeyStatus>,
@@ -105,7 +108,7 @@ impl AuthzState {
     }
 
     fn with_browser_from_env(mut self, fallback: Option<BrowserFallback>) -> Result<Self, String> {
-        if let Some(browser) = BrowserEdge::from_env(fallback)? {
+        if let Some(browser) = BrowserEdge::from_env(fallback, self.admission.clone())? {
             if self.replica.is_none() || self.platform_issuer.is_empty() {
                 return Err(
                     "browser admission requires replica admission and platform issuer".into(),
@@ -124,8 +127,20 @@ impl AuthzState {
 
     /// # Errors
     ///
-    /// Returns an error if the audience or JWKS cache configuration is invalid.
+    /// Returns an error if the required Redis, audience or JWKS configuration is invalid.
     pub fn new(config: ExtAuthzConfig) -> Result<Self, String> {
+        let admission = Admission::from_env(Service::ExtAuthz)?;
+        Self::with_admission(config, admission)
+    }
+
+    /// Compose Check with an explicitly constructed admission client.
+    ///
+    /// # Errors
+    /// Rejects the wrong service role, missing audience and invalid JWKS configuration.
+    pub fn with_admission(config: ExtAuthzConfig, admission: Admission) -> Result<Self, String> {
+        if admission.service() != Service::ExtAuthz {
+            return Err("wrong admission service for Check".into());
+        }
         if config.audience.trim().is_empty() {
             return Err("EXT_AUTHZ_AUDIENCE is required (fail-closed)".into());
         }
@@ -135,6 +150,7 @@ impl AuthzState {
             config.negative_cache_ttl,
         )?;
         Ok(Self {
+            admission,
             cache,
             audience: config.audience,
             platform_issuer: config.platform_issuer,
@@ -208,7 +224,7 @@ async fn issue_browser_challenge(
                 .issue(replica, &state.platform_issuer, &uri, &headers, &body)
                 .await
         }
-        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+        _ => Err(AdmissionError::Protocol(StatusCode::SERVICE_UNAVAILABLE)),
     };
     let mut response = result.unwrap_or_else(IntoResponse::into_response);
     browser::response_policy(&mut response);
@@ -281,14 +297,15 @@ async fn check(
                         }
                         (status, headers)
                     }
-                    Err(StatusCode::SERVICE_UNAVAILABLE) => {
+                    Err(AdmissionError::Budget(refusal)) => budget_refusal(refusal),
+                    Err(AdmissionError::Protocol(StatusCode::SERVICE_UNAVAILABLE)) => {
                         unavailable("browser admission unavailable")
                     }
                     Err(_) => deny("browser proof rejected"),
                 };
             }
         }
-        decide(&state, incoming, &body).await
+        decide(&state, &method, incoming, &body).await
     };
     let response = match timeout_at(deadline, decision).await {
         Ok(response) if response.0 != StatusCode::OK => response,
@@ -303,7 +320,12 @@ async fn check(
     response
 }
 
-async fn decide(state: &AuthzState, incoming: HeaderMap, body: &Bytes) -> (StatusCode, HeaderMap) {
+async fn decide(
+    state: &AuthzState,
+    method: &Method,
+    incoming: HeaderMap,
+    body: &Bytes,
+) -> (StatusCode, HeaderMap) {
     let mut headers = incoming;
     merge_check_body_headers(&mut headers, body);
     strip_all_x_principal(&mut headers);
@@ -338,7 +360,16 @@ async fn decide(state: &AuthzState, incoming: HeaderMap, body: &Bytes) -> (Statu
     if verified.principal.iss == state.platform_issuer {
         return deny("platform-user bearer admission is retired");
     }
-    allow(&verified.principal.iss, &verified.principal.sub.to_string())
+    let principal = verified.principal;
+    if let Err(refusal) =
+        admit_principal(&state.admission, method, &principal.iss, principal.sub).await
+    {
+        return budget_refusal(refusal);
+    }
+    if !state.cache.still_authorizes(&kid, &doc) {
+        return deny("JWKS authorization changed during admission");
+    }
+    allow(&principal.iss, &principal.sub.to_string())
 }
 
 async fn authorized_key_document(state: &AuthzState, kid: &str) -> Result<String, String> {
@@ -451,6 +482,9 @@ fn merge_check_body_headers(headers: &mut HeaderMap, body: &Bytes) {
 }
 
 #[cfg(test)]
+mod admission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::jwks_fixtures::JwksFixtures;
@@ -556,7 +590,11 @@ mod tests {
             poll_interval: Duration::from_secs(3600),
             negative_cache_ttl: Duration::from_secs(30),
         };
-        let state = Arc::new(AuthzState::new(config).expect("state"));
+        let admission = Admission::fixture(
+            Service::ExtAuthz,
+            rate_admission::OperationPolicy::default(),
+        );
+        let state = Arc::new(AuthzState::with_admission(config, admission).expect("state"));
         let server = axum_test::TestServer::new(check_router(state)).expect("server");
         (server, fixture)
     }
@@ -574,7 +612,11 @@ mod tests {
             poll_interval,
             negative_cache_ttl: Duration::from_secs(30),
         };
-        let state = Arc::new(AuthzState::new(config).expect("state"));
+        let admission = Admission::fixture(
+            Service::ExtAuthz,
+            rate_admission::OperationPolicy::default(),
+        );
+        let state = Arc::new(AuthzState::with_admission(config, admission).expect("state"));
         (state, fixture)
     }
 
@@ -583,7 +625,17 @@ mod tests {
     async fn strips_client_x_principal_and_recreates_iss_sub() {
         let user = Uuid::new_v4();
         let token = create_rs256_jwt_token(user);
-        let (server, _jwks) = server_with_jwks(&test_rs256_jwks_json()).await;
+        let (state, _jwks) =
+            state_with_jwks(&test_rs256_jwks_json(), Duration::from_secs(3600)).await;
+        let mut worker = state.as_ref().clone();
+        worker.admission = Admission::fixture(
+            Service::ExtAuthz,
+            rate_admission::OperationPolicy {
+                write_limit: 1,
+                ..Default::default()
+            },
+        );
+        let server = axum_test::TestServer::new(check_router(Arc::new(worker.clone()))).unwrap();
 
         let response = server
             .post("/")
@@ -603,6 +655,25 @@ mod tests {
             user.to_string()
         );
         assert!(response.maybe_header("x-principal-org").is_none());
+        let limited = server
+            .post("/")
+            .add_header("authorization", format!("Bearer {token}"))
+            .await;
+        limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert!(limited.maybe_header("retry-after").is_some());
+        assert!(limited.maybe_header("x-principal-iss").is_none());
+        assert!(limited.maybe_header("x-principal-sub").is_none());
+
+        worker.admission = Admission::unavailable_fixture(Service::ExtAuthz);
+        let down = axum_test::TestServer::new(check_router(Arc::new(worker))).unwrap();
+        let refused = down
+            .post("/")
+            .add_header("authorization", format!("Bearer {token}"))
+            .await;
+        refused.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        assert!(refused.maybe_header("x-principal-iss").is_none());
+        assert!(refused.maybe_header("x-principal-sub").is_none());
+        assert!(refused.maybe_header("retry-after").is_none());
     }
 
     #[tokio::test]

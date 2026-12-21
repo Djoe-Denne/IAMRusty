@@ -1,0 +1,27 @@
+[package]
+name = "rate-admission"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Atomic, service-scoped request admission for oodhive"
+
+[lints]
+workspace = true
+
+[features]
+test-fixtures = []
+
+[dependencies]
+hex.workspace = true
+hmac.workspace = true
+redis = { workspace = true, features = ["tokio-rustls-comp", "disable-client-setinfo"] }
+rustls.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+url.workspace = true
+uuid.workspace = true
+zeroize = "=1.8.2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

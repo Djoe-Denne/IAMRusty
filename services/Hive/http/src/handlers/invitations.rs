@@ -23,6 +23,9 @@ fn invitation_context(actor: &AuthPrincipal, operation: &str) -> CommandContext 
 }
 
 fn invitation_command_error(error: &rustycog::command::CommandError) -> HttpError {
+    if let Some(refusal) = hive_application::organization_admission::Refusal::from_command(error) {
+        return HttpError::Application(refusal.into());
+    }
     if let rustycog::command::CommandError::Business { code, .. } = error {
         if code == "invitation_not_found" {
             return HttpError::NotFound;
@@ -262,7 +265,7 @@ async fn dispatch_acceptance(
             );
             state
                 .command_service
-                .execute(command, context)
+                .execute_once(command, context)
                 .await
                 .map(Json)
                 .map_err(|error| match error {
@@ -303,7 +306,8 @@ pub async fn get_invitation_by_token(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustycog::command::Command;
+    use axum::{http::StatusCode, response::IntoResponse as _};
+    use rustycog::command::{Command, CommandError};
     use uuid::Uuid;
 
     #[test]
@@ -349,6 +353,29 @@ mod tests {
                 read_submission(request).await,
                 Err(HttpError::BadRequest { .. })
             ));
+        }
+    }
+
+    #[test]
+    fn acceptance_budget_is_distinct_from_ineligible_or_unavailable() {
+        let limited =
+            invitation_command_error(&CommandError::business("organization_rate_limited", "9"))
+                .into_response();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()["retry-after"], "9");
+        assert_eq!(limited.headers()["cache-control"], "no-store");
+        for (code, expected) in [
+            (
+                "organization_budget_unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            ("invitation_not_found", StatusCode::NOT_FOUND),
+            ("PERMISSION_DENIED", StatusCode::FORBIDDEN),
+        ] {
+            let reply =
+                invitation_command_error(&CommandError::business(code, "refused")).into_response();
+            assert_eq!(reply.status(), expected);
+            assert!(!reply.headers().contains_key("retry-after"));
         }
     }
 }
