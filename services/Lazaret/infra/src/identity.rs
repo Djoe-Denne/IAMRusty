@@ -285,12 +285,32 @@ impl PlatformInternalCa {
 
     /// Write [`Self::cert_pem`] (certificate only) to `path`.
     ///
-    /// Rewriting the CA cert path is safe: bytes are the original trust-anchor PEM, never the key.
+    /// Matching, pre-provisioned anchors are left untouched, including on
+    /// read-only mounts. Writable development profiles can provision or
+    /// rotate the original certificate PEM. The private key is never written here.
     ///
     /// # Errors
     ///
-    /// Returns [`IdentityError::CaFailure`] if the file cannot be written.
+    /// Returns [`IdentityError::CaFailure`] on a read error or if a missing
+    /// or different anchor cannot be written.
     pub fn write_trust_anchor(&self, path: &Path) -> Result<(), IdentityError> {
+        use std::io::{ErrorKind, Read};
+
+        match fs::File::open(path) {
+            Ok(file) => {
+                let expected = self.trust_anchor_pem.as_bytes();
+                let mut existing = Vec::with_capacity(expected.len().saturating_add(1));
+                let limit = u64::try_from(existing.capacity()).unwrap_or(u64::MAX);
+                file.take(limit)
+                    .read_to_end(&mut existing)
+                    .map_err(|e| IdentityError::CaFailure(e.to_string()))?;
+                if existing == expected {
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(IdentityError::CaFailure(error.to_string())),
+        }
         write_pem_file(path, &self.trust_anchor_pem)
     }
 
@@ -687,6 +707,47 @@ mod tests {
             ca.sign_runtime_csr(&key.serialize_pem(), 300, binding),
             Err(IdentityError::InvalidIdentity)
         ));
+    }
+
+    #[test]
+    fn provisioned_trust_anchor_stays_untouched_on_boot() {
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().expect("anchor directory");
+        let anchor = dir.path().join("ca.crt");
+        let ca = PlatformInternalCa::new().expect("test CA");
+        ca.write_trust_anchor(&anchor)
+            .expect("initial provisioning");
+        let original = fs::read(&anchor).expect("provisioned bytes");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&anchor)
+            .expect("open fixture")
+            .set_modified(old)
+            .expect("set known timestamp");
+        let modified = || fs::metadata(&anchor).unwrap().modified().unwrap();
+        let before = modified();
+        ca.write_trust_anchor(&anchor).expect("matching anchor");
+        assert_eq!(
+            modified(),
+            before,
+            "the current anchor must not be rewritten"
+        );
+        assert_eq!(fs::read(&anchor).unwrap(), original);
+
+        let mut extended = original.clone();
+        extended.push(b'x');
+        fs::write(&anchor, extended).expect("append a trailing byte");
+        ca.write_trust_anchor(&anchor).expect("repair prefix match");
+        assert_eq!(fs::read(&anchor).unwrap(), original);
+
+        // A writable development target must still receive a changed anchor.
+        let replacement = PlatformInternalCa::new().expect("rotated CA");
+        replacement
+            .write_trust_anchor(&anchor)
+            .expect("update development anchor");
+        assert_eq!(fs::read_to_string(&anchor).unwrap(), replacement.cert_pem());
     }
 
     #[test]

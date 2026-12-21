@@ -1,0 +1,50 @@
+{
+  "mode": "offline-fixture",
+  "releaseAuthority": null,
+  "failurePolicy": "Fail",
+  "verification": {
+    "verifier": "cosign-keyless",
+    "requiredClaims": [
+      "signatureVerified", "chainVerified", "inclusionVerified", "provenanceVerified", "sbomVerified"
+    ],
+    "boundSubjects": ["subject", "provenanceSubject", "sbomSubject"]
+  },
+  "securityContext": {
+    "runAsNonRoot": true,
+    "seccompProfile": {"type": "RuntimeDefault"}
+  },
+  "containerSecurityContext": {
+    "readOnlyRootFilesystem": true,
+    "allowPrivilegeEscalation": false,
+    "privileged": false,
+    "capabilities": {"drop": ["ALL"]}
+  },
+  "externalReadiness": {
+    "conditionType": "images.oodhive.invalid/verified-ready",
+    "connectTo": "podIP",
+    "method": "GET",
+    "scheme": "HTTPS",
+    "verifyServerName": true,
+    "verifyChain": true,
+    "followRedirects": false,
+    "timeoutSeconds": 5
+  },
+  "targets": {
+    "iam":          {"uid": 1000, "port": 8443, "path": "/iam/ready", "mtls": true},
+    "hive":         {"uid": 1000, "port": 8443, "path": "/hive/ready", "mtls": true},
+    "telegraph":    {"uid": 1000, "port": 8443, "path": "/telegraph/ready", "mtls": true},
+    "manifesto":    {"uid": 1000, "port": 8443, "path": "/manifesto/ready", "mtls": true},
+    "lazaret":      {"uid": 1000, "port": 8080, "path": "/lazaret/ready", "mtls": false},
+    "oauth":        {"uid": 1000, "port": 8443, "path": "/oauth-connect/ready", "mtls": false, "service": "oauth-connect"},
+    "work-connect": {"uid": 1000, "port": 8443, "path": "/work-connect/ready", "mtls": false},
+    "sentinel":     {"uid": 1000},
+    "ext-authz":    {"uid": 65534, "port": 8090, "path": "/check", "mtls": true, "status": 405},
+    "monolith":     {"uid": 65534, "port": 8443, "path": "/ready", "mtls": false, "service": "oodhive-monolith"},
+    "web":          {"uid": 1000, "port": 8085, "path": "/_web/health"},
+    "iam-migration":       {"uid": 1000, "job": true},
+    "hive-migration":      {"uid": 1000, "job": true},
+    "telegraph-migration": {"uid": 1000, "job": true},
+    "manifesto-migration": {"uid": 1000, "job": true},
+    "lazaret-migration":   {"uid": 1000, "job": true}
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "group": {
+    "production-apps": {
+      "targets": [
+        "production-iam", "production-hive", "production-telegraph",
+        "production-manifesto", "production-lazaret", "production-oauth",
+        "production-work-connect", "production-sentinel", "production-ext-authz",
+        "production-monolith", "production-web"
+      ]
+    },
+    "production-migrations": {
+      "targets": [
+        "production-iam-migration", "production-hive-migration",
+        "production-telegraph-migration", "production-manifesto-migration",
+        "production-lazaret-migration"
+      ]
+    }
+  },
+  "target": {
+    "production-artifacts": {
+      "context": ".",
+      "dockerfile": "Dockerfile.build",
+      "target": "artifacts",
+      "platforms": ["linux/amd64"],
+      "output": ["type=cacheonly"],
+      "args": {
+        "BUILDKIT_SYNTAX": "docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183",
+        "DELIVERY_PROFILE": "workspace",
+        "CARGO_PROFILE": "release"
+      },
+      "contexts": {
+        "rust:1.94-slim-bookworm": "docker-image://rust:1.94-slim-bookworm@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2",
+        "debian:bookworm-slim": "docker-image://debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
+      }
+    },
+    "_rust": {
+      "context": ".",
+      "dockerfile": "ops/deploy/production-images/Dockerfile",
+      "target": "runtime",
+      "platforms": ["linux/amd64"],
+      "output": ["type=cacheonly"],
+      "contexts": {"build-artifacts": "target:production-artifacts"}
+    },
+    "production-iam": {"inherits": ["_rust"], "target": "iam"},
+    "production-hive": {"inherits": ["_rust"], "target": "hive"},
+    "production-telegraph": {"inherits": ["_rust"], "target": "telegraph"},
+    "production-manifesto": {"inherits": ["_rust"], "target": "manifesto"},
+    "production-lazaret": {"inherits": ["_rust"], "target": "lazaret"},
+    "production-oauth": {"inherits": ["_rust"], "target": "oauth"},
+    "production-work-connect": {"inherits": ["_rust"], "target": "work-connect"},
+    "production-sentinel": {"inherits": ["_rust"], "target": "sentinel"},
+    "production-ext-authz": {"inherits": ["_rust"], "target": "ext-authz"},
+    "production-monolith": {"inherits": ["_rust"], "target": "monolith"},
+    "production-iam-migration": {"inherits": ["_rust"], "target": "iam-migration"},
+    "production-hive-migration": {"inherits": ["_rust"], "target": "hive-migration"},
+    "production-telegraph-migration": {"inherits": ["_rust"], "target": "telegraph-migration"},
+    "production-manifesto-migration": {"inherits": ["_rust"], "target": "manifesto-migration"},
+    "production-lazaret-migration": {"inherits": ["_rust"], "target": "lazaret-migration"},
+    "production-web": {
+      "context": ".",
+      "dockerfile": "ops/deploy/production-images/Dockerfile",
+      "target": "web",
+      "platforms": ["linux/amd64"],
+      "output": ["type=cacheonly"]
+    }
+  }
+}
