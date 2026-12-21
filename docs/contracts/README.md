@@ -31,6 +31,9 @@ Contrats :
   See the [current platform-user access contract](platform-user-auth-retirement.md)
   for browser-only access and recovery deadlines.
 
+- [`tenant-vault.md`](tenant-vault.md)
+  — Proposed: per-use authorization, organization-bound records and transaction-local PostgreSQL scope. See ADR 0324.
+
 - [`web-signup-account.md`](web-signup-account.md)
   — Proposed: Web signup, profile editing and explicit provider linking; companion to ADR 0416.
 

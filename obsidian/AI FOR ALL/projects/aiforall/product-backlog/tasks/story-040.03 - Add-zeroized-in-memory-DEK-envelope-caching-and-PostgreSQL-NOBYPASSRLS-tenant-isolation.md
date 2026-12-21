@@ -3,9 +3,10 @@ id: STORY-040.03
 title: >-
   Add zeroized in-memory DEK envelope caching and PostgreSQL NOBYPASSRLS tenant
   isolation
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-20T19:45:09Z'
+updated_date: '2026-12-21T16:11:14Z'
 labels:
   - security
   - technical
@@ -14,6 +15,8 @@ dependencies:
 documentation:
   - docs/adr/0511-production-fortress-defense-in-depth-hardening.md
   - docs/contracts/organization-custody.md
+  - docs/contracts/tenant-vault.md
+  - docs/adr/0324-tenant-vault.md
 parent_task_id: STORY-040
 priority: high
 type: task
@@ -51,3 +54,9 @@ Extend per-organization AEAD envelope encryption (`AAD = organization_id || reso
 - [ ] #1 E1 - Per-tenant AES-256-GCM envelope encryption binds AAD = organization_id || resource_type || resource_id and caches unwrapped DEKs in zeroize-on-drop memory (TTL <= 60 s, evicted immediately on KMS withdrawal), protecting connector and notification secrets without per-row OpenBao RPCs.
 - [ ] #2 E2 - Runtime services connect as DML-only NOBYPASSRLS PostgreSQL roles under FORCE ROW LEVEL SECURITY scalar organization_id policies via transaction-local set_config, preventing cross-tenant reads or writes even if an application query omits an organization filter.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+E1/E2 partial at 81bf63c06bd3080d4d377846c29ddc92984d216f. Tenant vault and initial Hive integration. Owner mismatch and expiry-task cancellation regressions reproduced then corrected; 16 tests and two compile-fail examples passed. The isolated PostgreSQL 15 fixture proved restricted-role row isolation and single-connection reuse for two tenants against a synthetic schema. The matching fixture was removed. Backend k6 E2E: required for actual roles, provider withdrawal and deployed consumers. Online Transit verification remains mandatory. No production provider cache, migration, deployment, timing or formal proof claimed. Both criteria remain open.
+<!-- SECTION:NOTES:END -->

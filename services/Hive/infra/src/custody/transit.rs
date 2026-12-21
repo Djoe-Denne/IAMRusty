@@ -8,10 +8,11 @@ use reqwest::{header::HeaderValue, Client, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use tenant_vault::TenantAuthority;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub(super) type DataKey = Zeroizing<[u8; 32]>;
+pub(super) use tenant_vault::DataKey;
 
 pub(super) struct Transit {
     pub reference: Uuid,
@@ -25,6 +26,31 @@ pub(super) struct Transit {
 }
 
 pub(super) struct Registry(Vec<Transit>);
+
+/// A service-admitted immutable scope plus its selected key. The record
+/// loader matches persisted fields to the admitted resource before use.
+/// Transit still requires a live unwrap; it does not implement `CacheAuthority`.
+pub(super) struct RecordOwner<'a> {
+    pub provider: &'a Transit,
+    pub registered_owner: Uuid,
+    pub reference: Uuid,
+    pub version: i32,
+}
+
+impl TenantAuthority for RecordOwner<'_> {
+    fn current_owner(&self) -> Option<Uuid> {
+        if self.reference != self.provider.reference || self.version <= 0 {
+            return None;
+        }
+        match (self.provider.mode, self.provider.organization) {
+            (Mode::Shared, None) => Some(self.registered_owner),
+            (Mode::Enterprise | Mode::Dedicated, Some(owner)) if owner == self.registered_owner => {
+                Some(owner)
+            }
+            _ => None,
+        }
+    }
+}
 
 impl Registry {
     pub fn new(profiles: &[TransitProfile]) -> Result<Self, Fault> {

@@ -1,13 +1,11 @@
-use super::transit::{DataKey, Transit};
-use aws_lc_rs::{
-    aead::{Aad, Nonce, RandomizedNonceKey, AES_256_GCM},
-    rand,
-};
+use super::transit::{DataKey, RecordOwner, Transit};
+use aws_lc_rs::rand;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use hive_domain::port::custody::{Fault, Scope};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tenant_vault::{BoundRecord, RecordId, VerifiedTenantCap};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -16,6 +14,9 @@ use zeroize::Zeroizing;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
+    // Supplied by the scoped writer, never by the stored policy JSON.
+    #[serde(skip)]
+    pub registered_owner: Uuid,
     pub reference: Uuid,
     pub fingerprint: [u8; 32],
     pub version: i32,
@@ -24,6 +25,8 @@ pub(super) struct Binding {
 }
 
 pub(super) struct Record {
+    // Preserve the trusted owner separately from the returned record fields.
+    pub registered_owner: Uuid,
     pub scope: Scope,
     pub id: Uuid,
     pub reference: Uuid,
@@ -59,6 +62,7 @@ impl Binding {
             return Err(Fault::Integrity);
         }
         Ok(Self {
+            registered_owner: org,
             reference: provider.reference,
             fingerprint: provider.fingerprint,
             version,
@@ -68,7 +72,10 @@ impl Binding {
     }
 
     pub async fn continuity(&self, org: Uuid, provider: &Transit) -> Result<(), Fault> {
-        if self.reference != provider.reference || self.fingerprint != provider.fingerprint {
+        if self.registered_owner != org
+            || self.reference != provider.reference
+            || self.fingerprint != provider.fingerprint
+        {
             return Err(Fault::Ineligible);
         }
         let key = provider
@@ -82,27 +89,32 @@ impl Binding {
     }
 }
 
-// Fixed protocol label and UUIDs, a big-endian revision and the stable purpose
-// name. Wrapping version can change independently of the payload.
-fn aad(scope: Scope, record: Uuid, reference: Uuid) -> Result<[u8; 32], Fault> {
-    if !scope.valid() || record.is_nil() || reference.is_nil() {
-        return Err(Fault::Integrity);
-    }
-    let purpose = serde_json::to_vec(&scope.purpose).map_err(|_| Fault::Integrity)?;
-    Ok(Sha256::new()
-        .chain_update(b"oodhive/custody/aes256gcm/v1")
-        .chain_update(scope.organization.as_bytes())
-        .chain_update(scope.object.as_bytes())
-        .chain_update(record.as_bytes())
-        .chain_update(reference.as_bytes())
-        .chain_update(scope.revision.to_be_bytes())
-        .chain_update(purpose)
-        .finalize()
-        .into())
-}
-
-fn cipher(key: &DataKey) -> Result<RandomizedNonceKey, Fault> {
-    RandomizedNonceKey::new(&AES_256_GCM, key.as_ref()).map_err(|_| Fault::Integrity)
+fn bind(
+    provider: &Transit,
+    registered_owner: Uuid,
+    scope: Scope,
+    record: Uuid,
+    reference: Uuid,
+    version: i32,
+) -> Result<BoundRecord<RecordOwner<'_>>, Fault> {
+    let owner = RecordOwner {
+        provider,
+        registered_owner,
+        reference,
+        version,
+    };
+    let purpose = serde_json::to_value(scope.purpose).map_err(|_| Fault::Integrity)?;
+    VerifiedTenantCap::verify(&owner, scope.organization)
+        .map_err(|_| Fault::Integrity)?
+        .bind(RecordId {
+            organization: scope.organization,
+            object: scope.object,
+            purpose: purpose.as_str().ok_or(Fault::Integrity)?,
+            revision: scope.revision,
+            record,
+            reference,
+        })
+        .map_err(|_| Fault::Integrity)
 }
 
 impl Record {
@@ -125,67 +137,73 @@ impl Record {
         if !(1..=65536).contains(&clear.len()) {
             return Err(Fault::Limit);
         }
-        let associated = aad(scope, id, binding.reference)?;
-        let context = STANDARD.encode(associated);
+        if binding.fingerprint != provider.fingerprint {
+            return Err(Fault::Integrity);
+        }
+        let bound = bind(
+            provider,
+            binding.registered_owner,
+            scope,
+            id,
+            binding.reference,
+            binding.version,
+        )?;
+        let context = STANDARD.encode(bound.context());
         let key = generate()?;
         let wrapped = provider.wrap(&key, &context, binding.version).await?;
         let recovered = provider.unwrap(&wrapped, &context, binding.version).await?;
         if !bool::from(key.ct_eq(&*recovered)) {
             return Err(Fault::Integrity);
         }
-        let mut ciphertext = Zeroizing::new(Vec::with_capacity(clear.len() + 16));
-        ciphertext.extend_from_slice(clear);
-        let nonce = cipher(&key)?
-            .seal_in_place_append_tag(Aad::from(associated), &mut *ciphertext)
-            .map_err(|_| Fault::Integrity)?;
+        let sealed = bound.seal(&key, clear).map_err(|_| Fault::Integrity)?;
         Ok(Self {
+            registered_owner: binding.registered_owner,
             scope,
             id,
             reference: binding.reference,
             version: binding.version,
             wrapped,
-            nonce: nonce.as_ref().to_vec(),
-            ciphertext: std::mem::take(&mut *ciphertext),
+            nonce: sealed.nonce,
+            ciphertext: sealed.ciphertext,
         })
     }
 
+    fn binding<'a>(&self, provider: &'a Transit) -> Result<BoundRecord<RecordOwner<'a>>, Fault> {
+        bind(
+            provider,
+            self.registered_owner,
+            self.scope,
+            self.id,
+            self.reference,
+            self.version,
+        )
+    }
+
     pub async fn open(&self, provider: &Transit) -> Result<Zeroizing<Vec<u8>>, Fault> {
-        if self.reference != provider.reference {
-            return Err(Fault::Integrity);
-        }
-        let associated = aad(self.scope, self.id, self.reference)?;
-        let context = STANDARD.encode(associated);
+        let bound = self.binding(provider)?;
+        let context = STANDARD.encode(bound.context());
         let key = provider
             .unwrap(&self.wrapped, &context, self.version)
             .await?;
-        self.authenticate(&key, associated)
-    }
-
-    fn authenticate(
-        &self,
-        key: &DataKey,
-        associated: [u8; 32],
-    ) -> Result<Zeroizing<Vec<u8>>, Fault> {
-        let nonce = Nonce::try_assume_unique_for_key(&self.nonce).map_err(|_| Fault::Integrity)?;
-        let mut clear = Zeroizing::new(self.ciphertext.clone());
-        let size = cipher(key)?
-            .open_in_place(nonce, Aad::from(associated), &mut clear)
-            .map_err(|_| Fault::Integrity)?
-            .len();
-        clear.truncate(size);
-        Ok(clear)
+        bound
+            .open(&key, &self.nonce, &self.ciphertext)
+            .map_err(|_| Fault::Integrity)
     }
 
     pub async fn rewrap(&self, provider: &Transit, version: i32) -> Result<String, Fault> {
         if self.reference != provider.reference || self.version >= version {
             return Err(Fault::Conflict);
         }
-        let associated = aad(self.scope, self.id, self.reference)?;
-        let context = STANDARD.encode(associated);
+        let bound = self.binding(provider)?;
+        let context = STANDARD.encode(bound.context());
         let old = provider
             .unwrap(&self.wrapped, &context, self.version)
             .await?;
-        drop(self.authenticate(&old, associated)?);
+        drop(
+            bound
+                .open(&old, &self.nonce, &self.ciphertext)
+                .map_err(|_| Fault::Integrity)?,
+        );
         let wrapped = provider.rewrap(&self.wrapped, &context, version).await?;
         let new = provider.unwrap(&wrapped, &context, version).await?;
         if !bool::from(old.ct_eq(&*new)) {

@@ -3926,6 +3926,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "tempfile",
+ "tenant-vault",
  "testcontainers 0.23.3",
  "testcontainers-modules 0.11.6",
  "thiserror 2.0.21",
@@ -9787,6 +9788,19 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tenant-vault"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "sea-orm",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -8,6 +8,53 @@ use uuid::Uuid;
 
 #[path = "../../../tests/fixtures/transit.rs"]
 mod fixture;
+mod scoped;
+
+#[tokio::test]
+async fn dedicated_records_require_the_registered_owner_before_provider_io() {
+    let owner = Uuid::new_v4();
+    let reference = Uuid::new_v4();
+    let profile = TransitProfile {
+        reference: reference.to_string(),
+        organization: Some(owner.to_string()),
+        mode: "dedicated".into(),
+        origin: "https://transit.invalid".into(),
+        tls_group: "X25519MLKEM768".into(),
+        key: "scoped".into(),
+        ca_file: "not-mounted.crt".into(),
+        token_file: "not-mounted.token".into(),
+    };
+    let registry = Registry::new(&[profile]).unwrap();
+    let provider = registry
+        .select(owner, Mode::Dedicated, Some(reference))
+        .unwrap();
+    let mut record = Record {
+        registered_owner: owner,
+        scope: Scope {
+            organization: owner,
+            object: Uuid::new_v4(),
+            revision: 1,
+            purpose: Purpose::Project,
+        },
+        id: Uuid::new_v4(),
+        reference,
+        version: 1,
+        wrapped: format!("vault:v1:{}", "A".repeat(80)),
+        nonce: vec![0; 12],
+        ciphertext: vec![0; 17],
+    };
+    // Control: this well-formed record reaches the intentionally absent client.
+    assert!(matches!(
+        record.open(provider).await,
+        Err(Fault::Unavailable)
+    ));
+    record.scope.organization = Uuid::new_v4();
+    assert!(matches!(record.open(provider).await, Err(Fault::Integrity)));
+    assert!(matches!(
+        record.rewrap(provider, 2).await,
+        Err(Fault::Integrity)
+    ));
+}
 
 #[tokio::test(start_paused = true)]
 async fn delayed_provider_is_cancelled_before_the_peer_deadline() {

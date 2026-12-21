@@ -1,17 +1,14 @@
 use super::{
-    writer::{field, sql, storage},
+    writer::{field, sql, storage, CustodyTxn},
     Current, ProtectedStore,
 };
 use hive_domain::port::custody::{Dependencies, Fault, Observation, Report, Snapshot};
 use rustycog::permission::PrincipalRef;
-use sea_orm::{ConnectionTrait, DatabaseTransaction};
-use uuid::Uuid;
+use sea_orm::ConnectionTrait;
 
-async fn dependencies(
-    tx: &DatabaseTransaction,
-    state: &Current,
-) -> Result<Vec<Dependencies>, Fault> {
-    let rows = tx
+async fn dependencies(scope: &CustodyTxn, state: &Current) -> Result<Vec<Dependencies>, Fault> {
+    let rows = scope
+        .transaction()
         .query_all_raw(sql(
             "WITH versions AS (
            SELECT key_version, purpose='project' AND
@@ -27,7 +24,7 @@ async fn dependencies(
          SELECT key_version,coalesce(live,0) AS live,coalesce(historical,0) AS historical,
            coalesce(backups,0) AS backups FROM totals FULL JOIN copies USING(key_version)
          ORDER BY key_version",
-            [state.organization.into()],
+            [scope.organization().into()],
         ))
         .await
         .map_err(storage)?;
@@ -45,11 +42,12 @@ async fn dependencies(
         .collect()
 }
 
-async fn history(tx: &DatabaseTransaction, org: Uuid) -> Result<Vec<Observation>, Fault> {
+async fn history(scope: &CustodyTxn) -> Result<Vec<Observation>, Fault> {
+    let tx = scope.transaction();
     tx.query_all_raw(sql(
         "SELECT observed_at,operation,outcome,reference,key_version FROM hive_custody_audit
          WHERE organization_id=$1 ORDER BY sequence DESC LIMIT 32",
-        [org.into()],
+        [scope.organization().into()],
     ))
     .await
     .map_err(storage)?
@@ -66,8 +64,9 @@ async fn history(tx: &DatabaseTransaction, org: Uuid) -> Result<Vec<Observation>
     .collect()
 }
 
-async fn snapshots(tx: &DatabaseTransaction, state: &Current) -> Result<Vec<Snapshot>, Fault> {
+async fn snapshots(scope: &CustodyTxn, state: &Current) -> Result<Vec<Snapshot>, Fault> {
     let active = state.policy.active.as_ref().map_or(0, |key| key.version);
+    let tx = scope.transaction();
     tx.query_all_raw(sql(
         "SELECT s.snapshot_id,s.created_at,s.verified_at,s.record_count,
            count(*) FILTER (WHERE c.key_version >= $2 AND c.key_version < $3) AS remaining,
@@ -78,7 +77,7 @@ async fn snapshots(tx: &DatabaseTransaction, state: &Current) -> Result<Vec<Snap
          WHERE s.organization_id=$1 GROUP BY s.organization_id,s.snapshot_id
          ORDER BY s.created_at DESC,s.snapshot_id",
         [
-            state.organization.into(),
+            scope.organization().into(),
             state.policy.minimum_available.into(),
             active.into(),
         ],
@@ -114,8 +113,9 @@ impl ProtectedStore {
         state: &Current,
         actor: &PrincipalRef,
     ) -> Result<Report, Fault> {
-        let tx = self.fence(state, Some(actor)).await?;
-        let organization = state.organization;
+        let scope = self.fence(state, Some(actor)).await?;
+        let tx = scope.transaction();
+        let organization = scope.organization();
         let status = tx
             .query_one_raw(sql(
                 "SELECT verified_at,last_outcome FROM hive_custody WHERE organization_id=$1",
@@ -137,11 +137,11 @@ impl ProtectedStore {
             version: active.map(|key| key.version),
             verified_at,
             last_outcome,
-            dependencies: dependencies(&tx, state).await?,
-            snapshots: snapshots(&tx, state).await?,
-            history: history(&tx, organization).await?,
+            dependencies: dependencies(&scope, state).await?,
+            snapshots: snapshots(&scope, state).await?,
+            history: history(&scope).await?,
         };
-        tx.commit().await.map_err(storage)?;
+        scope.commit().await.map_err(storage)?;
         Ok(report)
     }
 }

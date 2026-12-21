@@ -31,7 +31,7 @@ foreach ($name in $names) {
     }
 }
 $hiveBinaries = @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
-                  'organization_custody', 'sqs_event_routing_tests')
+                  'organization_custody', 'sqs_event_routing_tests', 'hive_custody_scope')
 foreach ($name in $hiveBinaries) {
     if ((Resolve-ItTestBinary -Suites @('hive') -Binary $name) -cne $name) { throw 'Valid exact Hive selection rejected' }
     foreach ($badName in @($name.ToUpperInvariant(), (' ' + $name), ($name + ' '), ('tests/' + $name + '.rs'), ($name + '; anything'))) {
@@ -154,7 +154,13 @@ $providerSelection = $ast.Find({ param($node)
     $node.Left.Extent.Text -ceq '$usesTransit'
 }, $true)
 if ($null -eq $providerSelection) { throw 'Missing Transit fixture preflight selection' }
-function cargo { $script:seen = @($args) }
+function cargo {
+    $script:seen = @($args)
+    for ($i = 0; $i -lt $script:simulatedPasses; $i++) {
+        'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s'
+    }
+}
+$script:simulatedPasses = 0
 $packages = @{manifesto='manifesto-service'; iam='iam-service'; hive='hive-service'; lazaret='lazaret-service'; telegraph='telegraph-service'}
 $IamOpenApi = $false
 foreach ($selected in @('manifesto', 'iam', 'hive', 'lazaret', 'telegraph')) {
@@ -170,11 +176,35 @@ foreach ($selected in @('manifesto', 'iam', 'hive', 'lazaret', 'telegraph')) {
         $expected = if ($testBinary -cin @('organization_custody', 'auth_password_authority')) {
                         @('test','--locked','-p',$packages[$selected],'--test',$testBinary,'--','--include-ignored','--nocapture')
                     }
+                    elseif ($testBinary -ceq 'hive_custody_scope') {
+                        @('test','--locked','-p','hive-infra','--lib',
+                          'custody::tests::scoped::scoped_writer_reuses_one_connection_without_carrying_a_tenant',
+                          '--','--ignored','--exact')
+                    }
                     elseif ($testBinary) { @('test','--locked','-p',$packages[$selected],'--test',$testBinary) }
                     else { @('test','-p',$packages[$selected],'--tests') }
         if (($script:seen -join '|') -cne ($expected -join '|')) { throw 'Actual Cargo arguments do not match the closed selection' }
     }
 }
+$scopeVerdict = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.IfStatementAst] -and
+    $node.Extent.Text.StartsWith('if ($testBinary -ceq ''hive_custody_scope'' -and')
+}, $true)
+if ($null -eq $scopeVerdict) { throw 'Missing Hive scope exact-result guard' }
+$selected = 'hive'
+$testBinary = 'hive_custody_scope'
+foreach ($count in @(0, 1, 2)) {
+    $script:simulatedPasses = $count
+    . ([scriptblock]::Create($providerSelection.Extent.Text))
+    . ([scriptblock]::Create($branch.Extent.Text)) | Out-Null
+    $refused = $false
+    try { . ([scriptblock]::Create($scopeVerdict.Extent.Text)) } catch {
+        if (-not $_.Exception.Message.Contains('must execute and pass exactly once')) { throw }
+        $refused = $true
+    }
+    if ($refused -ne ($count -ne 1)) { throw "Incorrect verdict for $count Hive scope results" }
+}
+$script:simulatedPasses = 0
 $IamOpenApi = $true
 $script:seen = @()
 . ([scriptblock]::Create($branch.Extent.Text))

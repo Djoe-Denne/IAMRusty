@@ -1,0 +1,22 @@
+[package]
+name = "tenant-vault"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Organization-bound record authentication, transaction scope and fenced DEK reuse"
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+sea-orm.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+uuid.workspace = true
+zeroize = "=1.8.2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -35,7 +35,7 @@ function Resolve-ItTestBinary {
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'hive' -and
         $Binary -cin @('coverage90_invitation_transitions', 'coverage90_member_roles', 'organization_api_tests',
-                        'organization_custody', 'sqs_event_routing_tests')) {
+                        'organization_custody', 'sqs_event_routing_tests', 'hive_custody_scope')) {
         return $Binary
     }
     if ($Suites.Count -eq 1 -and $Suites[0] -ceq 'lazaret' -and $Binary -ceq 'redis_tls') {
@@ -99,7 +99,7 @@ if ($usesTransit) {
 # its fresh fixture ledgers, never a name match or a before/after inventory diff.
 Get-Command cargo -ErrorAction Stop | Out-Null
 Get-Command docker -ErrorAction Stop | Out-Null
-if ($IamOpenApi -or $usesTransit) {
+if ($IamOpenApi -or $usesTransit -or $testBinary -ceq 'hive_custody_scope') {
     # Check Docker CLI metadata without contacting an Engine. The shared
     # inventory and testcontainers must not follow remote host overrides.
     if ($env:DOCKER_HOST -or $env:TESTCONTAINERS_HOST_OVERRIDE -or $env:TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE) {
@@ -366,6 +366,19 @@ try {
                 )
                 & cargo @cargoArgs 2>&1
             }
+            elseif ($testBinary -ceq 'hive_custody_scope') {
+                # Exercise the private transaction adapter without enabling unrelated fixtures.
+                $cargoArgs = @(
+                    'test', '--locked', '-p', 'hive-infra', '--lib',
+                    'custody::tests::scoped::scoped_writer_reuses_one_connection_without_carrying_a_tenant',
+                    '--', '--ignored', '--exact'
+                )
+                $scopePasses = 0
+                & cargo @cargoArgs 2>&1 | ForEach-Object {
+                    if ([string]$_ -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored;') { $scopePasses++ }
+                    $_
+                }
+            }
             elseif ($testBinary) {
                 & cargo test --locked -p $packages[$selected] --test $testBinary 2>&1
             }
@@ -376,6 +389,9 @@ try {
         }
         finally { $ErrorActionPreference = $prevEap }
         if ($cargoExit -ne 0) { throw "Native integration suite failed: $selected (exit $cargoExit)" }
+        if ($testBinary -ceq 'hive_custody_scope' -and $scopePasses -ne 1) {
+            throw 'The Hive custody scope fixture must execute and pass exactly once'
+        }
         if ($observer.State -ne 'Running' -or (Test-Path -LiteralPath (Join-Path $evidence 'observer-error'))) {
             throw 'Engine event witness failed during suite; cleanup INCONCLUSIVE'
         }
