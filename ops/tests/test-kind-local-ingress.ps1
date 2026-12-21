@@ -24,6 +24,11 @@ Check-Input 'missing readiness authority' ($sample.Replace('"envoy-mesh"', '"oth
 Check-Input 'underscores' ($sample.Replace('REJECT_REQUEST', 'ALLOW')) $false
 Check-Input 'unbounded request' ($sample.Replace('request_timeout: 15s', 'request_timeout: 0s')) $false
 Check-Input 'unbounded idle' ($sample.Replace('stream_idle_timeout: 30s', 'stream_idle_timeout: 0s')) $false
+foreach ($timeout in @('0s', '60s')) {
+    $changed = $sample.Replace('cluster: web}', "cluster: web, idle_timeout: $timeout}")
+    if ($changed -ceq $sample) { throw 'Fixture does not exercise a route idle timeout' }
+    Check-Input "route idle override $timeout" $changed $false
+}
 Check-Input 'larger body' ($sample.Replace('16384', '16385')) $false
 Check-Input 'missing filter' ($sample.Replace('envoy.filters.http.buffer', 'other')) $false
 Check-Input 'disabled filter' ($sample.Replace('name: envoy.filters.http.buffer', "name: envoy.filters.http.buffer`n                    disabled: true")) $false

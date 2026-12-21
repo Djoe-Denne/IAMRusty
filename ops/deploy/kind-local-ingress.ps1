@@ -38,8 +38,11 @@ function Assert-IngressManager($Manager) {
             $entry.typed_per_filter_config.PSObject.Properties['envoy.filters.http.buffer']) {
             throw 'Unexpected request buffer override'
         }
-        if ($entry.PSObject.Properties['route'] -and $entry.route.PSObject.Properties['weighted_clusters']) {
-            throw 'Weighted clusters are outside the local profile'
+        if ($entry.PSObject.Properties['route']) {
+            if ($entry.route.PSObject.Properties['idle_timeout']) { throw 'Unexpected idle timeout override' }
+            if ($entry.route.PSObject.Properties['weighted_clusters']) {
+                throw 'Weighted clusters are outside the local profile'
+            }
         }
     }
 }

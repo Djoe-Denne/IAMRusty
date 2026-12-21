@@ -113,6 +113,7 @@ class UpstreamServerIdentityTests(unittest.TestCase):
                         })
                         for item in [host, *host["routes"]]:
                             self.assertNotIn("envoy.filters.http.buffer", item.get("typed_per_filter_config", {}))
+                            self.assertNotIn("idle_timeout", item.get("route", {}))
 
     def test_public_listeners_enforce_path_normalization_header_stripping_and_internal_404s(self):
         configs = self.public_configs()
