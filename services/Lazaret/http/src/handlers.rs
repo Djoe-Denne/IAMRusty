@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::error::{IdentityHttpError, SessionHttpError};
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EnrollRequest {
     csr_pem: String,
     instance: Uuid,
@@ -41,8 +42,11 @@ pub async fn enroll(
     Json(raw): Json<serde_json::Value>,
 ) -> Result<Json<EnrollResponse>, IdentityHttpError> {
     reject_private_key_fields(&raw)?;
-    let req: EnrollRequest =
-        serde_json::from_value(raw).map_err(|e| IdentityHttpError::bad_request(e.to_string()))?;
+    let req: EnrollRequest = serde_json::from_value(raw)
+        .map_err(|_| IdentityHttpError::bad_request("invalid enroll body"))?;
+    if req.csr_pem.len() > 16 * 1024 || req.release.len() > 256 {
+        return Err(IdentityHttpError::bad_request("invalid enroll body"));
+    }
     let identity_fields = WorkloadIdentity::try_new(
         req.instance,
         req.binding,
@@ -93,4 +97,20 @@ fn reject_private_key_fields(value: &serde_json::Value) -> Result<(), IdentityHt
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod request_bounds {
+    use super::*;
+
+    #[test]
+    fn enrollment_rejects_undeclared_fields_before_certificate_processing() {
+        let mut body = serde_json::json!({
+            "csr_pem": "synthetic", "instance": Uuid::new_v4(), "binding": Uuid::new_v4(),
+            "release": "test", "generation": 1, "grant_revision": 1, "project_id": Uuid::new_v4()
+        });
+        assert!(serde_json::from_value::<EnrollRequest>(body.clone()).is_ok());
+        body["unexpected"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<EnrollRequest>(body).is_err());
+    }
 }

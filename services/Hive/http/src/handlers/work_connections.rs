@@ -78,6 +78,7 @@ pub fn routes(builder: RouteBuilder) -> RouteBuilder {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Scope {
     #[serde(rename = "organization_id")]
     organization: Uuid,

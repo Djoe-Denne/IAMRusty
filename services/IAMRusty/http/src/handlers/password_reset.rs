@@ -17,6 +17,7 @@ use validator::Validate;
 
 /// Request password reset request
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct RequestPasswordResetRequest {
     #[validate(custom(
         function = "crate::validation::validate_email_format",
@@ -33,6 +34,7 @@ pub struct RequestPasswordResetResponse {
 
 /// Validate reset token request
 #[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ValidateResetTokenRequest {
     #[validate(custom(
         function = "crate::validation::validate_reset_token_format",
@@ -58,6 +60,7 @@ pub struct ValidateResetTokenResponse {
 
 /// Reset password unauthenticated request
 #[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ResetPasswordUnauthenticatedRequest {
     #[validate(custom(
         function = "crate::validation::validate_reset_token_format",
@@ -80,7 +83,9 @@ impl std::fmt::Debug for ResetPasswordUnauthenticatedRequest {
 
 /// Reset password authenticated request
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ResetPasswordAuthenticatedRequest {
+    #[validate(length(max = 4096))]
     #[validate(custom(
         function = "crate::validation::validate_non_empty_string",
         message = "Current password is required"
@@ -228,5 +233,25 @@ pub async fn reset_password_authenticated(
             error!("Authenticated password reset failed");
             Err(AuthError::password_reset_authenticated_failed(&e))
         }
+    }
+}
+
+#[cfg(test)]
+mod request_bounds {
+    use super::{RequestPasswordResetRequest, ResetPasswordAuthenticatedRequest};
+    use serde_json::json;
+
+    #[test]
+    fn recovery_accepts_only_the_declared_fields() {
+        let mut input = json!({"email": "transport@example.invalid"});
+        assert!(serde_json::from_value::<RequestPasswordResetRequest>(input.clone()).is_ok());
+        input["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<RequestPasswordResetRequest>(input).is_err());
+        assert!(
+            serde_json::from_value::<ResetPasswordAuthenticatedRequest>(json!({
+                "current_password": "synthetic", "new_password": "synthetic", "extra": null
+            }))
+            .is_err()
+        );
     }
 }

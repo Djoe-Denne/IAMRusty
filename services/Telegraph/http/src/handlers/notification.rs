@@ -17,6 +17,7 @@ use validator::Validate;
 
 /// Query parameters for getting notifications
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct GetNotificationsQuery {
     #[validate(range(min = 0, max = 100))]
     #[serde(default)]
@@ -30,11 +31,14 @@ pub struct GetNotificationsQuery {
 
 /// Request body for marking notification as read (empty, just using path parameter)
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MarkNotificationReadRequest {
     // No body needed, we get notification_id from path and user_id from auth
 }
+
 // Option 2: Simple struct with custom validation function
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct NotificationPathParams {
     #[validate(custom(function = "validate_uuid_v4", message = "Invalid UUID format"))]
     pub id: String,
@@ -132,5 +136,17 @@ pub async fn mark_notification_read(
             tracing::error!("Failed to mark notification as read: {:?}", error);
             Err(status_code_for_command_error(&error))
         }
+    }
+}
+
+#[cfg(test)]
+mod request_bounds {
+    use super::GetNotificationsQuery;
+
+    #[test]
+    fn notification_listing_rejects_undeclared_filters() {
+        let parse = |value| serde_json::from_value::<GetNotificationsQuery>(value);
+        assert!(parse(serde_json::json!({"page": 1, "per_page": 20})).is_ok());
+        assert!(parse(serde_json::json!({"page": 1, "extra": true})).is_err());
     }
 }

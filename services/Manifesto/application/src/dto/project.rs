@@ -9,29 +9,45 @@ use crate::dto::ComponentResponse;
 
 /// Request to create a new project
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateProjectRequest {
-    #[validate(length(min = 1))]
+    #[validate(length(min = 1, max = 255))]
     pub name: String,
 
+    #[validate(length(max = 1000))]
     pub description: Option<String>,
 
+    #[validate(length(max = 32))]
     pub owner_type: String, // personal or organization
 
     pub owner_id: Option<Uuid>, // Required for organization projects
 
+    #[validate(length(max = 32))]
     pub visibility: Option<String>, // private, internal, public
 }
 
 /// Request to update a project
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateProjectRequest {
-    #[validate(length(min = 1))]
+    #[validate(length(min = 1, max = 255))]
     pub name: Option<String>,
 
     #[serde(default, skip_serializing_if = "FieldUpdate::is_unchanged")]
+    #[validate(custom(function = "validate_description_change"))]
     pub description: FieldUpdate<Option<String>>,
 
+    #[validate(length(max = 32))]
     pub visibility: Option<String>,
+}
+
+fn validate_description_change(
+    value: &FieldUpdate<Option<String>>,
+) -> Result<(), validator::ValidationError> {
+    if matches!(value, FieldUpdate::Set(Some(text)) if text.len() > 1000) {
+        return Err(validator::ValidationError::new("description_too_long"));
+    }
+    Ok(())
 }
 
 /// Project response

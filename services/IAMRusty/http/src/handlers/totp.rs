@@ -82,7 +82,8 @@ pub async fn confirm(
     request: Result<Json<ConfirmRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, AuthError> {
     let Json(request) = request.map_err(|_| invalid_confirmation())?;
-    if request.current_password.trim().is_empty()
+    if request.current_password.len() > 4096
+        || request.current_password.trim().is_empty()
         || request.code.len() != 6
         || !request.code.bytes().all(|byte| byte.is_ascii_digit())
     {

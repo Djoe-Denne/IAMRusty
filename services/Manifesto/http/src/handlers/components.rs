@@ -21,6 +21,7 @@ use crate::error::{error_mapper, HttpError};
 /// `binding` is an alias of the path `component_id` (1:1 identity).
 /// Same id, same resource, no second resource.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BindingAliasQuery {
     /// Alias value, when present it must equal the path id.
     pub binding: Option<Uuid>,

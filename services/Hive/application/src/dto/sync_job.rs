@@ -11,9 +11,12 @@ use crate::dto::PaginationResponse;
 
 /// DTO for starting a sync job
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct StartSyncJobRequest {
     pub external_link_id: Uuid,
+    #[validate(length(max = 64))]
     pub job_type: String, // "full_sync", "incremental_sync", "members_only"
+    #[validate(custom(function = "super::common::bounded_options"))]
     pub options: Option<serde_json::Value>,
 }
 

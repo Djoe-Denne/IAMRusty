@@ -120,6 +120,7 @@ pub async fn list_invitations(
     actor: OptionalAuthPrincipal,
     Query(pagination): Query<PaginationRequest>,
 ) -> Result<Json<InvitationListResponse>, HttpError> {
+    crate::validate_query_params(&pagination)?;
     tracing::info!("Listing invitations for organization: {}", organization_id);
 
     let command = ListInvitationsCommand::new(

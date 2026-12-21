@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::error::InvokeHttpError;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InvokeQuery {
     project_id: Uuid,
 }

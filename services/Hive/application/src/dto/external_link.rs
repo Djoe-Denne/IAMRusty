@@ -11,23 +11,30 @@ use crate::dto::PaginationResponse;
 
 /// DTO for creating an external provider link
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateExternalLinkRequest {
     pub provider_id: Uuid,
+    #[validate(custom(function = "super::common::bounded_options"))]
     pub provider_config: serde_json::Value,
     pub sync_enabled: Option<bool>,
+    #[validate(custom(function = "super::common::bounded_options"))]
     pub sync_settings: Option<serde_json::Value>,
 }
 
 /// DTO for updating an external provider link
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateExternalLinkRequest {
+    #[validate(custom(function = "super::common::bounded_options"))]
     pub provider_config: Option<serde_json::Value>,
     pub sync_enabled: Option<bool>,
+    #[validate(custom(function = "super::common::bounded_options"))]
     pub sync_settings: Option<serde_json::Value>,
 }
 
 /// DTO for toggling sync on/off
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ToggleSyncRequest {
     pub enabled: bool,
 }

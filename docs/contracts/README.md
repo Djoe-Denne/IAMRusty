@@ -77,6 +77,9 @@ Contrats :
 - [`k6-scenario-registration.md`](k6-scenario-registration.md)
   — Proposed: shared scenario registration and run-bound evidence for STORY-020.
 
+- [`request-limits.md`](request-limits.md)
+  — Request shapes, collection limits and runtime PostgreSQL settings for STORY-040.01.
+
 - [`web-e2e-coverage-and-contract-proof.md`](web-e2e-coverage-and-contract-proof.md)
   — Proposed / Implemented: unified Vitest + Playwright V8 LCOV admission, stateful DPoP Contract Twin, and four-layer formal/differential Web-backend compatibility proof; companion to ADR 0510.
 

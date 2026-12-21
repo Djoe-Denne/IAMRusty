@@ -175,6 +175,7 @@ pub async fn list_organizations(
     auth_user: AuthPrincipal,
     Query(pagination): Query<PaginationRequest>,
 ) -> Result<Json<OrganizationListResponse>, HttpError> {
+    crate::validate_query_params(&pagination)?;
     tracing::info!(
         "Listing organizations - page: {:?}, size: {:?}",
         pagination.page,
@@ -205,7 +206,8 @@ pub async fn search_organizations(
     auth_user: OptionalAuthPrincipal,
     Query(search): Query<OrganizationSearchRequest>,
 ) -> Result<Json<OrganizationListResponse>, HttpError> {
-    tracing::info!("Searching organizations with query: {:?}", search.query);
+    crate::validate_query_params(&search)?;
+    tracing::info!("Searching organizations");
 
     let actor = auth_user.principal.as_ref();
     let user_id = actor.map(|actor| actor.principal.subject);

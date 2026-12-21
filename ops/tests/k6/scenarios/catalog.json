@@ -227,6 +227,18 @@
       }
     },
     {
+      "id": "iam-request-shape",
+      "script": "smoke/request-shape.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 30,
+      "requests": 2,
+      "checks": {
+        "declared-recovery-shape": "functional",
+        "unknown-field-refused": "functional"
+      }
+    },
+    {
       "id": "auth-browser-totp",
       "script": "auth/browser-totp.js",
       "phase": "HTTP",

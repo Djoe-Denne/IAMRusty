@@ -81,8 +81,10 @@ impl TryFrom<MemberRolePermission> for PermissionLevel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct MemberRole {
     pub organization_id: Uuid,
+    #[validate(length(max = 256))]
     pub resource: String,
     pub permissions: MemberRolePermission,
 }
@@ -94,17 +96,25 @@ pub struct MemberRoleListResponse {
 
 /// DTO for creating a new role
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateMemberRoleRequest {
+    #[validate(length(max = 255))]
     pub name: String,
+    #[validate(length(max = 1000))]
     pub description: Option<String>,
+    #[validate(length(max = 64), nested)]
     pub roles: Vec<MemberRole>,
 }
 
 /// DTO for updating a role
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMemberRoleRequest {
+    #[validate(length(max = 255))]
     pub name: Option<String>,
+    #[validate(length(max = 1000))]
     pub description: Option<String>,
+    #[validate(length(max = 64), nested)]
     pub roles: Option<Vec<MemberRole>>,
 }
 

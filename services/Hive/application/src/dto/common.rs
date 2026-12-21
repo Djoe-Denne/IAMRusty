@@ -38,11 +38,49 @@ pub struct PaginationResponse {
 }
 
 /// DTO for pagination request
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, validator::Validate)]
+#[serde(deny_unknown_fields)]
 pub struct PaginationRequest {
     pub page: Option<u32>,
     pub page_size: Option<u32>,
+    #[validate(length(max = 1024))]
     pub cursor: Option<String>,
+}
+
+// Provider-specific fields are deliberately open. Bound the total tree as
+// well as each collection before forwarding it to a connector.
+pub(super) fn bounded_options(value: &serde_json::Value) -> Result<(), validator::ValidationError> {
+    use serde_json::Value;
+
+    fn within_limits(value: &Value, depth: usize, remaining: &mut usize) -> bool {
+        if depth > 12 || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        match value {
+            Value::String(text) => text.len() <= 4096,
+            Value::Array(values) => {
+                values.len() <= 64
+                    && values
+                        .iter()
+                        .all(|v| within_limits(v, depth + 1, remaining))
+            }
+            Value::Object(entries) => {
+                entries.len() <= 64
+                    && entries
+                        .iter()
+                        .all(|(k, v)| k.len() <= 256 && within_limits(v, depth + 1, remaining))
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        }
+    }
+
+    let mut remaining = 512;
+    if within_limits(value, 0, &mut remaining) {
+        Ok(())
+    } else {
+        Err(validator::ValidationError::new("options_limit"))
+    }
 }
 
 impl PaginationResponse {

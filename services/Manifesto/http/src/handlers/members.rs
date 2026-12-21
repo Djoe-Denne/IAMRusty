@@ -116,6 +116,9 @@ pub async fn list_members(
     auth_user: AuthUser,
     Query(pagination): Query<PaginationRequest>,
 ) -> Result<Json<MemberListResponse>, HttpError> {
+    pagination.validate().map_err(|_| HttpError::Validation {
+        message: "Invalid pagination".into(),
+    })?;
     tracing::info!("Listing members for project {}", project_id);
 
     let command = ListMembersCommand::new(project_id.id(), pagination, auth_user.user_id);
@@ -189,8 +192,9 @@ use validator::Validate;
 
 /// Request body for granting permission (permission only, resource comes from path)
 #[derive(Debug, serde::Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct GrantPermissionPathRequest {
-    #[validate(length(min = 1, message = "Permission cannot be empty"))]
+    #[validate(length(min = 1, max = 32))]
     pub permission: String,
 }
 

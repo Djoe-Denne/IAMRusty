@@ -28,6 +28,7 @@ CASE_STORIES = {
     "auth-envoy-san-bad": ("Platform & Transport", ("STORY-020",)),
     "auth-envoy-san-restored": ("Platform & Transport", ("STORY-020",)),
     "auth-browser-signup-setup": ("Account & Authentication", ("STORY-001",)),
+    "iam-request-shape": ("Account & Authentication", ("STORY-040.01",)),
     "auth-browser-password-binding": ("Account & Authentication", ("STORY-002", "STORY-010.01", "STORY-022.02")),
     "auth-browser-recovery-cutoff": ("Account & Authentication", ("STORY-003", "STORY-003.03")),
     "auth-browser-totp": ("Account & Authentication", ("STORY-004",)),

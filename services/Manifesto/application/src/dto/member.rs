@@ -5,8 +5,11 @@ use validator::Validate;
 
 /// Resource-permission combination
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ResourcePermissionRequest {
-    pub resource: String,   // e.g., "project", "member", or component type
+    #[validate(length(max = 256))]
+    pub resource: String, // e.g., "project", "member", or component type
+    #[validate(length(max = 32))]
     pub permission: String, // read, write, admin, owner
 }
 
@@ -19,32 +22,37 @@ pub struct ResourcePermissionResponse {
 
 /// Request to add a member to a project (starts with project permission only)
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct AddMemberRequest {
     pub user_id: Uuid,
-    #[validate(length(min = 1, message = "Resource cannot be empty"))]
+    #[validate(length(min = 1, max = 256))]
     pub resource: Option<String>, // Defaults to "project" if not provided
-    #[validate(length(min = 1, message = "Permission cannot be empty"))]
+    #[validate(length(min = 1, max = 32))]
     pub permission: String, // read, write, admin, owner
 }
 
 /// Request to update a member's permissions
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMemberPermissionsRequest {
+    #[validate(length(max = 64), nested)]
     pub permissions: Vec<ResourcePermissionRequest>,
 }
 
 /// Request to transfer project ownership to another active member.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct TransferOwnershipRequest {
     pub user_id: Uuid,
 }
 
 /// Request to grant a permission on a resource
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct GrantPermissionRequest {
-    #[validate(length(min = 1, message = "Resource cannot be empty"))]
+    #[validate(length(min = 1, max = 256))]
     pub resource: String,
-    #[validate(length(min = 1, message = "Permission cannot be empty"))]
+    #[validate(length(min = 1, max = 32))]
     pub permission: String,
 }
 

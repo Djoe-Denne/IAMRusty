@@ -23,6 +23,7 @@ pub async fn list_roles(
     auth_user: AuthPrincipal,
     Query(pagination): Query<PaginationRequest>,
 ) -> Result<Json<MemberRoleListResponse>, HttpError> {
+    crate::validate_query_params(&pagination)?;
     tracing::info!("Listing roles for organization: {}", organization_id);
 
     let command = ListRolesCommand::new(organization_id.id(), pagination);

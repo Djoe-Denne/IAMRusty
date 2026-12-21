@@ -11,10 +11,13 @@ use crate::dto::{MemberRole, PaginationResponse};
 
 /// DTO for creating an invitation
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CreateInvitationRequest {
-    #[validate(email)]
+    #[validate(email, length(max = 254))]
     pub email: String,
+    #[validate(length(max = 64), nested)]
     pub roles: Vec<MemberRole>,
+    #[validate(length(max = 4096))]
     pub message: Option<String>,
 }
 
