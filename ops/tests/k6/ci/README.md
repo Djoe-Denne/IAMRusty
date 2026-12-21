@@ -113,6 +113,15 @@ HTTP/PostgreSQL fixture; see the [grouping invariant](../../../../docs/contracts
 
 ### GitHub sign-in and explicit linking
 
+The transport shard runs the SAN restoration and ingress boundary checks
+before OAuth. A reset on one forwarded stream can end the entire `kubectl`
+session after an HTTP check completes. The parent therefore closes its
+tracked ingress forward, verifies exit, and opens a separate loopback
+forward to the same Envoy pod for Chromium. A process that already exited
+must have the expected tunnel-loss diagnostic. The new forward must prove
+its own bind and pass a verified HTTPS `/login` check. Pod identity,
+container IDs and restart counts remain fixed. OAuth runs once.
+
 `auth-oauth-browser` uses Chromium, IAM, OAuthConnect and the run-owned
 provider simulator. After signup and logout, two separate sign-ins must
 return the same account, first for `/status` and then for `/`. The page

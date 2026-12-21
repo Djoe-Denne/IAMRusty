@@ -41,7 +41,7 @@ from browser_recovery import (
 from session_replica import SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from safety import Child, Rejected, child_environment, new_output, private_path
+from safety import Child, Rejected, child_environment, new_output, private_path, same
 
 HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
@@ -562,33 +562,49 @@ class Campaign:
                 time.sleep(0.1)
         raise Refused("E2E_FORWARD_TIMEOUT")
 
-    def prepare_oauth_forward(self):
-        """Recover only a confirmed loss of this job's tunnel between completed cases."""
-        state = self.state
-        require("oauth_forward" not in state and "auth-oauth-browser" not in state["completed_cases"]
-                and "edge-request-limits" in state["completed_cases"] and state["restoration"] == "PASS"
-                and not (self.root / "private/cases/auth-oauth-browser.attempt").exists(),
-                "E2E_OAUTH_FORWARD_ORDER")
-        require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
+    def finish_ingress_forward(self):
+        """Close the negative-test transport; leave all other children and the pod intact."""
         code = self.ingress.poll()
         if code is None:
-            state["oauth_forward"] = "live"
-            return
-        # kubectl v1.37 closes the shared stream on a forwarding error.
-        # A failed k6 check or a different child failure is never retried.
+            tracked = [item for item in self.state["processes"]
+                       if item["purpose"] == "port-forward-18443" and item["pid"] == self.ingress.pid]
+            require(len(tracked) == 1, "E2E_FORWARD_OWNERSHIP")
+            current = same(tracked[0])
+            require(current is not None and current["ppid"] == os.getpid(), "E2E_FORWARD_OWNERSHIP")
+            if not current["zombie"]:
+                self.ingress.terminate()
+            try:
+                code = self.ingress.wait(timeout=5)
+            except subprocess.TimeoutExpired as error:
+                raise Refused("E2E_FORWARD_STOP_TIMEOUT") from error
+            if not current["zombie"] and code == -signal.SIGTERM:
+                return "fresh_after_ingress"
+        # A previous stream error can arrive while the parent is handing
+        # over to OAuth. Admit only the known kubectl terminal diagnostic.
         log = self.root / "private/forward-18443.log"
         require(code == 1 and log.is_file() and not log.is_symlink(), "E2E_FORWARD_EXITED")
         with log.open("rb") as stream:
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
             lost = stream.read(4096).splitlines()[-1:] == [b"error: lost connection to pod"]
         require(lost, "E2E_FORWARD_EXITED")
-        state["oauth_forward"] = "replacing_lost_tunnel"
+        return "replaced_lost_tunnel"
+
+    def prepare_oauth_forward(self):
+        """Start a separate transport for the one permitted OAuth attempt."""
+        state = self.state
+        require("oauth_forward" not in state and "auth-oauth-browser" not in state["completed_cases"]
+                and "edge-request-limits" in state["completed_cases"] and state["restoration"] == "PASS"
+                and not (self.root / "private/cases/auth-oauth-browser.attempt").exists(),
+                "E2E_OAUTH_FORWARD_ORDER")
+        require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
+        transition = self.finish_ingress_forward()
+        state["oauth_forward"] = "binding"
         self.r.save()
         self.ingress = self.forward("envoy", 18443, 10000, phase="oauth")
         status, _ = self.http("https://127.0.0.1:18443/login")
         require(status == 200 and self.ingress.poll() is None, "E2E_OAUTH_ENTRY_UNAVAILABLE")
         require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
-        state["oauth_forward"] = "replaced_lost_tunnel"
+        state["oauth_forward"] = transition
 
     def http(self, url, *, method="GET", payload=None):
         allowed = ("http://127.0.0.1:19901/", "https://localhost:18445/", "https://127.0.0.1:18443/")
@@ -910,7 +926,7 @@ class Campaign:
                 self.state["chromium_diagnostic"] = browser_profile.private_log_diagnostic(output / "private/chromium.log")
             process = {"exit": child.code, "cleanup": child.cleanup,
                 "sandbox": child.sandbox if is_browser else None, "renderer_observed": child.renderer_observed if is_browser else None}
-            if case == "auth-oauth-browser" and self.state.get("oauth_forward") in ("live", "replaced_lost_tunnel"):
+            if case == "auth-oauth-browser" and self.state.get("oauth_forward") in ("fresh_after_ingress", "replaced_lost_tunnel"):
                 process["ingress_forward"] = self.state["oauth_forward"]
                 process["ingress_alive_after_case"] = self.ingress.poll() is None
             if case not in self.state["completed_cases"]:

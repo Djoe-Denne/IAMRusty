@@ -93,11 +93,67 @@ class OAuthForwardTests(unittest.TestCase):
             self.parent.prepare_oauth_forward()
         self.assertEqual(self.parent.forward.call_count, 1)
 
-    def test_healthy_forward_is_preserved(self):
-        self.parent.ingress.poll.return_value = None
-        self.parent.prepare_oauth_forward()
+    def live_ingress(self):
+        child = self.parent.ingress
+        child.pid = 781
+        child.poll.return_value = None
+        child.wait.return_value = -c.signal.SIGTERM
+        self.parent.state["processes"] = [
+            {"purpose": "port-forward-18443", "pid": child.pid, "uid": 1000, "start": 111},
+        ]
+        return child
+
+    def test_oauth_uses_a_fresh_forward_even_when_the_old_child_still_looks_alive(self):
+        old = self.live_ingress()
+        with patch.object(c, "same", return_value={"ppid": c.os.getpid(), "zombie": False}) as verify:
+            self.parent.prepare_oauth_forward()
+        verify.assert_called_once_with(self.parent.state["processes"][0])
+        old.terminate.assert_called_once_with()
+        old.wait.assert_called_once_with(timeout=5)
+        self.parent.forward.assert_called_once_with("envoy", 18443, 10000, phase="oauth")
+        self.parent.http.assert_called_once_with("https://127.0.0.1:18443/login")
+        self.assertIs(self.parent.ingress, self.parent.forward.return_value)
+        self.assertEqual(self.parent.state["oauth_forward"], "fresh_after_ingress")
+
+    def test_no_signal_or_rebind_without_a_unique_owned_child(self):
+        old = self.live_ingress()
+        for observed in (None, {"ppid": c.os.getpid() + 1, "zombie": False}):
+            with self.subTest(observed=observed), patch.object(c, "same", return_value=observed):
+                with self.assertRaisesRegex(b.Refused, "E2E_FORWARD_OWNERSHIP"):
+                    self.parent.prepare_oauth_forward()
+        self.parent.state["processes"] *= 2
+        with self.assertRaisesRegex(b.Refused, "E2E_FORWARD_OWNERSHIP"):
+            self.parent.prepare_oauth_forward()
+        old.terminate.assert_not_called()
         self.parent.forward.assert_not_called()
-        self.assertEqual(self.parent.state["oauth_forward"], "live")
+
+    def test_unconfirmed_stop_does_not_open_a_second_forward(self):
+        old = self.live_ingress()
+        old.wait.side_effect = c.subprocess.TimeoutExpired("kubectl", 5)
+        with patch.object(c, "same", return_value={"ppid": c.os.getpid(), "zombie": False}):
+            with self.assertRaisesRegex(b.Refused, "E2E_FORWARD_STOP_TIMEOUT"):
+                self.parent.prepare_oauth_forward()
+        self.parent.forward.assert_not_called()
+
+    def test_foreign_pid_or_different_purpose_is_never_signalled(self):
+        old = self.live_ingress()
+        receipt, = self.parent.state["processes"]
+        for change in ({"pid": old.pid + 1}, {"purpose": "port-forward-19901"}):
+            self.parent.state["processes"] = [receipt | change]
+            with self.subTest(change=change), patch.object(c, "same") as verify:
+                with self.assertRaisesRegex(b.Refused, "E2E_FORWARD_OWNERSHIP"):
+                    self.parent.prepare_oauth_forward()
+                verify.assert_not_called()
+        old.terminate.assert_not_called()
+        self.parent.forward.assert_not_called()
+
+    def test_loss_during_handoff_requires_the_terminal_diagnostic(self):
+        old = self.live_ingress()
+        old.wait.return_value = 1
+        with patch.object(c, "same", return_value={"ppid": c.os.getpid(), "zombie": False}):
+            self.parent.prepare_oauth_forward()
+        self.assertEqual(self.parent.state["oauth_forward"], "replaced_lost_tunnel")
+        self.assertEqual(self.parent.forward.call_count, 1)
 
     def test_unknown_exit_missing_restoration_and_replaced_edge_are_not_recovered(self):
         for condition in ("exit", "cause", "restoration", "identity", "replay"):
