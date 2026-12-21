@@ -210,30 +210,7 @@ pub async fn grant_permission(
     auth_user: AuthUser,
     ValidatedJson(request): ValidatedJson<GrantPermissionPathRequest>,
 ) -> Result<Json<MemberResponse>, HttpError> {
-    tracing::info!(
-        "Granting permission {:?} on resource {:?} to member {} in project {}",
-        request.permission,
-        resource,
-        user_id,
-        project_id
-    );
-
-    let full_request = GrantPermissionRequest {
-        resource,
-        permission: request.permission,
-    };
-
-    let command =
-        GrantPermissionCommand::new(project_id.id(), user_id, full_request, auth_user.user_id);
-    let context = CommandContext::new().with_user_id(auth_user.user_id);
-
-    let result = state
-        .command_service
-        .execute(command, context)
-        .await
-        .map_err(error_mapper)?;
-
-    Ok(Json(result))
+    dispatch_grant(state, project_id, user_id, auth_user, resource, request).await
 }
 
 /// Grant a permission to a member on a specific resource (e.g., a specific component)
@@ -249,20 +226,33 @@ pub async fn grant_permission_specific(
     ValidatedJson(request): ValidatedJson<GrantPermissionPathRequest>,
 ) -> Result<Json<MemberResponse>, HttpError> {
     let specific_resource = specific_resource_name(&resource, resource_id);
-
-    tracing::info!(
-        "Granting permission {:?} on specific resource {} ({:?}) to member {} in project {}",
-        request.permission,
-        resource,
-        specific_resource,
+    dispatch_grant(
+        state,
+        project_id,
         user_id,
-        project_id
-    );
+        auth_user,
+        specific_resource,
+        request,
+    )
+    .await
+}
 
+async fn dispatch_grant(
+    state: AppState,
+    project_id: ResourceId,
+    user_id: Uuid,
+    auth_user: AuthUser,
+    resource: String,
+    request: GrantPermissionPathRequest,
+) -> Result<Json<MemberResponse>, HttpError> {
     let full_request = GrantPermissionRequest {
-        resource: specific_resource,
+        resource,
         permission: request.permission,
     };
+    full_request.validate().map_err(|_| HttpError::Validation {
+        message: "Invalid permission grant".to_owned(),
+    })?;
+    tracing::info!(%user_id, %project_id, "Granting a member permission");
 
     let command =
         GrantPermissionCommand::new(project_id.id(), user_id, full_request, auth_user.user_id);
@@ -371,4 +361,61 @@ pub async fn transfer_ownership(
         .await
         .map_err(error_mapper)?;
     Ok(Json(result))
+}
+
+#[cfg(test)]
+mod request_bounds {
+    use super::*;
+    use rustycog::command::{CommandRegistry, GenericCommandService};
+    use rustycog::http::UserIdExtractor;
+    use rustycog::permission::InMemoryPermissionChecker;
+    use std::sync::Arc;
+
+    async fn dispatch(resource: String, specific: bool) -> HttpError {
+        // An empty registry makes dispatch observable without running a grant.
+        let state = State(AppState::new(
+            Arc::new(GenericCommandService::new(Arc::new(CommandRegistry::new()))),
+            UserIdExtractor::from_resolved_secret("test-grant-boundary").unwrap(),
+            Arc::new(InMemoryPermissionChecker::new()),
+        ));
+        let actor = AuthUser {
+            user_id: Uuid::new_v4(),
+        };
+        let project = ResourceId::new(Uuid::new_v4());
+        let member = Uuid::new_v4();
+        let body = ValidatedJson(GrantPermissionPathRequest {
+            permission: "write".to_owned(),
+        });
+        if specific {
+            let path = Path((project, member, resource, Uuid::new_v4()));
+            grant_permission_specific(state, path, actor, body)
+                .await
+                .unwrap_err()
+        } else {
+            grant_permission(state, Path((project, member, resource)), actor, body)
+                .await
+                .unwrap_err()
+        }
+    }
+
+    async fn check_boundary(prefix_len: usize, specific: bool) {
+        assert!(matches!(
+            dispatch("é".repeat(prefix_len), specific).await,
+            HttpError::Internal { message } if message.contains("No handler registered")
+        ));
+        assert!(matches!(
+            dispatch("é".repeat(prefix_len + 1), specific).await,
+            HttpError::Validation { message } if message == "Invalid permission grant"
+        ));
+    }
+
+    #[tokio::test]
+    async fn generic_grant_limits_the_resource_before_dispatch() {
+        check_boundary(256, false).await;
+    }
+
+    #[tokio::test]
+    async fn specific_grant_counts_the_separator_and_uuid_before_dispatch() {
+        check_boundary(256 - 1 - 36, true).await;
+    }
 }

@@ -10,26 +10,40 @@ use crate::dto::PaginationResponse;
 // =============================================================================
 
 /// DTO for creating an external provider link
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateExternalLinkRequest {
     pub provider_id: Uuid,
-    #[validate(custom(function = "super::common::bounded_options"))]
     pub provider_config: serde_json::Value,
     pub sync_enabled: Option<bool>,
-    #[validate(custom(function = "super::common::bounded_options"))]
     pub sync_settings: Option<serde_json::Value>,
 }
 
+impl Validate for CreateExternalLinkRequest {
+    fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        super::common::validate_options([
+            ("provider_config", Some(&self.provider_config)),
+            ("sync_settings", self.sync_settings.as_ref()),
+        ])
+    }
+}
+
 /// DTO for updating an external provider link
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateExternalLinkRequest {
-    #[validate(custom(function = "super::common::bounded_options"))]
     pub provider_config: Option<serde_json::Value>,
     pub sync_enabled: Option<bool>,
-    #[validate(custom(function = "super::common::bounded_options"))]
     pub sync_settings: Option<serde_json::Value>,
+}
+
+impl Validate for UpdateExternalLinkRequest {
+    fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        super::common::validate_options([
+            ("provider_config", self.provider_config.as_ref()),
+            ("sync_settings", self.sync_settings.as_ref()),
+        ])
+    }
 }
 
 /// DTO for toggling sync on/off

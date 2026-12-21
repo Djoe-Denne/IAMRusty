@@ -34,24 +34,38 @@ pub struct CreateOrganizationRequest {
 }
 
 /// DTO for updating an organization
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateOrganizationRequest {
-    #[validate(length(
-        min = 1,
-        max = 255,
-        message = "Name must be between 1 and 255 characters"
-    ))]
     pub name: Option<String>,
-
-    #[validate(length(max = 1000, message = "Description cannot exceed 1000 characters"))]
     pub description: Option<String>,
-
-    #[validate(length(max = 2048), url(message = "Avatar URL must be a valid URL"))]
     pub avatar_url: Option<String>,
-
-    #[validate(custom(function = "super::common::bounded_options"))]
     pub settings: Option<Value>,
+}
+
+impl Validate for UpdateOrganizationRequest {
+    fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        #[derive(Validate)]
+        struct Metadata<'a> {
+            #[validate(length(
+                min = 1,
+                max = 255,
+                message = "Name must be between 1 and 255 characters"
+            ))]
+            name: Option<&'a str>,
+            #[validate(length(max = 1000, message = "Description cannot exceed 1000 characters"))]
+            description: Option<&'a str>,
+            #[validate(length(max = 2048), url(message = "Avatar URL must be a valid URL"))]
+            avatar_url: Option<&'a str>,
+        }
+        Metadata {
+            name: self.name.as_deref(),
+            description: self.description.as_deref(),
+            avatar_url: self.avatar_url.as_deref(),
+        }
+        .validate()?;
+        super::common::validate_options([("settings", self.settings.as_ref())])
+    }
 }
 
 /// DTO for organization response

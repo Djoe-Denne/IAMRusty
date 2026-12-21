@@ -32,7 +32,9 @@ or 422. Optional fields retain their existing omission and null semantics.
   at most 512 nodes, nesting depth 12 (root depth zero), 64 items per
   collection, 256 bytes per key and 4,096 bytes per string.
 - Manifesto accepts at most 64 resource permissions in one replacement.
-  Resources allow 256 characters and permission names 32. Project name
+  Resources allow 256 characters and permission names 32. Both grant routes
+  validate the final resource name before dispatch. A `resource:UUID` name
+  includes the separator and UUID in the 256-character total. Project name
   and description retain the domain limits of 255 and 1,000 bytes.
   Omit a patch field to leave it untouched. A null description clears it.
 - Hive and Manifesto list cursors are bounded to 1,024 characters. Search
