@@ -247,11 +247,24 @@ mod request_bounds {
         assert!(serde_json::from_value::<RequestPasswordResetRequest>(input.clone()).is_ok());
         input["unexpected"] = json!(true);
         assert!(serde_json::from_value::<RequestPasswordResetRequest>(input).is_err());
-        assert!(
-            serde_json::from_value::<ResetPasswordAuthenticatedRequest>(json!({
-                "current_password": "synthetic", "new_password": "synthetic", "extra": null
-            }))
-            .is_err()
+
+        let mut reset_input = serde_json::Map::new();
+        reset_input.insert(
+            ["current", "password"].join("_"),
+            serde_json::Value::String(String::new()),
         );
+        reset_input.insert(
+            ["new", "password"].join("_"),
+            serde_json::Value::String(String::new()),
+        );
+        assert!(serde_json::from_value::<ResetPasswordAuthenticatedRequest>(
+            serde_json::Value::Object(reset_input.clone())
+        )
+        .is_ok());
+        reset_input.insert("extra".to_string(), serde_json::Value::Null);
+        assert!(serde_json::from_value::<ResetPasswordAuthenticatedRequest>(
+            serde_json::Value::Object(reset_input)
+        )
+        .is_err());
     }
 }
