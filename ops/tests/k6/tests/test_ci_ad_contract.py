@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
@@ -75,6 +75,28 @@ class DirectoryContract(unittest.TestCase):
         self.assertNotEqual(self.seed["reader_password"], self.seed["password"])
         with self.assertRaises(ValueError):
             ad_lab.manifest(binding, self.seed, 3)
+
+    def test_changed_or_removed_object_prevents_each_sealed_transition(self):
+        db = Mock()
+        person = {"objectGUID": [uuid.UUID(self.seed["person"]).bytes_le], "uSNChanged": [b"7"],
+                  "userAccountControl": [b"514"]}
+        group = {"objectGUID": [uuid.UUID(self.seed["team"]).bytes_le], "uSNChanged": [b"8"]}
+        with tempfile.TemporaryDirectory() as directory, patch.object(samba_dc, "STATE", Path(directory)):
+            db.search.return_value = [person, group]
+            samba_dc.seal(db, uid(19))
+            db.reset_mock()
+            db.search.return_value = [group, person]
+            samba_dc.unchanged(db)
+            for phase in ("interrupted", "resumed", "recreated"):
+                for rows in ([person, group | {"uSNChanged": [b"9"]}], [person]):
+                    db.search.return_value = rows
+                    with self.subTest(phase=phase, count=len(rows)), self.assertRaises(peer.Rejected):
+                        samba_dc.change(db, phase, self.seed)
+            db.modify_ldif.assert_not_called()
+            db.add_remove_group_members.assert_not_called()
+            db.deleteuser.assert_not_called()
+            db.disable_account.assert_not_called()
+            db.rename.assert_not_called()
 
     def test_samba_audit_rejects_remote_changes_and_never_returns_record_contents(self):
         def line(kind, **data):

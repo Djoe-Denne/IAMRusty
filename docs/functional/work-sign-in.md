@@ -41,6 +41,9 @@ verification. A matching email or username cannot link an account.
 - **Expired or cancelled attempt:** start again from the organization link.
   If you used two tabs, check whether you are already signed in. The first
   successful completion wins; a later attempt cannot replace that session.
+- **The provider asks for work sign-in and you cannot continue:** reopen
+  the oodhive sign-in page and choose another method already linked to your
+  account. Enter your oodhive password only on the oodhive sign-in page.
 - **Directory unavailable:** use another method already set up for your
   account if available. Local MFA still applies. This does not restore
   permissions that the organization has withdrawn.

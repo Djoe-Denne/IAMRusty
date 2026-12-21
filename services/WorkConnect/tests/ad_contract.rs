@@ -235,6 +235,40 @@ async fn sign_in_rechecks_the_bound_identity_and_rejects_stale_reader_material()
 }
 
 #[tokio::test]
+async fn samba_requires_the_pinned_who_am_i_even_when_the_sid_matches() -> Result<()> {
+    let mut peer = Peer::start()?;
+    let endpoint = peer.address()?;
+    let domain = work_connect_configuration::SambaDomain::try_from("EXAMPLE".to_owned())
+        .map_err(|_| anyhow!("invalid test domain"))?;
+    let directory = peer
+        .authenticator(&endpoint)?
+        .with_samba_domain(Some(domain));
+    let expected = format!("ad_ds:{}", peer.person);
+    for phase in [
+        "samba-valid",
+        "samba-domain",
+        "samba-account",
+        "samba-oid",
+        "samba-valid",
+    ] {
+        peer.phase(phase)?;
+        let evidence = Evidence::Directory("sam".into(), peer.password.clone());
+        let result = directory.authenticate(None, evidence).await;
+        if phase == "samba-valid" {
+            ensure!(
+                result.is_ok_and(|value| value == expected),
+                "control failed"
+            );
+        } else {
+            ensure!(matches!(result, Err(Failure::Denied)), "bad proof: {phase}");
+        }
+    }
+    let events = fs::read_to_string(peer.files.path().join("events"))?;
+    ensure!(!events.contains("unexpected-operation"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn sealed_export_restarts_without_publishing_a_partial_membership_change() -> Result<()> {
     let mut peer = Peer::start()?;
     let binding = Binding {
