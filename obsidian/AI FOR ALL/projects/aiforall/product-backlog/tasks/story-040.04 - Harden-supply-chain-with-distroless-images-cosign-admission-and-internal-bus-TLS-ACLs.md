@@ -3,10 +3,10 @@ id: STORY-040.04
 title: >-
   Harden supply chain with distroless images, cosign admission, and internal bus
   TLS/ACLs
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-20T19:45:09Z'
-updated_date: '2026-12-20T20:13:15Z'
+updated_date: '2026-12-21T16:11:14Z'
 labels:
   - security
   - technical
@@ -16,6 +16,7 @@ documentation:
   - docs/adr/0600-cloud-portable-opentofu-k8s-gitops.md
   - docs/adr/0610-kind-local-natif-rebuild-donnees-conservees.md
   - docs/adr/0611-openbao-neuf-raft-pvc-sans-conversion-du-coffre-existant.md
+  - docs/contracts/production-images.md
 parent_task_id: STORY-040
 priority: high
 type: task
@@ -51,3 +52,9 @@ Lock down container runtime immutability (`distroless:nonroot` read-only rootfs)
 - [ ] #1 E1 - All production service images run on shell-free distroless:nonroot with readOnlyRootFilesystem: true, dropped capabilities, cargo-deny/cargo-vet CI gates, and keyless cosign signature verification enforced at Kubernetes admission.
 - [ ] #2 E2 - Internal PostgreSQL (verify-full), Redis (TLS + per-service key-prefix ACLs), and OpenBao (cloud KMS auto-unseal + external WORM audit stream) reject unauthenticated, plaintext, or out-of-scope cross-service access.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+E1 partial at 81bf63c06bd3080d4d377846c29ddc92984d216f. Separate shell-free nonroot build definitions for eleven applications and five migration jobs; offline admission fixture with no release authority. The matching Lazaret trust-anchor rewrite regression failed before the change; 14 identity tests and 12 offline policy tests passed. Backend k6 E2E: required for deployed profiles. No image build, keyless signing, registry publication, cluster enforcement, full cargo-deny/cargo-vet qualification, cloud audit or production evidence. E1 and E2 remain open.
+<!-- SECTION:NOTES:END -->
