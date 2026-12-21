@@ -3,9 +3,10 @@ id: STORY-039.02
 title: >-
   Propagate sub-100ms OpenFGA cache invalidations via Redis Pub/Sub across
   manual access removals
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
+updated_date: '2026-12-21T22:04:52Z'
 labels:
   - security
   - technical
@@ -48,3 +49,9 @@ Close the `15-60 s` permission revocation gap on manual `Hive` and `Manifesto` a
 - [ ] #1 E1 - Access-narrowing commits in Hive and Manifesto broadcast scoped Redis Pub/Sub invalidations with a short tombstone window covering SQS/sentinel-sync flight time, denying revoked permissions across all replicas in < 100 ms while adding 0 µs to steady-state cache hits.
 - [ ] #2 E2 - Redis Pub/Sub disconnect or lag flushes affected local cache entries fail-safe without evicting or denying permissions in unrelated organizations.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Durable writer-owned authorization journal crate (crates/authorization-journal), Hive/Manifesto migrations, and ordered sentinel-sync acknowledgment staged on Draft PR #172 (rebased onto c33b5e4f, Clippy 0/0, architecture-check PASS). E1/E2 remain open pending private Hive/Manifesto authorization writer HTTP routes, Redis wake wiring, and multi-replica < 100 ms deployed k6 verification.
+<!-- SECTION:NOTES:END -->

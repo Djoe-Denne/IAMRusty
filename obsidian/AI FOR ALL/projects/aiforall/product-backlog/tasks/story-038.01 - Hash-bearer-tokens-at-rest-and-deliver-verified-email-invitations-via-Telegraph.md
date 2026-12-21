@@ -3,9 +3,10 @@ id: STORY-038.01
 title: >-
   Hash bearer tokens at rest and deliver verified-email invitations via
   Telegraph
-status: Accepted intent
+status: Done
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
+updated_date: '2026-12-21T22:04:51Z'
 labels:
   - security
   - technical
@@ -46,6 +47,12 @@ Eliminate cleartext bearer/one-time tokens at rest across `Hive` and `IAMRusty`,
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Hive organization_invitations and IAM recovery/verification tables store only cryptographic digests at rest; POST /organizations/{id}/invitations omits the raw token and publishes delivery atomically to Telegraph.
-- [ ] #2 E2 - InvitationUseCaseImpl::accept_invitation verifies IAM email ownership (or target principal match) outside the SQL write transaction and rejects unverified or mismatched principals fail-closed with a structured machine error code.
+- [x] #1 E1 - Hive organization_invitations and IAM recovery/verification tables store only cryptographic digests at rest; POST /organizations/{id}/invitations omits the raw token and publishes delivery atomically to Telegraph.
+- [x] #2 E2 - InvitationUseCaseImpl::accept_invitation verifies IAM email ownership (or target principal match) outside the SQL write transaction and rejects unverified or mismatched principals fail-closed with a structured machine error code.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+E1 and E2 verified and merged on master via PR #170 (16ce02aa, CI 54/54 PASS, SonarCloud 93.6% new coverage / 0 code smells) and PR #173 (5ae9c39f, CI 50893846610 54/54 PASS, hosted /k6-e2e run 50897208958 6/6 Kind shards PASS + unified Allure PASS + verify-current PASS with live MailHog sidecar, sealed X25519 delivery envelopes, IAM_DELIVERY_PUBLIC_KEY, HIVE_DELIVERY_PUBLIC_KEY, hive-address mTLS verified-address check, and auth-invitation-create/accept).
+<!-- SECTION:NOTES:END -->
