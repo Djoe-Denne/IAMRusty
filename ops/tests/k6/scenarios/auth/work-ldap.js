@@ -6,12 +6,14 @@ import { scenarioContract } from '../../lib/case-contract.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { directoryPhase } from '../../lib/directory-phase.js';
 import { managedDirectory, validManagedFixture } from '../../lib/managed-directory.js';
+import { adJourney, validAdFixture } from '../../lib/work-ad.js';
 import { codeAt } from '../../lib/totp.js';
 import { confirmedBrowserLogout, observeProviderInterruption } from '../../lib/browser-oauth.js';
 import { browserSession, identity, json, logoutConfirmed, noStore } from '../../lib/browser-session.js';
 import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 
-const CASE = 'auth-work-ldap';
+const adContract = __ENV.K6_CASE_ID === 'auth-work-ad-contract';
+const CASE = adContract ? 'auth-work-ad-contract' : 'auth-work-ldap';
 const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const origin = target.origin;
@@ -60,6 +62,10 @@ function inputs() {
     if (!raw || raw.length > 4096 || __ENV.K6_ORIGIN !== origin || !__ENV.K6_SUMMARY_PATH
         || !target.secureCookie || __ENV.K6_RUN_ID !== target.run_id) throw new Error();
     const data = JSON.parse(raw);
+    if (adContract) {
+      if (!validAdFixture(data, target.run_id, issuer, secondIssuer, dexIssuer)) throw new Error();
+      return data;
+    }
     const ids = [data.owner.id, data.organization, data.other, data.registration, data.connection,
       data.second.registration, data.second.connection, data.saml.registration, data.saml.connection,
       data.oidc.registration, data.oidc.connection, data.archive.registration, data.archive.connection,
@@ -77,7 +83,7 @@ function inputs() {
 }
 
 const fixture = inputs();
-const federated = [
+const federated = adContract ? [] : [
   { ...fixture.saml, protocol: 'saml', slug: 'lyra', label: 'Lyra SAML' },
   { ...fixture.oidc, protocol: 'oidc', slug: 'vega', label: 'Vega OIDC' },
 ];
@@ -369,7 +375,7 @@ async function activate(page, context) {
 // SimpleSAMLphp posts a signed assertion. Dex can remember consent across
 // visits; only interact with its own exact approval page.
 async function providerReturn(page, profile, destination, selector) {
-  if (profile.protocol === 'oidc') {
+  if (profile.protocol === 'oidc' && !profile.automatic) {
     const arrived = await until(page, ({ expected, approval }) => {
       if (location.href === expected) return true;
       if (location.origin + location.pathname !== approval) return false;
@@ -479,7 +485,7 @@ async function selectCandidate(page, profile) {
   }
 }
 
-async function activateFederated(operator, page, profile) {
+async function activateFederated(operator, page, profile, owner = fixture.owner) {
   const path = `${admin}/${profile.connection}`;
   const draft = await change(operator, admin, { registration_id: profile.registration, label: profile.label });
   if (draft.status !== 201 || draft.value?.connection_id !== profile.connection
@@ -503,7 +509,7 @@ async function activateFederated(operator, page, profile) {
     }, { base: origin, expected: destination }).catch(() => 0);
     expect(`${profile.protocol}-start`, observed.test === 202 && observed.start === 200
       && [200, 302, 303, 307].includes(observed.authorize));
-    observed.account = observed.page === 1 && await account(page).catch(() => false);
+    observed.account = observed.page === 1 && await account(page, owner).catch(() => false);
     const pending = await bound(operator, 'GET', path, null);
     expect(`${profile.protocol}-callback`, observed.callbacks === 1 && observed.status === 303
       && observed.navigation && observed.code && observed.landing === 200 && observed.returned && observed.account
@@ -552,6 +558,11 @@ async function interruptedLogin(profile, entry, reason) {
       .some(button => !button.disabled && button.textContent.trim() === label), profile.label);
     const outcome = reason === 'aborted' ? 'cancelled' : 'unreachable';
     expect(`${profile.protocol}-navigation-${outcome}`, anonymous && retry && witnessed() && await signedOut(context));
+    if (profile.automatic) {
+      expect('oidc-independent-password', await passwordPage(page) && await account(page));
+      const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+      expect('oidc-password-end', await confirmedBrowserLogout(page, context, origin, ended));
+    }
   } finally { try { await page.close(); } finally { await context.close(); } }
 }
 
@@ -573,7 +584,8 @@ async function loginFederated(profile, entry, factor) {
     expect(`${profile.protocol}-local-factor`, returned && await signedOut(context));
     await submitFactor(page, factor);
     expect(`${profile.protocol}-return-account`, await ready(page, settings, 'main h1') && await account(page));
-    const denied = await bound(page, 'GET', `/hive/api/organizations/${fixture.other}`, null);
+    const unrelated = profile.automatic ? fixture.organization : fixture.other;
+    const denied = await bound(page, 'GET', `/hive/api/organizations/${unrelated}`, null);
     expect(`${profile.protocol}-no-foreign-grant`, denied.status === 403 && !denied.value?.id);
     const ended = await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
     expect(`${profile.protocol}-logout`, await confirmedBrowserLogout(page, context, origin, ended));
@@ -997,6 +1009,13 @@ export default async function () {
   contract.start();
   expect('browser-version', __ENV.K6_EXPECTED_BROWSER_VERSION === '159.0.8154.112'
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
+  if (adContract) {
+    await adJourney(fixture, { origin, admin, settings, account, associate, bound, change, directory, expect,
+      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor,
+      activateFederated, interruptedLogin, loginFederated, linkFederated });
+    contract.finish();
+    return;
+  }
   const reference = await administer();
   for (const profile of federated) {
     await interruptedLogin(profile, reference.entry, 'aborted');
@@ -1053,6 +1072,7 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  if (adContract) return summary;
   const federation = observationSummary(data, federationGauges, {},
     ['oidc', 'navigation', 'code', 'returned', 'account']);
   if (federation) {

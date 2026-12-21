@@ -395,6 +395,11 @@ class RestorationTests(unittest.TestCase):
             order.append(c.evidence.LDAP_CASE)
             return c.evidence.LDAP_CORRELATION
         parent.run_work_ldap = Mock(side_effect=ldap)
+        def ad(accounts):
+            self.assertEqual(accounts["owner-attested"], {"email": "owner-attested"})
+            order.append(c.evidence.AD_CASE)
+            return c.evidence.AD_CORRELATION
+        parent.run_work_ad = Mock(side_effect=ad)
 
         def link_email(owners):
             self.assertEqual(owners, {profile: {"email": f"owner-{profile}"} for profile in c.LINK_PROFILES})
@@ -778,6 +783,9 @@ class WorkflowTests(unittest.TestCase):
                 "auth-browser-logout", c.WORK_ORGANIZATIONS, c.evidence.CUSTODY_CASE,
             ])
             self.assertEqual(owners["enterprise-ldap"], [c.evidence.LDAP_CASE])
+            self.assertEqual(owners["enterprise-ad"], [c.evidence.AD_CASE])
+            self.assertTrue(c.shard_needs_companions(catalog, "enterprise-ad"))
+            self.assertTrue(c.shard_needs_browser(catalog, "enterprise-ad"))
             self.assertFalse(c.shard_needs_companions(catalog, "transport-oauth"))
             self.assertFalse(c.shard_needs_companions(catalog, "browser-account"))
             self.assertFalse(c.shard_needs_companions(catalog, "browser-protection"))

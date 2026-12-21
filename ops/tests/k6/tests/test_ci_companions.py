@@ -116,6 +116,7 @@ class CompanionTests(unittest.TestCase):
             hive_name, hive_files = campaign.secret.call_args_list[1].args
             hive_config = tomllib.loads(hive_files["k6.toml"])
             self.assertTrue(hive_config["work_administration_enabled"])
+            self.assertEqual(hive_config["logging"]["filter"], "error")
             self.assertTrue(hive_config["directory_enrollment"]["provisioning"])
             self.assertEqual(hive_config["server"]["port"], 0, "private directory decisions require TLS-only Hive")
             self.assertEqual(hive_config["openfga"]["port"], 8080)
@@ -175,6 +176,22 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(worker["queue"]["default_queues"],
                              hive_config["queue"]["queues"]["organization_created"])
             self.assertEqual(iam["queue"]["default_queues"], ["user-events"])
+
+            campaign.reset_mock()
+            campaign.state["shard"] = "enterprise-custody"
+            recovery_mesh.create_companions(campaign)
+            private = dict(item.args for item in campaign.secret.call_args_list)
+            for name in (manifesto_name, hive_name):
+                self.assertEqual(tomllib.loads(private[name]["k6.toml"])["logging"]["filter"],
+                                 "error,rustycog_framework::command::registry=info")
+            queues = tomllib.loads(private[manifesto_name]["k6.toml"])["queue"]["queues"]
+            self.assertEqual(queues["member_added"], ["sentinel-sync-events"])
+            manifesto, = [call.args[0] for call in campaign.create.call_args_list
+                          if call.args[0]["kind"] == "Deployment"
+                          and call.args[0]["metadata"]["name"].endswith("-mesh-manifesto")]
+            main, = manifesto["spec"]["template"]["spec"]["containers"]
+            ttl, = [entry for entry in main["env"] if entry["name"] == "MANIFESTO_OPENFGA__CACHE_TTL_SECONDS"]
+            self.assertEqual(ttl["value"], "0")
 
 
 if __name__ == "__main__":

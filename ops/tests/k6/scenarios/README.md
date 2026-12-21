@@ -67,10 +67,18 @@ inputs, traces or browser URLs. The checks cover cancellation, LDAP and
 SAML return, discovery, signed evidence and subject separation. The
 platform journey runs separately in `auth-work-ldap`.
 
-For the [hosted LDAP journey](../ci/README.md#ldap-session-qualification),
+For the [hosted LDAP journey](../ci/README.md#ldap-saml-and-native-oidc-session-qualification),
 keep `auth-work-organizations` and the pilot in catalogue order. The parent
 uses the run's actual organizations, directory and compiled Web bundle.
 The browser must complete the candidate Test, explicit Link and TOTP setup
 before the sign-in under test. Never supply a session, association, factor
-or permission in the fixture. The two organizations and account belong to
-the disposable campaign and are discarded with it.
+or permission in the fixture. All organizations and accounts belong to the
+disposable campaign and are discarded with it.
+
+The [AD protocol and automatic OIDC case](../ci/README.md#parallel-kind-matrix-and-non-mutating-shard-aggregation)
+uses its own isolated directory and browser. It provides synthetic controls
+for an eligible AD response and a provider return without a password prompt.
+Keep real Microsoft qualification separate. The [custody case](../ci/README.md#organization-protection-and-recovery)
+requires both independent owners and a disposable key operator. These
+scenarios depend on their hosted lifecycles; do not point them at a shared
+directory, tenant or key service.

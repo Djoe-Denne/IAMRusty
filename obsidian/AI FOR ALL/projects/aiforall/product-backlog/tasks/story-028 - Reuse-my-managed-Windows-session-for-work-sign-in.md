@@ -4,7 +4,7 @@ title: Reuse my managed Windows session for work sign-in
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T00:42:24Z'
+updated_date: '2026-12-21T00:22:55Z'
 labels:
   - enterprise
   - business
@@ -43,4 +43,8 @@ References: [Windows work sign-in](https://learn.microsoft.com/en-us/deployedge/
 
 <!-- SECTION:NOTES:BEGIN -->
 Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
+
+PR #162: Backend k6 E2E: required. E1–E3: Playwright covers automatic and interactive provider returns, local MFA before session establishment, first-use guidance and an independent password sign-in after cancellation. These are synthetic browser controls. Managed Windows remains Unverified.
+
+PR #162, E1-E3. Backend k6 E2E: required. The [deployed provider controls](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed automatic and interactive OIDC return through the gateway. The synthetic user could not skip explicit linking, local MFA or the organization access decision. An unavailable provider left the separate password option usable. None of these results establishes reuse of a Windows work session. The three managed-device examples remain unverified pending STORY-028.01.
 <!-- SECTION:NOTES:END -->

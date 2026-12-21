@@ -49,7 +49,9 @@ def public_fixture(root):
     dump(root, "processes.json", {case: dict(exit=0, cleanup=True) for case in e.CASES})
     bridge = dict(browser_result(), qualification="WORK_CONNECT_BROWSER_EXECUTION")
     ldap = dict(browser_result(), qualification="LDAP_BROWSER_EXECUTION")
+    ad = dict(browser_result(), qualification="AD_CONTRACT_BROWSER_EXECUTION")
     dump(root, "browser.json", dict(result=browser_result(), container_exit=0, cleanup="PASS",
+                                   ad_contract=dict(result=ad, container_exit=0, cleanup="PASS"),
                                    ldap=dict(result=ldap, container_exit=0, cleanup="PASS"),
                                    work_connect=dict(result=bridge, container_exit=0, cleanup="PASS")))
     for case, (phase, checks, requests) in e.CASES.items():
@@ -108,6 +110,7 @@ def shard_public_fixtures(shards_root):
         "browser-protection": "3" * 32,
         "enterprise-custody": "4" * 32,
         "enterprise-ldap": "5" * 32,
+        "enterprise-ad": "6" * 32,
     }
     for shard_name, s_run in shard_runs.items():
         s_dir = shards_root / f"k6-e2e-shard-{shard_name}-123-1"
@@ -141,6 +144,10 @@ def shard_public_fixtures(shards_root):
             b_payload = dict(result=None, container_exit=None, cleanup=None,
                              ldap=dict(result=ldap, container_exit=0, cleanup="PASS"),
                              work_connect=dict(result=None, container_exit=None, cleanup=None))
+        elif shard_name == "enterprise-ad":
+            ad = dict(oauth_browser, qualification="AD_CONTRACT_BROWSER_EXECUTION")
+            b_payload = dict(result=None, container_exit=None, cleanup=None,
+                             ad_contract=dict(result=ad, container_exit=0, cleanup="PASS"))
         else:
             b_payload = dict(result=None, container_exit=None, cleanup=None,
                              ldap=dict(result=None, container_exit=None, cleanup=None),
@@ -205,7 +212,7 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual((metric["status"], metric["passed"], metric["expected"]), ("passed", EXPECTED, EXPECTED))
 
     def test_custody_requires_the_enterprise_writers_even_when_all_named_checks_pass(self):
-        for defect in ("missing", "pending", "lost", "untyped"):
+        for defect in ("missing", "pending", "lost", "untyped", "one-platform-mode", "incomplete-shared-copy"):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 shard_public_fixtures(root / "shards")
@@ -217,6 +224,10 @@ class ReportingTests(unittest.TestCase):
                     value["custody"]["prepared"] = 1
                 elif defect == "lost":
                     value["custody"]["lost_records"] = 0
+                elif defect == "one-platform-mode":
+                    value["custody"]["platform_material_scopes"] = 1
+                elif defect == "incomplete-shared-copy":
+                    value["custody"]["shared_material_copies"] -= 1
                 else:
                     value["custody"]["unsettled"] = False
                 dump(path, "correlation.json", value)
@@ -297,7 +308,10 @@ class ReportingTests(unittest.TestCase):
 
     def test_oauth_browser_evidence_cannot_cover_the_bridge(self):
         for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
-                        "bridge-for-ldap", "extra-grant", "retained-credential"):
+                         "bridge-for-ldap", "extra-grant", "retained-credential", "ldap-for-ad",
+                         "ad-missing-withdrawal", "ad-boolean", "ad-open-session", "restore-bypassed",
+                          "materials-unverified", "missing-material-key", "partial-logs", "missing-auto-link",
+                          "untested-authority"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source = root / "source"
@@ -317,6 +331,26 @@ class ReportingTests(unittest.TestCase):
                     correlation["work_connect"]["reservations"] = 1
                 elif failure == "bridge-for-ldap":
                     browser["ldap"] = browser["work_connect"]
+                elif failure == "ldap-for-ad":
+                    browser["ad_contract"] = browser["ldap"]
+                elif failure == "ad-missing-withdrawal":
+                    correlation["ad_contract"]["withdrawals"] = 0
+                elif failure == "ad-boolean":
+                    correlation["ad_contract"]["confirmed_targets"] = True
+                elif failure == "ad-open-session":
+                    correlation["ad_contract"]["open_sessions"] = 1
+                elif failure == "missing-auto-link":
+                    correlation["ad_contract"]["oidc_links"] = 0
+                elif failure == "untested-authority":
+                    correlation["ad_contract"]["tested_authorities"] = 2
+                elif failure == "partial-logs":
+                    correlation["custody"]["redacted_services"] = 1
+                elif failure == "restore-bypassed":
+                    correlation["custody"]["physical_restore"] = False
+                elif failure == "materials-unverified":
+                    correlation["custody"]["material_copies"] -= 1
+                elif failure == "missing-material-key":
+                    correlation["custody"]["material_keys"] -= 1
                 elif failure == "extra-grant":
                     correlation["ldap"]["grants_delta"] = 1
                 elif failure == "retained-credential":

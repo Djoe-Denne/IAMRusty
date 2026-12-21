@@ -37,6 +37,8 @@ CASE_STORIES = {
     "auth-browser-logout": ("Account & Authentication", ("STORY-011",)),
     "work-connect-browser": ("Enterprise Identity & Directory", ("STORY-024.01",)),
     "auth-work-organizations": ("Enterprise Identity & Directory", ("STORY-024.02",)),
+    "auth-work-ad-contract": ("AD protocol and automatic OIDC return (synthetic identities)", (
+        "STORY-025", "STORY-025.01", "STORY-028", "STORY-028.01", "STORY-029", "STORY-029.02")),
     "auth-organization-custody": ("Organization data protection", (
         "STORY-032", "STORY-032.02", "STORY-032.03", "STORY-033", "STORY-033.01",
         "STORY-034", "STORY-034.01", "STORY-035", "STORY-035.01")),
@@ -50,7 +52,8 @@ CORRELATION = dict(**evidence.OAUTH_CORRELATION, san_delta=1, restoration="PASS"
                      password_binding=evidence.PASSWORD_BINDING_CORRELATION,
                      browser_recovery=evidence.BROWSER_RECOVERY_CORRELATION,
                      custody=evidence.CUSTODY_CORRELATION,
-                     link_email=evidence.LINK_EMAIL_CORRELATION,
+                      link_email=evidence.LINK_EMAIL_CORRELATION,
+                      ad_contract=evidence.AD_CORRELATION,
                      work_connect=evidence.WORK_CONNECT_CORRELATION, ldap=evidence.LDAP_CORRELATION)
 K6_THRESHOLDS_FAILED = 99
 
@@ -165,7 +168,7 @@ def browser_passed(browser, run_id, *, case):
         observed = browser["result"]
         uid = observed["witnesses"][0]["uid"]
         raw = json.dumps(observed).encode()
-        if case in (evidence.WORK_CONNECT_CASE, evidence.LDAP_CASE):
+        if case in (evidence.WORK_CONNECT_CASE, evidence.LDAP_CASE, evidence.AD_CASE):
             observed = accept_result(raw, run_id, uid, case=case)
         else:
             observed = accept_result(raw, run_id, uid)
@@ -216,11 +219,15 @@ def project(source, destination, repository, job_run, attempt, harness_sha, targ
                                      case=evidence.WORK_CONNECT_CASE)
                   and browser_passed(browser.get("ldap"),
                                      case_run_ids.get(evidence.LDAP_CASE, run_id),
-                                     case=evidence.LDAP_CASE))
+                                     case=evidence.LDAP_CASE)
+                  and browser_passed(browser.get("ad_contract"),
+                                     case_run_ids.get(evidence.AD_CASE, run_id),
+                                     case=evidence.AD_CASE))
     correlation = read(source / "correlation.json")
     correlation_ok = (correlation == CORRELATION
                       and all(evidence.integer(value) for value in correlation["work_connect"].values())
                       and all(evidence.integer(value) for value in correlation["ldap"].values())
+                      and all(evidence.integer(value) for value in correlation["ad_contract"].values())
                       and all(evidence.integer(value) for value in correlation["custody"].values())
                       and all(evidence.integer(value) for value in correlation["browser_logout"].values())
                       and all(evidence.integer(value) for value in correlation["password_binding"].values())
@@ -553,20 +560,20 @@ def merge_shards(shards_root, destination, harness_sha, target_sha):
             for key in ("browser_logout", "custody"):
                 if key in s_corr:
                     merged_correlation[key] = s_corr[key]
-        elif shard_name == "enterprise-ldap":
-            for key in ("ldap",):
-                if key in s_corr:
-                    merged_correlation[key] = s_corr[key]
+        elif shard_name in ("enterprise-ldap", "enterprise-ad"):
+            key = "ldap" if shard_name == "enterprise-ldap" else "ad_contract"
+            if key in s_corr:
+                merged_correlation[key] = s_corr[key]
 
         s_browser = read(s_dir / "browser.json") or {}
         if shard_name == "transport-oauth":
             for key in ("launcher", "image_id", "profile", "policy", "cleanup", "container_exit", "result", "work_connect"):
                 if key in s_browser:
                     merged_browser[key] = s_browser[key]
-        elif shard_name == "enterprise-ldap":
-            for key in ("ldap",):
-                if key in s_browser:
-                    merged_browser[key] = s_browser[key]
+        elif shard_name in ("enterprise-ldap", "enterprise-ad"):
+            key = "ldap" if shard_name == "enterprise-ldap" else "ad_contract"
+            if key in s_browser:
+                merged_browser[key] = s_browser[key]
 
         for jsonl_name, bucket in (("docker-resources.jsonl", docker_lines),
                                    ("browser-docker-resources.jsonl", browser_docker_lines)):

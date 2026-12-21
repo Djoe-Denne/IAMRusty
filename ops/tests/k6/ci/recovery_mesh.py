@@ -217,6 +217,10 @@ max_retries = 0
             f"postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{service_db}"
             "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
     campaign.secret(name, data)
+    if campaign.state.get("shard") == "enterprise-custody":
+        # Require a positive witness of command execution in each service.
+        # Keep SQL, HTTP clients and all other dependencies at error level.
+        config = config.replace('filter = "error"', 'filter = "error,rustycog_framework::command::registry=info"')
     hive_config = "work_administration_enabled = true\n" + listener.format(port=0) + config + projection_queue(values)
     hive_config += '[queue.queues]\n' + ''.join(
         f'{kind} = ["sentinel-sync-events"]\n' for kind in (
@@ -224,6 +228,8 @@ max_retries = 0
             "member_joined", "member_removed", "member_roles_updated"))
     manifesto_config = listener.format(port=8080) + config + projection_queue(values)
     manifesto_config += '[queue.queues]\nproject_created = ["sentinel-sync-events"]\n'
+    if campaign.state.get("shard") == "enterprise-custody":
+        manifesto_config += 'member_added = ["sentinel-sync-events"]\n'
     application_files = {
         "hive": campaign.directory_material.hive(hive_config),
         "manifesto": campaign.directory_material.manifesto(manifesto_config),
@@ -257,6 +263,9 @@ max_retries = 0
             env.append({"name": "HIVE_OPENFGA__CACHE_TTL_SECONDS", "value": "0"})
             env.append(secret_env(name, "HIVE_IAM_SERVICE__API_KEY", "iam-token"))
         elif service == "manifesto":
+            # The second editor first observes a denial, then a confirmed grant.
+            if campaign.state.get("shard") == "enterprise-custody":
+                env.append({"name": "MANIFESTO_OPENFGA__CACHE_TTL_SECONDS", "value": "0"})
             for field, value in (("ISSUER", "aiforall-platform"), ("AUDIENCE", "manifesto-bindings"),
                                  ("SERVICE_PRINCIPAL_ISSUER", "aiforall-platform")):
                 env.append({"name": "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__" + field, "value": value})

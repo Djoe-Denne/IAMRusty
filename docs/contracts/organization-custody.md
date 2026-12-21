@@ -3,8 +3,9 @@
 Scope: STORY-032 through STORY-035. Start with the [administrator steps](../functional/organisation.md)
 or [operator configuration](../guides/enterprise-setup.md#register-a-hive-key).
 The inventory includes requirements beyond the [implemented paths](#operating-the-implemented-paths).
-The current integration protects non-public organization project names and
-descriptions, history, authorized search and application snapshots. See the separate
+The integration protects non-public project text, history, authorized search,
+[private project materials](private-project-materials.md), local summaries and
+application snapshots. See the separate
 [signing decision](../adr/0306-hive-iam-configuration-signature.md),
 [workload identity](../adr/0307-workload-identity-port.md) and
 [IAM password authority](password-verifier.md) for the other key purposes.
@@ -45,8 +46,10 @@ protected object is unsupported.
 4. **Messages, attachments and drafts — content owner.** Store message text,
    filenames, object bytes, descriptions, previews, drafts and edits under
    distinct record purposes. An attachment requires protection for every
-   chunk and an authenticated manifest. The baseline has no admitted
-   organization mailbox, multipart store or collaboration editor.
+   chunk and an authenticated manifest. Manifesto stores a bounded message,
+   its index and embedding, and any attachment chunks and manifest atomically.
+   Drafts are restricted to the exact author. A company mailbox, large-file
+   service and separate collaboration editor remain outside this integration.
    [Telegraph notifications](../../services/Telegraph/infra/src/repository/entity/notifications.rs)
    are account-addressed. They may carry an administrative notice or a
    reference, never a private excerpt, attachment or title. A provider
@@ -57,8 +60,10 @@ protected object is unsupported.
    and source authorization. A bounded search may decrypt authorized
    candidates in memory. SQL `LIKE` over private fields, clear full-text or
    vector indexes, cross-tenant caches and external inference are unsupported
-   until independently qualified. No general AI or vector backend is present
-   in this inventory. A successful record round trip alone does not qualify one.
+   until independently qualified. The local project processor uses encrypted
+   sparse sentence vectors and a message-local index. It reopens the encrypted
+   question and source on each invocation, with current access and key checks.
+   It never forwards plaintext to an external model or a shared vector store.
 6. **Backups and restore — storage owner.** Include database replicas, WAL,
    dumps, snapshots, object versions and exported archives. An encrypted
    backup retains its original key/version dependency until replaced and
@@ -233,13 +238,19 @@ restore requires the authenticated manifest, every expected record and a
 successful unwrap and integrity check for each. A partial rotation cannot
 certify a restore.
 
-The active business integration is non-public organization project names and
-descriptions, including historical versions, authorized in-memory search
-over at most 256 candidates and application snapshots. Generic record tests
-use synthetic messages, attachment chunks and manifests, drafts, indexes,
-embeddings, prompts and generated output. They establish the storage
-primitive's behavior only. They do not qualify independent applications,
-physical backups, third-party inference or a production job queue.
+The [private project API](private-project-materials.md) extends the project
+integration with a distinct read and write purpose for each material.
+Each append uses one generation fence after all wrapping calls and checks
+the current published parent revision. It refuses incomplete batches or
+a group that would exceed the 64-record snapshot limit. Pending project
+versions reserve space alongside committed records. Confirmation consumes
+the reservation, and cancellation releases it. Superseding a project revision
+does not supersede the messages or derivatives created under it. The record primitive,
+project API, isolated PostgreSQL restore and provider tests have different
+evidence boundaries. The physical test compares the recovered ciphertext
+inventory with the original on a private socket. It does not import historical
+authorization, export keys, authorize production retirement, or demonstrate
+an external AI service, mailbox or scheduler.
 
 ### Qualification record
 

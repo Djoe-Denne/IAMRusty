@@ -59,6 +59,9 @@ Contrats :
 - [`organization-custody.md`](organization-custody.md)
   — Immutable modes, project publication, version dependencies and snapshot recovery.
 
+- [`private-project-materials.md`](private-project-materials.md)
+  — Proposed: editor access, author-only drafts and jobs, message attachments, protected search and local summaries.
+
 - [`password-verifier.md`](password-verifier.md)
   — Account-bound Argon2id and HMAC verification, operator inputs, admission and rotation.
 

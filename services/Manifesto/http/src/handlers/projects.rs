@@ -17,6 +17,48 @@ use uuid::Uuid;
 
 use crate::error::{error_mapper, HttpError};
 
+/// Submit one private editor operation with a fresh browser proof.
+///
+/// # Errors
+/// Rejects invalid or oversized JSON, denied access and unavailable custody.
+pub async fn private_project_content(
+    State(state): State<AppState>,
+    Path(project_id): Path<ResourceId>,
+    user: AuthUser,
+    actor: AuthPrincipal,
+    request: axum::extract::Request,
+) -> Result<Json<manifesto_application::MaterialResponse>, HttpError> {
+    let invalid = || HttpError::BadRequest {
+        message: "Invalid private content request".into(),
+    };
+    if request.uri().query().is_some()
+        || request
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            != Some("application/json")
+    {
+        return Err(invalid());
+    }
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        axum::body::to_bytes(request.into_body(), 8192),
+    )
+    .await
+    .map_err(|_| invalid())?
+    .map_err(|_| invalid())?;
+    let action = serde_json::from_slice(&body).map_err(|_| invalid())?;
+    let command =
+        manifesto_application::MaterialCommand::new(project_id.id(), actor.principal, action);
+    state
+        .command_service
+        .execute_once(command, CommandContext::new().with_user_id(user.user_id))
+        .await
+        .map(Json)
+        .map_err(error_mapper)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ProjectQueryParams {
     pub owner_type: Option<String>,

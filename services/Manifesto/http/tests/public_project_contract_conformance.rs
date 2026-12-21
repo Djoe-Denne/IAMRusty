@@ -6,6 +6,31 @@ use uuid::Uuid;
 const CONTRACT_JSON: &str = include_str!("../../../../contracts/web-backend-contract.json");
 
 #[test]
+fn private_editor_accepts_only_an_action_and_returns_an_opaque_reference() {
+    use manifesto_application::{MaterialAction, MaterialReference, MaterialResponse};
+    let contract: Value = serde_json::from_str(CONTRACT_JSON).unwrap();
+    let example = contract["canonical_transcripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["operation_id"] == "manifesto.project.private_content")
+        .unwrap();
+    let mut body = example["request"]["body"].clone();
+    assert!(matches!(
+        serde_json::from_value::<MaterialAction>(body.clone()),
+        Ok(MaterialAction::SaveDraft { .. })
+    ));
+    body["organization"] = serde_json::json!(Uuid::new_v4());
+    assert!(serde_json::from_value::<MaterialAction>(body).is_err());
+    let saved = &example["response"]["body"];
+    let reference =
+        serde_json::from_value::<MaterialReference>(saved["reference"].clone()).unwrap();
+    assert!(!reference.record.is_nil() && reference.revision == 0);
+    let reply = serde_json::to_value(MaterialResponse::Saved { reference }).unwrap();
+    assert_eq!(&reply, saved);
+}
+
+#[test]
 fn project_response_matches_canonical_web_contract_schema_and_transcript() {
     let contract: Value = serde_json::from_str(CONTRACT_JSON).expect("contract json");
     let operations = contract["operations"].as_array().expect("operations");

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+mod materials;
 mod protection;
 use chrono::Utc;
 use manifesto_configuration::BusinessConfig;
@@ -205,6 +206,17 @@ pub trait ProjectAuthorizationUnitOfWork: Send + Sync {
 /// Application use cases for projects.
 #[async_trait]
 pub trait ProjectUseCase: Send + Sync {
+    /// Use the authenticated project editor's current organization protection.
+    ///
+    /// # Errors
+    /// Returns an error when access, the source record or current custody cannot be verified.
+    async fn private_content(
+        &self,
+        project_id: Uuid,
+        actor: &PrincipalRef,
+        action: &crate::MaterialAction,
+    ) -> Result<crate::MaterialResponse, ApplicationError>;
+
     /// Create a project.
     ///
     /// # Errors
@@ -697,6 +709,18 @@ impl ProjectUseCaseImpl {
 
 #[async_trait]
 impl ProjectUseCase for ProjectUseCaseImpl {
+    async fn private_content(
+        &self,
+        project_id: Uuid,
+        actor: &PrincipalRef,
+        action: &crate::MaterialAction,
+    ) -> Result<crate::MaterialResponse, ApplicationError> {
+        self.materials(project_id, actor)
+            .await?
+            .execute(action)
+            .await
+    }
+
     async fn create_project(
         &self,
         request: &CreateProjectRequest,

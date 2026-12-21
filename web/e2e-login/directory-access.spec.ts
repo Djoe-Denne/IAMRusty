@@ -5,6 +5,7 @@ test.use({ trace: "off", screenshot: "off" });
 
 const organization = "7f078991-da14-4361-a6ee-aef89875b287";
 const ldap = { profile: "8dfe9c39-c05a-4f4f-8221-411c6845fc35", population: "379091c7-f765-416a-bee6-dd05b37fd17b" };
+const ad = { profile: "405505b7-dc9b-49fb-9cb6-afc9730045a8", population: "aa24e329-5a6b-47bd-8ce7-76a8c94fb986" };
 const scim = { profile: "f142f438-d0d1-432b-84d4-0dd2265fd229", population: "ab9db609-f004-49b2-9282-331647fc3e97" };
 
 async function openDirectory(page: Page, profile: string) {
@@ -45,6 +46,29 @@ test("Directory enrollment: resume the same pending selection with fresh consent
   await expect(page.getByText(/Aucune absence n’est déduite/)).toBeVisible();
   await expect(page.getByText(/2 personnes sans liaison confirmée/)).toBeVisible();
   await expect(resume).toHaveCount(0);
+});
+
+test("Active Directory: an interrupted import leaves the last publication visible until a complete retry", {
+  tag: ["@STORY-029", "@STORY-029.02"],
+}, async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 900 });
+  await openDirectory(page, "agora");
+  await enroll(page, ad);
+  const previous = page.getByText("Active Directory · Révision 7", { exact: true });
+  await expect(previous).toBeVisible();
+  await expect(page.getByText(/Aucune absence n’est déduite/)).toBeVisible();
+  await button(page, "Actualiser l’annuaire").click();
+  await expect(previous).toBeVisible();
+  await expect(page.getByText("Synchronisation incomplète", { exact: true })).toBeVisible();
+  await button(page, "Synchroniser").press("Enter");
+  await expect(page.getByText("Active Directory · Révision 8", { exact: true })).toBeVisible();
+  await expect(previous).toHaveCount(0);
+  await expect(page.getByText(/Aucune absence n’est déduite/)).toHaveCount(0);
+  await expect(page.getByText("Synchronisation terminée", { exact: true })).toBeVisible();
+  await page.getByText("Identifiants de la source", { exact: true }).click();
+  await expect(page.getByText(`Profil : ${ad.profile}`)).toBeVisible();
+  await expect(page.getByText(`Population : ${ad.population}`)).toBeVisible();
+  await expect(page.getByText("Aucune règle active.")).toBeVisible();
 });
 
 test("SCIM: review organization and project grants independently and remove only the chosen rule", {

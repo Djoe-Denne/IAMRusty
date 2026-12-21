@@ -30,6 +30,13 @@ the requested change is already present. If the key is unavailable, contact
 the [organization administrator](organisation.md#suspend-access-or-recover-from-a-problem).
 Personal projects are outside this key's scope.
 
+The [private project API](../contracts/private-project-materials.md) also
+supports editor messages, small attachments and personal drafts on eligible
+organization projects. Keep the opaque reference returned when you save.
+Searching or summarizing uses the text of one authorized message. Each
+execution checks current access, even if you submitted the request earlier.
+Only the author may reopen a draft, run a summary request or read its result.
+
 ## Lecture (optionnellement authentifiée)
 
 - `GET /manifesto/api/projects` applies current permissions and successful

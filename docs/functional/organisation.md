@@ -20,13 +20,16 @@ have an organization, [open its protection page](#open-an-existing-organization)
   connection with the platform operator first. Your company must keep the
   service, permissions and required key versions available.
 
-**What depends on this choice?** The names and descriptions of non-public
-organization projects, their history, authorized search and application
-backups. Authorized services can read the text in memory. Public labels and
-recovery information remain available to administrators during a key outage.
-Personal accounts, [passwords](identite.md#your-oodhive-password) and personal
-projects are independent. This coverage does not extend to an entire company
-directory, messaging, attachments or an external AI service.
+**What depends on this choice?** Non-public project names and descriptions,
+history, private project messages, small attachments, drafts, search indexes,
+local summary requests and results, and their application backups.
+Authorized services can read the data in memory for permitted processing.
+The [project editor API](../contracts/private-project-materials.md) describes
+the limits. The organization screen manages the key and its backups.
+Public labels and recovery information remain available to administrators
+during an outage. Personal accounts, [passwords](identite.md#your-oodhive-password)
+and personal projects are independent. This coverage excludes the company
+directory, external mailboxes and third-party inference.
 
 ## Create the organization
 

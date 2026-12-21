@@ -97,7 +97,7 @@ Edge profile, an Entra joined or hybrid joined device with a valid primary
 refresh token, and a tenant-specific application registration. Use the
 tenant's approved conditional access and browser policies. The provider
 decides whether to reuse device sign-in or show interactive authentication.
-See [Microsoft's device prerequisites](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-sso)
+See [Microsoft's Edge profile requirements](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-identity#sso-with-primary-refresh-token-prt)
 and [OIDC subject stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability).
 
 Keep the ordinary browser redirect. Do not send a Windows username, accept
@@ -113,6 +113,8 @@ factor and protected-resource decisions, without collecting tokens or device
 identifiers. The disposable Dex and SimpleSAMLphp peers exercise federation.
 They provide no Windows or Microsoft AD DS qualification. All Windows
 combinations remain unverified until a managed run is recorded.
+Use the [Microsoft qualification procedure](../guides/enterprise-setup.md#qualify-microsoft-profiles)
+to keep the device, sign-in and provisioning results separate.
 
 ### Provisioning status
 

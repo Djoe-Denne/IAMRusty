@@ -1,0 +1,6 @@
+type = "ad_ds"
+endpoint = "__AD_ENDPOINT__"
+people_dn = "ou=people,dc=example,dc=org"
+ca_file = "/run/work-connect/orion-ca.pem"
+search_account_guid = "__AD_READER__"
+search_password_file = "/run/work-connect/reader-password"

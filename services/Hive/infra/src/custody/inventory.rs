@@ -11,9 +11,11 @@ async fn dependencies(
     tx: &DatabaseTransaction,
     state: &Current,
 ) -> Result<Vec<Dependencies>, Fault> {
-    let rows = tx.query_all_raw(sql(
-        "WITH versions AS (
-           SELECT key_version, revision < max(revision) OVER (PARTITION BY object_id,purpose) AS historical
+    let rows = tx
+        .query_all_raw(sql(
+            "WITH versions AS (
+           SELECT key_version, purpose='project' AND
+                  revision < max(revision) OVER (PARTITION BY object_id,purpose) AS historical
            FROM hive_protected_records WHERE organization_id=$1
          ), totals AS (
            SELECT key_version, count(*) FILTER (WHERE NOT historical) AS live,
@@ -24,8 +26,11 @@ async fn dependencies(
          )
          SELECT key_version,coalesce(live,0) AS live,coalesce(historical,0) AS historical,
            coalesce(backups,0) AS backups FROM totals FULL JOIN copies USING(key_version)
-         ORDER BY key_version", [state.organization.into()],
-    )).await.map_err(storage)?;
+         ORDER BY key_version",
+            [state.organization.into()],
+        ))
+        .await
+        .map_err(storage)?;
     rows.into_iter()
         .map(|row| {
             let version = field(&row, "key_version")?;

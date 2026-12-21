@@ -4,7 +4,7 @@ title: Integrate Active Directory and LDAP sign-in
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
-updated_date: '2026-12-18T23:04:14Z'
+updated_date: '2026-12-21T00:22:16Z'
 labels:
   - enterprise
   - technical
@@ -50,4 +50,8 @@ LDAP continuation from 7fa50082 (partial). Backend k6 E2E: required for E1-E2. T
 Owner decision 2026-12-18: use a dedicated read-only search credential per Microsoft AD DS connection, rotated by the operator. Require scoped verified LDAPS, UPN or sAMAccountName selection, authentication bound to the immutable objectGUID and post-bind verification. No isolated Microsoft target is available. Actual AD DS E1/E2 remain blocked; preserve this qualification requirement separately from OpenLDAP.
 
 PR #142, qualified application head 7dddde39: [hosted k6 50403352576](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50403352576) passed 108/108 auth-work-ldap checks. E2 continuation and local factor checks, wrong password, disabled identity, linked outage without a session and independent password/TOTP fallback verified on deployed OpenLDAP. SAN restoration and both cleanup gates passed. E1 remains partially blocked: live rename and equal names across isolated OpenLDAP directories passed, but no isolated Microsoft AD DS target was available. The approved AD adapter and reader rotation tests are not Microsoft qualification. Repeat the directory cases against AD DS before closure.
+
+PR #162: Backend k6 E2E: required. E1–E2: Native ad_contract client checks pass with a temporary CA, both name forms, rename, disabled and out-of-scope identities, post-bind GUID change, SID mismatch, name-only refusal and reader rotation. The first hosted attempt stopped at bridge startup; the corrected template now requires the people OU. A real Microsoft DC is still required.
+
+PR #162, E1/E2. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed auth-work-ad-contract (68/68) and auth-work-ldap (217/217) on merge 35611763. The isolated LDAPS peer exercised the real WorkConnect client, explicit linking, GUID continuity across rename, UPN and short login, a changed GUID on the second lookup, same-name isolation, disabled and replacement accounts, outage and local MFA. A mutable name or mismatched SID was refused. E1 remains unverified on an actual Microsoft controller. Follow the isolated qualification procedure in docs/guides/enterprise-setup.md.
 <!-- SECTION:NOTES:END -->

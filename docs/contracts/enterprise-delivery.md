@@ -31,6 +31,29 @@ acceptance conditions.
   device claim is an authenticator. Require a managed browser and provider
   for acceptance, plus an interactive control.
 
+The [AD protocol fixture](../../ops/tests/k6/ci/ad_peer.py) only accepts
+run-owned synthetic identities. The [native integration tests](../../services/WorkConnect/tests/ad_contract.rs)
+run it on a loopback port with a temporary CA. The isolated k6 shard
+`enterprise-ad` uses the same protocol peer with separate sign-in and
+export credentials, a real Web bundle, IAM, OAuthConnect, WorkConnect and
+Hive. In particular, the mutable `DOMAIN\name` form of
+[Who Am I](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715)
+cannot substitute for the selected SID.
+
+On the AD shard, a separate Dex instance uses its synthetic upstream and
+skips the consent screen. The browser must complete the normal OIDC flow
+without entering a provider password. The exercise includes an unreachable
+provider, a separate password login, first-use refusal, explicit linking,
+local MFA and an organization access check. The OpenLDAP shard keeps
+interactive consent enabled. Neither environment supplies a Microsoft device
+identity or a managed Windows session.
+
+The [Playwright work-session journeys](../../web/e2e-login/work-session.spec.ts)
+simulate an automatic or interactive provider return, local MFA, first-use
+guidance and cancellation followed by password sign-in. The loopback Twin
+checks the operation proof and one-use return before admitting a synthetic
+account. Keep these results distinct from a managed Windows device run.
+
 **Backend k6 E2E: required** for 024–028 E1–3. Exercise the registered gateway,
 real Web application, IAM, OAuthConnect, bridge where applicable, independent
 providers, organization selection, first use, cancellation, local factors,
@@ -109,9 +132,10 @@ comment. The wording was corrected and all 25 local absence checks passed.
 
 - **032:** the creation API records one immutable choice and requires a
   successful key test before use. Manifesto stores only references for
-  private organization project text. Synthetic records exercise the storage
-  primitive for other categories. Independent messaging, attachments, vector
-  and AI processing and physical backups remain unverified.
+  private organization project text. [Project materials](private-project-materials.md)
+  add immutable messages, attachment chunks, drafts, search and local extractive
+  summaries. The custody shard separately checks the encrypted PostgreSQL
+  copy. Treat historical runs before this addition as project-text evidence only.
 - **033:** the isolated provider exercises organization-scoped references,
   refusal and preservation of the active binding. A failed alternative
   selection cannot displace the current key.
@@ -123,8 +147,9 @@ comment. The wording was corrected and all 25 local absence checks passed.
 - **035:** current checks gate protected reads, writes, search, deferred
   verification and isolated restoration. STORY-035.01 E2 covers immediate
   withdrawal, recovery, isolation, redacted audit and provider request
-  counts. The tests do not qualify a separate inference service or
-  production queue.
+  counts. The project processing check requires a fresh protected use when
+  executing an earlier request. A third-party inference service and production
+  queue remain outside the verified boundary.
 
 **Backend k6 E2E: required** on the updated candidate with an isolated provider.
 
@@ -143,6 +168,73 @@ checks. The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/r
 tested merge `8bbbcea2` with 557 checks passing. Both verified SAN
 restoration, independent cleanup and the final revision. The remaining
 Microsoft and independent data-service requirements stay open.
+
+### Deployed project materials and provider controls
+
+The [first six-shard campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666)
+qualified merge `35611763` (head `cc03367c`, base `15b088b7`) using the five
+artifacts from [CI attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50696293396).
+All 18 scenarios, 662 checks and 714 k6 HTTP requests passed. The six campaign
+identities were distinct. The browser sandbox receipts, SAN restoration,
+packaging cleanup, campaign cleanup and final PR revision check passed.
+The Web job separately recorded 122 unique Playwright passes in four shards
+with a simulated backend.
+
+- `auth-work-ad-contract` passed 68 checks. IAM retained one AD fixture link
+  and one automatic Dex link for the same employee, no provider credentials
+  and no additional account. The separate directory writer recorded two
+  sealed publications and one withdrawal after resumption. The independent
+  `auth-work-ldap` case passed 217 checks. The [Microsoft qualification
+  procedure](../guides/enterprise-setup.md#qualify-microsoft-profiles) still
+  requires the authorized controller, tenant and device.
+- `auth-organization-custody` passed 108 checks. The enterprise writer held
+  11 records for eight material purposes, 11 distinct wrapped keys and ten
+  material copies in the application backup. The second editor could read
+  the shared message and attachment. The draft, deferred job and answer
+  remained exclusive to the author. A real provider refusal blocked new
+  operations within an open session. Authorized processing resumed after
+  explicit restoration. Both command log witnesses and the isolated physical
+  restore passed. This run predates the additional editor checks for the two
+  platform modes.
+
+The [three-mode campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50702147225)
+passed all 682 checks and 755 HTTP requests across the same 18 scenarios
+on `3dfa82b5` (head `03edda08`, base `15b088b7`). The five application
+builds passed in [producer attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50700271533).
+That CI run separately failed during Chromium installation on Web shard 4,
+before the shard could execute. The earlier Web result applies to the
+unchanged Web source. The CI gate requires its own green result.
+
+The expanded custody case passed 128 checks. During enterprise refusal,
+both platform organizations stored and retrieved drafts and messages with
+attachments, searched protected indexes and generated local summaries. Hive
+verified two independent platform inventories and nine material copies in
+the shared snapshot. The application log checks covered individual queries
+and questions. The physical restore and all cleanup checks passed.
+The directory case recorded three successful connection tests, zero active
+sessions for both actors, a post-bind rename check and one interrupted
+export followed by an authoritative restart. The two Microsoft environments
+remain unverified.
+
+On 2026-12-21 the owner approved the revised organization creation
+confirmation for Carnet commun, Forge ouverte and Agora at 360 and 1280
+pixels. The six Chromium views used synthetic accounts and a simulated key
+provider. The confirmation explains that search and local summarization
+use the text of one authorized message.
+
+[CI 50706759747](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50706759747)
+and [k6 50708453388](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50708453388)
+passed on `794a9a87` (head `4c1b69bb`, base `15b088b7`). The four Playwright
+shards passed 122 distinct journeys. The six Kind shards passed 682 checks
+and 755 requests across 18 scenarios, including all 128 checks in the
+custody case. The five producer artifacts matched by ID and digest. SAN
+restoration, all twelve cleanup receipts and the final revision check passed.
+
+This closes the acceptance work for STORY-032, STORY-032.03 and STORY-035
+within the supported project scope. The owner requested that
+[PR #162](https://github.com/Djoe-Denne/IAMRusty/pull/162) remain open for
+the [Microsoft runs](../guides/enterprise-setup.md#qualify-microsoft-profiles)
+required by STORY-025, STORY-028 and STORY-029.
 
 ## Password verification and transport
 

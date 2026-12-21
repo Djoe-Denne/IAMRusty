@@ -17,6 +17,7 @@ apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Utilities
+base64.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 zeroize = "=1.8.2"

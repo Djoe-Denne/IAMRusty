@@ -15,13 +15,15 @@ from work_connect_peers import operator_phases
 sys.path.insert(0, str(ROOT / "ops/tests"))
 from custody.openbao import Authority, FixtureError
 from custody import password_authority
+from custody_backup import verify as verify_physical_backup
 
 IMAGE = "openbao/openbao:2.6.2@sha256:11fd73a2102cda9c55d5d881a8c3210303146a7ec1e8ac76f526e175c6d24641"
 PORT = 18451
 VERIFIER_PORT = 18453
 PHASES = ("project", "rotate", "pause-settlement", "resume-settlement",
           "refuse", "allow", "refuse-job", "allow-job",
-          "dedicated-v2", "dedicated-v3", "dedicated-loss")
+          "dedicated-v2", "dedicated-v3", "dedicated-loss", "editor-grant", "refuse-summary",
+          "shared-project", "allow-summary")
 MODES = ("shared", "dedicated", "enterprise")
 
 
@@ -248,10 +250,44 @@ def failure_observation(campaign):
     return "unavailable"
 
 
+def _trace_sources(campaign):
+    """Pin each run-owned service instance across the entire custody exercise."""
+    run = campaign.state["run_id"]
+    require(campaign.state.get("shard") == "enterprise-custody" and re.fullmatch(r"[a-f0-9]{32}", run)
+            and campaign.state["name"] == "k6-" + run, "E2E_CUSTODY_TRACE_SCOPE")
+    sources = {}
+    for service in ("hive", "manifesto"):
+        pod = campaign.pod("mesh-" + service)
+        status, = pod["status"]["containerStatuses"]
+        require(status["name"] == service and status["ready"] is True and status["restartCount"] == 0,
+                "E2E_CUSTODY_TRACE_RECEIVER")
+        sources[service] = (pod["metadata"]["name"], pod["metadata"]["uid"], status["containerID"])
+    return sources
+
+
+def _verify_traces(campaign, before):
+    """Keep raw logs in memory. Publish only the number of witnessed services."""
+    require(_trace_sources(campaign) == before, "E2E_CUSTODY_TRACE_CHANGED")
+    forbidden = (b"YWJjYWJj", b"vault:v", b"bao:v",
+                 campaign.directory_material.access.encode("ascii"), campaign.directory_material.content.encode("ascii"))
+    # Match the question by itself, including after query normalization.
+    private_text = (b"private-sentinel", b"blue absent", b"flowers", b"birds")
+    for service, command in (("hive", b"protect_project"), ("manifesto", b"private_project_content")):
+        raw = campaign.r.k(["logs", before[service][0], "-c", service, "--tail=-1"])
+        folded = raw.lower()
+        require(not any(marker in raw for marker in forbidden)
+                and not any(marker in folded for marker in private_text), "E2E_CUSTODY_TRACE_PRIVATE")
+        require(any(command in line and b"One-shot command completed" in line for line in raw.splitlines()),
+                "E2E_CUSTODY_TRACE_MISSING")
+    require(_trace_sources(campaign) == before, "E2E_CUSTODY_TRACE_CHANGED")
+    return len(before)
+
+
 def _effects(campaign, project, organization):
     database = campaign.state["values"]["database"]
     org = _uuid(organization)
     mixed = _uuid(campaign.work_tenants[1])
+    shared = _uuid(campaign.work_tenants[0])
     resource = _uuid(project)
     result = strict_json(campaign.sql(f"""SELECT json_build_object(
         'policies',(SELECT count(*) FROM hive_custody WHERE policy->>'phase'='ready'),
@@ -260,11 +296,35 @@ def _effects(campaign, project, organization):
                      AND project_id='{resource}' AND committed),
         'unsettled',(SELECT count(*) FROM hive_project_publications WHERE committed IS NULL),
         'prepared',(SELECT count(*) FROM hive_project_preparations),
+        'material_kinds',(SELECT count(DISTINCT purpose) FROM hive_protected_records
+                          WHERE organization_id='{org}' AND object_id='{resource}' AND purpose<>'project'),
+        'material_rows',(SELECT count(*) FROM hive_protected_records
+                         WHERE organization_id='{org}' AND object_id='{resource}' AND purpose<>'project'),
+        'material_keys',(SELECT count(DISTINCT wrapped) FROM hive_protected_records
+                         WHERE organization_id='{org}' AND object_id='{resource}' AND purpose<>'project'
+                         AND revision=2 AND key_version=2 AND position('private-sentinel'::bytea IN ciphertext)=0
+                         AND position('YWJjYWJj'::bytea IN ciphertext)=0 AND position('flowers'::bytea IN ciphertext)=0),
+        'material_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{org}'
+                           AND object_id='{resource}' AND purpose<>'project' AND key_version=2),
+        'platform_material_scopes',(SELECT count(*) FROM (
+            SELECT r.organization_id FROM hive_protected_records r JOIN hive_custody c USING (organization_id)
+            WHERE r.purpose<>'project' AND r.organization_id IN ('{shared}', '{mixed}')
+            GROUP BY r.organization_id HAVING count(*)=9 AND count(DISTINCT r.object_id)=1
+            AND count(DISTINCT r.purpose)=8 AND count(DISTINCT r.wrapped)=9 AND count(DISTINCT r.nonce)=9
+            AND bool_and(r.revision=0 AND r.reference::text=c.policy->'active'->>'reference'
+                AND r.key_version=(c.policy->'active'->>'version')::int
+                AND position('private-sentinel'::bytea IN r.ciphertext)=0
+                AND position('YWJjYWJj'::bytea IN r.ciphertext)=0
+                AND position('flowers'::bytea IN r.ciphertext)=0)
+        ) verified),
+        'shared_material_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{shared}'
+                                  AND purpose NOT IN ('project','backup_manifest') AND key_version=1),
         'discarded',(SELECT count(*) FROM hive_project_publications WHERE organization_id='{org}' AND NOT committed),
         'lost_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{mixed}' AND key_version=1),
         'moved_copies',(SELECT count(*) FROM hive_protected_copies WHERE organization_id='{mixed}' AND key_version=3),
         'lost_records',(SELECT count(*) FROM hive_protected_records WHERE organization_id='{mixed}' AND key_version=1),
-        'moved_records',(SELECT count(*) FROM hive_protected_records WHERE organization_id='{mixed}' AND key_version=3),
+        'moved_records',(SELECT count(*) FROM hive_protected_records WHERE organization_id='{mixed}'
+                         AND purpose='project' AND key_version=3),
         'fresh_keys',count(DISTINCT wrapped),
         'nonces',count(DISTINCT nonce),
         'rewrapped',count(*) FILTER (WHERE key_version=2 AND position('private-sentinel'::bytea IN ciphertext)=0),
@@ -388,6 +448,7 @@ def run(campaign, owner, case, expected):
         authority, origin = _deploy(campaign)
         references = _activate(campaign, authority, origin, tenants)
         _transport(campaign, origin)
+        traces = _trace_sources(campaign)
         project = None
 
         def apply(phase):
@@ -412,15 +473,24 @@ def run(campaign, owner, case, expected):
                 authority.rotate("test-dedicated")
             elif phase == "dedicated-loss":
                 _dedicated_loss(campaign, authority, tenants[1])
+            elif phase == "editor-grant":
+                campaign.require_projection(project, "member_added")
+            elif phase == "shared-project":
+                shared = _uuid(campaign.sql("SELECT id::text FROM projects WHERE owner_type='organization' "
+                    f"AND owner_id='{tenants[0]}'", "k6_" + run_id + "_manifesto", record_stage=False))
+                campaign.require_projection(shared, "project_created")
             else:
-                require(phase in ("allow", "refuse", "allow-job", "refuse-job"), "E2E_CUSTODY_ACTION")
-                authority.authorize("test-enterprise", phase in ("allow", "allow-job"))
+                require(phase in ("allow", "refuse", "allow-job", "refuse-job", "refuse-summary", "allow-summary"),
+                        "E2E_CUSTODY_ACTION")
+                authority.authorize("test-enterprise", phase in ("allow", "allow-job", "allow-summary"))
 
         with ExitStack() as fault, operator_phases(PHASES, apply, "E2E_CUSTODY_INCOMPLETE") as phases:
             campaign.scenario(case, browser_account={
                 "run_id": run_id, "owner": owner, "other": campaign.archive_admin,
                 "organizations": tenants, "references": references, "phases": phases})
         observed = _effects(campaign, project, tenants[2])
+        observed["redacted_services"] = _verify_traces(campaign, traces)
+        observed["physical_restore"] = verify_physical_backup(campaign, tenants[2])
         require(observed == expected and all(type(value) is int for value in observed.values()),
                 "E2E_CUSTODY_WRITER_EFFECTS")
         return observed

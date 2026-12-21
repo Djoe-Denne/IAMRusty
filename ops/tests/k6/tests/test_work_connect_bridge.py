@@ -302,6 +302,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(dex["staticClients"][0]["redirectURIs"], connectors["vega"]["redirect_uris"])
         self.assertTrue(dex["staticClients"][0]["secret"] == vendors["vega"]["client_secret"])
         self.assertTrue(dex["oauth2"]["pkce"]["enforce"])
+        self.assertFalse(dex["oauth2"]["skipApprovalScreen"])
         self.assertEqual(dex["oauth2"]["grantTypes"], ["authorization_code"])
         for field in ("client_secret", "hmac_secret"):
             self.assertEqual(len({vendor[field] for vendor in vendors.values()}), 5)
@@ -322,6 +323,39 @@ class BridgeTests(unittest.TestCase):
         for private in ("n" * 43, "a" * 43, vendors["nova"]["client_secret"], connectors["nova"]["hmac_secret"],
                         vendors["vega"]["client_secret"], "dex-private-key"):
             self.assertFalse(private in public)
+
+    @patch("work_connect_peers._leaf", return_value=("dex-test-cert", "dex-private-key"))
+    @patch("work_connect_peers.create_nova_directory")
+    def test_ad_contract_keeps_reader_and_automatic_provider_separate(self, provision_nova, _leaf):
+        import ad_lab
+        campaign = self.campaign
+        campaign.state["shard"] = "enterprise-ad"
+        primary = dict(PEERS, ldap_endpoint=f"ldaps://{NAME}-openldap.{NS}.svc.cluster.local:6360")
+        campaign.work_directory = (primary, "a" * 43)
+        campaign.receipt.side_effect = lambda kind, name: {"name": name, "uid": "owned"}
+        campaign.r.k.return_value = b'[{"name":"config"}]'
+        provision_nova.return_value = ({"ldap_endpoint": f"ldaps://{NAME}-nova-ldap.{NS}.svc.cluster.local:6360",
+                                        "ldap_ca": "second CA"}, "n" * 43)
+        base = {"development.toml": "", "k6.toml": ""}
+        seed = ad_lab.material()
+        peer = {"ldap_endpoint": f"ldaps://{NAME}-ad-contract.{NS}.svc.cluster.local:6360", "ldap_ca": "test CA"}
+        with patch.object(ad_lab, "deploy_peer", return_value=peer):
+            bridge.create_enterprise(campaign, primary, "00000000-0000-4000-8000-000000000001",
+                                     "00000000-0000-4000-8000-000000000002", base, base, ad_seed=seed)
+        mounts = dict(c.args for c in campaign.secret.call_args_list)
+        work = mounts[NAME + "-work-orion"]
+        provider = tomllib.loads(work["work-connect.toml"])["connections"][0]["provider"]
+        self.assertEqual(provider["people_dn"], "ou=people,dc=example,dc=org")
+        self.assertEqual(provider["type"], "ad_ds")
+        self.assertEqual(provider["endpoint"], peer["ldap_endpoint"])
+        self.assertTrue(work[Path(provider["search_password_file"]).name] == seed["reader_password"])
+        iam = tomllib.loads(mounts[NAME + "-iam-config-orion"]["k6.toml"])
+        self.assertEqual(iam["work_connections"][0]["protocol"], "ad")
+        dex = json.loads(mounts[NAME + "-dex"]["config.json"])
+        self.assertTrue(dex["oauth2"]["skipApprovalScreen"])
+        self.assertTrue(dex["oauth2"]["pkce"]["enforce"])
+        for value in (seed["password"], seed["reader_password"], seed["export_password"]):
+            self.assertFalse(value in str(iam) or value in str(dex))
 
     def test_refuse_before_provisioning(self):
         for origin in ("http://127.0.0.1:1234", "https://localhost:1234", ORIGIN + "/",

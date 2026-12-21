@@ -39,7 +39,7 @@ flowchart TD
     MergeCov["merge-coverage (pipeline.py aggregate)"]
     Sonar["sonar (SonarCloud Quality Gate)"]
     Status["status (reports.py status — required gate)"]
-    K6Shards["k6-e2e: 5 Parallel Kind Shards (--local-daemon)<br/>transport-oauth | browser-account | browser-protection | enterprise-custody | enterprise-ldap"]
+    K6Shards["k6-e2e: 6 Parallel Kind Shards (--local-daemon)<br/>transport-oauth | browser-account | browser-protection | enterprise-custody | enterprise-ldap | enterprise-ad"]
     K6Report["k6-e2e: report<br/>reporting.py merge-shards + project + Allure"]
 
     Plan --> Fmt
@@ -90,6 +90,16 @@ describes test assignment, complete inventory verification and coverage
 merging. When a new case exceeds the 32-test shard budget, add the next
 contiguous index to `web-e2e.strategy.matrix.shard` and run the
 [local shard commands](../../web/README.md#browser-journeys) with the new total.
+
+The Playwright shards, Web smoke job and k6 host-library step use the hosted
+Ubuntu 24.04 runner's [Ubuntu sources](https://ubuntu.com/server/docs/how-to/software/package-management/).
+The [step-local APT configuration](../../ops/ci/browser-apt.sh) also applies
+to the privileged shell that [Playwright starts for system dependencies](https://playwright.dev/docs/browsers#install-system-dependencies).
+It leaves the configured repositories and signature checks intact, excludes
+unrelated vendor feeds from these installs and is removed when the step exits.
+Keep the two source settings at the top level. APT
+[moves binary-specific subtrees into the root](https://github.com/Debian/apt/blob/2.7.14/apt-pkg/contrib/configuration.cc#L646-L697),
+including empty parent values that can clear the default `/` directory prefix.
 
 ### Weighted LPT sharding and batched `cargo llvm-cov`
 
@@ -155,33 +165,34 @@ Every cross-VM handoff in the framework follows the same four-step custody patte
   1. **Admission**:
      - On `push` (`master`), `artifacts.py` looks up all five `k6-binaries-*` artifacts from the **current** `(GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA)`.
      - On `/k6-e2e` PR qualification (`pr_qualification.py acquire`), the runner first verifies live collaborator write permission on the repository, resolves the PR's current `(head_sha, base_sha, merge_commit_sha)`, finds the newest successful `CI` run for `head_sha` whose artifacts attest `merge_commit_sha`, checks out `merge_commit_sha` into `.k6-pr-source` with `persist-credentials: false`, and verifies both git parents (`pr_qualification.py verify-tree`) before reading any file from `.k6-pr-source`.
-  2. **Parallel download (`artifacts.py:save_bundles`)**:
-     All role zip archives are fetched concurrently (`ThreadPoolExecutor`), verifying each zip's API `sha256:` digest before extraction and writing `selection.json`.
+   2. **Verified downloads (`artifacts.py:save_bundles`)**:
+      Each runner downloads one archive at a time and verifies its API `sha256:` digest before extraction. Two local workers can extract verified bundles while the next download runs. The runner writes `selection.json` only after all five inputs pass.
   3. **Parallel Docker build, ABI probes & same-VM `--local-daemon` handoff (`package.py`)**:
      `Packager` builds all four role container images (`iam`, `oauth`, `ext-authz`, `recovery`) and runs network-isolated (`--network none`) `ldd -v` ABI resolution probes concurrently across a thread pool (tracking every container/image ID under a lock in `docker-resources.jsonl`). On `k6-e2e.yml`, `package.py --local-daemon` records `"archive_mode": "local_daemon"` and each role's cryptographic `image_id` (`sha256:<64-hex>`) without serializing/hashing/reloading a 1.8 GB `images.tar.gz` tarball on the same VM (`k6-images.yml` retains streaming `gzip -1 -n` `images.tar.gz` archives for cross-run manual imports). `cleanup.py` proves probe container teardown, `image_input.py from_packaging` verifies `docker image inspect` matches every `image_id` and OCI revision label, and `campaign.py` loads all four images in a single `kind load docker-image` batch call.
 
-### Family D — 5-Shard Kind E2E Evidence, Mechanical Budgets & Non-Mutating Shard Merge (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
+### Family D — Kind E2E evidence, mechanical budgets and shard merge (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
 
-- **Why**: Splitting the 17-scenario catalogue across five balanced Kind VMs keeps every shard under `550s` timeout budget and `225` checks (enforced mechanically by `ops/ci/budget_check.py`), while skipping unused companion Deployments (`Hive`, `Telegraph`, `Manifesto`, `Sentinel-Sync`) and Chromium image builds on shards whose assigned cases do not use them.
+- **Why**: Splitting the 18-scenario catalogue across six Kind VMs keeps every shard within `550s` and `225` checks (enforced by `ops/ci/budget_check.py`). Shards skip unused companion deployments and Chromium image builds.
 - **Shard partitioning (`campaign.py:SHARD_ASSIGNMENTS` & `shard_cases`)**:
-  `jobs.e2e` fans out across five matrix shards (`fail-fast: false`), each provisioning its own isolated Kind cluster, ephemeral CA/PKI, and PostgreSQL 15 logical replication pair:
+  `jobs.e2e` fans out across six matrix shards (`fail-fast: false`), each provisioning its own isolated Kind cluster, ephemeral CA/PKI, and PostgreSQL 15 logical replication pair:
   - **`transport-oauth`** (`400s` / `70` checks, Chromium, no companions): `iam-health`, all three `auth-envoy-san-*` cases, `auth-oauth-browser`, and `work-connect-browser`.
   - **`browser-account`** (`395s` / `85` checks, HTTP-only, no companions): publishes `auth-browser-signup-setup`, then runs `auth-provider-link-email`, `auth-profile-email-request`, and `auth-profile-email-confirm`.
   - **`browser-protection`** (`420s` / `79` checks, HTTP-only, no companions): creates run-scoped accounts (`publish_case=False`), then runs `auth-browser-totp`, `auth-browser-password-binding` (owns `password_binding` writer checks), and `auth-browser-recovery-cutoff`.
-  - **`enterprise-custody`** (`505s` / `106` checks, HTTP-only, companions): creates run-scoped accounts (`publish_case=False`), then runs `auth-browser-logout`, `auth-work-organizations`, and `auth-organization-custody` (owns `custody` writer checks).
+  - **`enterprise-custody`** (`505s` / `163` checks, HTTP-only, companions): creates run-scoped accounts, then runs `auth-browser-logout`, `auth-work-organizations`, and `auth-organization-custody`. The parent checks three custody modes, two command log streams and a physical restore.
   - **`enterprise-ldap`** (`540s` / `217` checks, Chromium, companions): seeds run-scoped accounts, organizations, and directory peers privately (`publish_case=False`), then runs `auth-work-ldap` alone.
+  - **`enterprise-ad`** (`540s` / `68` checks, Chromium, companions): runs `auth-work-ad-contract` with a synthetic LDAPS protocol peer, an independent OpenLDAP control and automatic OIDC return through Dex. Keep the Microsoft device and domain controller verdicts separate.
 - **Mechanical CI shard-budget gate (`ops/ci/budget_check.py`)**:
   Runs offline in `ci.yml` (`plan` with `--rust-only` on every non-docs PR, and full gate in `infra-static`), `k6-e2e.yml`, `ops/tests/test_ci_budget.py`, and `.githooks/pre-commit`. Fails hard if any new k6 scenario is unassigned, any k6 shard exceeds `550s` or `225` checks, any single k6 case exceeds `540s` or `220` checks, `k6-e2e.yml` drifts from `campaign.SHARDS` or drops `--local-daemon`, any Rust coverage shard exceeds `320` LPT weight or `18` targets, or `ci.yml`/`ci-coverage.yml` regress DAG or `CARGO_BUILD_JOBS` invariants.
 - **Per-shard upload**:
   After `campaign.py clean` (`if: always()`), each shard uploads only the 12 allowlisted sanitized files under `campaign/public/` as `k6-e2e-shard-<shard>-<run_id>-<attempt>` (never private logs, kubeconfigs, TLS keys, cookies, or OAuth URLs), plus `k6-packaging-evidence-<shard>-<run_id>-<attempt>`.
 - **Non-mutating merge & projection (`jobs.report` -> `reporting.py merge-shards` & `project`)**:
   1. `jobs.report` (read-only permissions; verifies `.k6-pr-source` with `verify-tree` on PR runs) downloads `k6-e2e-shard-*-<run_id>-<attempt>` with `digest-mismatch: error`.
-  2. `reporting.py merge-shards` locates all three shards (`SHARDS`) and verifies:
+  2. `reporting.py merge-shards` locates all configured shards (`SHARDS`) and verifies:
      - Every shard is present exactly once and has a distinct 32-hex `run_id` and matching `selection.json`.
-     - All three shards attest identical harness, target, SDK, packaging revision, tools, producer run and attempt, five binary bundle identities and packaging input hashes. Each runner verifies its own image IDs before use. `shard_images` preserves those different local outputs in the merged provenance.
-     - All three shards passed `cleanup.json` (`status == "PASS"`, `owned_running == 0`, `errors == []`), `transport-oauth` recorded `restoration == "PASS"`, and every catalogue `cases/<case>.json` file is present on disk.
+     - All shards attest identical harness, target, SDK, packaging revision, tools, producer run and attempt, five binary bundle identities and packaging input hashes. Each runner verifies its own image IDs before use. `shard_images` preserves those different local outputs in the merged provenance.
+     - All shards passed `cleanup.json` (`status == "PASS"`, `owned_running == 0`, `errors == []`), `transport-oauth` recorded `restoration == "PASS"`, and every catalogue `cases/<case>.json` file is present on disk.
   3. **Crucial integrity invariant — zero raw receipt mutation**:
-     Each k6 summary (`cases/<case>.json`) and Chromium witness (`browser.json`) embeds the random 128-bit `run_id` generated by its own Kind shard VM. `merge_shards` copies `cases/<case>.json` and `browser.json` **untouched** and records a `case_run_ids: {case: shard_run_id}` map in the merged `report.json`. `reporting.py project` then validates each `cases/<case>.json` (`evidence.accept_summary`) and each Chromium sandbox witness (`browser_passed` for `auth-oauth-browser`, `work_connect`, and `ldap`) against `case_run_ids[case]`. Rewriting or forging a `run_id` is never performed.
+      Each k6 summary (`cases/<case>.json`) and Chromium witness embeds the random 128-bit `run_id` generated by its own Kind shard VM. `merge_shards` preserves each case receipt, combines the browser witnesses without changing their identities, and records a `case_run_ids: {case: shard_run_id}` map in the merged `report.json`. `reporting.py project` validates each summary (`evidence.accept_summary`) and each Chromium sandbox witness (`browser_passed` for OAuth, WorkConnect, LDAP and the AD contract) against `case_run_ids[case]`.
   4. `jobs.report` uploads the unified `k6-e2e-<run_id>-<attempt>` artifact and generates Allure 2.46.2 HTML, `status.json` and `badge.json` in `k6-e2e-report-<run_id>-<attempt>`. It retains diagnostics before enforcing both the matrix result and `steps.report.outputs.e2e_status == 'passed'`. A failed or incomplete projection prevents PR qualification.
 
 ---
@@ -209,7 +220,7 @@ PYTHONPATH=ops/ci:ops/tests python3 -B -m unittest discover -s ops/tests -p "tes
 PYTHONPATH=ops/ci:ops/tests python3 -B -m unittest discover -s ops/tests -p "test_infra_static.py" -v
 PYTHONPATH=ops/ci:ops/tests python3 -B -m unittest discover -s ops/tests -p "test_clippy*.py" -v
 
-# k6 bundle custody, parallel packaging, 3-shard partitioning, non-mutating shard merge, and PR admission
+# k6 bundle custody, parallel packaging, shard partitioning, non-mutating merge, and PR admission
 python3 -B -m unittest discover -s ops/tests/k6/tests -p "test_*.py"
 node --test ops/tests/k6/tests/*.test.cjs ops/tests/k6/tests/*.test.mjs
 ```

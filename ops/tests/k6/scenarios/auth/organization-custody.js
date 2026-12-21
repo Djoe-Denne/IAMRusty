@@ -12,7 +12,7 @@ const projectRoot = '/manifesto/api/projects';
 const modes = ['shared', 'dedicated', 'enterprise'];
 const phases = ['project', 'rotate', 'pause-settlement', 'resume-settlement',
   'refuse', 'allow', 'refuse-job', 'allow-job',
-  'dedicated-v2', 'dedicated-v3', 'dedicated-loss'];
+  'dedicated-v2', 'dedicated-v3', 'dedicated-loss', 'editor-grant', 'refuse-summary', 'shared-project', 'allow-summary'];
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
   && value !== '00000000-0000-0000-0000-000000000000';
 
@@ -147,7 +147,7 @@ async function project(first, second) {
   const list = await access.find();
   expect('authorized-search', list.status === 200 && noStore(list) && json(list)?.data?.length === 1
     && json(list).data[0].id === id && json(list).data[0].name === title);
-  return access;
+  return { ...access, id };
 }
 
 function checked(report, snapshot) {
@@ -266,6 +266,111 @@ async function partialLoss(second) {
   const survivor = await reads(second, id).read();
   expect('unaffected-project-still-readable', survivor.status === 200 && noStore(survivor)
     && json(survivor)?.name === 'Surviving dedicated content');
+  return id;
+}
+
+function editor(client, projectId) {
+  const path = `${projectRoot}/${projectId}/private-content`;
+  return async (name, body, status, verify = () => true) => {
+    const response = await client.resource('POST', path, body, name);
+    const data = json(response);
+    // RustyCog permission middleware returns an empty 403 before the handler.
+    // A project-author denial reaches the handler and must have its JSON error.
+    const emptyDenial = name === 'foreign-editor-denied' && response.status === 403 && response.body === '';
+    expect(name, response.status === status && noStore(response) && (emptyDenial || tokenless(response))
+      && (status === 200 ? verify(data) : !/private-sentinel|flowers|YWJj|wrapped|ciphertext/.test(response.body)));
+    return data;
+  };
+}
+
+async function exerciseEditor(client, id, revision, prefix) {
+  const request = editor(client, id);
+  const call = (name, ...args) => request(prefix + name, ...args);
+  const saved = value => value?.result === 'saved' && uuid(value.reference?.record) && value.reference.revision === revision;
+  const save = async (name, action) => (await call(name, action, 200, saved)).reference;
+  const draftAction = { action: 'save_draft', text: `draft-${prefix}${title}` };
+  const draft = await save('draft-saved', draftAction);
+  const draftRead = { action: 'read_draft', reference: draft };
+  await call('draft-read', draftRead, 200, value => value?.result === 'draft' && value.text === draftAction.text);
+  const post = { action: 'post_message', text: `${prefix}${title} arrived. Blue flowers opened. Birds left.`,
+    attachment: { name: `${prefix}${title}.txt`, data: 'YWJj'.repeat(300) } };
+  const reference = await save('message-saved', post);
+  const read = { action: 'read_message', reference };
+  await call('attachment-restored', read, 200, v => v?.result === 'message' && v.text === post.text
+    && v.attachment?.name === post.attachment.name && v.attachment.data === post.attachment.data);
+  const query = { action: 'search', reference, query: 'BLUE flowers' };
+  await call('encrypted-index-match', query, 200, v => v?.result === 'search' && v.matched === true);
+  const prepare = { action: 'prepare_summary', reference, question: 'flowers' };
+  const prompt = await save('summary-prepared', prepare);
+  const answer = await save('summary-generated', { action: 'run_summary', reference: prompt });
+  const output = { action: 'read_summary', reference: answer };
+  const correct = v => v?.result === 'summary' && v.text === 'Blue flowers opened.';
+  await call('summary-authorized', output, 200, correct);
+  return { call, save, draftAction, draftRead, post, read, query, prepare, prompt, output };
+}
+
+async function platformControls(first, second, dedicatedProject) {
+  // The enterprise provider remains unavailable throughout these operations.
+  const sharedProject = await create(first, shared, `shared-${title}`);
+  const id = json(sharedProject)?.id;
+  expect('shared-project-created', sharedProject.status === 201 && noStore(sharedProject) && uuid(id)
+    && json(sharedProject).owner_id === shared && json(sharedProject).name === `shared-${title}`);
+  advance('shared-project');
+  await exerciseEditor(first, id, 0, 'shared-');
+  await exerciseEditor(second, dedicatedProject, 0, 'dedicated-');
+  const report = admin(first, shared, 'shared');
+  const state = await report();
+  const snapshot = crypto.randomUUID();
+  const captured = await report('backup', { snapshot });
+  expect('shared-materials-snapshot', state.reference === fixture.references.shared && state.phase === 'ready'
+    && state.dependencies.some(d => d.version === 1 && d.live === 10 && d.historical === 0)
+    && captured.snapshots.some(s => s.id === snapshot && s.records === 10));
+  expect('shared-materials-snapshot-verified', checked(await report('check_backup', { snapshot }), snapshot));
+}
+
+async function materials(first, second, external, id, unrelated) {
+  const { call, save, draftAction, draftRead, post, read, query, prepare, prompt, output } =
+    await exerciseEditor(second, id, 2, '');
+  await editor(first, id)('foreign-editor-denied', read, 403);
+  await editor(second, unrelated)('cross-organization-record-denied',
+    { action: 'read_message', reference: { record: read.reference.record, revision: 0 } }, 503);
+  await call('purpose-substitution-denied', { action: 'read_message', reference: draftRead.reference }, 503);
+  await call('encrypted-index-miss', { ...query, query: 'blue absent' }, 200, v => v?.result === 'search' && v.matched === false);
+  const member = await second.resource('POST', `${projectRoot}/${id}/members`,
+    { user_id: fixture.owner.id, permission: 'write', resource: 'project' }, 'second-editor');
+  expect('second-editor-added', member.status === 201 && json(member)?.user_id === fixture.owner.id);
+  advance('editor-grant');
+  const collaborator = editor(first, id);
+  await collaborator('second-editor-can-read-message', read, 200,
+    v => v?.result === 'message' && v.text === post.text && v.attachment?.data === post.attachment.data);
+  for (const [name, action] of [['draft', draftRead], ['job', { action: 'run_summary', reference: prompt }], ['answer', output]]) {
+    const receipt = await collaborator(`second-editor-denied-${name}`, action, 403);
+    if (!receipt?.error?.includes('Author required')) throw new Error('EXPECTED_AUTHOR_DENIAL');
+  }
+  const pending = await save('distinct-pending-summary', { ...prepare, question: 'birds' });
+  const job = { action: 'run_summary', reference: pending };
+  const snapshot = crypto.randomUUID();
+  const captured = await external('backup', { snapshot });
+  expect('materials-snapshot', captured.snapshots.some(s => s.id === snapshot && s.records === 13));
+  expect('materials-snapshot-verified', checked(await external('check_backup', { snapshot }), snapshot));
+
+  // Only the encrypted job reference crosses the operator's withdrawal.
+  advance('refuse-summary');
+  await call('deferred-summary-denied', job, 503);
+  const state = await external();
+  expect('processing-provider-refused', state.phase === 'unavailable' && state.last_outcome === 'provider_refused');
+  for (const action of [draftRead, read, draftAction, post, query, prepare, output]) {
+    await call(`refused-${action.action.replace(/_/g, '-')}`, action, 503);
+  }
+  await platformControls(first, second, unrelated);
+  advance('allow-summary');
+  await call('summary-stays-closed', job, 503);
+  const restored = await external('restore');
+  expect('summary-positive-restoration', restored.phase === 'ready' && restored.last_outcome === 'passed');
+  const fresh = await save('resumed-summary-generated', job);
+  await call('resumed-summary-authorized', { ...output, reference: fresh }, 200,
+    v => v?.result === 'summary' && v.text === 'Birds left.' && fresh.record !== output.reference.record);
+  expect('materials-restore-rechecked', checked(await external('check_backup', { snapshot }), snapshot));
 }
 
 async function queuedVerification(external, snapshot) {
@@ -307,7 +412,8 @@ export default async function () {
   const final = await external();
   expect('dated-audit', ['verify', 'rotate', 'withdraw', 'restore', 'advance', 'read'].every(action =>
     final.history.some(row => row.operation === action && row.at && row.outcome)));
-  await partialLoss(second);
+  const survivor = await partialLoss(second);
+  await materials(first, second, external, access.id, survivor);
   expect('first-session-ended', logoutConfirmed(await first.logout('first-custody-end')));
   expect('second-session-ended', logoutConfirmed(await second.logout('second-custody-end')));
   contract.finish();

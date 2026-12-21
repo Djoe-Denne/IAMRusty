@@ -4,7 +4,7 @@ title: Support managed Windows SSO and its interactive fallback
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-20T00:44:34Z'
+updated_date: '2026-12-21T00:22:47Z'
 labels:
   - enterprise
   - technical
@@ -16,6 +16,7 @@ documentation:
   - docs/adr/0417-browser-only-platform-user-access.md
   - docs/contracts/enterprise-delivery.md
   - docs/services/work-connect.md
+  - docs/guides/enterprise-setup.md
 parent_task_id: STORY-028
 type: task
 ordinal: 62000
@@ -46,4 +47,8 @@ References: [Windows work sign-in](https://learn.microsoft.com/en-us/deployedge/
 Delivery baseline 17a686b8. Backend k6 E2E: required for all browser examples. The coordinated work registration uses the existing gateway and IAM checks. Qualification requires independent providers; managed Windows requires a separate authorized device.
 
 E1: recorded Windows 11, managed Edge, tenant-specific Entra registration and device policy requirements, deployment burden and evidence limits. E2 unverified: the available workstation is outside AD DS and no authorized managed identity environment has been provided.
+
+PR #162: Backend k6 E2E: required. E2: The five work-session Playwright cases use a stateful loopback Twin. Microsoft Edge on a managed Entra device and a separate interactive control are still required. No authorized managed environment was available.
+
+PR #162, E2. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) used the deployed authorization-code flow with a synthetic Dex upstream for automatic return and a separate interactive consent control. It verified a failed navigation, a distinct password attempt, first-use refusal, explicit linking, local MFA and unrelated access denial. Five Playwright work-session cases also passed on the stateful Twin. The device-specific result remains unverified: the approved managed Windows, Edge and Entra environment was unavailable. The operator procedure records separate evidence for both controls.
 <!-- SECTION:NOTES:END -->

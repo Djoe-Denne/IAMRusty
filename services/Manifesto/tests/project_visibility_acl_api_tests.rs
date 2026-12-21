@@ -13,6 +13,8 @@ mod custody;
 mod directory;
 #[path = "fixtures/mod.rs"]
 mod fixtures;
+#[path = "project_visibility_acl_api_tests/materials.rs"]
+mod materials;
 #[path = "project_visibility_acl_api_tests/protection.rs"]
 mod protection;
 

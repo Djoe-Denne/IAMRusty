@@ -6,6 +6,7 @@ pub use hive_application::command::directory::{ProjectAccess, ProjectDecision, P
 use hive_application::command::work_connection::WorkAdministrationHandler;
 use hive_application::usecase::directory_enrollment::DirectoryEnrollmentCoordinator;
 use hive_application::usecase::directory_policy::{DirectoryChecker, DirectoryPolicy, Peers};
+pub use hive_domain::port::custody::{MaterialPart, Purpose as MaterialPurpose};
 use hive_domain::port::directory::DirectoryClient;
 use hive_domain::port::service::directory_enrollment::IamEnrollmentFence;
 use hive_domain::port::work_connection::IamWorkConnectionClient;

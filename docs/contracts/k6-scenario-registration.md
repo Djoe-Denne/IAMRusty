@@ -41,7 +41,7 @@ IAM account, a platform session or effective organization access.
 observes each organization on Hive's writer and waits for publication and
 the corresponding Sentinel Sync receipt. It never writes an OpenFGA tuple.
 
-`auth-organization-custody` runs next on `enterprise-work`. Its two owners
+`auth-organization-custody` runs next on `enterprise-custody`. Its two owners
 use browser-bound project and administration requests. The parent owns a
 disposable Transit instance and a sequence of single-use operation tickets.
 For one revision only, a temporary check constraint blocks Hive confirmation.
@@ -49,10 +49,14 @@ The parent observes the pending record on both writers, releases the fault
 and requires reconciliation by the deployed dispatcher. It never edits the
 project or the delivery decision. The separate dedicated-key fixture verifies
 partial loss, rotation of surviving dependencies and refusal of an incomplete
-restore. The unified report requires this shard's exact integer counters.
+restore. During enterprise key refusal, both platform modes must complete
+independent material operations. Require the projected second editor, the
+three author-only denials, two application log witnesses and a verified
+physical copy of the encrypted inventory. The unified report requires this
+shard's exact integer counters.
 
-`auth-work-ldap` uses the `work-ldap` lifecycle after this case and the
-bridge pilot. It requires the compiled Web bundle, its own Chromium receipt
+`auth-work-ldap` uses the `work-ldap` lifecycle on `enterprise-ldap`.
+It requires the compiled Web bundle, its own Chromium receipt
 and a separate issuer for the actual IAM callbacks. Its HTTP request count
 covers independent administrator and provisioning clients and ordered, single-use fixture
 phase requests to the local campaign parent. Only the parent can modify the
@@ -65,8 +69,23 @@ private SCIM scopes and two sealed LDAP generations. An independent operator
 selects the exact immutable correlation only after the explicit link and
 SCIM creation. Require current refusals and positive controls on the same
 browser session and on a fresh alternate login. This lifecycle alone
-admits up to 256 named checks; all other cases remain capped at 128.
-Each declared check must still execute once and pass.
+admits up to 256 named checks in the catalogue parser; the stricter CI
+limit is 220 per case and 225 per shard. All other cases remain capped at
+128 in the parser. Each declared check must execute once and pass.
+
+`auth-work-ad-contract` runs on a separate `enterprise-ad` shard. It uses
+the same browser entry script with its own closed case ID, private input,
+one-use phase tickets, `AD_CONTRACT_BROWSER_EXECUTION` receipt and writer
+observations. Its run-owned synthetic LDAPS peer serves an AD-shaped sign-in
+and two independently sealed exports. The application, gateway, database
+writers, local factor, unrelated OpenLDAP authority and permission checks
+are live. The independent Dex issuer exercises an automatic return with a
+synthetic upstream. Require Test evidence for AD, LDAP and OIDC, the exact AD
+and OIDC account links, zero stored provider credentials, zero additional
+accounts and no live employee or operator session. Close each browser page
+before its context and require one completed iteration in addition to the
+named checks. A successful result qualifies this protocol fixture only. Record
+real Microsoft domain controller and managed Windows evidence separately.
 
 ## Standard scenario interface
 

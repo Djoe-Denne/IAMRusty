@@ -206,11 +206,37 @@ and three. It verifies the active writer version and both prior dependencies
 before retiring version one on this disposable key. The scenario requires
 version two's surviving record and backup copies to move to version three,
 preserves the permanent loss in the report, and refuses a complete restore.
-The case declares 71 checks and 135 HTTP requests.
-Never publish project text or provider material.
-This scenario covers application snapshots and project metadata; physical
-backup recovery and independent messaging or AI systems require separate
-qualification. See [the coverage matrix](../../../../docs/contracts/organization-custody.md).
+The case declares 128 checks and 247 HTTP requests. It exercises private
+project messages, attachment chunks, drafts, term indexes, embeddings,
+deferred summary execution and authorized retrieval. The operator revokes
+provider access after the first summary and before the next job starts.
+An initially unauthorized peer joins through the project membership API.
+After Sentinel Sync confirms the projection, that editor can read the message
+and attachment. The draft, deferred job and result remain exclusive to their
+author. The writer checks the eight purposes, record and key counts, and
+snapshot copies. During enterprise key refusal, repeat the editor operations
+under both platform modes, verify the shared snapshot and require the writer
+to attribute each set to its own current key and version. Never publish
+project text or provider material.
+
+For this shard, the RustyCog command registry emits informational events.
+The parent pins the Hive and Manifesto containers, requires a completion
+event for each protected command and checks their logs in memory for the
+synthetic text, attachment and credential markers. Missing events or a
+restarted container invalidate the check. The public result contains only
+the number of verified services. This covers the two application log streams
+at the selected levels and excludes infrastructure and third-party logs.
+
+On `enterprise-custody` only, the disposable PostgreSQL pod permits
+[local peer authentication for physical replication](https://www.postgresql.org/docs/15/auth-pg-hba-conf.html)
+by the PostgreSQL OS user. The parent checks the Pod, ReplicaSet and
+Deployment identities. It runs [pg_basebackup](https://www.postgresql.org/docs/15/app-pgbasebackup.html)
+and [pg_verifybackup](https://www.postgresql.org/docs/15/app-pgverifybackup.html)
+in a private temporary volume, starts the copy with only a private Unix
+socket and logical workers disabled, compares the encrypted inventory and
+stops the copy. No application connects to it and no old authorization is
+restored. Only the integer verdict leaves the parent. See the
+[coverage matrix](../../../../docs/contracts/organization-custody.md).
 
 ### LDAP, SAML and native OIDC session qualification
 
@@ -507,9 +533,11 @@ Only `push/master` calls the E2E automatically after the builds. Coverage and
 Sonar remain independent of this campaign. The PR comment is separate and
 opt-in; forks are not admitted.
 
-The automatic and PR-comment campaigns acquire all non-instrumented bundles in
-parallel (`artifacts.py:save_bundles` via `ThreadPoolExecutor`) from the **same
-CI run, attempt, and SHA**, including `recovery` from **Build (Monolith)** and
+The automatic and PR-comment campaigns acquire all non-instrumented bundles
+from the **same CI run, attempt, and SHA**. Each runner serializes
+[REST transfers](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#avoid-concurrent-requests)
+and overlaps local extraction of verified bundles with the next download.
+The inputs include `recovery` from **Build (Monolith)** and
 `web` from **Web (build and Envoy smoke)**. Each archive's GitHub API `sha256:`
 digest is verified before unzipping, followed by closed `aiforall.k6-binaries/v2`
 manifest and ELF checks. `package.py` builds the four role container images
@@ -540,24 +568,39 @@ reservations are the signed SAML response and assertion IDs. No unconsumed
 authorization code or pending browser proof should remain. A successful
 bridge test does not qualify the IAM enterprise sign-in journey.
 
-### Parallel 3-shard Kind matrix and non-mutating shard aggregation
+### Parallel Kind matrix and non-mutating shard aggregation
 
-`k6-e2e.yml` shards `jobs.e2e` across three parallel disposable Ubuntu/Kind VMs
+`k6-e2e.yml` shards `jobs.e2e` across six parallel disposable Ubuntu/Kind VMs
 (`strategy.matrix.shard`, `fail-fast: false`), partitioning `catalog.json` via
 `campaign.py:shard_cases`:
 
-- `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases
-  and `auth-oauth-browser`. This shard owns the SAN restoration proof
-  and receives new standard cases without an explicit assignment.
+- `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases,
+  `auth-oauth-browser` and the standalone `work-connect-browser` pilot.
+  This shard owns SAN restoration.
 - `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
   then runs `auth-provider-link-email`, `auth-profile-email-request`,
-  `auth-profile-email-confirm`, `auth-browser-totp`, `auth-browser-password-binding`
-  and `auth-browser-recovery-cutoff`. It owns the `password_binding` writer checks.
-- `enterprise-work`: creates its own accounts via the same signup API
-  (`publish_case=False`), then runs `auth-browser-logout`, `auth-work-organizations`,
-  `auth-organization-custody`, the standalone `work-connect-browser` Chromium
-  pilot and `auth-work-ldap` in catalogue order. The `custody` checks use
-  the organization owner created in this shard before any directory grants.
+  and `auth-profile-email-confirm`.
+- `browser-protection`: `auth-browser-totp`, `auth-browser-password-binding`
+  and `auth-browser-recovery-cutoff`. This shard owns the `password_binding` writer checks.
+- `enterprise-custody`: `auth-browser-logout`, `auth-work-organizations` and
+  `auth-organization-custody`, using the actual owner and its projected permissions.
+- `enterprise-ldap`: `auth-work-ldap` with independent OpenLDAP, SAML, OIDC,
+  sealed LDAP imports and SCIM provisioning.
+- `enterprise-ad`: `auth-work-ad-contract` with a disposable LDAPS protocol
+  peer (`ad_peer.py`), an independent OpenLDAP authority and a separate Dex
+  issuer configured for automatic return from a synthetic upstream. The parent
+  supplies only synthetic accounts. The reader bind, GUID bind, SID response,
+  recheck, explicit linking, local factor, imports, interrupted read, restart,
+  effective withdrawal and unrelated organization control all have separate
+  observations. The automatic return case requires an explicit link, local
+  MFA and a denial of unrelated access. An interrupted redirect preserves the
+  independent password option. The LDAP shard retains interactive Dex consent.
+  The parent requires successful Test results from all three authorities,
+  the two expected employee links, zero stored provider credentials, and
+  no open session for either the employee or the administrator. Only the
+  operator can change the peer phase. The AD and
+  OpenLDAP jobs require independent clusters and must have distinct browser
+  receipts. This campaign supplies no Windows device or Microsoft DC verdict.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as
@@ -565,7 +608,7 @@ allowlisted sanitized files under `campaign/public/` as
 `k6-packaging-evidence-<shard>-<run>-<attempt>`.
 
 A read-only downstream `jobs.report` job (which also runs `pr_qualification.py
-verify-tree` before reading `.k6-pr-source` on PR runs) downloads all three
+verify-tree` before reading `.k6-pr-source` on PR runs) downloads all six
 shard artifacts with `digest-mismatch: error` and invokes `reporting.py
 merge-shards`:
 
@@ -583,7 +626,7 @@ merge-shards`:
   original `run_id`, while the merged `report.json` records
   `case_run_ids: {case: shard_run_id}` so `reporting.py project` validates every
   k6 summary and Chromium sandbox witness (`auth-oauth-browser`, `work_connect`,
-  `ldap`) against its originating shard's `run_id`.
+  `ldap`, `ad_contract`) against its originating shard's `run_id`.
 - Uploads the unified `k6-e2e-<run>-<attempt>` campaign artifact, projects
   `k6-e2e-report-<run>-<attempt>` (Allure site, `status.json`, `badge.json`,
   and sanitized results, even when a shard failed so diagnostic reports remain
@@ -643,6 +686,8 @@ avant de définir ces variables ; leur présence seule ne prouve pas la version.
 
 ```text
 python -B -m unittest discover -s ops/tests/k6/tests -p "test_ci_*.py" -v
+python -B -m unittest discover -s ops/tests/k6/tests -p "test_work_connect*.py" -v
+node --test ops/tests/k6/tests/ad-browser.test.cjs ops/tests/k6/tests/custody-queue.test.cjs
 ```
 
 Les tests de rendu utilisent réellement Helm ; ceux du projecteur exécutent

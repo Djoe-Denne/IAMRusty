@@ -9,6 +9,26 @@ use uuid::Uuid;
 #[path = "../../../tests/fixtures/transit.rs"]
 mod fixture;
 
+#[tokio::test(start_paused = true)]
+async fn delayed_provider_is_cancelled_before_the_peer_deadline() {
+    use tokio::time::{Duration, Instant};
+
+    let (release, stalled) = tokio::sync::oneshot::channel();
+    let start = Instant::now();
+    let work = async move {
+        stalled.await.map_err(|_| Fault::Refused)?;
+        Ok(Vec::new())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(8), super::bounded_seal(work)).await;
+    assert!(matches!(result, Ok(Err(Fault::Unavailable))));
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    assert!(release.send(()).is_err(), "late completion must be dropped");
+    assert!(matches!(
+        super::bounded_seal(async { Err(Fault::Refused) }).await,
+        Err(Fault::Refused)
+    ));
+}
+
 #[test]
 fn choices_bind_one_explicit_key_and_never_adopt_another_organization() {
     let organization = Uuid::new_v4();

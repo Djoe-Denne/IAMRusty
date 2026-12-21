@@ -69,11 +69,11 @@ function Review({ creation }: Readonly<{ creation: Creation }>) {
         <Typography sx={{ mt: 2, fontWeight: 700 }}>{choice.name} · choix définitif</Typography>
         <Typography>{choice.detail}</Typography>
       </Paper>
-      <Typography>La clé devra être vérifiée avant tout enregistrement privé. Les noms et descriptions des projets,
-        leur historique et les sauvegardes applicatives dépendent de cette clé.</Typography>
-      <Typography>Les services autorisés peuvent lire les données en mémoire, notamment pour la recherche.
-        Ce choix n’autorise aucun partage externe. Messagerie, pièces jointes, brouillons, index persistants
-        et traitements par IA restent indisponibles pour ces contenus.</Typography>
+      <Typography>La clé doit être vérifiée avant tout enregistrement privé. Elle protège les noms et descriptions
+        des projets, leurs messages, pièces jointes et brouillons, ainsi que l’historique et les sauvegardes applicatives.</Typography>
+      <Typography>À votre demande, les services autorisés peuvent lire en mémoire le texte d’un message pour y
+        effectuer une recherche ou en produire un résumé local. Les index, les données de calcul, les demandes et les résumés dépendent aussi de la clé choisie.
+        Ce choix n’autorise aucun partage externe.</Typography>
       <Typography>En cas de retrait, les nouveaux accès sont bloqués. Les informations publiques, la référence,
         les versions et le journal d’administration restent accessibles pour le rétablissement.
         Les comptes personnels et les autres organisations restent indépendants.</Typography>

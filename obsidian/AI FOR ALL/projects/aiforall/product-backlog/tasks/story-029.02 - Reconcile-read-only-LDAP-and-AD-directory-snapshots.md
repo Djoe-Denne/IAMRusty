@@ -4,7 +4,7 @@ title: Reconcile read-only LDAP and AD directory snapshots
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-20T08:29:58Z'
+updated_date: '2026-12-21T00:22:31Z'
 labels:
   - enterprise
   - technical
@@ -62,4 +62,8 @@ The sealed export reader now has a separate AD DS path for binary identity, expl
 E2: auth-work-ldap on [65d896b0](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50595470325) temporarily removed the second sealed endpoint. The incomplete report preserved the published revision and group, showed zero withdrawals and retained prior access. The next complete pull after restoration established revision 2 and one effective withdrawal. The independent AD DS reader simulation also exercises resume from the identical seal. Actual Microsoft AD DS remains unqualified for E1. The hosted job's final base check requires a fresh run.
 
 Freshness correction: [50599380728](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50599380728) passed both jobs on c8708cc0. The interrupted second sealed read retained the old revision, group and access until a complete read. E1 remains open for an authorized Microsoft AD DS fixture.
+
+PR #162: Backend k6 E2E: required. E1–E2: The native client follows the sealed LDAPS projection through a disconnect and an explicit same-GUID rename and deactivation. Direct membership disappears and the primary group remains. No writes are accepted by the fixture. The real Microsoft deployment remains Unverified.
+
+PR #162, E1/E2. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed two sealed publications, an interrupted second read, retention of the prior grant and exactly one withdrawal after resumption in auth-work-ad-contract. Read-only synthetic AD responses include a stable GUID, renamed person, group change, primary group and explicit deactivation. The independent OpenLDAP and SCIM campaign passed. A live Microsoft AD DS export and directory audit remain required for E1; see docs/guides/enterprise-setup.md.
 <!-- SECTION:NOTES:END -->

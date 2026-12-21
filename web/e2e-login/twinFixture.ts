@@ -9,6 +9,7 @@ type Seed = {
   account?: { id: string; email: string; mfaRequired: boolean; totpCode: string };
   passwordAvailable?: boolean;
   interruptDirectory?: "enroll" | "check_withdrawal";
+  workLogin?: "linked" | "factor" | "cancelled" | "unlinked";
 };
 
 // Each Playwright shard owns a separate Twin. Reset before each journey and

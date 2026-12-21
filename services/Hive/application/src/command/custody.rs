@@ -3,7 +3,7 @@
 use crate::usecase::directory_policy::DirectoryPolicy;
 use async_trait::async_trait;
 use hive_domain::port::{
-    custody::{Action, Custody, Fault, Purpose, Report, Scope},
+    custody::{Action, Custody, Fault, MaterialPart, Purpose, Report, Scope},
     directory::Verdict,
     repository::directory_enrollment::EnrollmentError,
 };
@@ -84,14 +84,31 @@ pub enum ProjectOperation {
     Prepare { record: Uuid, payload: String },
     Settle { record: Uuid, committed: bool },
     Recover { record: Uuid },
+    Append { parts: Vec<MaterialPart> },
+    ReadPart { record: Uuid, purpose: Purpose },
 }
 
 #[derive(Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum ProjectResult {
-    Prepared { record: Uuid },
-    Settled { record: Uuid, committed: bool },
-    Recovered { payload: String },
+    Prepared {
+        record: Uuid,
+    },
+    Settled {
+        record: Uuid,
+        committed: bool,
+    },
+    Recovered {
+        payload: String,
+    },
+    Appended {
+        records: Vec<Uuid>,
+    },
+    Part {
+        record: Uuid,
+        purpose: Purpose,
+        payload: String,
+    },
 }
 
 pub struct ProjectCommand(Uuid, ProjectRequest);
@@ -121,12 +138,16 @@ impl Command for ProjectCommand {
     }
     fn validate(&self) -> Result<(), CommandError> {
         validate(&self.1.actor, self.1.organization)?;
-        let record = match &self.1.operation {
+        let valid = match &self.1.operation {
             ProjectOperation::Prepare { record, .. }
             | ProjectOperation::Settle { record, .. }
-            | ProjectOperation::Recover { record } => record,
+            | ProjectOperation::Recover { record } => !record.is_nil(),
+            ProjectOperation::Append { parts } => MaterialPart::valid_batch(parts),
+            ProjectOperation::ReadPart { record, purpose } => {
+                !record.is_nil() && purpose.project_material()
+            }
         };
-        if self.1.project.is_nil() || self.1.revision < 0 || record.is_nil() {
+        if self.1.project.is_nil() || self.1.revision < 0 || !valid {
             return Err(CommandError::validation(
                 "invalid_project",
                 "Invalid project",
@@ -244,6 +265,37 @@ impl CommandHandler<ProjectCommand> for CustodyHandler {
                     .map_err(|_| failure(Fault::Integrity))?
                     .to_owned();
                 Ok(ProjectResult::Recovered { payload })
+            }
+            ProjectOperation::Append { parts } => {
+                self.check(organization, &actor, Some(project), Permission::Write)
+                    .await?;
+                self.store
+                    .append_materials(scope, &parts)
+                    .await
+                    .map_err(failure)?;
+                Ok(ProjectResult::Appended {
+                    records: parts.iter().map(|part| part.record).collect(),
+                })
+            }
+            ProjectOperation::ReadPart { record, purpose } => {
+                if !purpose.project_material() {
+                    return Err(failure(Fault::Denied));
+                }
+                self.check(organization, &actor, Some(project), Permission::Read)
+                    .await?;
+                let clear = self
+                    .store
+                    .recover(Scope { purpose, ..scope }, record)
+                    .await
+                    .map_err(failure)?;
+                let payload = std::str::from_utf8(&clear)
+                    .map_err(|_| failure(Fault::Integrity))?
+                    .to_owned();
+                Ok(ProjectResult::Part {
+                    record,
+                    purpose,
+                    payload,
+                })
             }
         }
     }

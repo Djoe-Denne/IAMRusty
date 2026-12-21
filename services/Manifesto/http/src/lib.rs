@@ -141,6 +141,12 @@ fn attach_project_routes(builder: RouteBuilder) -> RouteBuilder {
         // Authenticated project routes
         .post("/api/projects", create_project)
         .authenticated()
+        .post(
+            "/api/projects/{project_id}/private-content",
+            private_project_content,
+        )
+        .authenticated()
+        .with_permission_on_param(Permission::Write, "project", "project_id")
         .put("/api/projects/{project_id}", update_project)
         .authenticated()
         .with_permission_on(Permission::Write, "project")
