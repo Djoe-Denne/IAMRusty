@@ -11,6 +11,7 @@ import ad_peer as peer
 import ad_lab
 import campaign_browser
 import evidence
+from binaries import Refused
 
 
 def uid(n):
@@ -70,6 +71,21 @@ class DirectoryContract(unittest.TestCase):
         self.assertNotEqual(self.seed["reader_password"], self.seed["password"])
         with self.assertRaises(ValueError):
             ad_lab.manifest(binding, self.seed, 3)
+
+    def test_wire_receipt_requires_post_bind_rename_and_ordered_generation_restart(self):
+        events = ["short", "upn", "rechecked-initial", "invalid-bind", "rechecked-renamed", "absent-disabled",
+                  "who-mutable", "who-mismatch", "guid-changed", "rechecked-recreated", "absent-moved", "outage",
+                  "rechecked-restored", "complete-1", "interrupted", "complete-2"]
+        ad_lab.verify_peer(events)
+        for event in events:
+            with self.subTest(missing=event), self.assertRaisesRegex(Refused, "E2E_AD_WIRE"):
+                ad_lab.verify_peer([value for value in events if value != event])
+        for extra in ("unexpected-operation", "guid-changed"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(Refused, "E2E_AD_WIRE"):
+                ad_lab.verify_peer([*events, extra])
+        for wrong in (events[::-1], [*events, "complete-2"], [*events, "interrupted"]):
+            with self.assertRaisesRegex(Refused, "E2E_AD_RESTART"):
+                ad_lab.verify_peer(wrong)
 
     def test_operator_sequence_and_browser_evidence_belong_to_the_ad_case(self):
         case = evidence.CATALOG[evidence.AD_CASE]

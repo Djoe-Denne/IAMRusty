@@ -71,30 +71,38 @@ def exports(campaign, binding, seed):
 
 def verify_peer(events):
     """Require both the provider evidence and the second lookup by the original reader."""
-    required = {"short", "upn", "rechecked-initial", "rechecked-restored", "absent-disabled", "absent-moved",
-                "who-mutable", "who-mismatch", "guid-changed", "rechecked-recreated", "outage", "interrupted",
-                "complete-1", "complete-2", "invalid-bind"}
-    require(required <= set(events) and "unexpected-operation" not in events, "E2E_AD_WIRE")
+    required = {"short", "upn", "rechecked-initial", "rechecked-renamed", "rechecked-restored",
+                "absent-disabled", "absent-moved", "who-mutable", "who-mismatch", "guid-changed",
+                "rechecked-recreated", "outage", "interrupted", "complete-1", "complete-2", "invalid-bind"}
+    require(required <= set(events) and "unexpected-operation" not in events
+            and events.count("guid-changed") == 1, "E2E_AD_WIRE")
     require(all(events.count(name) == 1 for name in ("interrupted", "complete-1", "complete-2"))
             and events.index("complete-1") < events.index("interrupted") < events.index("complete-2"),
             "E2E_AD_RESTART")
 
 
-def observe(campaign, lab, employee, slot, users):
+def observe(campaign, lab, employee, administrator, slot, users):
     db = campaign.state["values"]["database"]
     subject = _uuid(employee["id"])
+    operator = _uuid(administrator["id"])
+    primary = _uuid(slot["connection"])
+    other = _uuid(slot["second"]["connection"])
+    oidc = _uuid(slot["oidc"]["connection"])
     result = strict_json(campaign.sql(f"""SELECT json_build_object(
         'links', count(*) FILTER (WHERE user_id='{subject}' AND provider='orion'
-                                 AND work_connection_id='{_uuid(slot["connection"])}'),
+                                 AND work_connection_id='{primary}'),
         'oidc_links', count(*) FILTER (WHERE user_id='{subject}' AND provider='vega'
-                                      AND work_connection_id='{_uuid(slot["oidc"]["connection"])}'),
+                                      AND work_connection_id='{oidc}'),
+        'tested_authorities', (SELECT count(DISTINCT h.connection_id) FROM iam_work_connection_test_results r
+                               JOIN iam_work_connection_history h USING(test_id)
+                               WHERE r.passed AND h.connection_id IN ('{primary}','{other}','{oidc}')),
         'credentials', count(*) FILTER (WHERE access_token IS NOT NULL OR refresh_token IS NOT NULL),
         'total_links', count(*),
         'users_delta', (SELECT count(*) FROM users) - {users},
         'open_sessions', (SELECT count(*) FROM iam_browser_states WHERE kind='session' AND NOT terminated
-                          AND user_id='{subject}'),
+                          AND user_id IN ('{subject}','{operator}')),
         'factors', (SELECT count(*) FROM totp_credentials WHERE user_id='{subject}' AND last_used_step IS NOT NULL)
-        ) FROM provider_tokens WHERE provider IN ('orion','nova','vega')""", db))
+        ) FROM provider_tokens WHERE provider IN ('orion','nova','vega','lyra','altair')""", db))
     result.update(lab.effects())
     result["outstanding"] = int(campaign.sql("SELECT count(*) FROM work_connect_proofs WHERE payload IS NOT NULL",
                                            db + "_orion"))
@@ -115,6 +123,7 @@ def run(campaign, accounts, case, expected):
     lab = DirectoryLab(campaign, campaign.work_tenants, slot, ad_seed=seed)
     peer = _DirectoryEndpoint(campaign, AD_PEER)
     employee = accounts["owner-attested"]
+    administrator = accounts["auth-browser-logout"]
     users = int(campaign.sql("SELECT count(*) FROM users", state["values"]["database"]))
     scope = lab.bindings[0]["scope"]
 
@@ -137,12 +146,12 @@ def run(campaign, accounts, case, expected):
     path = campaign.root / "private/work-ad-fixture.json"
     require(not path.exists() and not path.is_symlink(), "E2E_AD_REPLAY")
     with operator_phases(PHASES, advance, "E2E_AD_PHASES") as phases:
-        write_json(path, dict(run_id=state["run_id"], owner=employee, administrator=accounts["auth-browser-logout"],
+        write_json(path, dict(run_id=state["run_id"], owner=employee, administrator=administrator,
                               organization=organization, other=other, directory_password=seed["password"],
                               directory_phases=phases, source=dict(binding_id=scope["population"], profile_id=scope["source"]),
                               **{k: slot[k] for k in ("registration", "connection", "issuer", "second", "oidc")}))
         campaign.scenario(case)
     verify_peer(peer._exec("cat", "/run/ad/events").decode("ascii").splitlines())
-    result = observe(campaign, lab, employee, slot, users)
+    result = observe(campaign, lab, employee, administrator, slot, users)
     require(result == expected and all(type(value) is int for value in result.values()), "E2E_AD_EFFECTS")
     return result

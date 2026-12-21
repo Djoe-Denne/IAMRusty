@@ -27,7 +27,8 @@ CUSTODY_CORRELATION = dict(policies=3, versions=3, fresh_keys=3, nonces=3, rewra
                            platform_material_scopes=2, shared_material_copies=9, redacted_services=2, physical_restore=1)
 LDAP_CASE = "auth-work-ldap"
 AD_CASE = "auth-work-ad-contract"
-AD_CORRELATION = dict(links=1, oidc_links=1, total_links=2, credentials=0, users_delta=0, open_sessions=0, factors=1,
+AD_CORRELATION = dict(links=1, oidc_links=1, total_links=2, tested_authorities=3,
+                      credentials=0, users_delta=0, open_sessions=0, factors=1,
                       managed_sources=1, confirmed_targets=1, sealed_publications=2, withdrawals=1,
                       recoveries=0, admin_permits=0, scim_changes=0, outstanding=0)
 LDAP_CORRELATION = dict(links=1, nova_links=1, saml_links=1, oidc_links=1, archive_links=1, total_links=5, credentials=0,

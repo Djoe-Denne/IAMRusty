@@ -555,6 +555,12 @@ jobs:
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_pki.py' -v
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_companions.py' -v
           python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_browser_signup_fixture.py' -v
+      - name: Verify isolated directory and custody fixtures offline
+        run: |
+          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_ad_contract.py' -v
+          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_directory_lab.py' -v
+          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_ci_custody_lab.py' -v
+          python3 -B -m unittest discover -s ops/tests/k6/tests -p 'test_work_connect*.py' -v
       - name: Browser k6 scenario unit checks in Node (not E2E)
         run: node --test ops/tests/k6/tests/*.test.cjs ops/tests/k6/tests/*.test.mjs
 

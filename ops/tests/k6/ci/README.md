@@ -595,7 +595,10 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   observations. The automatic return case requires an explicit link, local
   MFA and a denial of unrelated access. An interrupted redirect preserves the
   independent password option. The LDAP shard retains interactive Dex consent.
-  Only the operator can change the peer phase. The AD and
+  The parent requires successful Test results from all three authorities,
+  the two expected employee links, zero stored provider credentials, and
+  no open session for either the employee or the administrator. Only the
+  operator can change the peer phase. The AD and
   OpenLDAP jobs require independent clusters and must have distinct browser
   receipts. This campaign supplies no Windows device or Microsoft DC verdict.
 
@@ -683,6 +686,8 @@ avant de définir ces variables ; leur présence seule ne prouve pas la version.
 
 ```text
 python -B -m unittest discover -s ops/tests/k6/tests -p "test_ci_*.py" -v
+python -B -m unittest discover -s ops/tests/k6/tests -p "test_work_connect*.py" -v
+node --test ops/tests/k6/tests/ad-browser.test.cjs ops/tests/k6/tests/custody-queue.test.cjs
 ```
 
 Les tests de rendu utilisent réellement Helm ; ceux du projecteur exécutent

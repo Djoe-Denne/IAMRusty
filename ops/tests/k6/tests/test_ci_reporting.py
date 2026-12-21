@@ -310,7 +310,8 @@ class ReportingTests(unittest.TestCase):
         for failure in ("missing", "substituted", "cleanup", "missing-writer", "one-reservation", "boolean",
                          "bridge-for-ldap", "extra-grant", "retained-credential", "ldap-for-ad",
                          "ad-missing-withdrawal", "ad-boolean", "ad-open-session", "restore-bypassed",
-                          "materials-unverified", "missing-material-key", "partial-logs", "missing-auto-link"):
+                          "materials-unverified", "missing-material-key", "partial-logs", "missing-auto-link",
+                          "untested-authority"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 source = root / "source"
@@ -340,6 +341,8 @@ class ReportingTests(unittest.TestCase):
                     correlation["ad_contract"]["open_sessions"] = 1
                 elif failure == "missing-auto-link":
                     correlation["ad_contract"]["oidc_links"] = 0
+                elif failure == "untested-authority":
+                    correlation["ad_contract"]["tested_authorities"] = 2
                 elif failure == "partial-logs":
                     correlation["custody"]["redacted_services"] = 1
                 elif failure == "restore-bypassed":
