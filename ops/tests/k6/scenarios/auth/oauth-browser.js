@@ -12,7 +12,8 @@ const origin = target.origin;
 const sessionName = '__Host-oodhive_session';
 const oauthName = '__Host-iam-oauth-browser';
 const entryGauges = observationGauges('oauth_entry', ['status', 'navigation', 'expected_url']);
-const entryOutcomes = ['response', 'timeout', 'certificate', 'connection', 'protocol', 'other'];
+const entryOutcomes = ['response', 'timeout', 'certificate', 'connection', 'protocol', 'other',
+  'refused', 'reset', 'closed', 'empty'];
 const logoutGauges = observationGauges('oauth_test_logout', ['phase', 'status', 'no_store']);
 const logoutPhases = { origin: 1, final: 2 };
 const logoutPhaseNames = Object.fromEntries(
@@ -46,7 +47,11 @@ function navigationFailure(error) {
   const message = String(error);
   if (/timeout|timed out/i.test(message)) return 'timeout';
   if (/ERR_CERT_|certificate/i.test(message)) return 'certificate';
-  if (/ERR_CONNECTION_|ERR_EMPTY_RESPONSE|connection (closed|reset|refused)/i.test(message)) return 'connection';
+  if (/ERR_CONNECTION_REFUSED|connection refused/i.test(message)) return 'refused';
+  if (/ERR_CONNECTION_RESET|connection reset/i.test(message)) return 'reset';
+  if (/ERR_CONNECTION_CLOSED|connection closed/i.test(message)) return 'closed';
+  if (/ERR_EMPTY_RESPONSE/i.test(message)) return 'empty';
+  if (/ERR_CONNECTION_/i.test(message)) return 'connection';
   if (/ERR_(?:HTTP2|SSL)_PROTOCOL_ERROR/i.test(message)) return 'protocol';
   return 'other';
 }

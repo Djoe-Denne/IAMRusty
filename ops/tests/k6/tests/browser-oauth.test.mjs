@@ -323,7 +323,7 @@ test('linked sign-in checks both originating page and direct home through the sa
   const failure = module.handleSummary({ metrics: Object.fromEntries([...metricValues].map(([name, metric]) =>
     [name, { values: { value: metric.value } }])) });
   assert.deepEqual(JSON.parse(failure['offline-only.entry.json']), {
-    case: 'auth-oauth-browser', run_id: 'a'.repeat(32), status: 0, expected_url: false, navigation: 'connection',
+    case: 'auth-oauth-browser', run_id: 'a'.repeat(32), status: 0, expected_url: false, navigation: 'refused',
   });
   assert.ok(!JSON.stringify(failure).includes('private-sentinel'));
 });

@@ -259,7 +259,8 @@ def read_cutoff_observation(path, run_id, case):
 
 def read_entry_observation(path, run_id, case):
     value = read_response_receipt(path, run_id, case, {"navigation", "expected_url"})
-    outcomes = ("response", "timeout", "certificate", "connection", "protocol", "other")
+    outcomes = ("response", "timeout", "certificate", "connection", "protocol", "other",
+                "refused", "reset", "closed", "empty")
     if value is None or value["navigation"] not in outcomes or type(value["expected_url"]) is not bool:
         return None
     return value
@@ -531,24 +532,63 @@ class Campaign:
                          "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1",
                          "--file", "-"], stdin=(script + "\n").encode("utf-8")).decode().strip()
 
-    def forward(self, role, local, remote):
+    def forward(self, role, local, remote, *, phase=None):
         pod = self.pod(role)
+        if phase is not None:
+            require((phase, role, local, remote) == ("oauth", "envoy", 18443, 10000)
+                    and pod["metadata"]["uid"] == self.state["edge_identity"][0], "E2E_FORWARD_TARGET")
         args = [self.state["tools"]["kubectl"]["path"], "--kubeconfig", self.state["kubeconfig"],
                 "--context", "kind-" + self.state["cluster"], "--namespace", NS, "port-forward",
                 "--address", "127.0.0.1", "pod/" + pod["metadata"]["name"], f"{local}:{remote}"]
-        stream = (self.root / "private" / f"forward-{local}.log").open("wb")
-        process = subprocess.Popen(args, env=self.r.env(), stdout=stream, stderr=stream, start_new_session=True)
-        stream.close()
-        self.r.track_process(process, "port-forward-" + str(local))
+        suffix = "-oauth" if phase else ""
+        log = self.root / "private" / f"forward-{local}{suffix}.log"
+        with log.open("xb" if phase else "wb") as stream:
+            process = subprocess.Popen(args, env=self.r.env(), stdout=stream, stderr=stream, start_new_session=True)
+        self.r.track_process(process, f"port-forward-{local}{suffix}")
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             require(process.poll() is None, "E2E_FORWARD_EXITED")
+            if phase:
+                # An unrelated listener on the local port is not readiness.
+                with log.open("rb") as stream:
+                    bound = b"Forwarding from 127.0.0.1:18443 -> 10000" in stream.read(4096).splitlines()
+                if not bound:
+                    time.sleep(0.1)
+                    continue
             try:
                 with socket.create_connection(("127.0.0.1", local), timeout=0.3):
-                    return
+                    return process
             except OSError:
                 time.sleep(0.1)
         raise Refused("E2E_FORWARD_TIMEOUT")
+
+    def prepare_oauth_forward(self):
+        """Recover only a confirmed loss of this job's tunnel between completed cases."""
+        state = self.state
+        require("oauth_forward" not in state and "auth-oauth-browser" not in state["completed_cases"]
+                and "edge-request-limits" in state["completed_cases"] and state["restoration"] == "PASS"
+                and not (self.root / "private/cases/auth-oauth-browser.attempt").exists(),
+                "E2E_OAUTH_FORWARD_ORDER")
+        require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
+        code = self.ingress.poll()
+        if code is None:
+            state["oauth_forward"] = "live"
+            return
+        # kubectl v1.37 closes the shared stream on a forwarding error.
+        # A failed k6 check or a different child failure is never retried.
+        log = self.root / "private/forward-18443.log"
+        require(code == 1 and log.is_file() and not log.is_symlink(), "E2E_FORWARD_EXITED")
+        with log.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
+            lost = stream.read(4096).splitlines()[-1:] == [b"error: lost connection to pod"]
+        require(lost, "E2E_FORWARD_EXITED")
+        state["oauth_forward"] = "replacing_lost_tunnel"
+        self.r.save()
+        self.ingress = self.forward("envoy", 18443, 10000, phase="oauth")
+        status, _ = self.http("https://127.0.0.1:18443/login")
+        require(status == 200 and self.ingress.poll() is None, "E2E_OAUTH_ENTRY_UNAVAILABLE")
+        require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
+        state["oauth_forward"] = "replaced_lost_tunnel"
 
     def http(self, url, *, method="GET", payload=None):
         allowed = ("http://127.0.0.1:19901/", "https://localhost:18445/", "https://127.0.0.1:18443/")
@@ -870,6 +910,9 @@ class Campaign:
                 self.state["chromium_diagnostic"] = browser_profile.private_log_diagnostic(output / "private/chromium.log")
             process = {"exit": child.code, "cleanup": child.cleanup,
                 "sandbox": child.sandbox if is_browser else None, "renderer_observed": child.renderer_observed if is_browser else None}
+            if case == "auth-oauth-browser" and self.state.get("oauth_forward") in ("live", "replaced_lost_tunnel"):
+                process["ingress_forward"] = self.state["oauth_forward"]
+                process["ingress_alive_after_case"] = self.ingress.poll() is None
             if case not in self.state["completed_cases"]:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
                                if child.cleanup is True else {"summary_status": "not_collected"})
@@ -1100,7 +1143,7 @@ class Campaign:
             self.rollout(self.state["name"] + "-" + role)
         self.state["edge_identity"] = list(self.identity())
         self.r.save()
-        self.forward("envoy", 18443, 10000)
+        self.ingress = self.forward("envoy", 18443, 10000)
         self.forward("envoy", 19901, 9901)
         self.forward("idp", 18445, 8080)
         self.wait_endpoint()
@@ -1530,6 +1573,7 @@ class Campaign:
     def run_oauth(self):
         run = self.state["run_id"]
         require(re.fullmatch(r"[a-f0-9]{32}", run), "E2E_OAUTH_DB_SCOPE")
+        self.prepare_oauth_forward()
         subject = int.from_bytes(sha256(run.encode()).digest()[:8], "big") & ((1 << 63) - 1)
         before = self.snapshot()
         _, raw = self.http("https://localhost:18445/observations")

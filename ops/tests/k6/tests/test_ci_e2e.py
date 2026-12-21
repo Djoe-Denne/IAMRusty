@@ -62,6 +62,103 @@ class EnvoyIngressTests(unittest.TestCase):
         self.assertIs(hcm.get("skip_xff_append"), False)
 
 
+class OAuthForwardTests(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        root = Path(private.name)
+        (root / "private").mkdir()
+        self.log = root / "private/forward-18443.log"
+        self.log.write_bytes(b"private-sentinel\nerror: lost connection to pod\n")
+        runtime = Mock(directory=root)
+        runtime.state = dict(completed_cases=["auth-envoy-san-restored", "edge-request-limits"],
+                             restoration="PASS", edge_identity=["uid", "envoy", 0, "web", 0])
+        self.parent = c.Campaign(runtime)
+        self.parent.identity = Mock(return_value=tuple(runtime.state["edge_identity"]))
+        self.parent.ingress = Mock()
+        self.parent.ingress.poll.return_value = 1
+        self.parent.forward = Mock()
+        self.parent.forward.return_value.poll.return_value = None
+        self.parent.http = Mock(return_value=(200, b"fixture"))
+        self.parent.scenario = Mock()
+
+    def test_only_a_proven_lost_forward_can_be_replaced_before_oauth(self):
+        self.parent.prepare_oauth_forward()
+        self.parent.forward.assert_called_once_with("envoy", 18443, 10000, phase="oauth")
+        self.parent.http.assert_called_once_with("https://127.0.0.1:18443/login")
+        self.assertEqual(self.parent.state["oauth_forward"], "replaced_lost_tunnel")
+        self.assertNotIn("private-sentinel", json.dumps(self.parent.state))
+        self.parent.scenario.assert_not_called()
+        with self.assertRaises(b.Refused):
+            self.parent.prepare_oauth_forward()
+        self.assertEqual(self.parent.forward.call_count, 1)
+
+    def test_healthy_forward_is_preserved(self):
+        self.parent.ingress.poll.return_value = None
+        self.parent.prepare_oauth_forward()
+        self.parent.forward.assert_not_called()
+        self.assertEqual(self.parent.state["oauth_forward"], "live")
+
+    def test_unknown_exit_missing_restoration_and_replaced_edge_are_not_recovered(self):
+        for condition in ("exit", "cause", "restoration", "identity", "replay"):
+            with self.subTest(condition=condition):
+                self.parent.ingress.poll.return_value = -15 if condition == "exit" else 1
+                self.log.write_bytes(b"foreign failure" if condition == "cause" else b"error: lost connection to pod\n")
+                state = self.parent.state
+                state.pop("oauth_forward", None)
+                state["restoration"] = "PENDING" if condition == "restoration" else "PASS"
+                self.parent.identity.return_value = ("other",) if condition == "identity" else tuple(state["edge_identity"])
+                if condition == "replay":
+                    state["completed_cases"].append("auth-oauth-browser")
+                with self.assertRaises(b.Refused):
+                    self.parent.prepare_oauth_forward()
+                self.parent.forward.assert_not_called()
+
+    def test_replacement_does_not_mask_an_unhealthy_service(self):
+        self.parent.http.return_value = (503, b"private-sentinel")
+        with self.assertRaisesRegex(b.Refused, "E2E_OAUTH_ENTRY_UNAVAILABLE"):
+            self.parent.prepare_oauth_forward()
+        self.parent.scenario.assert_not_called()
+
+    def test_incomplete_ingress_or_existing_oauth_attempt_prevents_replacement(self):
+        cases = self.parent.state["completed_cases"]
+        cases.remove("edge-request-limits")
+        with self.assertRaisesRegex(b.Refused, "E2E_OAUTH_FORWARD_ORDER"):
+            self.parent.prepare_oauth_forward()
+        cases.append("edge-request-limits")
+        marker = self.parent.root / "private/cases/auth-oauth-browser.attempt"
+        marker.parent.mkdir()
+        marker.touch()
+        with self.assertRaisesRegex(b.Refused, "E2E_OAUTH_FORWARD_ORDER"):
+            self.parent.prepare_oauth_forward()
+        self.parent.forward.assert_not_called()
+
+    def test_replacement_must_prove_its_own_bind_before_connecting(self):
+        parent = self.parent
+        parent.pod = Mock(return_value={"metadata": {"uid": "uid", "name": "edge"}})
+        parent.state.update(tools={"kubectl": {"path": "kubectl"}}, kubeconfig="fixture", cluster="run")
+        child = Mock()
+        child.poll.return_value = None
+
+        def launch(_args, *, stdout, **_kwargs):
+            stdout.write(binding)
+            return child
+
+        binding = b"Forwarding from 127.0.0.1:18443 -> 9999\n"
+        with patch.object(c.subprocess, "Popen", side_effect=launch), \
+                patch.object(c.socket, "create_connection") as connect, \
+                patch.object(c.time, "sleep"), \
+                patch.object(c.time, "monotonic", side_effect=[0, 1, 21, 22, 23]):
+            with self.assertRaisesRegex(b.Refused, "E2E_FORWARD_TIMEOUT"):
+                c.Campaign.forward(parent, "envoy", 18443, 10000, phase="oauth")
+            connect.assert_not_called()
+            (parent.root / "private/forward-18443-oauth.log").unlink()
+            binding = b"Forwarding from 127.0.0.1:18443 -> 10000\n"
+            self.assertIs(c.Campaign.forward(parent, "envoy", 18443, 10000, phase="oauth"), child)
+            connect.assert_called_once_with(("127.0.0.1", 18443), timeout=0.3)
+            parent.r.track_process.assert_called_with(child, "port-forward-18443-oauth")
+
+
 class SanResponseTests(unittest.TestCase):
     def test_editor_observation_accepts_only_status_and_fixed_boolean_flags(self):
         run = "a" * 32
