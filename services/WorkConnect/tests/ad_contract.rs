@@ -206,7 +206,14 @@ async fn sign_in_rechecks_the_bound_identity_and_rejects_stale_reader_material()
             .map_err(|error| anyhow!("AD sign-in failed: {phase}, {error}"))?;
         ensure!(subject == expected, "identity changed: {phase}");
     }
-    for phase in ["disabled", "mutable", "mismatch", "rechecked", "moved"] {
+    for phase in [
+        "disabled",
+        "mutable",
+        "mismatch",
+        "rechecked",
+        "moved",
+        "echo",
+    ] {
         peer.phase(phase)?;
         let evidence = Evidence::Directory("sam".into(), peer.password.clone());
         ensure!(
@@ -249,6 +256,7 @@ async fn samba_requires_the_pinned_who_am_i_even_when_the_sid_matches() -> Resul
         "samba-domain",
         "samba-account",
         "samba-oid",
+        "samba-unnamed",
         "samba-valid",
     ] {
         peer.phase(phase)?;

@@ -78,6 +78,12 @@ fn samba_requires_both_the_pinned_name_and_the_session_user() -> Result<(), Fail
     let proof = || tokens(vec![bytes(&SID), bytes(&other)]);
     verify_user_sid(&row(b"", vec![proof()]), &user.sid)?;
     for bad in [
+        ResultEntry::new(StructureTag {
+            class: TagClass::Application,
+            id: 4,
+            payload: PL::C(vec![bytes(b"")]),
+        }),
+        row(b"", vec![sequence(16, vec![bytes(b"tokenGroups")])]),
         row(b"CN=Alex", vec![proof()]),
         row(b"", vec![tokens(vec![bytes(&other), bytes(&SID)])]),
         row(b"", vec![tokens(vec![])]),

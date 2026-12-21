@@ -25,7 +25,7 @@ OK = b"\x0a\x01\x00\x04\x00\x04\x00"
 INVALID = b"\x0a\x01\x31\x04\x00\x04\x00"
 PHASES = ("initial", "renamed", "disabled", "mutable", "mismatch", "rechecked", "recreated", "moved",
           "outage", "restored", "interrupted", "resumed")
-SAMBA_CONTROLS = ("samba-valid", "samba-domain", "samba-account", "samba-oid")
+SAMBA_CONTROLS = ("samba-valid", "samba-domain", "samba-account", "samba-oid", "samba-unnamed")
 
 
 class Rejected(ValueError):
@@ -141,7 +141,8 @@ class Login:
         if tag == 0x77:
             check(body == field(0x80, WHO))
             self.events.append("who-" + self.phase)
-            return [(0x78, OK + field(0x8b, self.who()))]
+            name = field(0x8a, WHO) if self.phase == "echo" else b""
+            return [(0x78, OK + name + field(0x8b, self.who()))]
         login = login_name(body)
         if self.step == 6:
             check(body == self.search)
@@ -224,7 +225,8 @@ def samba_login(stream, write, seed, phase):
             authz = {"samba-domain": b"u:OTHER\\sam", "samba-account": b"u:EXAMPLE\\alex"}.get(
                 phase, b"u:EXAMPLE\\sam")
             oid = WHO + b"0" if phase == "samba-oid" else WHO
-            write(response(number, 0x78, OK + field(0x8a, oid) + field(0x8b, authz), False))
+            name = b"" if phase == "samba-unnamed" else field(0x8a, oid)
+            write(response(number, 0x78, OK + name + field(0x8b, authz), False))
         elif step == 4:
             check(body.startswith(field(4, b"")) and b"tokenGroups" in body)
             if phase != "mutable":
@@ -296,7 +298,7 @@ def main(loopback):
             self.request.settimeout(8)
             phase = (state / "phase").read_text(encoding="ascii").strip()
             try:
-                check(phase in PHASES or (loopback and phase in SAMBA_CONTROLS))
+                check(phase in PHASES or (loopback and phase in (*SAMBA_CONTROLS, "echo")))
                 with context.wrap_socket(self.request, server_side=True) as conn, conn.makefile("rb") as stream:
                     serve(stream, conn.sendall, seed, phase, audit)
             except Rejected:
