@@ -19,14 +19,14 @@ import late_check
 
 @unittest.skipUnless(HELM, "existing Helm required; skip is not a CI qualification")
 class CiRenderTests(unittest.TestCase):
-    def render(self, enabled=True, namespace="aiforall-local-full", omit_image=False, envoy=None):
+    def render(self, enabled=True, namespace="aiforall-local-full", omit_image=False, envoy=None, mail=False):
         images = {role: "fixture@sha256:" + "b" * 64
                   for role in ("iam", "oauth", "envoy", "idp", "ext-authz")}
         if omit_image:
             del images["ext-authz"]
         if envoy is None:
             envoy = (ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8")
-        values = dict(name="k6-" + "a" * 32, runId="a" * 32, ciEnabled=enabled,
+        values = dict(name="k6-" + "a" * 32, runId="a" * 32, ciEnabled=enabled, mailEnabled=mail,
                       images=images, simulatorSource="# fixture", envoySource=envoy, lateCheckSource="# relay")
         with tempfile.TemporaryDirectory(prefix="k6-ci-render-") as directory:
             path = Path(directory) / "values.json"
@@ -48,6 +48,27 @@ class CiRenderTests(unittest.TestCase):
         items = self.objects(enabled=False)
         self.assertEqual(len(items), 10)
         self.assertFalse(any(item["metadata"]["name"] in ("iam", "ext-authz") for item in items))
+
+    def test_delivery_capability_and_public_key_are_opt_in_and_exclusive_to_iam(self):
+        prefix = "k6-" + "a" * 32
+        for mail in (False, True):
+            items = self.objects(mail=mail)
+            self.assertEqual(len(items), 17)
+            self.assertNotIn("delivery-private", str(items))
+            for deployment in (obj for obj in items if obj["kind"] == "Deployment"):
+                spec = deployment["spec"]["template"]["spec"]
+                if not mail or deployment["metadata"]["name"] != prefix + "-iam":
+                    self.assertNotIn("IAM_DELIVERY_PUBLIC_KEY", str(spec))
+                    self.assertNotIn(prefix + "-reset-delivery", str(spec))
+                    continue
+                main, = spec["containers"]
+                env = {entry["name"]: entry for entry in main["env"]}
+                self.assertEqual(env["IAM_DELIVERY_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"],
+                                 {"name": prefix + "-delivery-public", "key": "key"})
+                self.assertEqual(env["IAM_RESET_DELIVERY_TOKEN_FILE"]["value"], "/app/reset/token")
+                self.assertIn({"name": "reset", "mountPath": "/app/reset", "readOnly": True}, main["volumeMounts"])
+                reset, = [v for v in spec["volumes"] if v["name"] == "reset"]
+                self.assertEqual(reset["secret"], {"secretName": prefix + "-reset-delivery", "defaultMode": 0o440})
 
     def test_only_iam_reserves_the_two_password_workspaces(self):
         limits = {container["name"]: container["resources"]["limits"]["memory"]

@@ -2,7 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from hashlib import sha256
 import json
@@ -33,10 +33,11 @@ import inputs
 import late_check
 import pki
 import recovery_mesh
+import smtp_mailbox
 from runtime import Runtime, NS, hosted, write_json
 from browser_recovery import (
     IAM_DOWNSTREAM_COUNTER, SUBSCRIBER_EPOCHS,
-    apply_waits_for_epoch_write, epoch_apply_paused, fixture_event_token, wait_for,
+    apply_waits_for_epoch_write, epoch_apply_paused, wait_for,
 )
 from session_replica import SessionReplica
 
@@ -51,6 +52,14 @@ WORK_ORGANIZATIONS = "auth-work-organizations"
 PROFILE_REQUEST_CASE = "auth-profile-email-request"
 PROFILE_CONFIRM_CASE = "auth-profile-email-confirm"
 PROFILE_CASES = (PROFILE_REQUEST_CASE, PROFILE_CONFIRM_CASE)
+INVITATION_CREATE = "auth-invitation-create"
+INVITATION_ACCEPT = "auth-invitation-accept"
+INVITATION_CASES = (INVITATION_CREATE, INVITATION_ACCEPT)
+DELIVERY_INPUTS = {
+    PROFILE_CONFIRM_CASE: ("profile-confirmation.json", "K6_PROFILE_CONFIRMATION_FILE"),
+    BROWSER_RECOVERY_CASE: ("browser-recovery.json", "K6_BROWSER_RECOVERY_FILE"),
+    INVITATION_ACCEPT: ("invitation-delivery.json", "K6_INVITATION_DELIVERY_FILE"),
+}
 BROWSER_PASSWORD_CASES = {
     "auth-browser-totp": "totp",
     BROWSER_BINDING_CASE: "binding",
@@ -120,7 +129,13 @@ def shard_cases(catalog, shard=None):
 
 
 def shard_needs_companions(catalog, shard=None):
-    return any(case in COMPANION_MESH_CASES for case in shard_cases(catalog, shard))
+    return any(case in COMPANION_MESH_CASES or case in INVITATION_CASES for case in shard_cases(catalog, shard))
+
+
+def shard_needs_mail(catalog, shard=None):
+    dependent = {BROWSER_SIGNUP_CASE, *BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE,
+                 *PROFILE_CASES, *INVITATION_CASES, *COMPANION_MESH_CASES}
+    return bool(dependent.intersection(shard_cases(catalog, shard)))
 
 
 def shard_needs_browser(catalog, shard=None):
@@ -176,6 +191,26 @@ def stimulus_environment(output, root, state, is_browser):
                    K6_EXPECTED_BROWSER_VERSION=state["tools"]["chromium"]["version"],
                    K6_BROWSER_ARGS="enable-logging,log-level=2,log-file=" + str(output / "private/chromium.log"))
     return env
+
+
+@contextmanager
+def private_input(path, value):
+    """Keep the one-time input only for the lifetime of the selected child."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream)
+        yield str(path)
+    finally:
+        path.unlink()
+
+
+def discard_delivery_inputs(root):
+    """Recover a run interrupted before the parent's finally block."""
+    for case, (name, _) in DELIVERY_INPUTS.items():
+        path = root / "private/cases" / case / "private" / name
+        require(path.resolve() == path and not path.is_symlink(), "E2E_MAIL_INPUT_SCOPE")
+        path.unlink(missing_ok=True)
 
 
 def read_failed_summary(path, run_id, case):
@@ -384,6 +419,7 @@ class Campaign:
         self.root = runtime.directory
         self.state = runtime.state
         self.public = self.root / "public"
+        self.mailbox = None
 
     def publish(self, name, value):
         require(re.fullmatch(r"[a-z0-9-]+\.json", name), "E2E_PUBLIC_FILE_NAME")
@@ -411,11 +447,11 @@ class Campaign:
             require(metadata.get("namespace", NS) == NS, "E2E_NAMESPACE")
             metadata["namespace"] = NS
         metadata.setdefault("labels", {})["aiforall.dev/k6-run"] = self.state["run_id"]
-        path = self.root / "private/create.json"
-        write_json(path, value)
         self.state["stage"] = "create:" + value["kind"] + ":" + metadata["name"]
         self.r.save()
-        identity = self.r.k(["create", "--filename", str(path), "--output", "jsonpath={.metadata.uid}"]).decode().strip()
+        # A Secret must not leave a manifest (even if kubectl fails or the job is interrupted).
+        identity = self.r.k(["create", "--filename", "-", "--output", "jsonpath={.metadata.uid}"],
+                            stdin=json.dumps(value).encode("utf-8")).decode().strip()
         require(re.fullmatch(r"[a-f0-9-]{36}", identity), "E2E_RESOURCE_UID")
         receipt = {"kind": value["kind"], "name": metadata["name"], "uid": identity}
         self.state["resources"].append(receipt)
@@ -429,9 +465,8 @@ class Campaign:
                                                         for key, value in data.items()}})
 
     def render(self, chart, values):
-        path = self.root / "private/render-values.json"
-        write_json(path, values)
-        raw = self.r.cli("helm", ["template", "k6-ci", str(chart), "--namespace", NS, "-f", str(path)])
+        raw = self.r.cli("helm", ["template", "k6-ci", str(chart), "--namespace", NS, "-f", "-"],
+                         stdin=json.dumps(values).encode("utf-8"))
         documents = list(yaml.safe_load_all(raw))
         result = []
         for item in documents:
@@ -702,15 +737,15 @@ class Campaign:
         env = stimulus_environment(output, self.root, self.state, False)
         env["K6_CASE_ID"] = case
         fixture = output / "private/browser-account.json"
-        write_json(fixture, payload)
-        env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
         child = Child()
-        code = child.execute(
-            [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
-             "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
-             str(ROOT / "ops/tests/k6/scenarios" / record["script"])],
-            output=output, env=env, timeout=record["timeout_seconds"], browser=False,
-        )
+        with private_input(fixture, payload) as path:
+            env["K6_BROWSER_FIXTURE_FILE"] = path
+            code = child.execute(
+                [self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
+                 "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
+                 str(ROOT / "ops/tests/k6/scenarios" / record["script"])],
+                output=output, env=env, timeout=record["timeout_seconds"], browser=False,
+            )
         summary_file = output / "private/summary.json"
         require(summary_file.is_file() and not summary_file.is_symlink(), "E2E_CASE_SUMMARY_PATH")
         evidence.accept_summary(summary_file.read_bytes(), self.state["run_id"], case, code)
@@ -725,10 +760,24 @@ class Campaign:
             "username": BROWSER_SIGNUP_ACCOUNTS[case] + "_" + secrets.token_hex(8),
         } for case in cases]
         payload = {"run_id": self.state["run_id"], "accounts": account_inputs}
-        if publish_case:
-            self.scenario(BROWSER_SIGNUP_CASE, browser_account=payload)
-        else:
-            self._run_private_fixture(BROWSER_SIGNUP_CASE, payload, "fixture-browser-signup")
+        with self.mailbox.capture(smtp_mailbox.SIGNUP, [item["email"] for item in account_inputs]) as receive:
+            if publish_case:
+                self.scenario(BROWSER_SIGNUP_CASE, browser_account=payload)
+            else:
+                self._run_private_fixture(BROWSER_SIGNUP_CASE, payload, "fixture-browser-signup")
+            accounts = self._observe_signup_accounts(account_inputs)
+            proofs = receive({account["email"]: account["id"] for account in accounts.values()})
+        for account in accounts.values():
+            email = account["email"]
+            status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/verify?"
+                                  + urllib.parse.urlencode({"email": email, "token": proofs.pop(email)}), method="GET")
+            require(status == 200, "E2E_BROWSER_FIXTURE_VERIFY")
+            verified = self.sql(f"SELECT is_verified FROM user_emails WHERE user_id='{account['id']}' "
+                                f"AND email='{email}';", self.session_replica.writer)
+            require(verified == "t", "E2E_BROWSER_FIXTURE_VERIFIED")
+        return accounts
+
+    def _observe_signup_accounts(self, account_inputs):
         accounts = {}
         for item in account_inputs:
             # Observe only the writer's actual signup effects. Never seed credentials.
@@ -750,16 +799,7 @@ class Campaign:
                     and row == {"id": row["id"], "primary": True, "verified": False,
                                 "refreshes": 0, "sessions": 0, "verifications": 1, "signups": 1},
                     "E2E_BROWSER_FIXTURE_STATE")
-            subject = row["id"]
-            token = fixture_event_token(self.sql, self.session_replica.writer, subject,
-                                        "user_signed_up", "verification_token")
-            status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/verify?"
-                                  + urllib.parse.urlencode({"email": item["email"], "token": token}), method="GET")
-            require(status == 200, "E2E_BROWSER_FIXTURE_VERIFY")
-            verified = self.sql(f"SELECT is_verified FROM user_emails WHERE user_id='{subject}' "
-                                f"AND email='{item['email']}';", self.session_replica.writer)
-            require(verified == "t", "E2E_BROWSER_FIXTURE_VERIFIED")
-            accounts[item["case"]] = {"id": subject, "email": item["email"], "password": item["password"]}
+            accounts[item["case"]] = {"id": row["id"], "email": item["email"], "password": item["password"]}
         return accounts
 
     def prepare_browser_accounts(self, cases):
@@ -773,15 +813,15 @@ class Campaign:
                 "E2E_BROWSER_RECOVERY_SUBJECT")
         writer, subscriber = self.session_replica.writer, self.session_replica.subscriber
         query = "SELECT auth_epoch FROM public.iam_session_liveness_epochs WHERE subject = " + f"'{account['id']}';"
-        status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/password/reset-request",
-                              method="POST", payload={"email": account["email"]})
-        require(status == 200 and self.sql(query, writer) == "0", "E2E_BROWSER_RECOVERY_REQUEST")
-        wait_for(lambda: self.sql(query, subscriber) == "0", "E2E_BROWSER_RECOVERY_BASELINE", 12)
-        recovery = {
-            "run_id": self.state["run_id"],
-            "token": fixture_event_token(self.sql, writer, account["id"], "password_reset_requested", "reset_token"),
-            "new_password": "B9!" + secrets.token_hex(20),
-        }
+        email = account["email"]
+        require(email == f"{self.state['run_id']}-{BROWSER_RECOVERY_CASE}@example.invalid", "E2E_BROWSER_RECOVERY_SCOPE")
+        with self.mailbox.capture(smtp_mailbox.RESET, [email]) as receive:
+            status, _ = self.http("https://127.0.0.1:18443/iam/api/auth/password/reset-request",
+                                  method="POST", payload={"email": email})
+            require(status == 200 and self.sql(query, writer) == "0", "E2E_BROWSER_RECOVERY_REQUEST")
+            wait_for(lambda: self.sql(query, subscriber) == "0", "E2E_BROWSER_RECOVERY_BASELINE", 12)
+            recovery = {"run_id": self.state["run_id"], "token": receive({email: account["id"]})[email],
+                        "new_password": "B9!" + secrets.token_hex(20)}
         browser_checks = "cluster.browser_check.upstream_rq_total"
         observe_sql = partial(self.sql, record_stage=False)
         with ThreadPoolExecutor(max_workers=3) as worker:
@@ -846,7 +886,7 @@ class Campaign:
         require(observed == evidence.BROWSER_LOGOUT_CORRELATION, "E2E_BROWSER_LOGOUT_UPSTREAM")
         return observed
 
-    def scenario(self, case, *, browser_account=None, browser_recovery=None):
+    def scenario(self, case, *, browser_account=None, browser_recovery=None, delivery=None):
         require(case in evidence.CATALOG and sha(evidence.CATALOG_PATH) == evidence.CATALOG_SHA256,
                 "E2E_CATALOG_CHANGED")
         cases = self.root / "private" / "cases"
@@ -872,37 +912,32 @@ class Campaign:
         with attempt.open("x", encoding="ascii") as marker:
             marker.write("attempted")
         try:
-            if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE,
-                                                          WORK_ORGANIZATIONS, evidence.CUSTODY_CASE, *PROFILE_CASES):
-                require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
-                fixture = output / "private/browser-account.json"
-                write_json(fixture, browser_account)
-                env["K6_BROWSER_FIXTURE_FILE"] = str(fixture)
-            if case == PROFILE_CONFIRM_CASE:
-                # Only this run's private outbox can provide the saved-address link.
-                proof = self.profile_confirmation(browser_account)
-                path = output / "private/profile-confirmation.json"
-                write_json(path, proof)
-                env["K6_PROFILE_CONFIRMATION_FILE"] = str(path)
-            if case == BROWSER_RECOVERY_CASE:
-                require(browser_recovery is not None, "E2E_BROWSER_RECOVERY_FIXTURE_MISSING")
-                fixture = output / "private/browser-recovery.json"
-                write_json(fixture, browser_recovery)
-                env["K6_BROWSER_RECOVERY_FILE"] = str(fixture)
-            if is_browser:
-                if case != campaign_browser.OAUTH:
-                    result = campaign_browser.execute(self.r, output, case=case)
+            with ExitStack() as stack:
+                if case in BROWSER_PASSWORD_CASES or case in (BROWSER_SIGNUP_CASE, evidence.LINK_EMAIL_CASE,
+                                                             WORK_ORGANIZATIONS, evidence.CUSTODY_CASE,
+                                                             *PROFILE_CASES, *INVITATION_CASES):
+                    require(browser_account is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                    fixture = output / "private/browser-account.json"
+                    env["K6_BROWSER_FIXTURE_FILE"] = stack.enter_context(private_input(fixture, browser_account))
+                if case in DELIVERY_INPUTS:
+                    name, variable = DELIVERY_INPUTS[case]
+                    receipt = browser_recovery if case == BROWSER_RECOVERY_CASE else delivery
+                    require(receipt is not None and not is_browser, "E2E_MAIL_INPUT_MISSING")
+                    env[variable] = stack.enter_context(private_input(output / "private" / name, receipt))
+                if is_browser:
+                    if case != campaign_browser.OAUTH:
+                        result = campaign_browser.execute(self.r, output, case=case)
+                    else:
+                        result = campaign_browser.execute(self.r, output)
+                    code = result["exit"]
+                    child.code, child.cleanup = code, result["cleanup"]
+                    child.sandbox, child.renderer_observed = result["sandbox"], result["renderer_observed"]
+                    child.sandbox_proof = result["witnesses"]
                 else:
-                    result = campaign_browser.execute(self.r, output)
-                code = result["exit"]
-                child.code, child.cleanup = code, result["cleanup"]
-                child.sandbox, child.renderer_observed = result["sandbox"], result["renderer_observed"]
-                child.sandbox_proof = result["witnesses"]
-            else:
-                code = child.execute([self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address",
-                                  "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
-                                  str(ROOT / "ops/tests/k6/scenarios" / script)], output=output, env=env,
-                                 timeout=record["timeout_seconds"], browser=is_browser)
+                    code = child.execute([self.state["tools"]["k6"]["path"], "run", "--quiet", "--no-usage-report",
+                                          "--address", "127.0.0.1:0", "--config", str(self.root / "private/options.json"),
+                                          str(ROOT / "ops/tests/k6/scenarios" / script)], output=output, env=env,
+                                         timeout=record["timeout_seconds"], browser=False)
             path = output / "private/summary.json"
             require(path.is_file() and not path.is_symlink() and not path.parent.is_symlink(), "E2E_CASE_SUMMARY_PATH")
             with path.open("rb") as stream:
@@ -1046,6 +1081,9 @@ class Campaign:
         root.mkdir(mode=0o700)
         companion_mesh = RECOVERY_ROLE in self.state["images"]["roles"]
         require(companion_mesh, "E2E_COMPANION_BUNDLE_REQUIRED")
+        shard = self.state.get("shard")
+        companions = shard_needs_companions(evidence.CATALOG, shard)
+        mail_enabled = shard_needs_mail(evidence.CATALOG, shard)
         pki.generate(root, self.state["run_id"], lambda args: self.r.cli("openssl", args),
                      companion_mesh=companion_mesh)
         (root / "ca-bundle.crt").write_bytes(Path("/etc/ssl/certs/ca-certificates.crt").read_bytes() + b"\n" + (root / "ca.crt").read_bytes())
@@ -1092,6 +1130,13 @@ class Campaign:
                       f'work_administration_hive_san = "{pki.mesh_hostname(self.state["run_id"], "hive")}"\n'
                       f'internal_service_token = "{replica.internal_service_token}"\n'
                       + configs["iam"] + RESERVED_FALLBACK)
+        if companions:
+            peer = pki.identities(self.state["run_id"], companion_mesh=True).get("hive-address")
+            expected = self.state["name"] + "-hive-address." + NS + ".svc.cluster.local"
+            require(peer == ["DNS:" + expected], "E2E_HIVE_ADDRESS_IDENTITY")
+            iam_config = f'verified_address_hive_san = "{expected}"\n' + iam_config
+        if mail_enabled:
+            mailbox = smtp_mailbox.provision(self)
         iam_secret = {"development.toml": iam_config, "k6.toml": iam_config,
                       "totp.key": secrets.token_bytes(32),
                       "platform-signing.pem": (root / "platform-signing.pem").read_bytes(),
@@ -1130,6 +1175,7 @@ class Campaign:
             recovery_mesh.create_services(self)
         objects = self.render(HERE / "chart", {
             "name": self.state["name"], "runId": self.state["run_id"], "ciEnabled": True, "images": images,
+            "mailEnabled": mail_enabled,
             "envoySource": json.dumps(envoy), "lateCheckSource": (HERE / "late_check.py").read_text(),
             "simulatorSource": (ROOT / "ops/tests/support/oauth-idp-simulator.py").read_text()})
         require(len(objects) == 17, "E2E_FIXTURE_INVENTORY")
@@ -1151,8 +1197,10 @@ class Campaign:
             self.create(item)
         for role in ("idp", "oauth", "iam"):
             self.rollout(self.state["name"] + "-" + role)
-        if shard_needs_companions(evidence.CATALOG, self.state.get("shard")):
-            recovery_mesh.create_companions(self)
+        if mail_enabled:
+            recovery_mesh.create_companions(self, mail_only=not companions)
+            self.mailbox = mailbox
+        if companions:
             recovery_mesh.create_projection(self)
         replica.subscribe(self.sql)
         for role in ("ext-authz", "browser-check", "late-check", "envoy"):
@@ -1212,10 +1260,13 @@ class Campaign:
         require(all(case in cases and cases.index(BROWSER_SIGNUP_CASE) < cases.index(case)
                     for case in browser_cases),
                  "E2E_BROWSER_SIGNUP_CASE_ORDER")
+        for pair in (PROFILE_CASES, INVITATION_CASES):
+            if selected_set.intersection(pair):
+                require(set(pair) <= selected_set and selected_list.index(pair[1]) == selected_list.index(pair[0]) + 1,
+                        "E2E_MAIL_CASE_ORDER")
         browser_accounts = None
-        if (BROWSER_SIGNUP_CASE not in selected_set
-                and selected_set.intersection({*BROWSER_PASSWORD_CASES, evidence.LINK_EMAIL_CASE,
-                                               WORK_ORGANIZATIONS, evidence.CUSTODY_CASE, evidence.LDAP_CASE, evidence.AD_CASE})):
+        profile = invitation = None
+        if BROWSER_SIGNUP_CASE not in selected_set and shard_needs_mail(evidence.CATALOG, shard):
             browser_accounts = self.seed_browser_accounts_fixture(list(BROWSER_SIGNUP_ACCOUNTS))
         for case, record in evidence.CATALOG.items():
             if case not in selected_set:
@@ -1243,8 +1294,20 @@ class Campaign:
                         and (case == PROFILE_REQUEST_CASE or PROFILE_REQUEST_CASE in self.state["completed_cases"]),
                         "E2E_PROFILE_CASE_ORDER")
                 owner = browser_accounts["owner-omitted"]
-                self.scenario(case, browser_account=owner)
-                self.verify_address_record(owner, confirmed=case == PROFILE_CONFIRM_CASE)
+                if case == PROFILE_REQUEST_CASE:
+                    profile = self.request_profile_confirmation(owner)
+                else:
+                    require(profile is not None, "E2E_PROFILE_CONFIRMATION_MISSING")
+                    self.scenario(case, browser_account=owner, delivery=profile)
+                    profile = None
+                    self.verify_address_record(owner, confirmed=True)
+            elif case == INVITATION_CREATE:
+                require(browser_accounts is not None, "E2E_BROWSER_FIXTURE_MISSING")
+                invitation = self.run_invitation_create(browser_accounts)
+            elif case == INVITATION_ACCEPT:
+                require(invitation is not None, "E2E_INVITATION_CASE_ORDER")
+                self.run_invitation_accept(*invitation)
+                invitation = None
             elif case == WORK_ORGANIZATIONS:
                 require(browser_accounts is not None and "auth-browser-logout" in self.state["completed_cases"],
                         "E2E_BROWSER_FIXTURE_MISSING")
@@ -1558,18 +1621,50 @@ class Campaign:
             self.session_replica.writer)
         require(result == "1", "E2E_PROFILE_SAVED_ROW")
 
-    def profile_confirmation(self, account):
+    def request_profile_confirmation(self, account):
         subject, email = self.profile_owner(account)
-        # A duplicate email after the immediate resend would also fail this check.
-        link = self.sql(
-            "SELECT payload_json->>'verification_url' FROM public.rustycog_outbox_events "
-            f"WHERE aggregate_id='{subject}' AND event_type='profile_email_verification_requested' "
-            f"AND payload_json->>'email'='{email}';",
-            self.session_replica.writer)
-        prefix = "https://127.0.0.1:18443/account/settings#"
-        require(link.startswith(prefix) and re.fullmatch(r"[a-zA-Z0-9_-]{43}", link[len(prefix):]),
-                "E2E_PROFILE_CONFIRMATION_MISSING")
-        return {"run_id": self.state["run_id"], "token": link[len(prefix):]}
+        with self.mailbox.capture(smtp_mailbox.PROFILE, [email]) as receive:
+            self.scenario(PROFILE_REQUEST_CASE, browser_account=account)
+            self.verify_address_record(account, confirmed=False)
+            return {"run_id": self.state["run_id"], "token": receive({email: subject})[email]}
+
+    def run_invitation_create(self, accounts):
+        run = self.state["run_id"]
+        owner, other = accounts["auth-browser-logout"], accounts["owner-attested"]
+        require(re.fullmatch(r"[a-f0-9]{32}", run) and self.session_replica.writer == "k6_" + run
+                and owner["email"] == f"{run}-auth-browser-logout@example.invalid"
+                and other["email"] == f"{run}-owner-attested@example.invalid"
+                and owner["id"] != other["id"] and all(smtp_mailbox.UUID.fullmatch(a["id"]) for a in (owner, other)),
+                "E2E_INVITATION_SCOPE")
+        # Reuse the bound-browser organization creation fixture on this
+        # disposable shard, without granting anything to the second account.
+        if "auth-browser-logout" not in self.state["completed_cases"]:
+            self._run_private_fixture("auth-browser-logout", owner, "fixture-invitation-owner")
+        organization = self.work_organization(owner, f"k6-browser-{run}-live")
+        fresh = self.sql(
+            "SELECT NOT EXISTS (SELECT 1 FROM organization_members "
+            f"WHERE organization_id='{organization}' AND user_id='{other['id']}' "
+            "AND issuer='https://127.0.0.1:18443/iam') AND NOT EXISTS "
+            f"(SELECT 1 FROM organization_invitations WHERE organization_id='{organization}');",
+            self.session_replica.writer + "_hive")
+        require(fresh == "t", "E2E_INVITATION_NOT_FRESH")
+        fixture = {"run_id": run, "owner": owner, "other": other, "organization": organization}
+        email = other["email"]
+        with self.mailbox.capture(smtp_mailbox.INVITATION, [email]) as receive:
+            self.scenario(INVITATION_CREATE, browser_account=fixture)
+            token = receive({email: organization}, inviter=owner["id"])[email]
+        return fixture, {"run_id": run, "organization": organization, "recipient": email, "token": token}
+
+    def run_invitation_accept(self, fixture, delivery):
+        require(self.state["completed_cases"][-1:] == [INVITATION_CREATE]
+                and delivery.keys() == {"run_id", "organization", "recipient", "token"}
+                and delivery["run_id"] == self.state["run_id"] == fixture["run_id"]
+                and delivery["organization"] == fixture["organization"]
+                and delivery["recipient"] == fixture["other"]["email"]
+                and re.fullmatch(r"[a-f0-9]{64}", delivery["token"]), "E2E_INVITATION_RECEIPT")
+        self.scenario(INVITATION_ACCEPT, browser_account=fixture, delivery=delivery)
+        # k6 must observe the immediate grant before any parent-side waiting.
+        self.require_projection(fixture["organization"], "member_joined")
 
     def run_san(self):
         self.scenario("auth-envoy-san-good")
@@ -1791,6 +1886,14 @@ def finish(campaign):
         state["verdict"] = "FAIL"
         campaign.r.save()
     try:
+        discard_delivery_inputs(campaign.root)
+        if campaign.mailbox is not None:
+            campaign.mailbox.clear()
+    except Exception:
+        state["mail_cleanup_failed"] = True
+        state["verdict"] = "FAIL"
+        campaign.r.save()
+    try:
         cleanup = campaign.r.close()
     except Exception:
         cleanup = {"status": "FAIL", "owned_running": None, "errors": ["CLEANUP_UNPROVEN"]}
@@ -1799,6 +1902,9 @@ def finish(campaign):
         cleanup.update(status="FAIL", owned_running=None)
         cleanup.setdefault("errors", []).append("BROWSER_CONTAINER_CLEANUP_UNPROVEN")
         state["cleanup"] = cleanup
+    if state.get("mail_cleanup_failed"):
+        cleanup.update(status="FAIL", owned_running=None)
+        cleanup.setdefault("errors", []).append("MAIL_CLEANUP_UNPROVEN")
     cases = campaign.root / "private" / "cases"
     attempts = {path.name.removesuffix(".attempt") for path in cases.glob("*.attempt")} if not cases.is_symlink() else set()
     if cases.is_symlink():

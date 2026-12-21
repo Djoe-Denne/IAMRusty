@@ -1,13 +1,16 @@
 """Run-owned standalone companions behind the browser campaign gateway."""
 
 from copy import deepcopy
+from pathlib import Path
+import re
 import secrets
 
 import yaml
 
-from binaries import RECOVERY_ROLE, ROOT, require
+from binaries import RECOVERY_ROLE, ROOT, require, strict_json
 from pki import COMPANIONS, mesh_hostname
 from runtime import NS
+import smtp_mailbox
 
 KIND_ENVOY = ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml"
 TLS_MOUNT = {"name": "tls", "mountPath": "/app/certs", "readOnly": True}
@@ -35,13 +38,20 @@ def add_companions(config, run_id):
     companion_routes = [route for route in routes(kind, "listener_mesh")
                          if route.get("route", {}).get("cluster") in COMPANIONS]
     require(len(companion_routes) == 5, "E2E_COMPANION_MESH_ROUTE_INVENTORY")
-    browser_only, = [route["typed_per_filter_config"] for route in routes(config, "ci_browser")
+    browser_routes = routes(config, "ci_browser")
+    # The private Hive-to-IAM decision must never be reached via the public IAM prefix.
+    reset, = [r for r in browser_routes if r["match"].get("prefix") == "/iam/internal/reset-delivery/"]
+    require(reset.get("direct_response") == {"status": 404}, "E2E_PRIVATE_DELIVERY_ROUTE")
+    address = deepcopy(reset)
+    address["match"]["prefix"] = "/iam/internal/verified-address/"
+    browser_routes.insert(browser_routes.index(reset), address)
+    browser_only, = [route["typed_per_filter_config"] for route in browser_routes
                      if route["match"].get("headers") == [
                          {"name": ":method", "string_match": {"exact": "DELETE"}}]]
     for route in companion_routes:
         if route["match"].get("prefix"):
             route["typed_per_filter_config"] = deepcopy(browser_only)
-    routes(config, "ci_browser").extend(companion_routes)
+    browser_routes.extend(companion_routes)
 
     clusters = config["static_resources"]["clusters"]
     iam, = [cluster for cluster in clusters if cluster["name"] == "iam"]
@@ -108,7 +118,7 @@ def attach_web(edge, image):
     spec["containers"].append(web)
 
 
-def projection_queue(values):
+def sqs_config(values, default_queue="sentinel-sync-events"):
     return f"""[queue]
 type = "sqs"
 enabled = true
@@ -119,7 +129,7 @@ port = 4566
 endpoint_url = "https://localstack.{NS}.svc.cluster.local:4566"
 access_key_id = "{values['sqs_access_key']}"
 secret_access_key = "{values['sqs_secret_key']}"
-default_queues = ["sentinel-sync-events"]
+default_queues = ["{default_queue}"]
 max_retries = 3
 timeout_seconds = 30
 """
@@ -133,7 +143,7 @@ def create_projection(campaign):
     campaign.sql(f'CREATE DATABASE "{database}";')
     name = state["name"] + "-projection"
     pki = campaign.root / "private/pki"
-    config = projection_queue(values) + f"""
+    config = sqs_config(values) + f"""
 [principal]
 platform_issuer = "https://127.0.0.1:18443/iam"
 allow_historical_platform_issuer = false
@@ -169,8 +179,101 @@ database_url = "postgresql://postgres:{values['database_password']}@postgres.{NS
     campaign.rollout(name)
 
 
-def create_companions(campaign):
-    """Reuse the admitted bundle; migrate only the three required databases."""
+def mailbox_container():
+    """Nothing outside the Telegraph pod can address the receiver or its API."""
+    image = strict_json(Path(__file__).with_name("fixtures.lock.json").read_bytes())["mailhog"]
+    require(re.fullmatch(r"mailhog/mailhog@sha256:[0-9a-f]{64}", image), "E2E_MAIL_IMAGE")
+    settings = {"MH_STORAGE": "memory", "MH_SMTP_BIND_ADDR": "127.0.0.1:1025",
+                "MH_API_BIND_ADDR": "127.0.0.1:8025", "MH_UI_BIND_ADDR": "127.0.0.1:8025"}
+    # MailHog logs the SMTP conversation by default, including DATA.
+    sidecar = container("mailhog", image, ["/bin/sh", "-ec", "exec /usr/local/bin/MailHog >/dev/null 2>&1"],
+                        [{"name": name, "value": value} for name, value in settings.items()], [])
+    sidecar["imagePullPolicy"] = "IfNotPresent"
+    sidecar["securityContext"]["readOnlyRootFilesystem"] = True
+    sidecar["resources"] = {"requests": {"cpu": "25m", "memory": "32Mi"},
+                            "limits": {"cpu": "250m", "memory": "128Mi"}}
+    sidecar["readinessProbe"] = {
+        "exec": {"command": ["/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8025/"]},
+        "periodSeconds": 3, "timeoutSeconds": 2,
+    }
+    return sidecar
+
+
+def telegraph_files(campaign, base, iam):
+    queue = sqs_config(campaign.state["values"], "telegraph-events")
+    events = ", ".join(f'"{event}"' for event in smtp_mailbox.EVENTS)
+    config = base + queue + f"""
+[queue.queues]
+notification_created = ["sentinel-sync-events"]
+[queues.telegraph-events]
+events = [{events}]
+[reset_delivery]
+base_url = "{iam}/iam"
+token_file = "/app/reset/token"
+ca_file = "/app/certs/ca.crt"
+client_identity_file = "/app/config/reset.pem"
+[communication.email]
+enabled = true
+provider = "smtp"
+from_address = "k6-{campaign.state['run_id']}@example.invalid"
+from_name = "Telegraph"
+[communication.email.smtp]
+host = "127.0.0.1"
+port = 1025
+use_tls = false
+[communication.template]
+enabled = true
+template_dir = "/app/resources/templates"
+descriptor_dir = "/app/resources/communication_descriptor"
+"""
+    for event in smtp_mailbox.EVENTS:
+        config += f'[queues.telegraph-events.{event}]\nmodes = ["email"]\ntemplate = "{event}"\n'
+    return {"k6.toml": config, "reset.pem": campaign.directory_material.identity("mesh-telegraph")}
+
+
+def attach_mailbox(main, volumes, name):
+    main["env"].extend([
+        {"name": "TELEGRAPH_DELIVERY_PRIVATE_KEY_FILE", "value": "/app/delivery/key"},
+        {"name": "TELEGRAPH_INVITATION_LANDING_URL", "value": smtp_mailbox.ORIGIN + "/invitations"},
+        {"name": "TELEGRAPH__TEMPLATE__RESET_PASSWORD_URL", "value": smtp_mailbox.ORIGIN + "/reset-password"},
+    ])
+    for mount, secret, key in (("delivery", "-delivery-private", "key"), ("reset", "-reset-delivery", "token")):
+        volumes.append(secret_volume(mount, name + secret, [key]))
+        main["volumeMounts"].append({"name": mount, "mountPath": "/app/" + mount, "readOnly": True})
+    items = []
+    for directory, suffixes in (("communication_descriptor", (".toml",)), ("templates", ("_email.html", "_email.txt"))):
+        items.extend({"key": event + suffix, "path": directory + "/" + event + suffix}
+                     for event in smtp_mailbox.EVENTS for suffix in suffixes)
+        main["volumeMounts"].append({"name": "resources", "mountPath": "/app/resources/" + directory,
+                                     "subPath": directory, "readOnly": True})
+    volumes.append({"name": "resources", "configMap": {"name": name + "-mail-resources", "items": items}})
+    return mailbox_container()
+
+
+def mesh_files(campaign, listener, config):
+    values = campaign.state["values"]
+    if campaign.state.get("shard") == "enterprise-custody":
+        # Require a positive witness of command execution in each service.
+        # Keep SQL, HTTP clients and all other dependencies at error level.
+        config = config.replace('filter = "error"', 'filter = "error,rustycog_framework::command::registry=info"')
+    hive_config = "work_administration_enabled = true\n" + listener.format(port=0) + config + sqs_config(values)
+    hive_config += '[queue.queues]\n' + ''.join(
+        f'{kind} = ["sentinel-sync-events"]\n' for kind in (
+            "organization_created", "organization_updated", "organization_deleted",
+            "member_joined", "member_removed", "member_roles_updated"))
+    hive_config += 'invitation_created = ["telegraph-events"]\n'
+    manifesto_config = listener.format(port=8080) + config + sqs_config(values)
+    manifesto_config += '[queue.queues]\nproject_created = ["sentinel-sync-events"]\n'
+    if campaign.state.get("shard") == "enterprise-custody":
+        manifesto_config += 'member_added = ["sentinel-sync-events"]\n'
+    hive = campaign.directory_material.hive(hive_config)
+    hive["hive-address.pem"] = campaign.directory_material.identity("hive-address")
+    campaign.custody_source = hive
+    return {"hive": hive, "manifesto": campaign.directory_material.manifesto(manifesto_config)}
+
+
+def create_companions(campaign, *, mail_only=False):
+    """Signup-only shards need the admitted Telegraph binary and its own database."""
     values = campaign.state["values"]
     database = values["database"]
     image = campaign.state["images"]["roles"][RECOVERY_ROLE]["tag"]
@@ -207,39 +310,23 @@ api_key = ""
 timeout_seconds = 10
 max_retries = 0
 """
-    data = {"k6.toml": listener.format(port=8080) + config + '[queue]\ntype = "disabled"\nenabled = false\n',
-            "snapshot-key": secrets.token_hex(32),
-            "iam-token": campaign.session_replica.internal_service_token}
-    for service in COMPANIONS:
+    services = ("telegraph",) if mail_only else COMPANIONS
+    data = {} if mail_only else {"snapshot-key": secrets.token_hex(32),
+                                 "iam-token": campaign.session_replica.internal_service_token}
+    for service in services:
         service_db = database + "_" + service
         campaign.sql(f'CREATE DATABASE "{service_db}";')
         data[service + "-database-url"] = (
             f"postgresql://postgres:{values['database_password']}@postgres.{NS}.svc.cluster.local:5432/{service_db}"
             "?sslmode=verify-full&sslrootcert=/app/certs/ca.crt")
     campaign.secret(name, data)
-    if campaign.state.get("shard") == "enterprise-custody":
-        # Require a positive witness of command execution in each service.
-        # Keep SQL, HTTP clients and all other dependencies at error level.
-        config = config.replace('filter = "error"', 'filter = "error,rustycog_framework::command::registry=info"')
-    hive_config = "work_administration_enabled = true\n" + listener.format(port=0) + config + projection_queue(values)
-    hive_config += '[queue.queues]\n' + ''.join(
-        f'{kind} = ["sentinel-sync-events"]\n' for kind in (
-            "organization_created", "organization_updated", "organization_deleted",
-            "member_joined", "member_removed", "member_roles_updated"))
-    manifesto_config = listener.format(port=8080) + config + projection_queue(values)
-    manifesto_config += '[queue.queues]\nproject_created = ["sentinel-sync-events"]\n'
-    if campaign.state.get("shard") == "enterprise-custody":
-        manifesto_config += 'member_added = ["sentinel-sync-events"]\n'
-    application_files = {
-        "hive": campaign.directory_material.hive(hive_config),
-        "manifesto": campaign.directory_material.manifesto(manifesto_config),
-    }
-    campaign.custody_source = application_files["hive"]
+    application_files = {} if mail_only else mesh_files(campaign, listener, config)
+    application_files["telegraph"] = telegraph_files(campaign, listener.format(port=8080) + config, iam)
     for service, config_files in application_files.items():
         campaign.secret(name + "-" + service, config_files)
     root = campaign.root / "private/pki"
     deployments = []
-    for service in COMPANIONS:
+    for service in services:
         role = "mesh-" + service
         prefix = service.upper()
         tls_name = campaign.state["name"] + "-" + role + "-tls"
@@ -262,6 +349,12 @@ max_retries = 0
             # event. A cached denial is not a decision on the projected grant.
             env.append({"name": "HIVE_OPENFGA__CACHE_TTL_SECONDS", "value": "0"})
             env.append(secret_env(name, "HIVE_IAM_SERVICE__API_KEY", "iam-token"))
+            env.extend([
+                secret_env(campaign.state["name"] + "-delivery-public", "HIVE_DELIVERY_PUBLIC_KEY", "key"),
+                {"name": "HIVE_VERIFIED_ADDRESS__ORIGIN", "value": iam},
+                {"name": "HIVE_VERIFIED_ADDRESS__IAM_CA_FILE", "value": "/app/certs/ca.crt"},
+                {"name": "HIVE_VERIFIED_ADDRESS__IDENTITY_FILE", "value": "/app/config/hive-address.pem"},
+            ])
         elif service == "manifesto":
             # The second editor first observes a denial, then a confirmed grant.
             if campaign.state.get("shard") == "enterprise-custody":
@@ -270,11 +363,6 @@ max_retries = 0
                                  ("SERVICE_PRINCIPAL_ISSUER", "aiforall-platform")):
                 env.append({"name": "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__" + field, "value": value})
             env.append(secret_env(name, "MANIFESTO_APPARATUS__GRANT_SNAPSHOT_AUTH__HS256_SECRET", "snapshot-key"))
-        elif service == "telegraph":
-            env.extend([
-                {"name": "TELEGRAPH_COMMUNICATION__EMAIL__PROVIDER", "value": "dummy"},
-                {"name": "TELEGRAPH_COMMUNICATION__TEMPLATE__TEMPLATE_DIR", "value": "/tmp/k6-telegraph-templates"},
-            ])
         main = container(service, image, [f"/app/bin/{service}-service"], env, [TLS_MOUNT, CONFIG_MOUNT])
         # Hive's private project decision route requires a TLS-only listener.
         # Kubelet has no workload identity; actual access is exercised through Envoy.
@@ -285,23 +373,26 @@ max_retries = 0
         migration = container(service + "-migration", image, ["/app/bin/" + service + "migration", "up"],
                               [*POSTGRES_ENV, secret_env(name, "DATABASE_URL", service + "-database-url")],
                               [TLS_MOUNT])
+        if service == "hive":
+            migration["env"].append(secret_env(campaign.state["name"] + "-delivery-public", "HIVE_DELIVERY_PUBLIC_KEY", "key"))
         labels = {"aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": role}
         deployment = campaign.state["name"] + "-" + role
-        config_name = name + "-" + service if service in application_files else name
-        config_keys = sorted(application_files.get(service, {"k6.toml": None}))
+        volumes = [secret_volume("tls", tls_name, files),
+                   secret_volume("config", name + "-" + service, sorted(application_files[service]))]
+        containers = [main]
+        if service == "telegraph":
+            containers.append(attach_mailbox(main, volumes, campaign.state["name"]))
         campaign.create({
             "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": deployment},
             # Hive restarts with a different custody configuration after
             # creation. Do not serve old and new profiles concurrently.
-            "spec": {"replicas": 1, **({"strategy": {"type": "Recreate"}} if service == "hive" else {}),
+            "spec": {"replicas": 1, **({"strategy": {"type": "Recreate"}} if service in ("hive", "telegraph") else {}),
                      "selector": {"matchLabels": labels}, "template": {
                 "metadata": {"labels": labels | {"aiforall.dev/kind-minimal": "true"}},
                 "spec": {"automountServiceAccountToken": False, "securityContext": {
                     "runAsNonRoot": True, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
                     "seccompProfile": {"type": "RuntimeDefault"}},
-                    "initContainers": [migration], "containers": [main],
-                    "volumes": [secret_volume("tls", tls_name, files),
-                                 secret_volume("config", config_name, config_keys)]},
+                    "initContainers": [migration], "containers": containers, "volumes": volumes},
             }},
         })
         deployments.append(deployment)

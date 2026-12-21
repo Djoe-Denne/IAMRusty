@@ -54,7 +54,8 @@ class CompanionTests(unittest.TestCase):
         original = copy.deepcopy(config)
         recovery_mesh.add_companions(config, "a" * 32)
         routes = recovery_mesh.routes(config, "ci_browser")
-        for prefix in ("/iam/internal/directory-enrollment/", "/hive/internal/directory/"):
+        for prefix in ("/iam/internal/directory-enrollment/", "/hive/internal/directory/",
+                       "/iam/internal/verified-address/"):
             matches = [r for r in routes if prefix.startswith(r["match"].get("prefix", "no-prefix"))]
             self.assertEqual(matches[0].get("direct_response"), {"status": 404})
         for cluster in COMPANIONS:
@@ -65,7 +66,8 @@ class CompanionTests(unittest.TestCase):
         anonymous = [r for r in routes if r.get("name", "").startswith("anonymous_optional_")]
         self.assertEqual(len(anonymous), 2)
         self.assertTrue(all("oodhive.browser_authz" not in r["typed_per_filter_config"] for r in anonymous))
-        self.assertEqual(routes[:len(recovery_mesh.routes(original, "ci_browser"))],
+        baseline = [r for r in routes if r["match"].get("prefix") != "/iam/internal/verified-address/"]
+        self.assertEqual(baseline[:len(recovery_mesh.routes(original, "ci_browser"))],
                          recovery_mesh.routes(original, "ci_browser"))
         for cluster in config["static_resources"]["clusters"][-3:]:
             expected = mesh_hostname("a" * 32, cluster["name"])
@@ -87,7 +89,7 @@ class CompanionTests(unittest.TestCase):
                     (pki / f"mesh-{role}.{suffix}").write_text("fixture")
             for name in ("ca.crt", "ca-bundle.crt"):
                 (pki / name).write_text("fixture")
-            for role in ("hive-fence", "hive-provisioning", "manifesto-access"):
+            for role in ("hive-fence", "hive-provisioning", "hive-address", "manifesto-access"):
                 (pki / f"{role}.key").write_text("fixture")
                 (pki / f"{role}.crt").write_text("-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n")
             campaign.directory_material = DirectoryMaterial(pki, values["run_id"])
@@ -111,8 +113,7 @@ class CompanionTests(unittest.TestCase):
                            if call.args[0]["kind"] == "Deployment"]
             self.assertEqual(len(deployments), 3)
             common = campaign.secret.call_args_list[0].args[1]
-            config = tomllib.loads(common["k6.toml"])
-            self.assertEqual(config["queue"]["type"], "disabled")
+            self.assertNotIn("k6.toml", common)
             hive_name, hive_files = campaign.secret.call_args_list[1].args
             hive_config = tomllib.loads(hive_files["k6.toml"])
             self.assertTrue(hive_config["work_administration_enabled"])
@@ -122,6 +123,8 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(hive_config["openfga"]["port"], 8080)
             self.assertEqual(len({hive_files[name] for name in ("close-token", "link-token", "control-token")}), 3)
             self.assertNotIn("decision-token", hive_files)
+            self.assertEqual(hive_files["hive-address.pem"], campaign.directory_material.identity("hive-address"))
+            self.assertEqual(hive_config["queue"]["queues"]["invitation_created"], ["telegraph-events"])
             manifesto_name, manifesto_files = campaign.secret.call_args_list[2].args
             self.assertEqual(set(manifesto_files), {"k6.toml", "decision-token", "content-token", "decision.pem"})
             self.assertNotEqual(manifesto_files["content-token"], manifesto_files["decision-token"])
@@ -131,12 +134,33 @@ class CompanionTests(unittest.TestCase):
             self.assertIn("directory_access", tomllib.loads(manifesto_files["k6.toml"]))
             self.assertEqual(hive_config["queue"]["queues"]["organization_created"], ["sentinel-sync-events"])
             self.assertNotIn("platform-signing.pem", common)
-            self.assertEqual(config["iam_service"]["base_url"],
+            self.assertEqual(hive_config["iam_service"]["base_url"],
                              "https://iam.aiforall-local-full.svc.cluster.local:8443")
+            telegraph = dict(call.args for call in campaign.secret.call_args_list)[values["name"] + "-companions-telegraph"]
+            config = tomllib.loads(telegraph["k6.toml"])
+            self.assertEqual(config["queue"]["default_queues"], ["telegraph-events"])
+            self.assertEqual(config["queue"]["queues"], {"notification_created": ["sentinel-sync-events"]})
+            events = config["queues"]["telegraph-events"]
+            self.assertCountEqual(events["events"], ["user_signed_up", "password_reset_requested",
+                                                     "profile_email_verification_requested", "invitation_created"])
+            for event in events["events"]:
+                self.assertEqual(events[event]["modes"], ["email"])
+            self.assertEqual(config["communication"]["email"]["provider"], "smtp")
+            self.assertEqual(config["communication"]["email"]["smtp"],
+                             {"host": "127.0.0.1", "port": 1025, "use_tls": False})
+            self.assertEqual(config["communication"]["template"]["template_dir"], "/app/resources/templates")
+            self.assertEqual(config["communication"]["template"]["descriptor_dir"], "/app/resources/communication_descriptor")
+            self.assertEqual(config["reset_delivery"]["base_url"],
+                             "https://iam.aiforall-local-full.svc.cluster.local:8443/iam")
+            self.assertEqual(config["reset_delivery"]["token_file"], "/app/reset/token")
+            self.assertEqual(config["reset_delivery"]["ca_file"], "/app/certs/ca.crt")
+            self.assertEqual(config["reset_delivery"]["client_identity_file"], "/app/config/reset.pem")
+            self.assertEqual(telegraph["reset.pem"], campaign.directory_material.identity("mesh-telegraph"))
             for deployment in deployments:
                 spec = deployment["spec"]["template"]["spec"]
-                main, = spec["containers"]
+                main, *auxiliary = spec["containers"]
                 service = main["name"]
+                self.assertEqual([x["name"] for x in auxiliary], ["mailhog"] if service == "telegraph" else [])
                 mounted = next(v for v in spec["volumes"] if v["name"] == "config")
                 self.assertEqual(mounted["secret"]["secretName"] == hive_name, service == "hive")
                 self.assertEqual(mounted["secret"]["secretName"] == manifesto_name, service == "manifesto")
@@ -152,8 +176,28 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(main["ports"], [{"name": "https", "containerPort": 8443}])
                 env = {item["name"]: item for item in main["env"]}
                 prefix = service.upper()
+                volumes = {item["name"]: item for item in spec["volumes"]}
+                if service == "telegraph":
+                    self.assertEqual(env["TELEGRAPH_DELIVERY_PRIVATE_KEY_FILE"]["value"], "/app/delivery/key")
+                    self.assertEqual(env["TELEGRAPH_INVITATION_LANDING_URL"]["value"],
+                                     "https://127.0.0.1:18443/invitations")
+                    self.assertEqual(env["TELEGRAPH__TEMPLATE__RESET_PASSWORD_URL"]["value"],
+                                     "https://127.0.0.1:18443/reset-password")
+                    self.assertEqual(volumes["delivery"]["secret"]["secretName"], values["name"] + "-delivery-private")
+                    self.assertEqual(volumes["reset"]["secret"]["secretName"], values["name"] + "-reset-delivery")
+                    self.assertEqual(volumes["resources"]["configMap"]["name"], values["name"] + "-mail-resources")
+                    self.assertTrue(all(m["readOnly"] for m in main["volumeMounts"]))
+                else:
+                    self.assertTrue({"delivery", "reset", "resources"}.isdisjoint(volumes))
+                    self.assertNotIn("TELEGRAPH_DELIVERY_PRIVATE_KEY_FILE", env)
                 if service == "hive":
                     self.assertEqual(env["HIVE_OPENFGA__CACHE_TTL_SECONDS"]["value"], "0")
+                    self.assertEqual(env["HIVE_VERIFIED_ADDRESS__ORIGIN"]["value"],
+                                     "https://iam.aiforall-local-full.svc.cluster.local:8443")
+                    self.assertEqual(env["HIVE_VERIFIED_ADDRESS__IAM_CA_FILE"]["value"], "/app/certs/ca.crt")
+                    self.assertEqual(env["HIVE_VERIFIED_ADDRESS__IDENTITY_FILE"]["value"], "/app/config/hive-address.pem")
+                    self.assertEqual(env["HIVE_DELIVERY_PUBLIC_KEY"]["valueFrom"]["secretKeyRef"],
+                                     {"name": values["name"] + "-delivery-public", "key": "key"})
                 else:
                     self.assertNotIn(prefix + "_OPENFGA__CACHE_TTL_SECONDS", env)
                 self.assertEqual(env[prefix + "_SERVER__TLS_REQUIRE_CLIENT_CERT"]["value"], "true")
@@ -162,15 +206,19 @@ class CompanionTests(unittest.TestCase):
                 migration, = spec["initContainers"]
                 self.assertEqual(migration["command"], ["/app/bin/" + service + "migration", "up"])
                 self.assertEqual(migration["volumeMounts"], [recovery_mesh.TLS_MOUNT])
-                self.assertEqual(migration["env"][-1]["valueFrom"]["secretKeyRef"]["key"],
+                migration_env = {item["name"]: item for item in migration["env"]}
+                self.assertEqual(migration_env["DATABASE_URL"]["valueFrom"]["secretKeyRef"]["key"],
                                  service + "-database-url")
+                if service == "hive":
+                    self.assertEqual(migration_env["HIVE_DELIVERY_PUBLIC_KEY"], env["HIVE_DELIVERY_PUBLIC_KEY"])
+                self.assertNotIn("delivery-private", str(migration))
                 self.assertFalse(any("signing" in str(volume) for volume in spec["volumes"]))
 
             recovery_mesh.create_projection(campaign)
             worker = tomllib.loads(campaign.secret.call_args.args[1]["sentinel-sync.toml"])
             iam = tomllib.loads(inputs.configuration(values)[0]["iam"])
             # RustyCog does not infer a custom SQS endpoint from a cluster FQDN.
-            for service in (hive_config, worker, iam):
+            for service in (hive_config, worker, iam, config):
                 self.assertEqual(service["queue"].get("endpoint_url"),
                                  "https://localstack.aiforall-local-full.svc.cluster.local:4566")
             self.assertEqual(worker["queue"]["default_queues"],
@@ -192,6 +240,18 @@ class CompanionTests(unittest.TestCase):
             main, = manifesto["spec"]["template"]["spec"]["containers"]
             ttl, = [entry for entry in main["env"] if entry["name"] == "MANIFESTO_OPENFGA__CACHE_TTL_SECONDS"]
             self.assertEqual(ttl["value"], "0")
+
+            campaign.reset_mock()
+            campaign.state["shard"] = "browser-protection"
+            recovery_mesh.create_companions(campaign, mail_only=True)
+            campaign.sql.assert_called_once_with(f'CREATE DATABASE "{values["database"]}_telegraph";')
+            campaign.rollout.assert_called_once_with(values["name"] + "-mesh-telegraph")
+            self.assertNotIn("hive-address.pem", str(campaign.secret.call_args_list))
+            self.assertNotIn("iam-token", str(campaign.secret.call_args_list))
+            deployment, = [call.args[0] for call in campaign.create.call_args_list
+                           if call.args[0]["kind"] == "Deployment"]
+            self.assertEqual([c["name"] for c in deployment["spec"]["template"]["spec"]["containers"]],
+                             ["telegraph", "mailhog"])
 
 
 if __name__ == "__main__":
