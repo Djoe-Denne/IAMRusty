@@ -70,17 +70,17 @@ async function domainReady(provider, h) {
     return { status: response.status(), ready, clean: page.url() === url && (await context.cookies()).length === 0 };
   });
   const first = await probe();
-  if (first.status === 401) await new Promise(resolve => setTimeout(resolve, 250));
-  let active = await probe();
-  for (const delay of [500, 1000]) {
-    if (!active.clean || active.status !== 401) break;
-    await new Promise(resolve => setTimeout(resolve, delay));
+  const initialized = first.clean && (first.status === 401 || (first.status === 200 && first.ready));
+  let active = first;
+  for (const delay of [250, 500, 1000]) {
+    if (!initialized) break;
+    if (active.status === 401) await new Promise(resolve => setTimeout(resolve, delay));
     active = await probe();
+    if (!active.clean || active.status !== 401) break;
   }
   h.observeDomain({ first: first.status, initial_clean: first.clean, status: active.status,
     clean: active.clean, marker: active.ready });
-  h.expect('kerberos-domain-ready', first.clean && (first.status === 401 || (first.status === 200 && first.ready))
-    && active.clean && active.status === 200 && active.ready);
+  h.expect('kerberos-domain-ready', initialized && active.clean && active.status === 200 && active.ready);
 }
 
 async function withoutTicket(fixture, h, entry, provider, factor) {
