@@ -2,7 +2,7 @@
 //! are scripted here; writer and browser assertions live in `organization_api_tests`.
 use super::{
     app_state, dual_bind_config, ephemeral_port, generate_pki, http_client, install_crypto,
-    wait_until_ready, write_pem, TestPki,
+    reserve_dual_bind, wait_until_ready, write_pem, TestPki,
 };
 use async_trait::async_trait;
 use axum::{
@@ -91,8 +91,8 @@ fn response(input: &Value) -> Response {
 async fn control_requires_distinct_credentials_and_interprets_only_closed_replies() {
     install_crypto();
     let pki = generate_pki();
-    let port = ephemeral_port();
-    let origin = format!("https://127.0.0.1:{port}");
+    let (mut server, reservations) = reserve_dual_bind(&pki);
+    let origin = format!("https://127.0.0.1:{}", server.tls_port);
     let files = tempfile::tempdir().unwrap();
     let token = credential();
     let config = client_config(&pki, &origin, &token, files.path());
@@ -133,9 +133,9 @@ async fn control_requires_distinct_credentials_and_interprets_only_closed_replie
                 },
             ),
         );
-    let mut server = dual_bind_config(&pki, ephemeral_port(), port, pki.client_ca_path.clone());
     server.tls_require_client_cert = true;
     let health = format!("http://127.0.0.1:{}/health", server.port);
+    drop(reservations);
     let handle = tokio::spawn(serve_router(router, server));
     wait_until_ready(&handle, &http_client(), &health).await;
     let scope = Scope {

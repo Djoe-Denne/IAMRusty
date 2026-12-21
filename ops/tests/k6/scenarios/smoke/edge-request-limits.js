@@ -9,12 +9,13 @@ export const options = {
   scenarios: {
     'edge-request-limits': {
       executor: 'per-vu-iterations', vus: 1, iterations: 1,
-      maxDuration: '35s', gracefulStop: '2s',
+      maxDuration: '40s', gracefulStop: '2s',
     },
   },
   thresholds: contract.thresholds,
   systemTags: ['name', 'method', 'status', 'check', 'scenario', 'group'],
   maxRedirects: 0,
+  noConnectionReuse: true,
 };
 
 function request(name, headers = {}, body = null, method = 'GET') {
@@ -49,6 +50,14 @@ export default function () {
   // POST has no health exemption. The size limit must run before Check.
   contract.check(request('protected-over-limit', json, `${atLimit} `, 'POST'), {
     'protected-body-over-limit-rejected': (r) => r.status === 413,
+  });
+  // Verify a fresh connection through the same forward to the Web sidecar
+  // before the independent Chromium OAuth case opens this entry point.
+  contract.check(http.get(`${target.origin}/login`, {
+    redirects: 0, timeout: '5s', tags: { name: 'login-after-refusals' },
+  }), {
+    'login-available-after-refusals': (r) => r.status === 200
+      && r.url === `${target.origin}/login` && /^text\/html\b/i.test(r.headers['Content-Type'] || ''),
   });
   contract.finish();
 }

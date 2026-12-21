@@ -43,14 +43,15 @@
       "phase": "HTTP",
       "lifecycle": "standard",
       "timeout_seconds": 50,
-      "requests": 6,
+      "requests": 7,
       "checks": {
         "declared-host-and-header": "functional",
         "unknown-host-rejected": "functional",
         "underscore-header-rejected": "functional",
         "body-at-limit-accepted": "functional",
         "body-over-limit-rejected": "functional",
-        "protected-body-over-limit-rejected": "functional"
+        "protected-body-over-limit-rejected": "functional",
+        "login-available-after-refusals": "functional"
       }
     },
     {

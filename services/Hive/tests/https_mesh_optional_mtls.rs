@@ -122,6 +122,17 @@ fn ephemeral_port() -> u16 {
         .port()
 }
 
+// serve_router selects TLS-only when the ports are equal. Keep both
+// reservations alive during fixture preparation, until just before bind.
+fn reserve_dual_bind(pki: &TestPki) -> (ServerConfig, [TcpListener; 2]) {
+    let listeners = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [http, tls] = listeners
+        .each_ref()
+        .map(|socket| socket.local_addr().unwrap().port());
+    let config = dual_bind_config(pki, http, tls, pki.client_ca_path.clone());
+    (config, listeners)
+}
+
 fn app_state() -> AppState {
     let command_service = Arc::new(GenericCommandService::new(Arc::new(
         CommandRegistry::default(),
@@ -214,17 +225,12 @@ async fn assert_2xx(client: &reqwest::Client, url: &str) {
 async fn dual_bind_http_and_optional_mtls() {
     install_crypto();
     let pki = generate_pki();
-    let cleartext_port = ephemeral_port();
-    let tls_listen = ephemeral_port();
+    let (config, reservations) = reserve_dual_bind(&pki);
     let health = format!("{SERVICE_PREFIX}/health");
-    let cleartext_url = format!("http://127.0.0.1:{cleartext_port}{health}");
-    let tls_url = format!("https://127.0.0.1:{tls_listen}{health}");
-    let handle = spawn_server(dual_bind_config(
-        &pki,
-        cleartext_port,
-        tls_listen,
-        pki.client_ca_path.clone(),
-    ));
+    let cleartext_url = format!("http://127.0.0.1:{}{health}", config.port);
+    let tls_url = format!("https://127.0.0.1:{}{health}", config.tls_port);
+    drop(reservations);
+    let handle = spawn_server(config);
 
     let plain = http_client();
     wait_until_ready(&handle, &plain, &cleartext_url).await;
@@ -282,8 +288,8 @@ async fn administration_transport_preserves_issuer_and_never_redirects_credentia
 
     install_crypto();
     let pki = generate_pki();
-    let tls_port = ephemeral_port();
-    let mut server = dual_bind_config(&pki, ephemeral_port(), tls_port, pki.client_ca_path.clone());
+    let (mut server, reservations) = reserve_dual_bind(&pki);
+    let tls_port = server.tls_port;
     server.tls_require_client_cert = true;
     let mut config = administration_client_config(&pki, &server);
     assert!(
@@ -340,6 +346,7 @@ async fn administration_transport_preserves_issuer_and_never_redirects_credentia
             ),
         );
     let cleartext = format!("http://127.0.0.1:{}/health", server.port);
+    drop(reservations);
     let handle = tokio::spawn(async move { serve_router(peer, server).await });
     wait_until_ready(&handle, &http_client(), &cleartext).await;
     let client = HttpWorkConnectionClient::from_config(&config).unwrap();

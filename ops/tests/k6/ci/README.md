@@ -584,7 +584,8 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   `work-connect-browser` pilot. This shard owns SAN restoration. After
   restoration, `edge-request-limits` checks the declared host, an unknown
   authority, header syntax and both sides of the 16 KiB request limit.
-  It uses a read-only health route and the protected method fallback.
+  It uses a read-only health route and the protected method fallback, then
+  verifies that a fresh connection still serves the `/login` HTML entry.
 - `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
   then runs `auth-provider-link-email`, `auth-profile-email-request`,
   and `auth-profile-email-confirm`.

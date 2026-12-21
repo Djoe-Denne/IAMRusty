@@ -1,6 +1,5 @@
 use super::{
-    dual_bind_config, ephemeral_port, generate_pki, http_client, install_crypto, wait_until_ready,
-    TestPki,
+    generate_pki, http_client, install_crypto, reserve_dual_bind, wait_until_ready, TestPki,
 };
 use axum::{
     http::{HeaderMap, StatusCode},
@@ -24,8 +23,8 @@ const PATH: &str = "/iam/internal/directory-enrollment/v1/close-s01";
 async fn enrollment_https_uses_verified_client_and_never_redirects_close() {
     install_crypto();
     let pki = generate_pki();
-    let tls_port = ephemeral_port();
-    let mut server = dual_bind_config(&pki, ephemeral_port(), tls_port, pki.client_ca_path.clone());
+    let (mut server, reservations) = reserve_dual_bind(&pki);
+    let tls_port = server.tls_port;
     server.tls_require_client_cert = true;
     let token = Uuid::new_v4().simple().to_string();
     let files = tempfile::tempdir().unwrap();
@@ -73,6 +72,7 @@ async fn enrollment_https_uses_verified_client_and_never_redirects_close() {
             ),
         );
     let health = format!("http://127.0.0.1:{}/health", server.port);
+    drop(reservations);
     let handle = tokio::spawn(async move { serve_router(router, server).await });
     wait_until_ready(&handle, &http_client(), &health).await;
     let client = HttpIamEnrollmentFence::from_config(&config).unwrap();
