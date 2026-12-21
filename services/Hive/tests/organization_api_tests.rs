@@ -983,7 +983,9 @@ async fn fixture_schema_reset_clears_rows_and_reapplies_owner_provenance() {
         assert_eq!(versions, vec!["m20240101_000001_initial_schema", "m20261028_000002_owner_issuer",
             "m20261218_000001_directory_authority", "m20261219_000001_directory_enrollments",
             "m20261220_000001_directory_policy", "m20261220_000002_custody",
-            "m20261221_000001_invitation_delivery"],
+            "m20261221_000001_invitation_delivery",
+            "m20261221_000002_authorization_journal",
+        ],
             "all Hive migrations must be recorded after reset");
         let directory = reset["columns"].as_array().unwrap().iter()
             .find(|column| column["table_name"] == "organizations" && column["column_name"] == "directory_managed")

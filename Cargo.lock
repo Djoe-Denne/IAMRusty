@@ -774,6 +774,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "authorization-journal"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum 0.8.9",
+ "chrono",
+ "reqwest 0.12.28",
+ "rustycog-framework",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "auto-future"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4023,6 +4041,7 @@ name = "hive-infra"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "authorization-journal",
  "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
@@ -6084,6 +6103,7 @@ dependencies = [
  "apparatus-contracts",
  "apparatus-events",
  "async-trait",
+ "authorization-journal",
  "base64 0.22.1",
  "chrono",
  "hmac 0.12.1",
@@ -8885,7 +8905,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "authorization-journal",
  "chrono",
+ "futures",
  "hive-events",
  "iam-events",
  "manifesto-events",

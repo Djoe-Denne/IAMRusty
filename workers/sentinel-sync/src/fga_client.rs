@@ -179,6 +179,7 @@ impl OpenFgaWriteClient {
     /// Returns an error if the HTTP client cannot be built.
     pub fn new(config: OpenFgaConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
             .context("failed to build OpenFGA HTTP client")?;
@@ -237,7 +238,7 @@ impl OpenFgaWriteClient {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            warn!(status = %status, body = %text, "OpenFGA write returned non-success status");
+            warn!(status = %status, "OpenFGA write returned non-success status");
             return Err(OpenFgaWriteFailure { status, body: text }.into());
         }
 
@@ -319,6 +320,34 @@ impl OpenFgaWriteClient {
         )
     }
 
+    async fn verify(&self, tuple: &Tuple, present: bool) -> Result<()> {
+        let body = serde_json::json!({
+            "tuple_key": TupleKey::from(tuple),
+            "consistency": "HIGHER_CONSISTENCY",
+            "page_size": 2
+        });
+        let mut request = self.http.post(self.read_url()).json(&body);
+        if let Some(token) = &self.config.api_token {
+            request = request.bearer_auth(token);
+        }
+        let mut response = request.send().await?;
+        anyhow::ensure!(response.status().is_success(), "projection read failed");
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            anyhow::ensure!(
+                bytes.len() + chunk.len() <= 16_384,
+                "oversize tuple evidence"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        let evidence = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(
+            confirms(tuple, present, &evidence),
+            "unconfirmed projection"
+        );
+        Ok(())
+    }
+
     /// List every tuple whose object type is `project` or `component`.
     ///
     /// # Errors
@@ -370,6 +399,49 @@ impl OpenFgaWriteClient {
             }
         }
         Ok(tuples)
+    }
+}
+
+fn confirms(tuple: &Tuple, present: bool, value: &serde_json::Value) -> bool {
+    if value
+        .get("continuation_token")
+        .is_some_and(|v| v.as_str() != Some(""))
+    {
+        return false;
+    }
+    let Some(tuples) = value.get("tuples").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    match (present, tuples.as_slice()) {
+        (false, []) => true,
+        (true, [only]) => only.get("key").is_some_and(|key| {
+            key.get("condition").is_none() && parse_read_tuple(only).as_ref() == Some(tuple)
+        }),
+        _ => false,
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::authorization::CheckedWriter for OpenFgaWriteClient {
+    async fn apply(&self, delta: &crate::translator::TupleDelta) -> Result<()> {
+        use futures::{stream, TryStreamExt};
+
+        // Never acknowledge a partially completed large mutation. Every chunk
+        // is idempotent and all direct edges must be visible before commit.
+        for chunk in delta.deletes.chunks(50) {
+            self.write_idempotent(&[], chunk).await?;
+        }
+        for chunk in delta.writes.chunks(50) {
+            self.write_idempotent(chunk, &[]).await?;
+        }
+        let checks = delta
+            .deletes
+            .iter()
+            .map(|t| (t, false))
+            .chain(delta.writes.iter().map(|t| (t, true)));
+        stream::iter(checks.map(Ok::<_, anyhow::Error>))
+            .try_for_each_concurrent(8, |(tuple, present)| self.verify(tuple, present))
+            .await
     }
 }
 
@@ -476,6 +548,30 @@ pub fn wildcard_reconcile_ops(desired: &[(Uuid, bool)]) -> (Vec<Tuple>, Vec<Tupl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visibility_requires_exact_unconditional_tuple_evidence() {
+        let tuple = Tuple::wildcard_user("project", Uuid::new_v4(), "viewer");
+        let key = serde_json::to_value(TupleKey::from(&tuple)).unwrap();
+        let present = serde_json::json!({"tuples": [{"key": key}]});
+        let absent = serde_json::json!({"tuples": [], "continuation_token": ""});
+        assert!(confirms(&tuple, true, &present));
+        assert!(confirms(&tuple, false, &absent));
+        assert!(!confirms(&tuple, false, &present));
+        assert!(!confirms(&tuple, true, &absent));
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"tuples": [], "continuation_token": "more"}),
+            serde_json::json!({"tuples": [], "continuation_token": false}),
+            serde_json::json!({"tuples": [{"key": {"user": "user:*"}}]}),
+        ] {
+            assert!(!confirms(&tuple, false, &invalid));
+            assert!(!confirms(&tuple, true, &invalid));
+        }
+        let mut conditional = present;
+        conditional["tuples"][0]["key"]["condition"] = serde_json::json!({"name":"other"});
+        assert!(!confirms(&tuple, true, &conditional));
+    }
 
     #[test]
     fn subject_tuple_preserves_sdk_identity() -> Result<()> {

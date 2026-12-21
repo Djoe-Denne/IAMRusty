@@ -20,6 +20,7 @@ apparatus-events = { path = "../../../crates/apparatus-events" }
 apparatus-contracts = { path = "../../../crates/apparatus-contracts" }
 
 # Shared crates
+authorization-journal = { path = "../../../crates/authorization-journal", features = ["writer"] }
 rate-budget = { package = "rate-admission", path = "../../../crates/rate-admission" }
 readiness = { path = "../../../crates/readiness" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }

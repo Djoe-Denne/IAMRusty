@@ -13,6 +13,7 @@ hive-application = { path = "../application" }
 hive-configuration = { path = "../configuration" }
 
 # Shared crates
+authorization-journal = { path = "../../../crates/authorization-journal", features = ["writer"] }
 delivery-envelope = { path = "../../../crates/delivery-envelope" }
 iam-events = { path = "../../../crates/iam-events" }
 rate-admission = { path = "../../../crates/rate-admission" }

@@ -336,13 +336,35 @@ impl ProjectWriteRepositoryImpl {
             .one(db)
             .await
             .map_err(|_| DomainError::internal_error("Project writer unavailable"))?;
+        Self::persist(db, project, existing.as_ref()).await
+    }
+
+    /// Creation never promotes a concurrent insert into an update.
+    pub(crate) async fn insert_with_connection<C>(
+        db: &C,
+        project: &Project,
+    ) -> Result<Project, DomainError>
+    where
+        C: ConnectionTrait,
+    {
+        Self::persist(db, project, None).await
+    }
+
+    async fn persist<C>(
+        db: &C,
+        project: &Project,
+        existing: Option<&projects::Model>,
+    ) -> Result<Project, DomainError>
+    where
+        C: ConnectionTrait,
+    {
         if project.owner_type == OwnerType::Organization
             && (project.protected.is_none()
                 || project.name != manifesto_domain::entity::project::PROTECTED_LABEL
                 || project.description.is_some()
                 || project.visibility == Visibility::Public)
             || project.owner_type == OwnerType::Personal && project.protected.is_some()
-            || existing.as_ref().is_some_and(|row| {
+            || existing.is_some_and(|row| {
                 row.owner_type != project.owner_type.as_str()
                     || project.owner_type == OwnerType::Organization
                         && row.owner_id != project.owner_id

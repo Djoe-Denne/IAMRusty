@@ -1,0 +1,156 @@
+use super::*;
+use std::collections::BTreeSet;
+
+fn organization(issuer: &str, level: Level) -> Grant {
+    Grant::Organization {
+        principal: Principal {
+            issuer: issuer.to_owned(),
+            subject: Uuid::from_u128(10),
+        },
+        level,
+    }
+}
+
+fn position(root: Root, generation: i64) -> Position {
+    Position {
+        stream: Uuid::from_u128(11),
+        root,
+        generation,
+        mutation: Uuid::new_v4(),
+    }
+}
+
+fn entry() -> Entry {
+    Entry {
+        position: position(Root::Organization(Uuid::from_u128(1)), 4),
+        audience: Audience::Principal(Principal {
+            issuer: "https://one.example/iam".to_owned(),
+            subject: Uuid::from_u128(10),
+        }),
+        events: vec![Uuid::from_u128(12), Uuid::from_u128(13)],
+        delta: Delta::between(
+            &BTreeSet::from([
+                organization("https://one.example/iam", Level::Read),
+                organization("https://one.example/iam", Level::Admin),
+            ]),
+            &BTreeSet::from([organization("https://one.example/iam", Level::Read)]),
+        ),
+    }
+}
+
+#[test]
+fn demotion_removes_only_the_disappearing_relation() {
+    let change = entry();
+    assert!(change.validate().is_ok());
+    assert_eq!(
+        change.delta.removed,
+        [organization("https://one.example/iam", Level::Admin)]
+    );
+    assert_eq!(change.delta.added, Vec::new());
+}
+
+#[test]
+fn equal_uuid_different_issuer_cannot_be_substituted() {
+    let mut change = entry();
+    change.delta.removed = vec![organization("https://two.example/iam", Level::Admin)];
+    assert!(change.validate().is_err());
+    change.delta.removed = vec![organization("", Level::Admin)];
+    assert!(change.validate().is_err());
+    change.delta.removed = vec![Grant::Project {
+        account: Uuid::from_u128(10),
+        level: Level::Admin,
+    }];
+    assert!(change.validate().is_err());
+}
+
+#[test]
+fn a_projection_unit_cannot_be_unbound_or_have_conflicting_effects() {
+    let mut change = entry();
+    change.events.clear();
+    assert!(change.validate().is_err());
+    change.events = vec![Uuid::from_u128(1); 2];
+    assert!(change.validate().is_err());
+    change.events.pop();
+    change.delta.added.clone_from(&change.delta.removed);
+    assert!(change.validate().is_err());
+    change.delta.added.clear();
+    change.position.generation = 0;
+    assert!(change.validate().is_err());
+}
+
+#[test]
+fn visibility_narrowing_preserves_independent_and_inherited_grants() {
+    let owner = Grant::Project {
+        account: Uuid::from_u128(2),
+        level: Level::Owner,
+    };
+    let parent = Grant::OrganizationParent(Uuid::from_u128(3));
+    let mut before = BTreeSet::from([owner, parent, Grant::Public]);
+    let mut after = before.clone();
+    after.remove(&Grant::Public);
+    assert_eq!(Delta::between(&before, &after).removed, [Grant::Public]);
+    before.remove(&Grant::Public);
+    before.insert(Grant::OrganizationViewers(Uuid::from_u128(3)));
+    let delta = Delta::between(&before, &after);
+    assert_eq!(
+        delta.removed,
+        [Grant::OrganizationViewers(Uuid::from_u128(3))]
+    );
+    assert_eq!(delta.added, Vec::new());
+}
+
+#[test]
+fn only_the_exact_successor_can_advance_a_contiguous_projection() {
+    let head = Head {
+        committed: 5,
+        projected: 2,
+    };
+    assert_eq!(head.advance(2), Ok(Advance::Duplicate));
+    assert_eq!(head.advance(1), Ok(Advance::Duplicate));
+    assert_eq!(head.advance(3), Ok(Advance::Next));
+    for generation in [-1, 0, 4, 5, 6] {
+        assert!(head.advance(generation).is_err());
+    }
+    assert!(Head {
+        committed: 1,
+        projected: 2
+    }
+    .advance(1)
+    .is_err());
+}
+
+#[test]
+fn feed_rejects_missing_reordered_foreign_and_regressing_evidence() {
+    let change = entry();
+    let cursor = Cursor {
+        stream: change.position.stream,
+        offset: 18,
+    };
+    let notice = Notice {
+        cursor: 19,
+        position: change.position,
+        audience: change.audience,
+        phase: Phase::Committed,
+    };
+    let mut page = Page {
+        through: Cursor {
+            offset: 20,
+            ..cursor
+        },
+        notices: vec![notice.clone()],
+    };
+    assert_eq!(page.validate(Writer::Hive, cursor).unwrap().offset, 19);
+    assert!(page.validate(Writer::Manifesto, cursor).is_err());
+    page.notices.push(notice);
+    assert!(page.validate(Writer::Hive, cursor).is_err());
+    page.notices[1].cursor = 20;
+    page.notices[1].position.stream = Uuid::new_v4();
+    assert!(page.validate(Writer::Hive, cursor).is_err());
+    page.notices.remove(0);
+    page.notices[0].position.stream = cursor.stream;
+    assert!(page.validate(Writer::Hive, cursor).is_err());
+    page.notices.clear();
+    assert!(page.validate(Writer::Hive, cursor).is_err());
+    page.through.offset = 17;
+    assert!(page.validate(Writer::Hive, cursor).is_err());
+}

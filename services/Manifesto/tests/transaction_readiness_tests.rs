@@ -225,6 +225,34 @@ async fn project_creation_unit_of_work_records_project_created_in_outbox() {
     assert_eq!(outbox_row.status, STATUS_PENDING);
     assert_eq!(outbox_row.aggregate_id, project_id);
     assert_eq!(outbox_row.event_type, "project_created");
+    let position: serde_json::Value = serde_json::from_str(
+        outbox_row.metadata_json["authorization_position_v1"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let entry = journal_entry(db.as_ref(), project_id, 1).await;
+    assert_eq!(entry["position"], position);
+    assert_eq!(entry["events"], serde_json::json!([event_id]));
+    assert_eq!(entry["delta"]["removed"], serde_json::json!([]));
+    assert_eq!(entry["delta"]["added"].as_array().unwrap().len(), 2);
+}
+
+async fn journal_entry(
+    db: &sea_orm::DatabaseConnection,
+    project: Uuid,
+    generation: i64,
+) -> serde_json::Value {
+    db.query_one_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "SELECT payload FROM authorization_journal WHERE root_id=$1 AND generation=$2",
+        [project.into(), generation.into()],
+    ))
+    .await
+    .unwrap()
+    .expect("one durable generation")
+    .try_get("", "payload")
+    .unwrap()
 }
 
 #[tokio::test]
@@ -277,6 +305,11 @@ async fn visibility_changed_is_recorded_in_the_same_transaction_as_the_project()
         .expect("outbox row should exist");
     assert_eq!(outbox_row.status, STATUS_PENDING);
     assert_eq!(outbox_row.event_type, "project_visibility_changed");
+    // The supplied event claims an internal audience. The stored personal,
+    // private project has no organization userset and no wildcard.
+    let entry = journal_entry(db.as_ref(), project_id, 1).await;
+    assert_eq!(entry["delta"]["added"], serde_json::json!([]));
+    assert_eq!(entry["delta"]["removed"], serde_json::json!([]));
 }
 
 #[tokio::test]

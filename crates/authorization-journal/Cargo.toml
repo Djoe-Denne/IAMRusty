@@ -1,0 +1,25 @@
+[package]
+name = "authorization-journal"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Ordered authorization evidence shared by Hive, Manifesto and Sentinel Sync"
+
+[features]
+writer = ["dep:sea-orm"]
+private-http = ["dep:axum", "dep:reqwest", "dep:zeroize"]
+
+[dependencies]
+async-trait.workspace = true
+axum = { workspace = true, optional = true }
+chrono.workspace = true
+reqwest = { workspace = true, optional = true }
+rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
+sea-orm = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+uuid.workspace = true
+zeroize = { version = "=1.8.2", optional = true }

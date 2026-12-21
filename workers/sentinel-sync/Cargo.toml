@@ -18,12 +18,14 @@ path = "src/lib.rs"
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Event contracts from each producer service
+authorization-journal = { path = "../../crates/authorization-journal", features = ["private-http"] }
 hive-events = { path = "../../crates/hive-events" }
 manifesto-events = { path = "../../crates/manifesto-events" }
 iam-events = { path = "../../crates/iam-events" }
 telegraph-events = { path = "../../crates/telegraph-events" }
 
 async-trait.workspace = true
+futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

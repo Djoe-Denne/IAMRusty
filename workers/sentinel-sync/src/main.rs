@@ -10,10 +10,10 @@ use anyhow::{Context, Result};
 use rustycog::events::{create_event_consumer_from_queue_config, EventConsumer};
 use tracing::{error, info};
 
+use sentinel_sync::authorization::Recovery;
 use sentinel_sync::config::SentinelSyncConfig;
 use sentinel_sync::fga_client::OpenFgaWriteClient;
 use sentinel_sync::handler::SyncEventHandler;
-use sentinel_sync::idempotency::{self, build_ledger};
 use sentinel_sync::reconcile;
 use sentinel_sync::translator::{
     hive::HiveTranslator, iam::IamTranslator, manifesto::ManifestoTranslator,
@@ -45,8 +45,7 @@ async fn main() -> Result<()> {
     );
 
     let fga = OpenFgaWriteClient::new(config.openfga.clone())?;
-    let ledger: Arc<dyn idempotency::EventLedger> =
-        Arc::from(build_ledger(&config.idempotency).await?);
+    let recovery = Recovery::open(&config, fga.clone()).await?;
 
     let translators: Vec<Arc<dyn sentinel_sync::translator::Translator>> = vec![
         Arc::new(HiveTranslator::new(config.principal.clone())),
@@ -55,7 +54,8 @@ async fn main() -> Result<()> {
         Arc::new(TelegraphTranslator::new()),
     ];
 
-    let handler = SyncEventHandler::new(translators, ledger, fga);
+    let handler = SyncEventHandler::new(translators, recovery.events.clone(), fga)
+        .with_authorization(recovery.projection.clone());
 
     let consumer = create_event_consumer_from_queue_config(&config.queue)
         .await
@@ -75,6 +75,9 @@ async fn main() -> Result<()> {
     };
 
     tokio::select! {
+        () = recovery.run() => {
+            anyhow::bail!("authorization recovery stopped unexpectedly");
+        }
         _ = tokio::signal::ctrl_c() => {
             info!("shutdown signal received");
         }
