@@ -4,7 +4,7 @@ title: Synchronize users, groups and memberships from my enterprise
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:31Z'
-updated_date: '2026-12-20T21:48:21Z'
+updated_date: '2026-12-21T00:22:38Z'
 labels:
   - enterprise
   - business
@@ -56,4 +56,6 @@ The independent revision check and all 470 checks passed in [50599380728](https:
 2026-12-20: The owner approved the directory screens, including incomplete import, rule preview and recovery, using synthetic data. The [directory campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50627584517) passed the OpenLDAP and SCIM checks. Microsoft AD DS remains open in STORY-029.02.
 
 PR #162: Backend k6 E2E: required. E1–E4: Playwright covers an incomplete Active Directory import with the prior publication visible until a successful retry. The native sealed reader and the new AD-shaped hosted fixture remain separate from real Microsoft AD DS evidence.
+
+PR #162, E1-E4. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed the independent OpenLDAP and SCIM case (three managed sources, 15 SCIM changes, two sealed publications, three withdrawals and one recovery) and the separate simulated AD case. An incomplete read preserved the previous revision and access; only the resumed complete snapshot withdrew the mapped permission. The employee retained access in the unrelated organization. The Microsoft domain controller requirement in STORY-029.02 remains open.
 <!-- SECTION:NOTES:END -->

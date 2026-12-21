@@ -4,7 +4,7 @@ title: Sign in with my Active Directory or LDAP account
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:30Z'
-updated_date: '2026-12-20T21:48:21Z'
+updated_date: '2026-12-21T00:22:23Z'
 labels:
   - enterprise
   - business
@@ -48,4 +48,6 @@ PR #142, qualified application head 7dddde39: [hosted k6 50403352576](https://gi
 E3, OpenLDAP: [auth-work-ldap 50588477527](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50588477527) passed all 202 checks on e68fbe79. Cancellation, disabled and denied binds and an unavailable directory opened no session. A separate password sign-in required the local factor. Fresh Altair sign-in could not undo either organization block. The independent AD DS profile still needs its own environment.
 
 PR #162: Backend k6 E2E: required. E1–E3: The AD protocol journey uses an isolated LDAPS simulator with real WorkConnect, IAM, OAuthConnect and Hive. OpenLDAP remains a separate control. Actual Microsoft AD DS qualification remains Unverified.
+
+PR #162, E1-E3. Backend k6 E2E: required. The [isolated campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed real OpenLDAP and the synthetic AD protocol profile. A linked employee retained the same account after rename. A same-name foreign identity, a deleted and recreated object and incomplete provider proof opened no session. The writer held no provider credentials. Keep this story open for the real Microsoft AD DS qualification in STORY-025.01.
 <!-- SECTION:NOTES:END -->

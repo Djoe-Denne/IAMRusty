@@ -169,6 +169,53 @@ tested merge `8bbbcea2` with 557 checks passing. Both verified SAN
 restoration, independent cleanup and the final revision. The remaining
 Microsoft and independent data-service requirements stay open.
 
+### Deployed project materials and provider controls
+
+The [first six-shard campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666)
+qualified merge `35611763` (head `cc03367c`, base `15b088b7`) using the five
+artifacts from [CI attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50696293396).
+All 18 scenarios, 662 checks and 714 k6 HTTP requests passed. The six campaign
+identities were distinct. The browser sandbox receipts, SAN restoration,
+packaging cleanup, campaign cleanup and final PR revision check passed.
+The Web job separately recorded 122 unique Playwright passes in four shards
+with a simulated backend.
+
+- `auth-work-ad-contract` passed 68 checks. IAM retained one AD fixture link
+  and one automatic Dex link for the same employee, no provider credentials
+  and no additional account. The separate directory writer recorded two
+  sealed publications and one withdrawal after resumption. The independent
+  `auth-work-ldap` case passed 217 checks. The [Microsoft qualification
+  procedure](../guides/enterprise-setup.md#qualify-microsoft-profiles) still
+  requires the authorized controller, tenant and device.
+- `auth-organization-custody` passed 108 checks. The enterprise writer held
+  11 records for eight material purposes, 11 distinct wrapped keys and ten
+  material copies in the application backup. The second editor could read
+  the shared message and attachment. The draft, deferred job and answer
+  remained exclusive to the author. A real provider refusal blocked new
+  operations within an open session. Authorized processing resumed after
+  explicit restoration. Both command log witnesses and the isolated physical
+  restore passed. This run predates the additional editor checks for the two
+  platform modes.
+
+The [three-mode campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50702147225)
+passed all 682 checks and 755 HTTP requests across the same 18 scenarios
+on `3dfa82b5` (head `03edda08`, base `15b088b7`). The five application
+builds passed in [producer attempt 1](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50700271533).
+That CI run separately failed during Chromium installation on Web shard 4,
+before the shard could execute. The earlier Web result applies to the
+unchanged Web source. The CI gate requires its own green result.
+
+The expanded custody case passed 128 checks. During enterprise refusal,
+both platform organizations stored and retrieved drafts and messages with
+attachments, searched protected indexes and generated local summaries. Hive
+verified two independent platform inventories and nine material copies in
+the shared snapshot. The application log checks covered individual queries
+and questions. The physical restore and all cleanup checks passed.
+The directory case recorded three successful connection tests, zero active
+sessions for both actors, a post-bind rename check and one interrupted
+export followed by an authoritative restart. The two Microsoft environments
+remain unverified.
+
 ## Password verification and transport
 
 **022:** the [IAM password verifier](password-verifier.md) uses Argon2id
