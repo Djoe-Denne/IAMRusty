@@ -10,14 +10,13 @@ if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
 fi
 test -s /etc/apt/sources.list.d/ubuntu.sources
 
-# Preserve the runner's signed Ubuntu sources and leave every feed intact.
+# Override only the leaf options. Moving a Binary::apt-get subtree into
+# the root also replaces the Dir prefix, making /var/lib/apt relative.
 browser_apt_conf=$(sudo mktemp /etc/apt/apt.conf.d/99oodhive-browser-XXXXXXXX)
 readonly browser_apt_conf
 trap 'sudo rm -- "$browser_apt_conf"' EXIT
 sudo tee "$browser_apt_conf" >/dev/null <<'EOF'
-Binary::apt-get {
-  Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
-  Dir::Etc::sourceparts "-";
-  APT::Update::Error-Mode "any";
-};
+Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+Dir::Etc::sourceparts "-";
+APT::Update::Error-Mode "any";
 EOF

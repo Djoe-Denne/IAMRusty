@@ -674,7 +674,13 @@ class WorkflowTests(unittest.TestCase):
                 else:
                     self.assertEqual(observed.returncode, result)
                     self.assertEqual(observed.stdout.splitlines(), ["installing", "released"])
-                    self.assertIn("Binary::apt-get", observed.stderr)
+                    # APT moves Binary::apt-get into the root, including empty
+                    # parent values. That can reset Dir and make lists relative.
+                    self.assertEqual(observed.stderr.splitlines(), [
+                        'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";',
+                        'Dir::Etc::sourceparts "-";',
+                        'APT::Update::Error-Mode "any";',
+                    ])
 
     def test_coverage_and_clippy_start_directly_after_plan_without_build_or_fmt_barriers(self):
         self.assertIn("matrices", self.jobs["plan"]["outputs"])

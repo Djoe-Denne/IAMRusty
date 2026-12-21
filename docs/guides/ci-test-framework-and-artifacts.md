@@ -97,6 +97,9 @@ The [step-local APT configuration](../../ops/ci/browser-apt.sh) also applies
 to the privileged shell that [Playwright starts for system dependencies](https://playwright.dev/docs/browsers#install-system-dependencies).
 It leaves the configured repositories and signature checks intact, excludes
 unrelated vendor feeds from these installs and is removed when the step exits.
+Keep the two source settings at the top level. APT
+[moves binary-specific subtrees into the root](https://github.com/Debian/apt/blob/2.7.14/apt-pkg/contrib/configuration.cc#L646-L697),
+including empty parent values that can clear the default `/` directory prefix.
 
 ### Weighted LPT sharding and batched `cargo llvm-cov`
 
