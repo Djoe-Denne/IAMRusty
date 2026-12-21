@@ -41,6 +41,27 @@ def discovery(slug):
 
 
 class BridgeTests(unittest.TestCase):
+    def test_only_registered_saml_posts_have_the_workconnect_acs_budget(self):
+        for enterprise, slug in ((False, "northwindsso"), (True, "lyra")):
+            with self.subTest(enterprise=enterprise):
+                config = json.loads(bridge._envoy_config(18448 if enterprise else 18446, enterprise=enterprise))
+                listener, = config["static_resources"]["listeners"]
+                manager = listener["filter_chains"][0]["filters"][0]["typed_config"]
+                self.assertEqual(manager["http_filters"][0]["typed_config"]["max_request_bytes"], 16384)
+                host, = manager["route_config"]["virtual_hosts"]
+                overrides = [entry for entry in host["routes"] if "typed_per_filter_config" in entry]
+                self.assertEqual(len(overrides), 1)
+                self.assertEqual(overrides[0], {
+                    "match": {"path": f"/work-connect/{slug}/acs", "headers": [
+                        {"name": ":method", "string_match": {"exact": "POST"}}]},
+                    "route": {"cluster": "work-connect"},
+                    "typed_per_filter_config": {"envoy.filters.http.buffer": {
+                        "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute",
+                        "buffer": {"max_request_bytes": 524288},
+                    }},
+                })
+                self.assertFalse(any("/scim/" in entry["match"]["path"] for entry in host["routes"]))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -182,6 +203,11 @@ class BridgeTests(unittest.TestCase):
             "trusted_ca": {"filename": "/run/pilot/ca.crt"},
             "match_typed_subject_alt_names": [{"san_type": "IP_ADDRESS", "matcher": {"exact": "127.0.0.1"}}]}})
         manager, = chain["filters"]
+        connection = manager["typed_config"]
+        self.assertEqual(connection["common_http_protocol_options"]["headers_with_underscores_action"],
+                         "REJECT_REQUEST")
+        self.assertEqual(connection["http_filters"][0]["name"], "envoy.filters.http.buffer")
+        self.assertEqual(connection["http_filters"][0]["typed_config"]["max_request_bytes"], 16384)
         host, = manager["typed_config"]["route_config"]["virtual_hosts"]
         self.assertEqual(host["domains"], ["127.0.0.1:18446"])
         forwarded, landings = set(), set()

@@ -219,10 +219,13 @@ class CiRenderTests(unittest.TestCase):
         self.assertEqual(iam["route"]["cluster"], "iam")
         self.assertNotIn("typed_per_filter_config", routes[-1])
         filters = manager["http_filters"]
-        self.assertEqual([f["name"] for f in filters], ["envoy.filters.http.lua",
+        self.assertEqual([f["name"] for f in filters], ["envoy.filters.http.buffer", "envoy.filters.http.lua",
                           "envoy.filters.http.ext_authz", "oodhive.browser_authz", "envoy.filters.http.router"])
-        self.assertIn('"x-principal-"', filters[0]["typed_config"]["default_source_code"]["inline_string"])
-        for check in filters[1:3]:
+        self.assertEqual(filters[0]["typed_config"]["max_request_bytes"], 16384)
+        self.assertEqual(manager["common_http_protocol_options"]["headers_with_underscores_action"], "REJECT_REQUEST")
+        self.assertCountEqual(public["domains"], ["localhost", "127.0.0.1", "envoy-mesh"])
+        self.assertIn('"x-principal-"', filters[1]["typed_config"]["default_source_code"]["inline_string"])
+        for check in filters[2:4]:
             self.assertFalse(check["typed_config"]["failure_mode_allow"])
             self.assertEqual(check["typed_config"]["status_on_error"], {"code": "ServiceUnavailable"})
             self.assertEqual(check["typed_config"]["http_service"]["server_uri"]["timeout"], "1s")
@@ -310,10 +313,11 @@ class CiRenderTests(unittest.TestCase):
         normal = baseline["filter_chains"][0]["filters"][0]["typed_config"]
         delayed = trial["filter_chains"][0]["filters"][0]["typed_config"]
         self.assertEqual(trial["address"]["socket_address"]["port_value"], late_check.PORT)
-        config = copy.deepcopy(normal["http_filters"][1]["typed_config"])
+        self.assertEqual(delayed["http_filters"][0], normal["http_filters"][0])
+        config = copy.deepcopy(normal["http_filters"][2]["typed_config"])
         config["http_service"]["server_uri"].update(
             uri=f"https://{late_check.RELAY_DNS}:8090/", cluster="late_check")
-        self.assertEqual(delayed["http_filters"][1]["typed_config"], config)
+        self.assertEqual(delayed["http_filters"][2]["typed_config"], config)
         self.assertTrue(delayed["route_config"]["virtual_hosts"][0]["typed_per_filter_config"]
                         ["oodhive.browser_authz"]["disabled"])
         route = delayed["route_config"]["virtual_hosts"][0]["routes"][0]

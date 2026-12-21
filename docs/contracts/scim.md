@@ -16,6 +16,12 @@ cookie, actor header, payload or URL can select the organization. Keep this
 path outside the public browser gateway. Revoke a workload by disabling its
 binding or removing its registration across all replicas.
 
+The private HTTP adapter accepts at most **65,536 bytes** per mutation,
+including JSON whitespace. A larger body is invalid and must leave the
+resource and its version unchanged. Split large group updates into bounded
+operations using each preceding result's version. The browser gateway's
+16 KiB default does not apply to this private endpoint.
+
 - Use `application/scim+json`. POST `Users` or `Groups` with the corresponding
   core schema. The provider assigns a random, immutable UUID. `userName` is
   a non-empty, case-insensitive ASCII login within that tenant. A group

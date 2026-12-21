@@ -95,7 +95,10 @@ client authentication over TLS. Publish no role, membership or account events.
   arbitrary request value, state or code. LDAP busy (51) and unavailable (52) during
   bind or search return HTTP 503 locally, not a user refusal.
 - `POST /acs` accepts only a response to this connection's outstanding SAML
-  request. Relay the digest of the random HttpOnly browser handle as the
+  request. The complete URL-encoded POST body, including `SAMLResponse`
+  and `RelayState`, is limited to 512 KiB. Match that limit only on the
+  registered connection's exact POST route at the gateway. Relay the
+  digest of the random HttpOnly browser handle as the
   43-byte SAML `RelayState`. Require exactly one corresponding `SameSite=None`
   cookie and reject a missing or relabelled binding before consumption. Verify
   the request ID independently; the selector alone conveys no identity.

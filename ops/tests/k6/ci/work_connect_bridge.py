@@ -138,23 +138,33 @@ def _writer(campaign, database):
             f"?sslmode=verify-full&sslrootcert={MOUNT}/ca.crt")
 
 
+def _match(method, path):
+    return {"path": path, "headers": [{"name": ":method", "string_match": {"exact": method}}]}
+
+
+def _forward(method, path):
+    route = {"match": _match(method, path), "route": {"cluster": ROLE}}
+    # Match the WorkConnect form extractor's bound on the two registered ACS
+    # endpoints. SCIM stays on the separately authenticated private listener.
+    if method == "POST" and path in ("/work-connect/northwindsso/acs", "/work-connect/lyra/acs"):
+        route["typed_per_filter_config"] = {"envoy.filters.http.buffer": {
+            "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute",
+            "buffer": {"max_request_bytes": 512 * 1024},
+        }}
+    return route
+
+
 def _pilot_routes():
-    def match(method, path):
-        return {"path": path, "headers": [{"name": ":method", "string_match": {"exact": method}}]}
-
-    def forward(method, path):
-        return {"match": match(method, path), "route": {"cluster": ROLE}}
-
-    routes = [forward("GET", "/work-connect/ready")]
+    routes = [_forward("GET", "/work-connect/ready")]
     for slug in SLUGS:
         prefix = f"/work-connect/{slug}/"
-        routes.extend(forward("GET", prefix + path)
+        routes.extend(_forward("GET", prefix + path)
                       for path in (".well-known/openid-configuration", "jwks", "authorize"))
-        routes.append(forward("POST", prefix + "token"))
-        routes.append(forward("POST", prefix + ("ldap" if slug == "northwind" else "acs")))
+        routes.append(_forward("POST", prefix + "token"))
+        routes.append(_forward("POST", prefix + ("ldap" if slug == "northwind" else "acs")))
         # A nonempty static page keeps Chromium on the redirect URL without reflecting its query.
         routes.append({
-            "match": match("GET", f"/fixture/{slug}/callback"),
+            "match": _match("GET", f"/fixture/{slug}/callback"),
             "direct_response": {"status": 200, "body": {"inline_string": LANDING}},
             "response_headers_to_add": [
                 {"header": {"key": key, "value": value}, "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}
@@ -180,20 +190,25 @@ def _envoy_config(port, *, enterprise=False):
         # Discovery, keys and redemption are available to the in-cluster
         # OAuthConnect client, never through the browser port forward.
         public = [public[0], *[
-            {"match": {"path": f"/work-connect/{slug}/{action}",
-                       "headers": [{"name": ":method", "string_match": {"exact": method}}]},
-             "route": {"cluster": ROLE}}
+            _forward(method, f"/work-connect/{slug}/{action}")
             for slug in ENTERPRISE_SLUGS
             for method, action in (("GET", "authorize"), ("POST", "acs" if PROTOCOLS[slug] == "saml" else "ldap"))]]
     # No admin listener, access logs, wildcard host, rewrite, external DNS or fallback route.
     manager = {
         "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
         "stat_prefix": "work_pilot", "normalize_path": False, "merge_slashes": False,
+        "common_http_protocol_options": {"headers_with_underscores_action": "REJECT_REQUEST"},
+        "request_timeout": "15s", "stream_idle_timeout": "30s",
         "path_with_escaped_slashes_action": "REJECT_REQUEST",
         "route_config": {"name": "pilot", "virtual_hosts": [
             {"name": "bridge", "domains": [f"{host}:{port}"], "routes": public}]},
-        "http_filters": [{"name": "envoy.filters.http.router", "typed_config": {
-            "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}],
+        "http_filters": [
+            {"name": "envoy.filters.http.buffer", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
+                "max_request_bytes": 16384}},
+            {"name": "envoy.filters.http.router", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}},
+        ],
     }
     listener = {
         "name": "pilot", "address": address(PROXY_PORT), "filter_chains": [{

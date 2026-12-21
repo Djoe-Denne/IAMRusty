@@ -48,6 +48,11 @@ function Secret([string]$Name, [string[]]$Files, [switch]$OnlyMissing, [string]$
     # Native file/stdin transfer only. Never echo private JSON or --from-literal secrets.
     $manifest = & kubectl.exe @prefix @arguments
     if ($LASTEXITCODE -ne 0) { throw "Unable to read the complete private inputs for $Name." }
+    if ($Name -eq 'kind-local-envoy-mesh-config') {
+        # Check the bytes being submitted even if the input changed after preflight.
+        $data = (ConvertFrom-Json -InputObject ($manifest -join "`n")).data
+        & (Join-Path $PSScriptRoot 'kind-local-ingress.ps1') -Bytes ([Convert]::FromBase64String($data.'envoy.yaml'))
+    }
     $null = $manifest | K apply -f -
 }
 function LeafSecret([string]$Name, [string]$Leaf) {
@@ -136,6 +141,10 @@ try {
             if ($container.PSObject.Properties['envFrom']) { Need (Join-Path $folder 'environment.env') }
             $configFile = $deployment.metadata.annotations.'aiforall.dev/config-file'
             if ($configFile) { Need (Join-Path $folder $configFile) }
+            if ($deployment.metadata.name -eq 'envoy-mesh') {
+                $bytes = [IO.File]::ReadAllBytes((Join-Path $folder 'envoy.yaml'))
+                & (Join-Path $PSScriptRoot 'kind-local-ingress.ps1') -Bytes $bytes
+            }
         }
     }
     & (Join-Path $PSScriptRoot 'kind-local-images.ps1') -Action build -BuildTag $tag

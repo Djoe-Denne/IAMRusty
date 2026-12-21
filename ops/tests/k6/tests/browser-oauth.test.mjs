@@ -311,7 +311,19 @@ test('linked sign-in checks both originating page and direct home through the sa
   const metrics = Object.fromEntries([...metricValues].map(([name, metric]) =>
     [name, { values: { value: metric.value } }]));
   const summary = module.handleSummary({ metrics });
+  assert.deepEqual(JSON.parse(summary['offline-only.entry.json']), {
+    case: 'auth-oauth-browser', run_id: 'a'.repeat(32), status: 200, expected_url: true, navigation: 'response',
+  });
   assert.deepEqual(JSON.parse(summary['offline-only.logout.json']), {
     case: 'auth-oauth-browser', run_id: 'a'.repeat(32), phase: 'final', status: 204, no_store: true,
   });
+  currentUrl = 'about:blank';
+  page.goto = async () => { throw new Error('net::ERR_CONNECTION_REFUSED on a private-sentinel URL'); };
+  await assert.rejects(module.default(), /AUTH_OAUTH_FAILED/);
+  const failure = module.handleSummary({ metrics: Object.fromEntries([...metricValues].map(([name, metric]) =>
+    [name, { values: { value: metric.value } }])) });
+  assert.deepEqual(JSON.parse(failure['offline-only.entry.json']), {
+    case: 'auth-oauth-browser', run_id: 'a'.repeat(32), status: 0, expected_url: false, navigation: 'refused',
+  });
+  assert.ok(!JSON.stringify(failure).includes('private-sentinel'));
 });

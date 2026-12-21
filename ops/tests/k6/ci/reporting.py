@@ -23,6 +23,7 @@ FRONTMATTER_ID_RE = re.compile(r"^id:\s*(STORY-[0-9]+(?:\.[0-9]+)*)\s*$", re.MUL
 FRONTMATTER_TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 CASE_STORIES = {
     "iam-health": ("Platform & Transport", ("STORY-020",)),
+    "edge-request-limits": ("Platform & Transport", ("STORY-040", "STORY-040.01")),
     "auth-envoy-san-good": ("Platform & Transport", ("STORY-020",)),
     "auth-envoy-san-bad": ("Platform & Transport", ("STORY-020",)),
     "auth-envoy-san-restored": ("Platform & Transport", ("STORY-020",)),
@@ -35,7 +36,7 @@ CASE_STORIES = {
     "auth-profile-email-request": ("Account & Authentication", ("STORY-008",)),
     "auth-profile-email-confirm": ("Account & Authentication", ("STORY-008",)),
     "auth-browser-logout": ("Account & Authentication", ("STORY-011",)),
-    "work-connect-browser": ("Enterprise Identity & Directory", ("STORY-024.01",)),
+    "work-connect-browser": ("Enterprise Identity & Directory", ("STORY-024.01", "STORY-040.01")),
     "auth-work-organizations": ("Enterprise Identity & Directory", ("STORY-024.02",)),
     "auth-work-ad-contract": ("Samba AD, Kerberos browser sign-in and interactive fallback", (
         "STORY-025", "STORY-025.01", "STORY-028", "STORY-028.01", "STORY-029", "STORY-029.02")),

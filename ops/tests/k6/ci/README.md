@@ -113,6 +113,15 @@ HTTP/PostgreSQL fixture; see the [grouping invariant](../../../../docs/contracts
 
 ### GitHub sign-in and explicit linking
 
+The transport shard runs the SAN restoration and ingress boundary checks
+before OAuth. A reset on one forwarded stream can end the entire `kubectl`
+session after an HTTP check completes. The parent therefore closes its
+tracked ingress forward, verifies exit, and opens a separate loopback
+forward to the same Envoy pod for Chromium. A process that already exited
+must have the expected tunnel-loss diagnostic. The new forward must prove
+its own bind and pass a verified HTTPS `/login` check. Pod identity,
+container IDs and restart counts remain fixed. OAuth runs once.
+
 `auth-oauth-browser` uses Chromium, IAM, OAuthConnect and the run-owned
 provider simulator. After signup and logout, two separate sign-ins must
 return the same account, first for `/status` and then for `/`. The page
@@ -580,8 +589,17 @@ bridge test does not qualify the IAM enterprise sign-in journey.
 `campaign.py:shard_cases`:
 
 - `transport-oauth`: `iam-health`, the three `auth-envoy-san-*` cases,
-  `auth-oauth-browser` and the standalone `work-connect-browser` pilot.
-  This shard owns SAN restoration.
+  `edge-request-limits`, `auth-oauth-browser` and the standalone
+  `work-connect-browser` pilot. This shard owns SAN restoration. After
+  restoration, `edge-request-limits` checks the declared host, an unknown
+  authority, header syntax and both sides of the 16 KiB request limit.
+  It uses a read-only health route and the protected method fallback, then
+  verifies that a fresh connection still serves the `/login` HTML entry.
+  The WorkConnect pilot sends an assertion with 80 synthetic entitlements.
+  Chromium must observe exactly one successful POST redirect from the
+  registered ACS with a request body over 16 KiB and at most 512 KiB.
+  [Request.size()](https://grafana.com/docs/k6/latest/javascript-api/k6-browser/request/size/)
+  supplies the length. The published check contains no assertion contents.
 - `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
   then runs `auth-provider-link-email`, `auth-profile-email-request`,
   and `auth-profile-email-confirm`.

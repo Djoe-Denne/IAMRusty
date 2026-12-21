@@ -41,7 +41,7 @@ from browser_recovery import (
 from session_replica import SessionReplica
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from safety import Child, Rejected, child_environment, new_output, private_path
+from safety import Child, Rejected, child_environment, new_output, private_path, same
 
 HERE = Path(__file__).resolve().parent
 BROWSER_SIGNUP_CASE = "auth-browser-signup-setup"
@@ -75,6 +75,7 @@ SHARD_ASSIGNMENTS = {
         "auth-envoy-san-good",
         "auth-envoy-san-bad",
         "auth-envoy-san-restored",
+        "edge-request-limits",
         "auth-oauth-browser",
         evidence.WORK_CONNECT_CASE,
     )),
@@ -252,6 +253,23 @@ def read_cutoff_observation(path, run_id, case):
     if any(type(value[key]) is not int or not 0 <= value[key] <= 55_000 for key in times):
         return None
     if not value["confirmation_ms"] <= value["probe_start_ms"] <= value["probe_end_ms"]:
+        return None
+    return value
+
+
+def read_entry_observation(path, run_id, case):
+    value = read_response_receipt(path, run_id, case, {"navigation", "expected_url"})
+    outcomes = ("response", "timeout", "certificate", "connection", "protocol", "other",
+                "refused", "reset", "closed", "empty")
+    if value is None or value["navigation"] not in outcomes or type(value["expected_url"]) is not bool:
+        return None
+    return value
+
+
+def read_editor_observation(path, run_id, case):
+    flags = {"empty", "no_store", "tokenless", "content_free"}
+    value = read_response_receipt(path, run_id, case, flags)
+    if value is None or any(type(value[key]) is not bool for key in flags):
         return None
     return value
 
@@ -514,24 +532,79 @@ class Campaign:
                          "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1",
                          "--file", "-"], stdin=(script + "\n").encode("utf-8")).decode().strip()
 
-    def forward(self, role, local, remote):
+    def forward(self, role, local, remote, *, phase=None):
         pod = self.pod(role)
+        if phase is not None:
+            require((phase, role, local, remote) == ("oauth", "envoy", 18443, 10000)
+                    and pod["metadata"]["uid"] == self.state["edge_identity"][0], "E2E_FORWARD_TARGET")
         args = [self.state["tools"]["kubectl"]["path"], "--kubeconfig", self.state["kubeconfig"],
                 "--context", "kind-" + self.state["cluster"], "--namespace", NS, "port-forward",
                 "--address", "127.0.0.1", "pod/" + pod["metadata"]["name"], f"{local}:{remote}"]
-        stream = (self.root / "private" / f"forward-{local}.log").open("wb")
-        process = subprocess.Popen(args, env=self.r.env(), stdout=stream, stderr=stream, start_new_session=True)
-        stream.close()
-        self.r.track_process(process, "port-forward-" + str(local))
+        suffix = "-oauth" if phase else ""
+        log = self.root / "private" / f"forward-{local}{suffix}.log"
+        with log.open("xb" if phase else "wb") as stream:
+            process = subprocess.Popen(args, env=self.r.env(), stdout=stream, stderr=stream, start_new_session=True)
+        self.r.track_process(process, f"port-forward-{local}{suffix}")
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             require(process.poll() is None, "E2E_FORWARD_EXITED")
+            if phase:
+                # An unrelated listener on the local port is not readiness.
+                with log.open("rb") as stream:
+                    bound = b"Forwarding from 127.0.0.1:18443 -> 10000" in stream.read(4096).splitlines()
+                if not bound:
+                    time.sleep(0.1)
+                    continue
             try:
                 with socket.create_connection(("127.0.0.1", local), timeout=0.3):
-                    return
+                    return process
             except OSError:
                 time.sleep(0.1)
         raise Refused("E2E_FORWARD_TIMEOUT")
+
+    def finish_ingress_forward(self):
+        """Close the negative-test transport; leave all other children and the pod intact."""
+        code = self.ingress.poll()
+        if code is None:
+            tracked = [item for item in self.state["processes"]
+                       if item["purpose"] == "port-forward-18443" and item["pid"] == self.ingress.pid]
+            require(len(tracked) == 1, "E2E_FORWARD_OWNERSHIP")
+            current = same(tracked[0])
+            require(current is not None and current["ppid"] == os.getpid(), "E2E_FORWARD_OWNERSHIP")
+            if not current["zombie"]:
+                self.ingress.terminate()
+            try:
+                code = self.ingress.wait(timeout=5)
+            except subprocess.TimeoutExpired as error:
+                raise Refused("E2E_FORWARD_STOP_TIMEOUT") from error
+            if not current["zombie"] and code == -signal.SIGTERM:
+                return "fresh_after_ingress"
+        # A previous stream error can arrive while the parent is handing
+        # over to OAuth. Admit only the known kubectl terminal diagnostic.
+        log = self.root / "private/forward-18443.log"
+        require(code == 1 and log.is_file() and not log.is_symlink(), "E2E_FORWARD_EXITED")
+        with log.open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
+            lost = stream.read(4096).splitlines()[-1:] == [b"error: lost connection to pod"]
+        require(lost, "E2E_FORWARD_EXITED")
+        return "replaced_lost_tunnel"
+
+    def prepare_oauth_forward(self):
+        """Start a separate transport for the one permitted OAuth attempt."""
+        state = self.state
+        require("oauth_forward" not in state and "auth-oauth-browser" not in state["completed_cases"]
+                and "edge-request-limits" in state["completed_cases"] and state["restoration"] == "PASS"
+                and not (self.root / "private/cases/auth-oauth-browser.attempt").exists(),
+                "E2E_OAUTH_FORWARD_ORDER")
+        require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
+        transition = self.finish_ingress_forward()
+        state["oauth_forward"] = "binding"
+        self.r.save()
+        self.ingress = self.forward("envoy", 18443, 10000, phase="oauth")
+        status, _ = self.http("https://127.0.0.1:18443/login")
+        require(status == 200 and self.ingress.poll() is None, "E2E_OAUTH_ENTRY_UNAVAILABLE")
+        require(list(self.identity()) == state["edge_identity"], "E2E_ENVOY_REPLACED")
+        state["oauth_forward"] = transition
 
     def http(self, url, *, method="GET", payload=None):
         allowed = ("http://127.0.0.1:19901/", "https://localhost:18445/", "https://127.0.0.1:18443/")
@@ -853,6 +926,9 @@ class Campaign:
                 self.state["chromium_diagnostic"] = browser_profile.private_log_diagnostic(output / "private/chromium.log")
             process = {"exit": child.code, "cleanup": child.cleanup,
                 "sandbox": child.sandbox if is_browser else None, "renderer_observed": child.renderer_observed if is_browser else None}
+            if case == "auth-oauth-browser" and self.state.get("oauth_forward") in ("fresh_after_ingress", "replaced_lost_tunnel"):
+                process["ingress_forward"] = self.state["oauth_forward"]
+                process["ingress_alive_after_case"] = self.ingress.poll() is None
             if case not in self.state["completed_cases"]:
                 process.update(read_failed_summary(output / "private/summary.json", self.state["run_id"], case)
                                if child.cleanup is True else {"summary_status": "not_collected"})
@@ -863,6 +939,10 @@ class Campaign:
                         output / "private/summary.json.custody.json", self.state["run_id"], case, set())
                     if invalid is not None:
                         process["custody_invalid_status"] = invalid["status"]
+                    editor = read_editor_observation(
+                        output / "private/summary.json.editor.json", self.state["run_id"], case)
+                    if editor is not None:
+                        process["editor_observation"] = editor
                 if case == evidence.AD_CASE and child.cleanup is True:
                     process["domain_readiness"] = read_domain_readiness(
                         output / "private/summary.json.domain.json", self.state["run_id"])
@@ -873,6 +953,10 @@ class Campaign:
                     if observed is not None:
                         process["san_response"] = observed
                 if case == "auth-oauth-browser" and child.cleanup is True:
+                    entry = read_entry_observation(
+                        output / "private/summary.json.entry.json", self.state["run_id"], case)
+                    if entry is not None:
+                        process["entry_observation"] = entry
                     observation = read_oauth_logout_observation(
                         output / "private/summary.json.logout.json", self.state["run_id"], case)
                     if observation is not None:
@@ -1075,7 +1159,7 @@ class Campaign:
             self.rollout(self.state["name"] + "-" + role)
         self.state["edge_identity"] = list(self.identity())
         self.r.save()
-        self.forward("envoy", 18443, 10000)
+        self.ingress = self.forward("envoy", 18443, 10000)
         self.forward("envoy", 19901, 9901)
         self.forward("idp", 18445, 8080)
         self.wait_endpoint()
@@ -1505,6 +1589,7 @@ class Campaign:
     def run_oauth(self):
         run = self.state["run_id"]
         require(re.fullmatch(r"[a-f0-9]{32}", run), "E2E_OAUTH_DB_SCOPE")
+        self.prepare_oauth_forward()
         subject = int.from_bytes(sha256(run.encode()).digest()[:8], "big") & ((1 << 63) - 1)
         before = self.snapshot()
         _, raw = self.http("https://localhost:18445/observations")

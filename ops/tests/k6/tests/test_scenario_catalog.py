@@ -183,7 +183,7 @@ class CatalogTests(unittest.TestCase):
         expected = {"browser-version", "cancel-origin", "cancel-click", "cancel-post",
                     "cancel-redirect", "cancel-redirect-target", "cancel-callback-response",
                     "cancel-return", "cancel-no-code",
-                    "directory-origin", "separate-authorities"}
+                    "directory-origin", "separate-authorities", "northwindsso-bounded-large-assertion"}
         for slug in ("northwind", "northwindsso"):
             expected.update(f"{slug}-{step}" for step in
                             ("return", "code", "discovery", "exchange", "public-key", "signature", "identity"))

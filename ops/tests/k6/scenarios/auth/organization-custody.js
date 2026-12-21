@@ -3,11 +3,14 @@
 import http from 'k6/http';
 import { Gauge } from 'k6/metrics';
 import { scenarioContract } from '../../lib/case-contract.js';
+import { observationGauges, observationSummary, recordObservation } from '../../lib/summary.js';
 import { campaignTarget } from '../../lib/campaign-target.js';
 import { browserSession, identity, json, logoutConfirmed, noStore, record, tokenless } from '../../lib/browser-session.js';
 
 const CASE = 'auth-organization-custody';
 const invalidStatus = new Gauge('custody_invalid_status');
+const editorFlags = ['empty', 'no_store', 'tokenless', 'content_free'];
+const editorGauges = observationGauges('custody_foreign_editor', ['status', ...editorFlags]);
 const contract = scenarioContract(CASE);
 const target = campaignTarget();
 const projectRoot = '/manifesto/api/projects';
@@ -279,9 +282,18 @@ function editor(client, projectId) {
     const data = json(response);
     // RustyCog permission middleware returns an empty 403 before the handler.
     // A project-author denial reaches the handler and must have its JSON error.
-    const emptyDenial = name === 'foreign-editor-denied' && response.status === 403 && response.body === '';
-    expect(name, response.status === status && noStore(response) && (emptyDenial || tokenless(response))
-      && (status === 200 ? verify(data) : !/private-sentinel|flowers|YWJj|wrapped|ciphertext/.test(response.body)));
+    const empty = response.body === '';
+    const emptyDenial = name === 'foreign-editor-denied' && response.status === 403 && empty;
+    const safe = tokenless(response);
+    const privateResponse = noStore(response);
+    const contentFree = status !== 200 && !/private-sentinel|flowers|YWJj|wrapped|ciphertext/.test(response.body);
+    if (name === 'foreign-editor-denied') {
+      recordObservation(editorGauges, {
+        status: response.status, empty, no_store: privateResponse, tokenless: safe, content_free: contentFree,
+      });
+    }
+    expect(name, response.status === status && privateResponse && (emptyDenial || safe)
+      && (status === 200 ? verify(data) : contentFree));
     return data;
   };
 }
@@ -424,6 +436,12 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  const editorResult = observationSummary(data, editorGauges, {}, editorFlags);
+  if (editorResult) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.editor.json`] = JSON.stringify({
+      case: CASE, run_id: __ENV.K6_RUN_ID, ...editorResult,
+    });
+  }
   const status = data.metrics.custody_invalid_status?.values?.value;
   if (Number.isInteger(status)) {
     summary[`${__ENV.K6_SUMMARY_PATH}.custody.json`] = JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, status });
