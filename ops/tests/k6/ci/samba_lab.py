@@ -68,6 +68,9 @@ def add_negotiate(campaign, pod, name, files):
     front = container("negotiate", image(campaign.state),
                       ["apache2", "-f", "/fixture/httpd.conf", "-DFOREGROUND"],
                       [{"name": "KRB5_CONFIG", "value": "/fixture/krb5.conf"},
+                       # MIT Kerberos defaults to /var/tmp on Ubuntu. Keep replay
+                       # protection active on the front end's private memory volume.
+                       {"name": "KRB5RCACHEDIR", "value": "/tmp"},
                        {"name": "K6_PROVIDER_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}}],
                       [{"name": "kerberos", "mountPath": "/fixture", "readOnly": True},
                        {"name": "httpd", "mountPath": "/tmp"}])
@@ -95,8 +98,16 @@ def _provider_log(campaign, uid, path):
     pod = campaign.pod("dex")
     require(pod["metadata"]["uid"] == uid, "E2E_SAMBA_PROVIDER_ID")
     require(path in ("/tmp/kerberos-status", "/tmp/kerberos-ready-status"), "E2E_SAMBA_LOG")
+    # Require a non-empty replay cache when accepting real provider callbacks.
+    # Readiness diagnostics must also work if the cache could not be created.
+    read_status = """test "$K6_PROVIDER_UID" = "$1"
+if [ "$2" = /tmp/kerberos-status ]; then
+    test "$KRB5RCACHEDIR" = /tmp
+    test -s "/tmp/krb5_$(id -u).rcache2"
+fi
+head -c 513 "$2" """
     return campaign.r.k(["exec", pod["metadata"]["name"], "-c", "negotiate", "--",
-                         "/bin/sh", "-ec", 'test "$K6_PROVIDER_UID" = "$1"; head -c 513 "$2"',
+                         "/bin/sh", "-ec", read_status,
                          "status", uid, path], timeout=8)
 
 

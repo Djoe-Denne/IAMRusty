@@ -368,6 +368,19 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("GssapiAllowedMech krb5", negotiate["httpd.conf"])
         for header in ("User", "User-Id", "User-Email", "User-Name", "Group"):
             self.assertIn(f"RequestHeader unset X-Remote-{header} early", negotiate["httpd.conf"])
+        pod, = [call.args[0]["spec"]["template"]["spec"] for call in campaign.create.call_args_list
+                if call.args[0]["kind"] == "Deployment" and call.args[0]["metadata"]["name"] == NAME + "-dex"]
+        backend, front = pod["containers"]
+        self.assertTrue(front["securityContext"]["readOnlyRootFilesystem"])
+        env = {item["name"]: item.get("value") for item in front["env"]}
+        self.assertEqual(env.get("KRB5RCACHEDIR"), "/tmp")
+        self.assertNotIn("KRB5RCACHETYPE", env)
+        self.assertNotIn("KRB5RCACHENAME", env)
+        cache, = [item for item in front["volumeMounts"] if item["mountPath"] == env["KRB5RCACHEDIR"]]
+        self.assertFalse(cache.get("readOnly"))
+        volume, = [item for item in pod["volumes"] if item["name"] == cache["name"]]
+        self.assertEqual(volume["emptyDir"]["medium"], "Memory")
+        self.assertNotIn(cache["name"], {item["name"] for item in backend["volumeMounts"]})
         self.assertNotIn("private-test-http-credential", str(campaign.state))
         for value in (seed["password"], seed["reader_password"], seed["export_password"]):
             self.assertFalse(value in str(iam) or value in str(dex))
