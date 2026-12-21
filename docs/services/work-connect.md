@@ -28,8 +28,8 @@ and [protocol contract](../contracts/work-connect.md).
    access-log query strings or trace headers.
 4. OpenLDAP: use a verified `ldaps://` host, its PEM CA bundle, and the parent
    DN of `uid` entries. The user must be able to read their own `entryUUID`.
-   A changed login name must keep the same UUID. For Microsoft directories
-   use the [separate AD DS profile](#directory-profiles-and-recovery).
+   A changed login name must keep the same UUID. For Active Directory
+   use the [separate AD profile](#directory-credentials-and-troubleshooting).
 5. SAML: import signed metadata with the expected IdP entity ID and pinned
    metadata signer. Register the connection issuer as SP entity ID and its
    `/acs` as the POST endpoint. Accept SP-initiated Redirect requests and
@@ -76,8 +76,8 @@ local MFA and browser sessions. Hive and OpenFGA determine effective access.
 
 ## Directory profiles and recovery
 
-OpenLDAP was qualified through the public gateway. Microsoft AD DS is
-implemented but has **not** been qualified against a Microsoft environment.
+OpenLDAP and the [Samba AD profile](../adr/0424-samba-ad-qualification.md)
+use independent authorities. Microsoft interoperability remains unverified.
 Neither interactive profile imports groups or provisions accounts on login.
 For SAML use `protocol = "saml"` in IAM and `type = "saml"` in WorkConnect.
 The issuer shared by IAM and OAuthConnect is WorkConnect's exact issuer.
@@ -89,32 +89,32 @@ The native path requires no WorkConnect instance. Follow the
 [coordinated registration contract](../contracts/enterprise-delivery.md)
 on both paths. Restart both peers together when the registration changes.
 
-### Managed Windows sign-in
+### Managed browser sign-in
 
-The design delegates integrated sign-in to the organization's OIDC or SAML
-provider. On Windows 11 the first qualification target is a managed Microsoft
-Edge profile, an Entra joined or hybrid joined device with a valid primary
-refresh token, and a tenant-specific application registration. Use the
-tenant's approved conditional access and browser policies. The provider
-decides whether to reuse device sign-in or show interactive authentication.
-See [Microsoft's Edge profile requirements](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-identity#sso-with-primary-refresh-token-prt)
-and [OIDC subject stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability).
+The organization's provider decides whether to reuse an existing session
+or request interactive authentication. The reference profile uses a
+managed Chromium browser on Ubuntu, a Samba AD Kerberos ticket, an HTTPS
+provider with HTTP Negotiate, and a dedicated OIDC registration. Restrict
+[integrated authentication](https://www.chromium.org/developers/design-documents/http-authentication/)
+to the provider host. The service principal, its key, time synchronization,
+browser policy, domain authentication and stable mapping to an
+[OIDC subject](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability)
+belong to the organization. The test provider maps a single synthetic
+principal; an operator must maintain immutable identity across renames and
+account replacement for a real deployment.
 
-Keep the ordinary browser redirect. Do not send a Windows username, accept
-a proxy identity header, force silent authentication, or collect a work
-password at IAM. Enrollment, tenant administration and managed browser policy
-are deployment costs. If the provider cannot confirm identity, start another
+Keep the ordinary browser redirect. IAM and the gateway must never accept
+a device username, proxy identity header or Kerberos ticket as proof. IAM
+does not receive work passwords. If the provider cannot confirm identity, start another
 attempt using an available method. A new identity still requires explicit
 signup or linking; IAM may require a local factor.
 
-Qualification requires the managed device and a separate interactive control.
+Qualification requires the managed browser and a separate interactive control.
 Record OS, browser and policy versions, the prompt outcome, first use, local
 factor and protected-resource decisions, without collecting tokens or device
-identifiers. The disposable Dex and SimpleSAMLphp peers exercise federation.
-They provide no Windows or Microsoft AD DS qualification. All Windows
-combinations remain unverified until a managed run is recorded.
-Use the [Microsoft qualification procedure](../guides/enterprise-setup.md#qualify-microsoft-profiles)
-to keep the device, sign-in and provisioning results separate.
+identifiers. The [qualification procedure](../guides/enterprise-setup.md#qualify-samba-ad-and-integrated-sign-in)
+separates directory authentication, federation and provisioning. Windows,
+managed Edge and Entra combinations remain unverified.
 
 ### Provisioning status
 
@@ -123,7 +123,8 @@ first: enrollment closes local connection changes. Configure the
 [private peers and source](../guides/enterprise-setup.md#connect-a-company-directory)
 before giving the administrator the profile and population UUIDs.
 
-- Use `directory_exports` for [sealed OpenLDAP snapshots](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile).
+- Use `directory_exports` for [sealed OpenLDAP snapshots](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile)
+  or [Samba AD exports](../contracts/controlled-directory-provisioning.md#active-directory-qualification).
   A trusted producer supplies the immutable view and manifest. An incomplete
   read preserves the previous publication. A complete replacement to zero
   people requires explicit review.
@@ -140,7 +141,8 @@ before giving the administrator the profile and population UUIDs.
 ### Directory credentials and troubleshooting
 
 For AD DS use IAM `protocol = "ad"` and WorkConnect `type = "ad_ds"`.
-Follow the [reader configuration](../../services/WorkConnect/README.md#microsoft-ad-ds-not-qualified).
+Follow the [reader configuration](../../services/WorkConnect/README.md#active-directory-over-ldaps).
+Set `samba_domain` only for the pinned Samba controller behavior.
 Use verified LDAPS to one controller, a dedicated read-only account per
 connection and a narrowly scoped people subtree. A UPN or `sAMAccountName`
 must select exactly one enabled person. The GUID bind, authenticated SID

@@ -22,9 +22,9 @@ Publish the whole validated catalogue or fail startup. Do not select upstream
 addresses from browser input. Configure each issuer as a distinct OIDC
 instance in OAuthConnect. Native enterprise OIDC uses that client directly.
 
-### Microsoft AD DS
+### Active Directory
 
-The approved AD DS profile uses verified LDAPS and a separate read-only
+The AD profile uses verified LDAPS and a separate read-only
 search identity for each connection. Keep that identity's credential in
 operator-managed secret material, never in the browser catalogue. Restrict
 searches to the configured scope. Require one enabled user and reject
@@ -40,11 +40,20 @@ alone is insufficient. Use a distinct AD subject namespace, with the
 canonical non-nil `objectGUID` as stable identifier. Do not retry under
 another name form, query another directory or import groups on failure.
 
-The isolated Microsoft qualification must cover UPN and short login,
+The operator can select the [Samba AD profile](../adr/0424-samba-ad-qualification.md)
+with an explicit `samba_domain`. Bind the reader and user by GUID DN.
+Require an exact `u:DOMAIN\account` response for the selected account and
+the authenticated user SID at the start of Samba's RootDSE session token.
+Check the second reader lookup against the original GUID, SID and account.
+The SID's position is specific to Samba. An unordered set, group membership,
+SID history and name-only proof are insufficient. Without that setting,
+use a braced GUID and require a SID-valued Who Am I.
+
+The isolated Samba qualification must cover UPN and short login,
 renaming and moving the same user inside the scope, deletion and recreation
 with the old name, an out-of-scope move, disabled identity, loss of the
 provider and credential rotation. Keep an independent LDAP control.
-Do not treat simulated responses or a generic LDAP server as AD DS evidence.
+Scripted faults cover malformed evidence. Microsoft AD DS remains unverified.
 
 ### Browser boundary
 

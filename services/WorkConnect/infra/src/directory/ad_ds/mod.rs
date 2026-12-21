@@ -17,11 +17,14 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use uuid::Uuid;
+use work_connect_configuration::SambaDomain;
 use work_connect_domain::{
     port::{Authenticator, Evidence, Redirect},
     Failure,
 };
 use zeroize::Zeroizing;
+
+mod samba;
 
 // Bound memory-hard verification across all connections, including requests
 // whose caller timed out while the blocking worker was still running.
@@ -50,6 +53,7 @@ impl ReaderChecks {
 pub struct ActiveDirectory {
     directory: Directory,
     reader: Uuid,
+    samba_domain: Option<SambaDomain>,
     password_file: PathBuf,
     verifier: Arc<ReaderVerifier>,
     checks: ReaderChecks,
@@ -109,11 +113,52 @@ impl ActiveDirectory {
         Ok(Self {
             directory: Directory::new(endpoint, people_dn, ca.as_bytes())?,
             reader,
+            samba_domain: None,
             verifier: Arc::new(ReaderVerifier::new(&secret)?),
             checks: ReaderChecks::new(),
             password_file,
             cpu,
         })
+    }
+
+    /// Pin the operator-selected bind and session proof before accepting sign-in.
+    #[must_use]
+    pub fn with_samba_domain(mut self, domain: Option<SambaDomain>) -> Self {
+        self.samba_domain = domain;
+        self
+    }
+
+    async fn bind(&self, ldap: &mut Ldap, id: Uuid, secret: &str) -> Result<(), Failure> {
+        let name = if self.samba_domain.is_some() {
+            format!("<GUID={id}>")
+        } else {
+            id.braced().to_string()
+        };
+        let result = ldap
+            .simple_bind(&name, secret)
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        check_response(
+            result.rc,
+            !result.refs.is_empty() || !result.ctrls.is_empty(),
+        )
+    }
+
+    async fn lookup(&self, ldap: &mut Ldap, query: &str) -> Result<Principal, Failure> {
+        let attributes: &[&str] = if self.samba_domain.is_some() {
+            &["objectGUID", "objectSid", "sAMAccountName"]
+        } else {
+            &["objectGUID", "objectSid"]
+        };
+        let entry = one_entry(
+            ldap,
+            &self.directory.people_dn,
+            Scope::Subtree,
+            query,
+            attributes,
+        )
+        .await?;
+        Principal::decode(&entry, self.samba_domain.is_some())
     }
 
     async fn search_password(&self) -> Result<Zeroizing<String>, Failure> {
@@ -137,31 +182,42 @@ impl ActiveDirectory {
         user_password: String,
     ) -> Result<String, Failure> {
         let secret = self.search_password().await?;
-        bind(ldap, self.reader, &secret)
+        self.bind(ldap, self.reader, &secret)
             .await
             .map_err(|_| Failure::Unavailable)?;
-        let before = lookup(ldap, &self.directory.people_dn, query).await?;
+        let before = self.lookup(ldap, query).await?;
         if before.guid == self.reader {
             return Err(Failure::Denied);
         }
-        bind(ldap, before.guid, &user_password).await?;
+        self.bind(ldap, before.guid, &user_password).await?;
         drop(user_password);
         let response = ldap
             .extended(WhoAmI)
             .await
             .map_err(|_| Failure::Unavailable)?;
         check_response(response.1.rc, !response.1.refs.is_empty())?;
-        if response.0.name.is_some() {
+        if !response.1.ctrls.is_empty() {
             return Err(Failure::Denied);
         }
-        before.verify(response.0.val.as_deref())?;
+        let authz_id = response.0.val.as_deref();
+        if let Some(domain) = &self.samba_domain {
+            samba::verify_name(&before, domain, response.0.name.as_deref(), authz_id)?;
+            let session =
+                one_entry(ldap, "", Scope::Base, "(objectClass=*)", &["tokenGroups"]).await?;
+            samba::verify_user_sid(&session, &before.sid)?;
+        } else {
+            if response.0.name.is_some() {
+                return Err(Failure::Denied);
+            }
+            before.verify(authz_id)?;
+        }
 
         // Re-run the same search under the same ACL on this same TLS connection.
-        bind(ldap, self.reader, &secret)
+        self.bind(ldap, self.reader, &secret)
             .await
             .map_err(|_| Failure::Unavailable)?;
         drop(secret);
-        let after = lookup(ldap, &self.directory.people_dn, query).await?;
+        let after = self.lookup(ldap, query).await?;
         before.subject(&after)
     }
 }
@@ -213,14 +269,6 @@ fn check_response(code: u32, referrals: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn bind(ldap: &mut Ldap, id: Uuid, secret: &str) -> Result<(), Failure> {
-    let result = ldap
-        .simple_bind(&id.braced().to_string(), secret)
-        .await
-        .map_err(|_| Failure::Unavailable)?;
-    check_response(result.rc, !result.refs.is_empty())
-}
-
 fn filter(login: &str) -> Result<String, Failure> {
     if login.is_empty()
         || login.len() > 256
@@ -239,10 +287,16 @@ fn filter(login: &str) -> Result<String, Failure> {
     ))
 }
 
-async fn lookup(ldap: &mut Ldap, base: &str, query: &str) -> Result<Principal, Failure> {
+async fn one_entry(
+    ldap: &mut Ldap,
+    base: &str,
+    scope: Scope,
+    query: &str,
+    attributes: &[&str],
+) -> Result<ResultEntry, Failure> {
     let mut stream = ldap
         .with_search_options(SearchOptions::new().sizelimit(2).timelimit(2))
-        .streaming_search(base, Scope::Subtree, query, ["objectGUID", "objectSid"])
+        .streaming_search(base, scope, query, attributes)
         .await
         .map_err(|_| Failure::Unavailable)?;
     let first = stream.next().await.map_err(|_| Failure::Unavailable)?;
@@ -260,37 +314,46 @@ async fn lookup(ldap: &mut Ldap, base: &str, query: &str) -> Result<Principal, F
     if !result.ctrls.is_empty() {
         return Err(Failure::Denied);
     }
-    Principal::decode(&first.ok_or(Failure::Denied)?)
+    first.ok_or(Failure::Denied)
+}
+
+fn entry_attributes(entry: &ResultEntry, root: bool) -> Result<&[StructureTag], Failure> {
+    let StructureTag {
+        class: TagClass::Application,
+        id: 4,
+        payload: PL::C(parts),
+    } = &entry.0
+    else {
+        return Err(Failure::Denied);
+    };
+    let [dn, attributes] = parts.as_slice() else {
+        return Err(Failure::Denied);
+    };
+    if !entry.1.is_empty() || octets(dn)?.is_empty() != root {
+        return Err(Failure::Denied);
+    }
+    constructed(attributes, 16)
 }
 
 #[derive(PartialEq, Eq)]
 struct Principal {
     guid: Uuid,
     sid: String,
+    samba_account: Option<String>,
 }
 
 impl Principal {
     // Read the original octets, including GUIDs that happen to be valid UTF-8.
     // Do not collapse repeated attribute descriptions into a map.
-    fn decode(entry: &ResultEntry) -> Result<Self, Failure> {
-        let StructureTag {
-            class: TagClass::Application,
-            id: 4,
-            payload: PL::C(parts),
-        } = &entry.0
-        else {
-            return Err(Failure::Denied);
-        };
-        let [dn, attributes] = parts.as_slice() else {
-            return Err(Failure::Denied);
-        };
-        let attrs = constructed(attributes, 16)?;
-        if !entry.1.is_empty() || octets(dn)?.is_empty() || attrs.len() != 2 {
+    fn decode(entry: &ResultEntry, samba: bool) -> Result<Self, Failure> {
+        let attrs = entry_attributes(entry, false)?;
+        if attrs.len() != 2 + usize::from(samba) {
             return Err(Failure::Denied);
         }
         Ok(Self {
             guid: guid(single(attrs, b"objectGUID")?)?,
             sid: account_sid(single(attrs, b"objectSid")?)?,
+            samba_account: samba.then(|| samba::account(attrs)).transpose()?,
         })
     }
 

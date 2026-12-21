@@ -75,10 +75,10 @@ before the sign-in under test. Never supply a session, association, factor
 or permission in the fixture. All organizations and accounts belong to the
 disposable campaign and are discarded with it.
 
-The [AD protocol and automatic OIDC case](../ci/README.md#parallel-kind-matrix-and-non-mutating-shard-aggregation)
-uses its own isolated directory and browser. It provides synthetic controls
-for an eligible AD response and a provider return without a password prompt.
-Keep real Microsoft qualification separate. The [custody case](../ci/README.md#organization-protection-and-recovery)
+The [Samba AD and integrated OIDC case](../ci/README.md#parallel-kind-matrix-and-non-mutating-shard-aggregation)
+uses its own isolated domain and browser. It requires live LDAP and Kerberos
+audit evidence and an interactive control after ticket removal.
+Keep Microsoft qualification separate. The [custody case](../ci/README.md#organization-protection-and-recovery)
 requires both independent owners and a disposable key operator. These
 scenarios depend on their hosted lifecycles; do not point them at a shared
 directory, tenant or key service.

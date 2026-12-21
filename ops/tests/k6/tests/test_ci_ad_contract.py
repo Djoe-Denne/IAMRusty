@@ -1,9 +1,11 @@
-"""The AD peer is a test-only protocol counterpart, never a Microsoft result."""
+"""Keep live Samba evidence distinct from the injected negative protocol cases."""
 import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
@@ -11,6 +13,7 @@ import ad_peer as peer
 import ad_lab
 import campaign_browser
 import evidence
+import samba_dc
 from binaries import Refused
 
 
@@ -21,6 +24,7 @@ def uid(n):
 class DirectoryContract(unittest.TestCase):
     def setUp(self):
         self.seed = ad_lab.material()
+        self.seed.update({name: uid(i) for i, name in enumerate(("reader", "person", "primary", "team"), start=10)})
 
     def test_only_declared_simple_binds_and_search_phases_are_available(self):
         auth = peer.Login(self.seed, "initial")
@@ -72,20 +76,51 @@ class DirectoryContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             ad_lab.manifest(binding, self.seed, 3)
 
-    def test_wire_receipt_requires_post_bind_rename_and_ordered_generation_restart(self):
-        events = ["short", "upn", "rechecked-initial", "invalid-bind", "rechecked-renamed", "absent-disabled",
-                  "who-mutable", "who-mismatch", "guid-changed", "rechecked-recreated", "absent-moved", "outage",
-                  "rechecked-restored", "complete-1", "interrupted", "complete-2"]
-        ad_lab.verify_peer(events)
-        for event in events:
-            with self.subTest(missing=event), self.assertRaisesRegex(Refused, "E2E_AD_WIRE"):
-                ad_lab.verify_peer([value for value in events if value != event])
-        for extra in ("unexpected-operation", "guid-changed"):
-            with self.subTest(extra=extra), self.assertRaisesRegex(Refused, "E2E_AD_WIRE"):
-                ad_lab.verify_peer([*events, extra])
-        for wrong in (events[::-1], [*events, "complete-2"], [*events, "interrupted"]):
-            with self.assertRaisesRegex(Refused, "E2E_AD_RESTART"):
-                ad_lab.verify_peer(wrong)
+    def test_samba_audit_rejects_remote_changes_and_never_returns_record_contents(self):
+        def line(kind, **data):
+            return json.dumps({"type": kind, kind: data | {"private": "withheld"}}) + "\n"
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(samba_dc, "STATE", Path(directory)):
+            path = Path(directory) / "audit"
+            baseline = line("dsdbChange", remoteAddress=None, operation="Modify") + line(
+                "Authentication", serviceDescription="LDAP", authDescription="simple bind/TLS",
+                status="NT_STATUS_OK", becameAccount="export-reader")
+            path.write_text(baseline, encoding="utf-8")
+            self.assertEqual(list(samba_dc.events()), ["export"])
+            for operation in ("Modify", "Add", "Delete", "Rename"):
+                path.write_text(baseline + line("dsdbChange", remoteAddress="loopback", operation=operation),
+                                encoding="utf-8")
+                with self.assertRaises(peer.Rejected):
+                    list(samba_dc.events())
+            path.write_text(baseline.replace("simple bind/TLS", "simple bind"), encoding="utf-8")
+            with self.assertRaises(peer.Rejected):
+                list(samba_dc.events())
+
+    def test_only_real_binds_and_ordered_sealed_reads_prove_the_journey(self):
+        bound = ["reader", "renamed", "reader"]
+        phases = {name: [] for name in ad_lab.PHASES}
+        phases.update(unticketed=["tgt", "http-ticket"] + ["reader", "original", "reader"] * 3 +
+                      ["reader", "invalid"], disabled=bound, mutable=["reader"], outage=["reader"],
+                      sealed=bound, interrupted=["export"], recreated=["export"], closed=bound)
+        faults = ["who-mutable", "who-mismatch", "guid-changed", "outage", "interrupted"]
+        before = [401, 303] * 4
+        after = [*before, 401]
+        facts = ad_lab.verify_peer(phases, faults, before, after)
+        self.assertEqual(facts["kerberos_callbacks"], 4)
+        self.assertEqual(facts["samba_exports"], 2)
+        for name, entries in phases.items():
+            for i in range(len(entries)):
+                with self.subTest(phase=name, removed=i), self.assertRaises(Refused):
+                    ad_lab.verify_peer(phases | {name: entries[:i] + entries[i + 1:]}, faults, before, after)
+        for bad in (faults[::-1], [*faults, "unexpected-operation"], [*faults, "guid-changed"]):
+            with self.assertRaises(Refused):
+                ad_lab.verify_peer(phases, bad, before, after)
+        for first, last in ((before, before), (before, [*after, 303]), (before[:-2], after),
+                            ([303] * 4, after), (before, [401] * 9)):
+            with self.assertRaises(Refused):
+                ad_lab.verify_peer(phases, faults, first, last)
+        with self.assertRaises(Refused):
+            ad_lab.verify_peer(phases | {"resumed": ["export"]}, faults, before, after)
 
     def test_operator_sequence_and_browser_evidence_belong_to_the_ad_case(self):
         case = evidence.CATALOG[evidence.AD_CASE]
@@ -97,7 +132,9 @@ class DirectoryContract(unittest.TestCase):
         self.assertEqual(len(set(ad_lab.PHASES)), len(ad_lab.PHASES))
         for name in ("sid-mismatch-denied", "mutable-name-denied", "same-account-after-rename",
                      "ad-incomplete-preserves-access", "ad-withdrawal-on-resume", "oidc-navigation-unreachable",
-                     "oidc-independent-password", "oidc-unlinked", "oidc-local-factor", "oidc-no-foreign-grant"):
+                     "oidc-independent-password", "oidc-unlinked", "oidc-local-factor", "oidc-no-foreign-grant",
+                     "kerberos-domain-ready", "kerberos-no-ticket", "kerberos-fallback-local-factor",
+                     "kerberos-fallback-account", "phase-sealed"):
             self.assertEqual(case["checks"][name], "functional")
 
 

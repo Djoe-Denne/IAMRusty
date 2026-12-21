@@ -242,7 +242,7 @@ class ShippedScenarioTests(unittest.TestCase):
                     ad["administrator"] = ad["owner"]
                     ad["owner"] = ad["archive_admin"]
                     ad["source"] = ad["managed"]["sources"][0]
-                    ad["directory_phases"]["tickets"].extend(["n" * 43, "o" * 43])
+                    ad["directory_phases"]["tickets"].extend([key * 43 for key in "nopq"])
                     fixture.write_text(json.dumps(ad), encoding="utf-8")
                 fixture_args += ["-e", f"K6_BROWSER_FIXTURE_FILE={fixture}",
                                  "-e", f"K6_ORIGIN={self.target['origin']}",

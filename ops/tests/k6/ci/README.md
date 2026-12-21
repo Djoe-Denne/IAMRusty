@@ -586,21 +586,41 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   `auth-organization-custody`, using the actual owner and its projected permissions.
 - `enterprise-ldap`: `auth-work-ldap` with independent OpenLDAP, SAML, OIDC,
   sealed LDAP imports and SCIM provisioning.
-- `enterprise-ad`: `auth-work-ad-contract` with a disposable LDAPS protocol
-  peer (`ad_peer.py`), an independent OpenLDAP authority and a separate Dex
-  issuer configured for automatic return from a synthetic upstream. The parent
-  supplies only synthetic accounts. The reader bind, GUID bind, SID response,
-  recheck, explicit linking, local factor, imports, interrupted read, restart,
-  effective withdrawal and unrelated organization control all have separate
-  observations. The automatic return case requires an explicit link, local
-  MFA and a denial of unrelated access. An interrupted redirect preserves the
-  independent password option. The LDAP shard retains interactive Dex consent.
+- `enterprise-ad`: `auth-work-ad-contract` with a disposable Samba 4.19.5
+  controller, an independent OpenLDAP authority and Kerberos-backed Dex.
   The parent requires successful Test results from all three authorities,
   the two expected employee links, zero stored provider credentials, and
-  no open session for either the employee or the administrator. Only the
-  operator can change the peer phase. The AD and
-  OpenLDAP jobs require independent clusters and must have distinct browser
-  receipts. This campaign supplies no Windows device or Microsoft DC verdict.
+  no open session for either the employee or the administrator. The AD and
+  OpenLDAP jobs require independent clusters and distinct browser receipts.
+  This campaign supplies no Windows device or Microsoft DC verdict.
+
+The AD shard builds its [third-party peer image](Dockerfile.samba) from the
+pinned Ubuntu base. All domain data is generated in memory-backed Pod volumes.
+Samba runs as a non-root user with only LDAP and the KDC on loopback. A
+[Pod-local port setting](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/#safe-and-unsafe-sysctls)
+allows those listeners without adding capabilities. WorkConnect reaches
+Samba over verified LDAPS through a byte-preserving forward. Only negative
+phases serve the [scripted faults](samba_faults.py). Compare the read-only
+export window with the controller audit, object revisions and independent
+manifest. Only the operator advances the ordered phases on the original Pod.
+Require an interrupted read, unchanged access, a complete restart, effective
+withdrawal and an unrelated organization control.
+
+The managed browser container uses a private, non-forwardable Kerberos
+ticket obtained from the run's KDC via TCP loopback port 18452. The browser
+allowlist contains only the provider. A cookie-free readiness endpoint
+initializes [Linux Chromium's GSSAPI support](https://github.com/chromium/chromium/blob/main/chrome/browser/net/system_network_context_manager.cc#L230-L259).
+Chromium can restart its network service without its network sandbox for
+Kerberos; retain the container controls, renderer sandbox and witness checks.
+Do not install this policy on a workstation. At the provider, Apache
+[authenticates with Kerberos](https://github.com/gssapi/mod_auth_gssapi)
+and clears client-supplied identity headers before the
+[Dex connector](https://dexidp.io/docs/connectors/authproxy/) on Pod
+loopback. Require four challenged callbacks (Test, first use, Link and
+MFA-protected login), then remove the browser's ticket. A fresh context
+must remain challenged. A separate password login still requires MFA and
+cannot grant membership. The LDAP shard retains interactive Dex consent.
+Never publish ticket caches, service keys, raw audit logs or callback URLs.
 
 Each shard runs independent `always()` cleanup and uploads only the 12
 allowlisted sanitized files under `campaign/public/` as

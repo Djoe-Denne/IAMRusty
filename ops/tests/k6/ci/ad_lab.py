@@ -1,25 +1,25 @@
-"""Own the isolated AD protocol fixture, its sealed projections and its writer observations."""
+"""Correlate the run-owned Samba DC, Kerberos provider, sealed exports and writers."""
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import secrets
 import uuid
 
-from ad_peer import PHASES as STEPS
+import campaign_browser
+import samba_lab
+from samba_dc import EXPORT_READER, PEOPLE, PHASES as STEPS, domain_password
 from binaries import require, strict_json
 from directory_lab import DirectoryLab, _uuid
 from runtime import NS, write_json
 from work_connect_bridge import create_enterprise
 from work_connect_peers import AD_PEER, _DirectoryEndpoint, _deploy, _leaf, operator_phases
 
-PHASES = STEPS[1:]
+PHASES = STEPS[1:-1]
 
 
 def material():
-    ids = {key: str(uuid.uuid4()) for key in ("person", "reader", "replacement", "primary", "team")}
-    credentials = {key: secrets.token_urlsafe(32) for key in ("password", "reader_password", "export_password")}
-    return {**ids, **credentials, "seals": [str(uuid.uuid4()), str(uuid.uuid4())]}
+    credentials = {key: domain_password() for key in ("password", "reader_password", "export_password")}
+    return {**credentials, "replacement": str(uuid.uuid4()), "seals": [str(uuid.uuid4()), str(uuid.uuid4())]}
 
 
 def deploy_peer(campaign, seed):
@@ -28,12 +28,22 @@ def deploy_peer(campaign, seed):
             "E2E_AD_DISPOSABLE_SHARD")
     host = f"{name}.{NS}.svc.cluster.local"
     crt, key = _leaf(campaign, AD_PEER, f"DNS:{host},DNS:{name}")
-    files = {"ad_peer.py": Path(__file__).with_name("ad_peer.py").read_bytes(),
-             "seed.json": json.dumps(seed), "tls.crt": crt, "tls.key": key}
+    ca = (campaign.root / "private/pki/ca.crt").read_text(encoding="ascii")
+    scripts = {file: Path(__file__).with_name(file).read_bytes()
+               for file in ("ad_peer.py", "samba_dc.py", "samba_faults.py")}
+    files = {**scripts, "seed.json": json.dumps(seed), "tls.crt": crt, "tls.key": key, "ca.crt": ca}
     _deploy(campaign, AD_PEER, 1000, 6360, files, {key: "/fixture/" + key for key in files},
-            ["/run/ad"], {}, {"tcpSocket": {"port": 6360}})
-    return {"ldap_endpoint": f"ldaps://{host}:6360",
-            "ldap_ca": (campaign.root / "private/pki/ca.crt").read_text(encoding="ascii")}
+            ["/run/ad", "/tmp"], {}, {"exec": {"command": ["test", "-f", "/run/ad/ready"]}})
+    peer = _DirectoryEndpoint(campaign, AD_PEER)
+    identities = strict_json(peer._exec("cat", "/run/ad/ids.json"))
+    require(identities.keys() == {"reader", "person", "team", "primary"}
+            and len({_uuid(value) for value in identities.values()} | {_uuid(seed["replacement"])}) == 5,
+            "E2E_AD_IDENTITIES")
+    seed.update(identities)
+    seed["peer_uid"] = peer.uid
+    seed["http_key"] = peer._exec("cat", "/run/ad/http.keytab")
+    campaign.forward(AD_PEER, samba_lab.KDC_FORWARD, 88)
+    return {"ldap_endpoint": f"ldaps://{host}:6360", "ldap_ca": ca}
 
 
 def manifest(binding, seed, position):
@@ -65,20 +75,34 @@ def manifest(binding, seed, position):
 
 def exports(campaign, binding, seed):
     host = f"{campaign.state['name']}-{AD_PEER}.{NS}.svc.cluster.local"
-    return [dict(endpoint=f"ldaps://{host}:6360", password=seed["export_password"],
+    return [dict(endpoint=f"ldaps://{host}:6360", password=seed["export_password"], suffix=PEOPLE, reader_dn=EXPORT_READER,
                  manifest=manifest(binding, seed, n)) for n in (1, 2)]
 
 
-def verify_peer(events):
-    """Require both the provider evidence and the second lookup by the original reader."""
-    required = {"short", "upn", "rechecked-initial", "rechecked-renamed", "rechecked-restored",
-                "absent-disabled", "absent-moved", "who-mutable", "who-mismatch", "guid-changed",
-                "rechecked-recreated", "outage", "interrupted", "complete-1", "complete-2", "invalid-bind"}
-    require(required <= set(events) and "unexpected-operation" not in events
-            and events.count("guid-changed") == 1, "E2E_AD_WIRE")
-    require(all(events.count(name) == 1 for name in ("interrupted", "complete-1", "complete-2"))
-            and events.index("complete-1") < events.index("interrupted") < events.index("complete-2"),
-            "E2E_AD_RESTART")
+def verify_peer(phases, faults, before, after):
+    """Each phase closes the preceding observation window. Require both independent peers."""
+    require(list(phases) == list(STEPS[1:]), "E2E_AD_ORDER")
+    first = phases["unticketed"]
+    kerberos = [item for item in first if item in ("tgt", "http-ticket")]
+    require(kerberos == ["tgt", "http-ticket"], "E2E_AD_KDC")
+    require(before == [401, 303] * 4 and after[:len(before)] == before
+            and len(after) > len(before) and set(after[len(before):]) == {401}, "E2E_AD_NEGOTIATE")
+    require(faults == ["who-mutable", "who-mismatch", "guid-changed", "outage", "interrupted"],
+            "E2E_AD_FAULTS")
+    expected = {phase: [] for phase in STEPS[1:]}
+    # Test, refused first use and confirmed linking, followed by one wrong password.
+    expected["unticketed"] = ["reader", "original", "reader"] * 3 + ["reader", "invalid"]
+    for window in ("disabled", "sealed", "closed"):
+        expected[window] = ["reader", "renamed", "reader"]
+    for window in ("mutable", "outage"):
+        expected[window] = ["reader"]
+    for window in ("interrupted", "recreated"):
+        expected[window] = ["export"]
+    actual = phases | {"unticketed": [item for item in first if item not in ("tgt", "http-ticket")]}
+    require(actual == expected, "E2E_AD_WIRE")
+    return dict(kerberos_callbacks=before.count(303), kerberos_tickets=kerberos.count("http-ticket"),
+                samba_exports=sum(events.count("export") for events in actual.values()),
+                samba_user_binds=sum(events.count("original") + events.count("renamed") for events in actual.values()))
 
 
 def observe(campaign, lab, employee, administrator, slot, users):
@@ -114,6 +138,7 @@ def run(campaign, accounts, case, expected):
     state = campaign.state
     require(state.get("shard") == "enterprise-ad" and re.fullmatch(r"[a-f0-9]{32}", state["run_id"])
             and state["values"]["database"] == "k6_" + state["run_id"], "E2E_AD_SCOPE")
+    samba_lab.build(campaign)
     campaign.seed_work_organizations_fixture(accounts)
     campaign.seed_work_directory_fixture()
     organization, other, archive = campaign.work_tenants
@@ -122,17 +147,26 @@ def run(campaign, accounts, case, expected):
                              *campaign.enterprise_config, ad_seed=seed)
     lab = DirectoryLab(campaign, campaign.work_tenants, slot, ad_seed=seed)
     peer = _DirectoryEndpoint(campaign, AD_PEER)
+    require(peer.uid == seed["peer_uid"], "E2E_AD_PEER_ID")
+    provider = campaign.pod("dex")["metadata"]["uid"]
     employee = accounts["owner-attested"]
     administrator = accounts["auth-browser-logout"]
     users = int(campaign.sql("SELECT count(*) FROM users", state["values"]["database"]))
     scope = lab.bindings[0]["scope"]
+    observations = {}
+    audit = []
+    callbacks = []
 
     def advance(phase):
-        require(phase in PHASES, "E2E_AD_PHASE")
-        # A run-owned file is the only control channel. The server never accepts mutations.
-        peer._exec("/bin/sh", "-ec", 'printf "%s" "$1" > /run/ad/next && mv /run/ad/next /run/ad/phase',
-                   "advance", phase)
-        if phase == "interrupted":
+        require(phase in STEPS[1:] and phase not in observations, "E2E_AD_PHASE")
+        observed = strict_json(peer._exec("python3", "-B", "/fixture/samba_dc.py", phase))
+        require(isinstance(observed, list) and observed[:len(audit)] == audit, "E2E_AD_AUDIT")
+        observations[phase] = observed[len(audit):]
+        audit[:] = observed
+        if phase == "unticketed":
+            callbacks.extend(samba_lab.callback_status(campaign, provider))
+            campaign_browser.end_domain_sign_in(campaign.r)
+        elif phase == "interrupted":
             lab.replace_export(lab._files("directory", next_export=True))
         elif phase == "resumed":
             marker = _uuid(seed["seals"][1])
@@ -151,7 +185,10 @@ def run(campaign, accounts, case, expected):
                               directory_phases=phases, source=dict(binding_id=scope["population"], profile_id=scope["source"]),
                               **{k: slot[k] for k in ("registration", "connection", "issuer", "second", "oidc")}))
         campaign.scenario(case)
-    verify_peer(peer._exec("cat", "/run/ad/events").decode("ascii").splitlines())
+    advance("closed")
+    faults = peer._exec("cat", "/run/ad/faults").decode("ascii").splitlines()
+    facts = verify_peer(observations, faults, callbacks, samba_lab.callback_status(campaign, provider))
     result = observe(campaign, lab, employee, administrator, slot, users)
+    result.update(facts)
     require(result == expected and all(type(value) is int for value in result.values()), "E2E_AD_EFFECTS")
     return result

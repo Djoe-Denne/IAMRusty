@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import subprocess
 import sys
 from typing import NamedTuple
 
@@ -109,7 +110,9 @@ def prepare(runtime, browser_directory):
     require("name=apparmor" in security and "name=seccomp,profile=builtin" in security, "E2E_BROWSER_DAEMON_SECURITY")
     package = new_output(str(runtime.directory / "private/browser-package"))
     context = trial.prepare_context(package, browser_directory)
-    for name in ADDITIONAL_FILES:
+    integrated = runtime.state.get("shard") == "enterprise-ad"
+    extra = ("ci/config/samba-browser.json", "ci/config/samba-krb5.conf") if integrated else ()
+    for name in (*ADDITIONAL_FILES, *extra):
         target = context / "ops/tests/k6" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(HERE.parent / name, target)
@@ -123,6 +126,7 @@ def prepare(runtime, browser_directory):
     iid = package / "private/image.iid"
     try:
         runtime.docker(["build", "--platform", "linux/amd64", "--iidfile", str(iid), "--build-arg", "RUNTIME_IMAGE=" + base,
+                        "--build-arg", f"INTEGRATED_SIGN_IN={int(integrated)}",
                         "--file", str(context / "Dockerfile"), str(context)], timeout=900)
     finally:
         runtime.observe_images()
@@ -370,6 +374,34 @@ def clean_case(runtime, case, spec):
     runtime.save()
 
 
+def domain_sign_in(env, inputs, run_id):
+    """Establish a fresh non-forwardable domain session before Chromium starts."""
+    data = strict_json((inputs / DIRECTORY_FILES[AD]).read_bytes())
+    require(data["run_id"] == run_id and re.fullmatch(r"[\w-]{43}", data["directory_password"], re.ASCII),
+            "E2E_AD_BROWSER_INPUT")
+    cache = Path("/tmp/oodhive-domain")
+    require(not cache.exists() and not cache.is_symlink(), "E2E_AD_BROWSER_CACHE")
+    env.update(KRB5_CONFIG=str(HERE / "config/samba-krb5.conf"), KRB5CCNAME="FILE:" + str(cache))
+    result = subprocess.run(["/usr/bin/kinit", "-F", "-l", "15m", "alex@EXAMPLE.ORG"],
+                            input=(data["directory_password"] + "\n").encode("ascii"),
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+    require(result.returncode == 0 and cache.is_file() and cache.stat().st_uid == os.getuid()
+            and cache.stat().st_mode & 0o077 == 0, "E2E_AD_DOMAIN_SIGN_IN")
+
+
+def end_domain_sign_in(runtime):
+    """Withdraw only this browser's disposable Kerberos cache, between fresh contexts."""
+    hosted()
+    spec = browser_case(AD)
+    state = runtime.state[spec.state_key]
+    identity = state["container_id"]
+    require(runtime.state["shard"] == "enterprise-ad" and re.fullmatch(r"[a-f0-9]{64}", identity)
+            and identity not in state["before"], "E2E_AD_BROWSER_OWNER")
+    check_identity(runtime, spec, runtime.inspect(identity), identity)
+    runtime.docker(["exec", identity, "/usr/bin/kdestroy", "-c", "FILE:/tmp/oodhive-domain"], timeout=8)
+    runtime.docker(["exec", identity, "/usr/bin/test", "!", "-e", "/tmp/oodhive-domain"], timeout=8)
+
+
 def in_container(output, run_id, *, case=OAUTH):
     spec = browser_case(case)
     hosted()
@@ -396,6 +428,8 @@ def in_container(output, run_id, *, case=OAUTH):
         require(security["apparmor"] == "DOCKER_DEFAULT" and security["seccomp_mode"] == 2
                 and security["no_new_privileges"] == 1 and type(security["filters"]) is int and security["filters"] >= 1,
                 "E2E_BROWSER_PROCESS_SECURITY")
+        if case == AD:
+            domain_sign_in(env, inputs, run_id)
         code = child.execute([pins["k6"]["path"], "run", "--quiet", "--no-usage-report", "--address", "127.0.0.1:0",
                               "--config", str(inputs / "options.json"), str(HERE.parent / spec.script)],
                              output=output, env=env, timeout=DIRECTORY_TIMEOUTS.get(case, 140), browser=True)

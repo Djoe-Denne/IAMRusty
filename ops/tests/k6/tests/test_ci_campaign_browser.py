@@ -102,6 +102,32 @@ class ResultTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
+    @patch.object(c, "hosted")
+    def test_domain_session_removal_requires_the_live_ad_browser_identity(self, _hosted):
+        state = runtime(None)
+        spec = c.browser_case(c.AD)
+        state.state["shard"] = "enterprise-ad"
+        state.state[spec.state_key] = {**state.state["browser_container"], "container_id": CID}
+        owned = dict(Id=CID, Image=state.state[spec.state_key]["image_id"],
+                     Config=dict(Labels=c.case_labels(state, spec)))
+        for mismatch in ({"Id": WORK_CID}, {"Image": "sha256:" + "f" * 64},
+                         {"Config": {"Labels": c.case_labels(state, c.browser_case(WORK))}}):
+            state.inspect.return_value = owned | mismatch
+            with self.assertRaises(b.Refused):
+                c.end_domain_sign_in(state)
+            state.docker.assert_not_called()
+        state.inspect.return_value = owned
+        state.state[spec.state_key]["before"] = [CID]
+        with self.assertRaises(b.Refused):
+            c.end_domain_sign_in(state)
+        state.docker.assert_not_called()
+        state.state[spec.state_key]["before"] = []
+        c.end_domain_sign_in(state)
+        self.assertEqual([call.args[0] for call in state.docker.call_args_list], [
+            ["exec", CID, "/usr/bin/kdestroy", "-c", "FILE:/tmp/oodhive-domain"],
+            ["exec", CID, "/usr/bin/test", "!", "-e", "/tmp/oodhive-domain"],
+        ])
+
     def test_mount_inspection_allows_only_two_exact_binds_and_private_tmpfs(self):
         output, inputs = Path("/private/case"), Path("/private/input")
         mounts = [dict(Type="bind", Source=str(output), Destination=c.CONTAINER_OUTPUT, RW=True),

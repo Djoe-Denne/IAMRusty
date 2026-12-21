@@ -1011,7 +1011,7 @@ export default async function () {
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   if (adContract) {
     await adJourney(fixture, { origin, admin, settings, account, associate, bound, change, directory, expect,
-      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor,
+      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor, until,
       activateFederated, interruptedLogin, loginFederated, linkFederated });
     contract.finish();
     return;

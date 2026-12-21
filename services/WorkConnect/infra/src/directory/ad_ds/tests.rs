@@ -19,6 +19,80 @@ fn bytes(value: &[u8]) -> StructureTag {
     }
 }
 
+fn row(dn: &[u8], attrs: Vec<StructureTag>) -> ResultEntry {
+    ResultEntry::new(StructureTag {
+        class: TagClass::Application,
+        id: 4,
+        payload: PL::C(vec![bytes(dn), sequence(16, attrs)]),
+    })
+}
+
+fn field(name: &[u8], values: Vec<StructureTag>) -> StructureTag {
+    sequence(16, vec![bytes(name), sequence(17, values)])
+}
+
+#[test]
+fn samba_requires_both_the_pinned_name_and_the_session_user() -> Result<(), Failure> {
+    use super::{
+        samba::{verify_name, verify_user_sid},
+        SambaDomain,
+    };
+
+    let domain = SambaDomain::try_from("ORION".to_owned()).map_err(|_| Failure::Denied)?;
+    let entry = |account: &[u8]| {
+        row(
+            b"CN=Alex,OU=People,DC=example",
+            vec![
+                field(b"objectGUID", vec![bytes(b"abcdefghijklmnop")]),
+                field(b"objectSid", vec![bytes(&SID)]),
+                field(b"sAMAccountName", vec![bytes(account)]),
+            ],
+        )
+    };
+    let user = Principal::decode(&entry(b"alex"), true)?;
+    let oid = Some(super::samba::WHO_AM_I);
+    verify_name(&user, &domain, oid, Some(b"u:ORION\\alex"))?;
+    for wrong in [None, Some(""), Some("1.3.6.1.4.1.4203.1.11.30")] {
+        assert!(verify_name(&user, &domain, wrong, Some(b"u:ORION\\alex")).is_err());
+    }
+    assert!(Principal::decode(&entry(b"alex"), false).is_err());
+    for bad in [b"".as_slice(), b"X\\alex", b"\xff", b"alex\0", b"alex "] {
+        assert!(Principal::decode(&entry(bad), true).is_err());
+    }
+    for wrong in [
+        None,
+        Some(b"u:NOVA\\alex".as_slice()),
+        Some(b"u:ORION\\sam"),
+        Some(b"u:ORION\\alex\0"),
+        Some(b"u:S-1-5-21-1-2-3-1000"),
+    ] {
+        assert!(verify_name(&user, &domain, oid, wrong).is_err());
+    }
+    let renamed = Principal::decode(&entry(b"sam"), true)?;
+    assert!(user.subject(&renamed).is_err());
+    assert_eq!(user.subject(&user)?, renamed.subject(&renamed)?);
+
+    let mut other = SID;
+    other[24] += 1;
+    let tokens = |values| field(b"tokenGroups", values);
+    let proof = || tokens(vec![bytes(&SID), bytes(&other)]);
+    verify_user_sid(&row(b"", vec![proof()]), &user.sid)?;
+    for bad in [
+        row(b"CN=Alex", vec![proof()]),
+        row(b"", vec![tokens(vec![bytes(&other), bytes(&SID)])]),
+        row(b"", vec![tokens(vec![])]),
+        row(b"", vec![tokens(vec![bytes(&SID[..27])])]),
+        row(b"", vec![proof(), proof()]),
+        row(
+            b"",
+            vec![field(b"tokenGroups;range=0-*", vec![bytes(&SID)])],
+        ),
+    ] {
+        assert!(verify_user_sid(&bad, &user.sid).is_err());
+    }
+    Ok(())
+}
+
 fn sequence(id: u64, fields: Vec<StructureTag>) -> StructureTag {
     StructureTag {
         class: TagClass::Universal,
@@ -43,7 +117,7 @@ fn wire_entry_requires_both_single_valued_attributes_and_no_referral() -> Result
     let sid = || attribute(b"objectSid", vec![bytes(&SID)]);
     let value = || bytes(b"abcdefghijklmnop");
     let id = || attribute(b"objectGUID", vec![value()]);
-    let selected = Principal::decode(&response(4, vec![sid(), id()]))?;
+    let selected = Principal::decode(&response(4, vec![sid(), id()]), false)?;
     assert_eq!(selected.guid, guid(b"abcdefghijklmnop")?);
     selected.verify(Some(b"u:S-1-5-21-1-2-3-1000"))?;
     for rejected in [
@@ -62,7 +136,7 @@ fn wire_entry_requires_both_single_valued_attributes_and_no_referral() -> Result
             vec![id(), attribute(b"objectSid;range=0-0", vec![bytes(&SID)])],
         ),
     ] {
-        assert!(Principal::decode(&rejected).is_err());
+        assert!(Principal::decode(&rejected, false).is_err());
     }
     Ok(())
 }
@@ -86,6 +160,7 @@ fn authenticated_sid_and_both_searches_must_agree() -> Result<(), Failure> {
     let original = Principal {
         guid: guid(b"abcdefghijklmnop")?,
         sid: account_sid(&SID)?,
+        samba_account: None,
     };
     original.verify(Some(b"u:S-1-5-21-1-2-3-1000"))?;
     for wrong in [
@@ -105,6 +180,7 @@ fn authenticated_sid_and_both_searches_must_agree() -> Result<(), Failure> {
     let mut changed = Principal {
         guid: Uuid::from_u128(1),
         sid: original.sid.clone(),
+        samba_account: None,
     };
     assert!(original.subject(&changed).is_err());
     changed.guid = original.guid;

@@ -208,6 +208,7 @@ Wiki (pointeurs, pas canon) : `obsidian/AI FOR ALL/projects/iamrusty/decisions/`
 | [0421](0421-organization-connections.md) | Organization sign-in policy, administration and admission; [contract](../contracts/organization-connections.md) | Proposed | Unimplemented |
 | [0422](0422-scim-directory-pushes.md) | Conditional SCIM changes and source-scoped retry receipts; [contract](../contracts/scim.md) | Proposed | In progress |
 | [0423](0423-managed-directory-decisions.md) | Managed enrollment, directory facts and current authorization decisions | Proposed | In progress |
+| [0424](0424-samba-ad-qualification.md) | Samba AD directory and integrated sign-in qualification | Proposed | In progress |
 
 **0413 was accepted on 2026-11-06** after the user chose « Valider v2 et nonce
 (Recommandé) » and « Email primaire seul ». The v2 authorize/complete API,

@@ -245,9 +245,11 @@ covers refused access, interrupted confirmation and partial loss.
    unavailable decision cannot establish withdrawal. Recovery requires newer
    positive facts for that person, a live IAM link and explicit approval.
 
-## Qualify Microsoft profiles
+## Qualify Samba AD and integrated sign-in
 
-These are separate acceptance runs for an approved, isolated test environment.
+The [hosted AD shard](../../ops/tests/k6/ci/README.md#parallel-kind-matrix-and-non-mutating-shard-aggregation)
+uses an isolated Samba AD domain and an independently managed browser.
+No Microsoft organization, tenant, domain join or personal account is needed.
 Use synthetic accounts and a private copy of the exact candidate deployment.
 Record the commit, UTC interval, product versions, policy revision, expected
 result and observed outcome for each example. Keep raw directory attributes,
@@ -258,12 +260,12 @@ missing. Keep that example **unverified**.
 ### Directory sign-in and synchronization
 
 1. For STORY-025.01, use the [AD DS reader profile](../services/work-connect.md#directory-credentials-and-troubleshooting)
-   and a second independent LDAP authority. Verify the configured domain
-   controller's certificate and the read-only reader's scope. Microsoft
-   [permits two Windows identity formats](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715)
-   in the LDAP Who Am I response. Record only the format. A controller
-   returning only `u:DOMAIN\name` cannot pass the current SID check.
-   Preserve the refusal and the existing active configuration.
+   and a second independent LDAP authority. Verify the Samba controller's
+   certificate, the configured `samba_domain` and the read-only reader's
+   scope. Verify support for a GUID DN bind, an exact domain and account
+   response, and the [authenticated SID check](../adr/0424-samba-ad-qualification.md).
+   Preserve refusal and the existing active configuration when proof is
+   incomplete or inconsistent.
 2. With the eligible test identity, exercise Test, Finish, activation and
    first use. Check that the existing account is linked only after confirmation.
    Verify UPN and short-name sign-in, local MFA and the requested destination.
@@ -272,7 +274,7 @@ missing. Keep that example **unverified**.
    replacement with the same login. Require continuity only for the same
    enabled object within scope. Confirm that a matching login in the second
    authority needs its own link. Exercise reader rotation and an outage.
-3. For STORY-029.02 use the [separate sealed AD export](../contracts/controlled-directory-provisioning.md#microsoft-ad-ds-qualification).
+3. For STORY-029.02 use the [separate sealed AD export](../contracts/controlled-directory-provisioning.md#active-directory-qualification).
    Verify a complete first revision, direct and primary memberships and
    a group rule that grants access only after confirmation. Interrupt the
    next read. Require the previous revision, unchanged access and zero
@@ -281,33 +283,29 @@ missing. Keep that example **unverified**.
    a duplicate person. Verify the resulting access decision on the existing
    session and verify read-only operation from the directory audit.
 
-### Managed Windows sign-in
+### Managed browser sign-in
 
-1. For STORY-028.01 use Windows 11 with the approved managed Edge work
-   profile, the corresponding test tenant and a separate interactive control.
-   In the signed-in test user's context, inspect
-   [`dsregcmd /status`](https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd#sso-state)
-   locally. Confirm Entra join or hybrid join and a current
-   [primary refresh token](https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token).
-   Retain only the join category and whether the prerequisite was met.
-2. Use the tenant-specific [OIDC authority](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc#fetch-the-openid-configuration-document)
-   and the [registered gateway callbacks](../services/work-connect.md#client-and-gateway).
-   Keep the same issuer, application registration and access policy on both
-   runs. Start with no oodhive session. Require the operator to distinguish
-   device SSO from an existing provider web session using the tenant's
-   sign-in evidence. An automatic return alone cannot establish device SSO.
+1. For STORY-028.01 establish a private, non-forwardable domain ticket for
+   a synthetic user on Ubuntu. Limit the [browser's integrated authentication](https://www.chromium.org/developers/design-documents/http-authentication/)
+   to the one HTTPS provider hostname. The fixture enables authentication
+   in disposable private contexts only inside the AD browser image.
+2. Verify browser readiness against a cookie-free Kerberos endpoint. Start
+   each journey in a fresh context. Keep the same issuer, OIDC client,
+   [gateway callbacks](../services/work-connect.md#client-and-gateway)
+   and policy. Require the KDC's service-ticket event and a successful
+   Negotiate challenge at the provider for each callback. An automatic
+   redirect alone cannot establish integrated authentication.
 3. Select the connection. Require no second work password when the provider
-   confirms device SSO. A new identity still needs explicit signup or linking.
+   confirms the domain session. A new identity still needs explicit signup or linking.
    For an already linked user, verify local MFA before session admission,
    the exact destination and refusal of unrelated organization access.
-4. On the interactive control, verify the provider prompt and successful
-   continuation. Cancel a separate attempt, confirm no session and exercise
-   an independently allowed sign-in method. Verify unchanged organization
-   permissions. End both test sessions and have the operator confirm cleanup.
+4. Remove the test ticket and try again. Confirm the provider challenge
+   remains unanswered, no oodhive session is issued, and the independent
+   password method still requires local MFA. Check the same account and
+   unchanged permissions. End test sessions and verify cleanup.
 
-The hosted `enterprise-ad` and `enterprise-ldap` jobs exercise independent
-protocol controls. Their disposable issuers and synthetic users cannot
-establish the Microsoft outcomes above.
+The independent `enterprise-ldap` job retains interactive provider consent.
+These results do not certify Microsoft AD DS, Windows, Edge or Entra.
 
 ## Operate the IAM password authority
 

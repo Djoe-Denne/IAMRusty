@@ -30,9 +30,9 @@ Do not send passwords, authenticator codes or private entry links to support.
 
 For SAML or OpenID Connect, choose the named connection and complete sign-in
 on your organization's site. On a managed computer your provider may recognize
-your existing Windows sign-in. If it asks you to sign in again, follow its
+your existing work session. If it asks you to sign in again, follow its
 instructions or choose another available method. Complete any local oodhive
-verification. A matching email or Windows username cannot link an account.
+verification. A matching email or username cannot link an account.
 
 ## When sign-in stops
 
@@ -83,9 +83,10 @@ sessions or other sign-in methods. [Check organization access separately](#check
 ## Synchronization and provider limits
 
 Synchronization is optional. Ask your operator whether it is enabled and
-which source owns the people, groups and memberships. OpenLDAP and SCIM
-have been exercised in deployed tests. SAML and OpenID Connect are sign-in
-options. Real Microsoft AD DS and managed Windows sign-in remain unverified.
+which source owns the people, groups and memberships. The directory
+profiles include OpenLDAP and Samba AD. SCIM supports provisioning.
+SAML and OpenID Connect are sign-in options. Microsoft AD DS and managed
+Windows sign-in remain unverified.
 See the [operator guide](../services/work-connect.md#directory-profiles-and-recovery).
 
 1. On the organization's work connections page, select **Annuaire et accès**.

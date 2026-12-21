@@ -1,0 +1,7 @@
+{
+  "AmbientAuthenticationInPrivateModesEnabled": 1,
+  "AuthSchemes": "negotiate",
+  "AuthServerAllowlist": "work-dex.aiforall-local-full.svc.cluster.local",
+  "DisableAuthNegotiateCnameLookup": true,
+  "EnableAuthNegotiatePort": false
+}

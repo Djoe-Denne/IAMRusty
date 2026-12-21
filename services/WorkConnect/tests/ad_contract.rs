@@ -1,4 +1,5 @@
-//! Real `WorkConnect` protocol clients against the same synthetic AD peer as the k6 shard.
+//! Real `WorkConnect` protocol clients against a deterministic AD protocol peer.
+//! The hosted k6 shard separately exercises Samba AD and shares the fault cases.
 //! Only generated test identities and a private, ephemeral loopback listener are used.
 use anyhow::{anyhow, ensure, Result};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};

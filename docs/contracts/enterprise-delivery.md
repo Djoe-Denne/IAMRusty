@@ -9,9 +9,9 @@ acceptance conditions.
 - **024 E1–3:** organization administrators test a directory, SAML or OIDC
   registration through a separate IAM test intent. Failed tests preserve the
   working revision. The gateway exposes activation, suspension and selection.
-- **025 E1–3:** OpenLDAP covers stable identity, explicit linking, refusal,
-  local factors and alternate sign-in after withdrawal. Microsoft AD DS
-  remains unqualified. See the [provider boundary](work-connect.md).
+- **025 E1–3:** use independent Samba AD and OpenLDAP authorities to check
+  stable identity, explicit linking, refusal and local factors. See the
+  [provider boundary](work-connect.md#active-directory).
 - **026 and 027 E1–3:** WorkConnect validates correlated signed SAML
   responses and persistent NameID. OAuthConnect validates OIDC discovery,
   PKCE, nonce, issuer, audience and subject. The IAM organization test
@@ -26,31 +26,31 @@ acceptance conditions.
   evidence or assertions to the browser. Provider and subject remain the
   lookup key under the immutable authority registration. A different slug,
   protocol, namespace, issuer or client requires separate authority history.
-- **028 E1–3 unverified.** Use provider-managed integrated sign-in in the
+- **028 E1–3:** use provider-managed integrated sign-in in the
   ordinary authorization-code flow. No workstation identity header or local
   device claim is an authenticator. Require a managed browser and provider
   for acceptance, plus an interactive control.
 
-The [AD protocol fixture](../../ops/tests/k6/ci/ad_peer.py) only accepts
-run-owned synthetic identities. The [native integration tests](../../services/WorkConnect/tests/ad_contract.rs)
-run it on a loopback port with a temporary CA. The isolated k6 shard
-`enterprise-ad` uses the same protocol peer with separate sign-in and
-export credentials, a real Web bundle, IAM, OAuthConnect, WorkConnect and
-Hive. In particular, the mutable `DOMAIN\name` form of
-[Who Am I](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715)
-cannot substitute for the selected SID.
+The [native integration tests](../../services/WorkConnect/tests/ad_contract.rs)
+use a deterministic LDAPS peer. The isolated k6 shard `enterprise-ad` runs a
+[Samba controller](../../ops/tests/k6/ci/samba_dc.py) with separate sign-in
+and export credentials, a real Web bundle, IAM, OAuthConnect, WorkConnect
+and Hive. A raw TCP forward preserves end-to-end TLS to Samba. Only
+[targeted faults](../../ops/tests/k6/ci/samba_faults.py) return scripted
+LDAP responses: an absent user SID, a different user SID, a changed GUID
+and a disconnect during the second import. Successful logins and both
+complete publications must have corresponding controller audit events.
 
-On the AD shard, a separate Dex instance uses its synthetic upstream and
-skips the consent screen. The browser must complete the normal OIDC flow
-without entering a provider password. The exercise includes an unreachable
-provider, a separate password login, first-use refusal, explicit linking,
-local MFA and an organization access check. The OpenLDAP shard keeps
-interactive consent enabled. Neither environment supplies a Microsoft device
-identity or a managed Windows session.
+The AD browser uses a non-forwardable Kerberos ticket. The provider verifies
+the HTTP service ticket before forwarding an identity to a loopback Dex
+connector. The test removes the ticket, requires an unanswered challenge
+and exercises separate password login with local MFA. The OpenLDAP shard
+keeps interactive consent enabled. The [qualification procedure](../guides/enterprise-setup.md#qualify-samba-ad-and-integrated-sign-in)
+defines the evidence limits.
 
 The [Playwright work-session journeys](../../web/e2e-login/work-session.spec.ts)
 simulate an automatic or interactive provider return, local MFA, first-use
-guidance and cancellation followed by password sign-in. The loopback Twin
+guidance, cancellation and an unanswered challenge followed by password sign-in. The loopback Twin
 checks the operation proof and one-use return before admitting a synthetic
 account. Keep these results distinct from a managed Windows device run.
 
@@ -64,7 +64,8 @@ and protected actions. Keep the standalone bridge pilot separate.
 - **029 E1–4:** [conditional SCIM writes](scim.md) and read-only
   [snapshots](controlled-directory-provisioning.md) use the same WorkConnect
   journal. Interruption preserves the prior complete population. The
-  OpenLDAP and SCIM evidence does not establish Microsoft AD DS behavior.
+  AD case checks read-only, sealed generations from Samba AD alongside
+  the independent OpenLDAP and SCIM controls.
   See [ADR 0420](../adr/0420-enterprise-provisioning-authority.md).
 - **030 E1–3 and 031 E1–4:** current decisions honor overlapping rules and
   independent manual grants. A confirmed withdrawal blocks both sources of
@@ -167,7 +168,7 @@ tested merge `c36ea9a9` with all 551 checks passing, including 71 custody
 checks. The [combined campaign](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50640209605)
 tested merge `8bbbcea2` with 557 checks passing. Both verified SAN
 restoration, independent cleanup and the final revision. The remaining
-Microsoft and independent data-service requirements stay open.
+Microsoft and independent data-service questions were open at that revision.
 
 ### Deployed project materials and provider controls
 
@@ -184,9 +185,8 @@ with a simulated backend.
   and one automatic Dex link for the same employee, no provider credentials
   and no additional account. The separate directory writer recorded two
   sealed publications and one withdrawal after resumption. The independent
-  `auth-work-ldap` case passed 217 checks. The [Microsoft qualification
-  procedure](../guides/enterprise-setup.md#qualify-microsoft-profiles) still
-  requires the authorized controller, tenant and device.
+  `auth-work-ldap` case passed 217 checks. The AD and automatic OIDC
+  evidence at that revision used scripted upstream identities.
 - `auth-organization-custody` passed 108 checks. The enterprise writer held
   11 records for eight material purposes, 11 distinct wrapped keys and ten
   material copies in the application backup. The second editor could read
@@ -230,11 +230,12 @@ and 755 requests across 18 scenarios, including all 128 checks in the
 custody case. The five producer artifacts matched by ID and digest. SAN
 restoration, all twelve cleanup receipts and the final revision check passed.
 
-This closes the acceptance work for STORY-032, STORY-032.03 and STORY-035
-within the supported project scope. The owner requested that
-[PR #162](https://github.com/Djoe-Denne/IAMRusty/pull/162) remain open for
-the [Microsoft runs](../guides/enterprise-setup.md#qualify-microsoft-profiles)
-required by STORY-025, STORY-028 and STORY-029.
+This closed the acceptance work for STORY-032, STORY-032.03 and STORY-035.
+The owner merged [PR #162](https://github.com/Djoe-Denne/IAMRusty/pull/162)
+as `91d9397c`. On 2026-12-21 the owner selected Samba AD and a managed
+browser for STORY-025, STORY-028 and STORY-029. This replaces the earlier
+Microsoft lab prerequisite. Microsoft AD DS, Windows, Edge and Entra
+remain unverified. See [ADR 0424](../adr/0424-samba-ad-qualification.md).
 
 ## Password verification and transport
 

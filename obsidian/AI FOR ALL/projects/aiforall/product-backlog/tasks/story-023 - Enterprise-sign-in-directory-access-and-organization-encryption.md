@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-21T06:28:28Z'
+updated_date: '2026-12-21T07:44:37Z'
 labels:
   - enterprise
   - epic
@@ -30,7 +30,7 @@ Sign-in, provisioning, authorization and data encryption are separate decisions.
 - [STORY-025 — Sign in with my Active Directory or LDAP account](story-025%20-%20Sign-in-with-my-Active-Directory-or-LDAP-account.md)
 - [STORY-026 — Sign in through my organization's SAML provider](story-026%20-%20Sign-in-through-my-organizations-SAML-provider.md)
 - [STORY-027 — Sign in through my organization's OpenID Connect provider](story-027%20-%20Sign-in-through-my-organizations-OpenID-Connect-provider.md)
-- [STORY-028 — Reuse my managed Windows session for work sign-in](story-028%20-%20Reuse-my-managed-Windows-session-for-work-sign-in.md)
+- [STORY-028 — Reuse my managed work session for sign-in](story-028%20-%20Reuse-my-managed-work-session-for-sign-in.md)
 - [STORY-029 — Synchronize users, groups and memberships from my enterprise](story-029%20-%20Synchronize-users-groups-and-memberships-from-my-enterprise.md)
 - [STORY-030 — Assign organization and project access through explicit group rules](story-030%20-%20Assign-organization-and-project-access-through-explicit-group-rules.md)
 - [STORY-031 — Stop a departing employee's access to my organization](story-031%20-%20Stop-a-departing-employees-access-to-my-organization.md)
@@ -46,7 +46,7 @@ Sign-in, provisioning, authorization and data encryption are separate decisions.
 - [STORY-025.01 — Integrate Active Directory and LDAP sign-in](story-025.01%20-%20Integrate-Active-Directory-and-LDAP-sign-in.md)
 - [STORY-026.01 — Integrate oodhive-initiated SAML 2.0 browser sign-in](story-026.01%20-%20Integrate-oodhive-initiated-SAML-2.0-browser-sign-in.md)
 - [STORY-027.01 — Bind enterprise OIDC sign-in to the organization connection](story-027.01%20-%20Bind-enterprise-OIDC-sign-in-to-the-organization-connection.md)
-- [STORY-028.01 — Support managed Windows SSO and its interactive fallback](story-028.01%20-%20Support-managed-Windows-SSO-and-its-interactive-fallback.md)
+- [STORY-028.01 — Support managed browser SSO and its interactive fallback](story-028.01%20-%20Support-managed-browser-SSO-and-its-interactive-fallback.md)
 - [STORY-029.01 — Define the source of truth for enterprise identities and memberships](story-029.01%20-%20Define-the-source-of-truth-for-enterprise-identities-and-memberships.md)
 - [STORY-029.02 — Reconcile read-only LDAP and AD directory snapshots](story-029.02%20-%20Reconcile-read-only-LDAP-and-AD-directory-snapshots.md)
 - [STORY-029.03 — Receive SCIM 2.0 user and group provisioning](story-029.03%20-%20Receive-SCIM-2.0-user-and-group-provisioning.md)
@@ -88,4 +88,6 @@ PR #162: Backend k6 E2E: required. One coordinated PR covers the five remaining 
 PR #162. Backend k6 E2E: required. [Run 50702147225](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50702147225) verified merge 3dfa82b5, head 03edda08, base 15b088b7, using the five successful producers from 50700271533 attempt 1. Six independent Kind shards passed 18 scenarios, 682 checks and 755 HTTP requests. All packaging and campaign cleanups, SAN restoration, report and final revision verification passed. AD-shaped LDAPS and automatic Dex controls confirmed three tested authorities, two explicit employee links, zero open sessions for both actors, two sealed publications and one withdrawal. Shared and dedicated processing remained available during enterprise refusal. The separate CI gate failed before Playwright shard 4 on a vendor package feed; the previous unchanged Web tree passed 122/122 across four shards. STORY-032.03 and STORY-035 are staged Done for merge. Eight of twelve business stories and fourteen of seventeen technical tasks are Done in this PR. Keep STORY-032 open pending review of the revised confirmation. STORY-025, 028 and 029 require the authorized Microsoft runs documented in docs/guides/enterprise-setup.md. The epic remains In Progress.
 
 2026-12-21: The owner approved all six revised organization confirmation views and requested that PR #162 remain open until Microsoft qualification. STORY-032 joins STORY-032.03 and STORY-035 as Done on merge. The PR now covers 9/12 business stories and 14/17 technical tasks. [CI 50706759747](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50706759747) and [k6 50708453388](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50708453388) passed on head 4c1b69bb, merge 794a9a87, including 122 Playwright journeys, 682 k6 checks and cleanup on all six shards. Remaining: STORY-025 / 025.01 and STORY-029 / 029.02 require an authorized isolated Microsoft domain controller. STORY-028 / 028.01 requires a managed Windows 11 device, Edge work profile, Entra tenant and interactive control. The synthetic protocol evidence remains separate. Resume in the same PR using docs/guides/enterprise-setup.md.
+
+Owner decision 2026-12-21: qualify the remaining directory and managed browser examples against an isolated Samba AD domain. This replaces the previous Microsoft lab prerequisite. Keep all access, identity, fallback and read-only synchronization checks. Vendor-specific certification remains outside this scope.
 <!-- SECTION:NOTES:END -->
