@@ -25,6 +25,7 @@ const dexIssuer = 'https://work-dex.aiforall-local-full.svc.cluster.local:18449/
 const settings = `${origin}/account/settings`;
 const directoryStatus = new Gauge('ldap_test_directory_status');
 const callbackStatus = new Gauge('ldap_test_callback_status');
+const domainGauges = observationGauges('ad_domain_ready', ['first', 'initial_clean', 'status', 'clean', 'marker']);
 // Bounded diagnostics cross the VU/handleSummary runtime boundary as gauges.
 // Only booleans, counters and observed statuses leave the browser; keys, URLs
 // and response bodies stay private.
@@ -1011,7 +1012,8 @@ export default async function () {
     && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
   if (adContract) {
     await adJourney(fixture, { origin, admin, settings, account, associate, bound, change, directory, expect,
-      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor,
+      observeDomain: value => recordObservation(domainGauges, value),
+      observeFailure, observePost, passwordPage, press, ready, retest, signedOut, submitFactor, until,
       activateFederated, interruptedLogin, loginFederated, linkFederated });
     contract.finish();
     return;
@@ -1072,13 +1074,20 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
-  if (adContract) return summary;
+  if (adContract) {
+    const readiness = observationSummary(data, domainGauges, {}, ['initial_clean', 'clean', 'marker']);
+    if (readiness) {
+      summary[`${__ENV.K6_SUMMARY_PATH}.domain.json`] =
+        JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...readiness });
+    }
+  }
   const federation = observationSummary(data, federationGauges, {},
     ['oidc', 'navigation', 'code', 'returned', 'account']);
   if (federation) {
     summary[`${__ENV.K6_SUMMARY_PATH}.federation.json`] =
       JSON.stringify({ case: CASE, run_id: __ENV.K6_RUN_ID, ...federation });
   }
+  if (adContract) return summary;
   for (const hop of ['directory', 'callback']) {
     const status = data.metrics[`ldap_test_${hop}_status`]?.values?.value;
     if (Number.isInteger(status)) {

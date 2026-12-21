@@ -44,6 +44,27 @@ def runtime(root):
 
 
 class ResultTests(unittest.TestCase):
+    def test_domain_readiness_contains_only_run_bound_statuses_and_flags(self):
+        import samba_lab
+        observed = dict(first=401, initial_clean=True, status=200, clean=True, marker=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "domain.json"
+            sample = dict(case=c.AD, run_id=RUN, **observed)
+            path.write_text(json.dumps(sample))
+            self.assertEqual(campaign.read_domain_readiness(path, RUN), observed)
+            for change in (dict(case=c.LDAP), dict(run_id="f" * 32), dict(first=11),
+                           dict(clean=1), dict(marker="true"), dict(extra="private")):
+                path.write_text(json.dumps(sample | change))
+                self.assertIsNone(campaign.read_domain_readiness(path, RUN))
+        with patch.object(samba_lab, "_provider_log", return_value=b"401 -\n200 1\n") as read:
+            self.assertEqual(samba_lab.readiness_status(None, "owned"), [
+                {"status": 401, "negotiate": False}, {"status": 200, "negotiate": True},
+            ])
+            for raw in (b"401 private\n", b"401 1\n" * 17, b"600 -\n", b"401 0\n"):
+                read.return_value = raw
+                with self.assertRaises(b.Refused):
+                    samba_lab.readiness_status(None, "owned")
+
     def test_interrupted_saml_requires_a_pair_and_an_empty_writer_after_expiry(self):
         sql = Mock(return_value="2")
         self.assertEqual(campaign.abandoned_saml(sql, "owned"), 2)
@@ -102,6 +123,32 @@ class ResultTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
+    @patch.object(c, "hosted")
+    def test_domain_session_removal_requires_the_live_ad_browser_identity(self, _hosted):
+        state = runtime(None)
+        spec = c.browser_case(c.AD)
+        state.state["shard"] = "enterprise-ad"
+        state.state[spec.state_key] = {**state.state["browser_container"], "container_id": CID}
+        owned = dict(Id=CID, Image=state.state[spec.state_key]["image_id"],
+                     Config=dict(Labels=c.case_labels(state, spec)))
+        for mismatch in ({"Id": WORK_CID}, {"Image": "sha256:" + "f" * 64},
+                         {"Config": {"Labels": c.case_labels(state, c.browser_case(WORK))}}):
+            state.inspect.return_value = owned | mismatch
+            with self.assertRaises(b.Refused):
+                c.end_domain_sign_in(state)
+            state.docker.assert_not_called()
+        state.inspect.return_value = owned
+        state.state[spec.state_key]["before"] = [CID]
+        with self.assertRaises(b.Refused):
+            c.end_domain_sign_in(state)
+        state.docker.assert_not_called()
+        state.state[spec.state_key]["before"] = []
+        c.end_domain_sign_in(state)
+        self.assertEqual([call.args[0] for call in state.docker.call_args_list], [
+            ["exec", CID, "/usr/bin/kdestroy", "-c", "FILE:/tmp/oodhive-domain"],
+            ["exec", CID, "/usr/bin/test", "!", "-e", "/tmp/oodhive-domain"],
+        ])
+
     def test_mount_inspection_allows_only_two_exact_binds_and_private_tmpfs(self):
         output, inputs = Path("/private/case"), Path("/private/input")
         mounts = [dict(Type="bind", Source=str(output), Destination=c.CONTAINER_OUTPUT, RW=True),

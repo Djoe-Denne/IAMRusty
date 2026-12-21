@@ -16,7 +16,8 @@ integration will need; deploying the bridge does not add that callback to IAM.
 [Hosted campaigns](../../docs/contracts/enterprise-delivery.md) exercised
 OpenLDAP, SAML and native OIDC sign-in as well as sealed OpenLDAP imports,
 conditional SCIM changes, group rules, effective withdrawal and recovery.
-Microsoft AD DS and managed Windows sign-in still require a real environment.
+The [AD and integrated sign-in procedure](../../docs/guides/enterprise-setup.md#qualify-samba-ad-and-integrated-sign-in)
+uses Samba AD. Microsoft AD DS and managed Windows sign-in remain unverified.
 
 Provisioning is optional and separate from interactive sign-in. Configure
 the [private service peers](../../docs/guides/enterprise-setup.md#connect-a-company-directory),
@@ -33,14 +34,13 @@ HTTPS URIs on the same IAM origin. Signup requires Test; omitting Signup keeps
 it disabled. SAML continues to use only its original callback. Codes are
 bound to the selected callback and the S256 proof.
 
-## Microsoft AD DS (not qualified)
+## Active Directory over LDAPS
 
-This is a distinct, opt-in LDAPS profile, not Windows SSO. There has been
-no Microsoft target run. **Do not enable it without verifying that the DC
-returns the authenticated user's SID in RFC 4532 Who Am I.** Microsoft
-[also permits a mutable `DOMAIN\name` response](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715).
-Such responses, absent support and all other forms fail closed. A group
-SID or a second lookup by name cannot substitute for this proof.
+Choose a single controller profile. The Samba profile requires a GUID DN
+bind, the pinned NetBIOS domain, the selected account name and Samba's
+authenticated user SID from the same LDAPS connection. See the
+[ordering and deployment constraints](../../docs/adr/0424-samba-ad-qualification.md).
+The OIDC provider handles integrated sign-in separately.
 
 Register `protocol = "ad"` in the IAM catalogue, with a new authority,
 issuer, slug and directory namespace. Use the exact IAM callbacks above.
@@ -55,12 +55,25 @@ people_dn = "OU=People,DC=example,DC=org"
 ca_file = "/run/work-connect/example-ad-ca.pem"
 search_account_guid = "10000000-0000-0000-0000-000000000001"
 search_password_file = "/run/work-connect/example-ad-reader"
+samba_domain = "EXAMPLE"
 ```
+
+For Samba, specify the exact uppercase NetBIOS domain (1–15 ASCII letters,
+digits or internal hyphens, including at least one letter). WorkConnect
+binds by `<GUID=…>` and checks `u:EXAMPLE\account` and the first raw
+`tokenGroups` SID on the RootDSE. Use a direct controller that preserves this
+ordering. A later SID cannot identify the user.
+
+Omitting `samba_domain` selects the original
+[braced GUID bind](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6a5891b8-928e-4b75-a4a5-0e3b77eaca52).
+This profile requires a SID-valued RFC 4532 Who Am I. Microsoft
+[also permits a mutable name](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/faf0b8c6-8c59-439f-ac62-dc4c078ed715);
+the braced GUID profile rejects it. A failure never switches profiles.
 
 Pin one domain controller and its CA. Delegate only read access to a
 dedicated search account outside the human-only OU. It must see all
 eligible entries and search attributes in that subtree, including
-`objectGUID` and `objectSid`. Keep service accounts out of this scope:
+`objectGUID`, `objectSid` and `sAMAccountName`. Keep service accounts out of this scope:
 an ordinary AD user object by itself cannot prove a person operates it.
 Use a unique, randomly generated search password per connection, mounted
 as a private UTF-8 file (32–4096 bytes, optionally one LF or CRLF). Never
@@ -76,15 +89,14 @@ LDAP still needs the operator-mounted password for its protected bind.
 
 One escaped equality search matches UPN or `sAMAccountName`. The bridge
 requires one enabled normal user, rejects referrals and incomplete results,
-and [binds by braced GUID](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/6a5891b8-928e-4b75-a4a5-0e3b77eaca52).
+and binds by GUID using the configured form.
 It compares the authenticated SID with the selected object's SID, then
 repeats the scoped search with the same reader on the same connection.
 Both identifiers must match. Only `ad_ds:` plus the canonical lowercase
 [objectGUID](https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties)
 enters the existing organization- and issuer-scoped subject derivation.
 There is no LDAP fallback or group import. Follow the
-[isolated qualification plan](../../docs/contracts/work-connect.md#microsoft-ad-ds);
-the generic OpenLDAP fixture is not AD DS evidence.
+[isolated qualification plan](../../docs/contracts/work-connect.md#active-directory).
 
 ## Code and ownership
 

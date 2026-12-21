@@ -80,6 +80,7 @@ fn authenticator(
             ca_file,
             search_account_guid,
             search_password_file,
+            samba_domain,
         } => {
             let directory = ActiveDirectory::new(
                 endpoint,
@@ -91,7 +92,7 @@ fn authenticator(
                 secrets,
             )
             .map_err(|_| boot_error("AD DS registration"))?;
-            Ok(Arc::new(directory))
+            Ok(Arc::new(directory.with_samba_domain(samba_domain)))
         }
         Provider::Saml {
             entity_id,

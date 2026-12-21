@@ -13,6 +13,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --chown=0:0 browser/ /opt/browser/
 COPY --chown=0:0 ops/ /opt/AIForAll/ops/
+# Only the AD shard has a Kerberos client or ambient authentication policy.
+ARG INTEGRATED_SIGN_IN=0
+RUN if [ "$INTEGRATED_SIGN_IN" = 1 ]; then \
+      apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends krb5-user \
+      && install -D -m 0644 ops/tests/k6/ci/config/samba-browser.json \
+          /etc/opt/chrome_for_testing/policies/managed/oodhive.json \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 # Preserve executable bits, permit non-root reads, never install a SUID helper.
 RUN chmod -R a+rX /opt/browser /opt/AIForAll \
     && (getent group 1000 >/dev/null || groupadd --gid 1000 browser) \

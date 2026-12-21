@@ -1,4 +1,5 @@
-//! Real `WorkConnect` protocol clients against the same synthetic AD peer as the k6 shard.
+//! Real `WorkConnect` protocol clients against a deterministic AD protocol peer.
+//! The hosted k6 shard separately exercises Samba AD and shares the fault cases.
 //! Only generated test identities and a private, ephemeral loopback listener are used.
 use anyhow::{anyhow, ensure, Result};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
@@ -205,7 +206,14 @@ async fn sign_in_rechecks_the_bound_identity_and_rejects_stale_reader_material()
             .map_err(|error| anyhow!("AD sign-in failed: {phase}, {error}"))?;
         ensure!(subject == expected, "identity changed: {phase}");
     }
-    for phase in ["disabled", "mutable", "mismatch", "rechecked", "moved"] {
+    for phase in [
+        "disabled",
+        "mutable",
+        "mismatch",
+        "rechecked",
+        "moved",
+        "echo",
+    ] {
         peer.phase(phase)?;
         let evidence = Evidence::Directory("sam".into(), peer.password.clone());
         ensure!(
@@ -229,6 +237,41 @@ async fn sign_in_rechecks_the_bound_identity_and_rejects_stale_reader_material()
     );
     let events = fs::read_to_string(peer.files.path().join("events"))?;
     ensure!(events.lines().filter(|e| *e == "guid-changed").count() == 1);
+    ensure!(!events.contains("unexpected-operation"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn samba_requires_the_pinned_who_am_i_even_when_the_sid_matches() -> Result<()> {
+    let mut peer = Peer::start()?;
+    let endpoint = peer.address()?;
+    let domain = work_connect_configuration::SambaDomain::try_from("EXAMPLE".to_owned())
+        .map_err(|_| anyhow!("invalid test domain"))?;
+    let directory = peer
+        .authenticator(&endpoint)?
+        .with_samba_domain(Some(domain));
+    let expected = format!("ad_ds:{}", peer.person);
+    for phase in [
+        "samba-valid",
+        "samba-domain",
+        "samba-account",
+        "samba-oid",
+        "samba-unnamed",
+        "samba-valid",
+    ] {
+        peer.phase(phase)?;
+        let evidence = Evidence::Directory("sam".into(), peer.password.clone());
+        let result = directory.authenticate(None, evidence).await;
+        if phase == "samba-valid" {
+            ensure!(
+                result.is_ok_and(|value| value == expected),
+                "control failed"
+            );
+        } else {
+            ensure!(matches!(result, Err(Failure::Denied)), "bad proof: {phase}");
+        }
+    }
+    let events = fs::read_to_string(peer.files.path().join("events"))?;
     ensure!(!events.contains("unexpected-operation"));
     Ok(())
 }

@@ -1,10 +1,10 @@
 ---
 id: STORY-029.02
 title: Reconcile read-only LDAP and AD directory snapshots
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:52Z'
-updated_date: '2026-12-21T00:22:31Z'
+updated_date: '2026-12-21T10:45:22Z'
 labels:
   - enterprise
   - technical
@@ -14,6 +14,9 @@ documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
   - docs/contracts/controlled-directory-provisioning.md
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/product-evidence/enterprise-access-and-protection.md
 parent_task_id: STORY-029
 type: task
 ordinal: 64000
@@ -34,7 +37,7 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Verify initial and subsequent imports, renames, membership changes and explicit deactivation with representative LDAP and AD fixtures. Confirm no writes to the source directory.
+- [x] #1 E1 - Verify initial and subsequent imports, renames, membership changes and explicit deactivation with representative LDAP and AD fixtures. Confirm no writes to the source directory.
 - [x] #2 E2 - Exercise partial reads, interruption and resumption. Only a complete authoritative snapshot can establish removal by absence. Report incomplete progress separately from success.
 <!-- AC:END -->
 
@@ -66,4 +69,8 @@ Freshness correction: [50599380728](https://github.com/Djoe-Denne/IAMRusty/actio
 PR #162: Backend k6 E2E: required. E1–E2: The native client follows the sealed LDAPS projection through a disconnect and an explicit same-GUID rename and deactivation. Direct membership disappears and the primary group remains. No writes are accepted by the fixture. The real Microsoft deployment remains Unverified.
 
 PR #162, E1/E2. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed two sealed publications, an interrupted second read, retention of the prior grant and exactly one withdrawal after resumption in auth-work-ad-contract. Read-only synthetic AD responses include a stable GUID, renamed person, group change, primary group and explicit deactivation. The independent OpenLDAP and SCIM campaign passed. A live Microsoft AD DS export and directory audit remain required for E1; see docs/guides/enterprise-setup.md.
+
+Owner decision 2026-12-21: use Samba AD as the AD authority for E1. Keep the independent seal, effective grants and withdrawal checks, read-only access and incomplete-run guarantees. Microsoft certification is outside this qualification. Backend k6 E2E: required for E1–E2.
+
+Backend k6 E2E: required and passed. [CI 50779329933](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933) and [deployed k6 50780055391](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391), attempt 1, verified PR #163 head 7fa2b2d1 on base 91d9397c as 9a8a267b. E1: Two complete read-only Samba AD imports used an independent seal and a distinct export reader. The controller audit and scoped revisions checked source stability. Rename preserved identity, direct membership changed, the primary group remained and explicit inactivity withdrew access. The interrupted read preserved the previous revision. OpenLDAP remains an independent control.
 <!-- SECTION:NOTES:END -->

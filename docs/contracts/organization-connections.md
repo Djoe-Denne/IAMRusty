@@ -38,9 +38,10 @@ registration binds one search scope and one dedicated read-only credential,
 rotated by the operator. Names (`sAMAccountName` or UPN) select a directory
 candidate only. Bind authentication to its immutable `objectGUID` and verify
 the authenticated principal before issuing any result. Neither an unverified
-lookup nor a matching email can establish the subject. Qualification requires
-an isolated Microsoft AD DS environment; the OpenLDAP campaign does not
-provide one.
+lookup nor a matching email can establish the subject. On 2026-12-21 the
+owner selected an [isolated Samba AD domain](../adr/0424-samba-ad-qualification.md)
+for qualification, alongside an independent OpenLDAP authority. Microsoft
+product certification is outside the acceptance scope.
 
 **Administration.** Base `B = /hive/api/organizations/{organization_id}/work-connections`.
 Every request requires [gateway session admission](browser-session-edge-admission.md)

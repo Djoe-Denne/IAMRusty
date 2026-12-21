@@ -1,0 +1,72 @@
+# Private Dex front end. Log only the status of the Kerberos exchange.
+ServerRoot "/tmp"
+DefaultRuntimeDir "/tmp"
+PidFile "/tmp/httpd.pid"
+ErrorLog "/tmp/httpd-error"
+LogLevel warn
+ServerName work-dex.aiforall-local-full.svc.cluster.local
+Listen 18449
+LoadModule mpm_event_module /usr/lib/apache2/modules/mod_mpm_event.so
+LoadModule authn_core_module /usr/lib/apache2/modules/mod_authn_core.so
+LoadModule authz_core_module /usr/lib/apache2/modules/mod_authz_core.so
+LoadModule authz_user_module /usr/lib/apache2/modules/mod_authz_user.so
+LoadModule auth_gssapi_module /usr/lib/apache2/modules/mod_auth_gssapi.so
+LoadModule alias_module /usr/lib/apache2/modules/mod_alias.so
+LoadModule headers_module /usr/lib/apache2/modules/mod_headers.so
+LoadModule proxy_module /usr/lib/apache2/modules/mod_proxy.so
+LoadModule proxy_http_module /usr/lib/apache2/modules/mod_proxy_http.so
+LoadModule setenvif_module /usr/lib/apache2/modules/mod_setenvif.so
+LoadModule ssl_module /usr/lib/apache2/modules/mod_ssl.so
+StartServers 1
+ServerLimit 1
+ThreadsPerChild 8
+MaxRequestWorkers 8
+MinSpareThreads 2
+MaxSpareThreads 10
+Timeout 10
+SSLEngine on
+SSLProtocol -all +TLSv1.2 +TLSv1.3
+SSLCertificateFile /fixture/tls.crt
+SSLCertificateKeyFile /fixture/tls.key
+ProxyRequests Off
+ProxyPreserveHost On
+ProxyAddHeaders Off
+<Directory />
+    Require all denied
+</Directory>
+AliasMatch "^/kerberos-ready$" "/fixture/ready.txt"
+<Location "/kerberos-ready">
+    ForceType text/plain
+    Header always set Cache-Control "no-store"
+</Location>
+ProxyPass /dex/ http://127.0.0.1:18454/dex/ timeout=10
+RequestHeader unset X-Remote-User early
+RequestHeader unset X-Remote-User-Id early
+RequestHeader unset X-Remote-User-Email early
+RequestHeader unset X-Remote-User-Name early
+RequestHeader unset X-Remote-Group early
+RequestHeader unset X-Forwarded-For early
+RequestHeader unset X-Forwarded-Host early
+RequestHeader set X-Forwarded-Proto "https"
+SetEnvIf Request_URI "^/dex/callback/kerberos$" kerberos_callback
+SetEnvIf Request_URI "^/kerberos-ready$" kerberos_ready
+SetEnvIfNoCase Authorization "^Negotiate " negotiate_attempt=1
+CustomLog /tmp/kerberos-ready-status "%>s %{negotiate_attempt}e" env=kerberos_ready
+CustomLog /tmp/kerberos-status "%>s" env=kerberos_callback
+<LocationMatch "^/(dex/callback/kerberos|kerberos-ready)$">
+    AuthType GSSAPI
+    AuthName "Disposable workforce"
+    GssapiSSLonly On
+    GssapiAllowedMech krb5
+    GssapiBasicAuth Off
+    GssapiLocalName Off
+    GssapiUseSessions Off
+    GssapiCredStore keytab:/fixture/http.keytab
+    Require user alex@EXAMPLE.ORG
+    ErrorDocument 401 "Work sign-in is required"
+</LocationMatch>
+<LocationMatch "^/dex/callback/kerberos$">
+    RequestHeader unset Authorization
+    RequestHeader set X-Remote-User "expr=%{REMOTE_USER}"
+    RequestHeader set X-Remote-User-Id "__AD_PERSON__"
+</LocationMatch>

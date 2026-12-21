@@ -9,6 +9,25 @@ const source = fs.readFileSync(path.join(__dirname, '../scenarios/auth/organizat
 const job = source.slice(source.indexOf('async function queuedVerification('), source.indexOf('export default'));
 const editorSource = source.slice(source.indexOf('function editor('), source.indexOf('async function materials('));
 
+test('an invalid custody receipt fails once and projects only its HTTP status', async () => {
+  const observations = [];
+  const body = { organization: 'org', mode: 'enterprise', generation: 1 };
+  const admin = vm.runInNewContext(`${source.slice(source.indexOf('function admin('), source.indexOf('function create('))}\nadmin`, {
+    endpoint: () => '/report', json: response => JSON.parse(response.body), tokenless: () => true, noStore: () => true,
+    invalidStatus: { add: (...args) => observations.push(args) },
+  });
+  let calls = 0;
+  for (const status of [0, 503, 200]) {
+    const client = { resource: async () => {
+      calls++;
+      return { status, body: JSON.stringify({ ...body, detail: 'private-sentinel' }) };
+    } };
+    await assert.rejects(admin(client, 'org', 'enterprise')(), /CUSTODY_RECEIPT_INVALID/);
+  }
+  assert.equal(calls, 3);
+  assert.deepEqual(observations, [[0], [503], [200]]);
+});
+
 test('only the foreign project permission guard may return an empty 403', async () => {
   const editor = vm.runInNewContext(`${editorSource}\neditor`, {
     projectRoot: '/manifesto/api/projects',

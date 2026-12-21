@@ -6,8 +6,9 @@ E1/E2, covering [STORY-029](<../../obsidian/AI FOR ALL/projects/aiforall/product
 E1–E4. The [controlled integration](controlled-directory-provisioning.md#managed-directory-setup)
 supports opt-in sealed directory imports and conditional SCIM writes.
 [Hosted tests](enterprise-delivery.md#provisioning-and-access) exercised
-OpenLDAP, SCIM, group grants, effective withdrawal and recovery. Qualification
-against Microsoft AD DS remains open. The examples below specify expected
+OpenLDAP, SCIM, group grants, effective withdrawal and recovery. The
+[AD export](controlled-directory-provisioning.md#active-directory-qualification)
+uses Samba AD as its qualification target. The examples below specify expected
 outcomes; use the [administrator guide](../functional/work-sign-in.md#synchronization-and-provider-limits)
 for the available controls.
 

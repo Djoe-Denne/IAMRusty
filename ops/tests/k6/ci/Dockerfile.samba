@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# No application code, database, domain keys or fixture inputs in the image.
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE} AS peers
+LABEL org.opencontainers.image.source="https://github.com/Djoe-Denne/IAMRusty" \
+      org.opencontainers.image.title="Disposable Samba AD and Kerberos test peers"
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    samba-ad-dc samba-ad-provision samba-dsdb-modules python3-samba \
+    apache2-bin libapache2-mod-auth-gssapi \
+    && samba --version | grep -Eq '^Version 4\.19\.5-Ubuntu$' \
+    && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1
+WORKDIR /tmp
+USER 1000:1000
+CMD ["python3", "-B", "/fixture/samba_dc.py", "serve"]

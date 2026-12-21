@@ -4,6 +4,9 @@ title: >-
 category: concepts
 tags: [organizations, security, architecture]
 sources:
+  - docs/contracts/private-project-materials.md
+  - docs/functional/projet.md
+  - docs/services/manifesto.md
   - docs/functional/organisation.md
   - docs/guides/enterprise-setup.md
   - docs/contracts/organization-custody.md
@@ -11,13 +14,13 @@ sources:
   - services/Hive/domain/src/service/custody_policy.rs
   - services/Manifesto/application/src/usecase/project/protection.rs
 summary: >-
-  Follow a company from its permanent key choice to a verified KMS binding. Track which project revisions and backup manifests still need an older version.
+  Follow a company's permanent key choice through messages, attachments, author-only drafts and local summaries. Track key versions across live data, history and backups.
 provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # Organization setup, KMS references and project recovery
@@ -37,7 +40,15 @@ The owner chooses **who controls the key** once. The administrator can later sel
 
 [[projects/manifesto/manifesto|Manifesto]] reserves an ID. Hive prepares the encrypted name and description of a non-public organization project. The project writer commits its opaque reference, revision, authorization events and confirmation decision together. Only the matching settlement makes the record readable and eligible for a backup. A committed decision survives a lost reply. After five minutes an uncommitted reservation can only be discarded.
 
-Each revision gets a fresh AES-256-GCM data key. OpenBao Transit wraps that key under a derived, non-exportable `aes256-gcm96` key. Authorized search opens at most 256 candidates in memory. New use requires current authorization; decrypted keys are never cached. Physical backups, separate messaging, attachments, vector services and AI processing need their own evidence.
+Each revision gets a fresh AES-256-GCM data key. OpenBao Transit wraps it under a derived, non-exportable `aes256-gcm96` key. Authorized project search opens at most 256 candidates in memory. New use requires current authorization; decrypted keys are never cached.
+
+## What happens to a private message?
+
+For a protected project, Manifesto publishes a message, its index and embedding, attachment chunks and their authenticated manifest in one batch. Another authorized editor can read the message and attachment. The draft, deferred summary request and answer remain available only to their author. A saved reference confers no permission.
+
+Search and extractive summarization operate on one authorized message. Execution rechecks the author's current access and the key, even for an earlier request. Withdrawing the key prevents new processing until explicit recovery succeeds. Text stays out of external inference services and shared vector indexes. The [editor contract](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/contracts/private-project-materials.md) specifies payload and record limits.
+
+Application snapshot verification and a physical PostgreSQL restore answer different questions. See [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023 evidence]] for their boundaries. External mailboxes, generic file storage and external inference are outside the project integration.
 
 ## When can an old version be retired?
 

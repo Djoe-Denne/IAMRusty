@@ -15,6 +15,26 @@ Projets, composants, membership projet. Service de référence pour scaffolder.
 - Events : `project_created` / `project_visibility_changed` / `project_published` / `project_archived` / membre / permission → `sentinel-sync-events` ; conso optionnelle `component_status_changed` (`source=managed` sans `binding_id` ignoré, T1 P2 2026-09-12)
 - Collaborateur HTTP : catalogue composants (`service.component_service`)
 
+## Private project materials
+
+Use the [private content endpoint](../contracts/private-project-materials.md)
+through the browser gateway. Its request identifies a project and an action.
+Resolve the actor from the verified principal and the organization from the
+authoritative project. A `{record, revision}` reference selects a version
+and carries no permission.
+
+`post_message` publishes the message, index, embedding, attachment chunks
+and manifest as one protected batch. `prepare_summary` returns a request
+reference. Pass it to `run_summary` and use the returned answer reference
+with `read_summary`. Recheck current permissions and key availability at
+execution. Keep drafts, deferred requests and results author-only. Send
+queries and questions in the request body and keep them out of logs.
+
+If Hive refuses the current key operation, return the documented availability
+error. Never substitute a different organization key or publish only part
+of a batch. Verify [recovery and backup dependencies](../guides/enterprise-setup.md#rotate-suspend-and-recover-project-keys)
+before retiring an old version.
+
 ## Apparatus P1 — persistance (2026-09-12)
 
 Extension 1:1 `apparatus_bindings` sur `project_components.id` (`component_id` UUID UNIQUE FK CASCADE, `digest` VARCHAR(128) NULL, `source` CHECK legacy|managed). Fichiers : `services/Manifesto/migration/src/m20260912_000012_create_apparatus_bindings_table.rs`, `services/Manifesto/infra/src/apparatus_backfill.rs`, `apparatus_mapping.rs`, `apparatus_outbox.rs`, `transaction.rs`, `services/Manifesto/http/src/handlers/components.rs`.

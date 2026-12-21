@@ -92,3 +92,30 @@ test("A declined work attempt permits a separate password login", {
   await expect(page.getByText("Connecté en tant que Camille")).toBeVisible();
   expect(await sessionCount(page)).toBe(1);
 });
+
+test("A provider challenge without a domain session leaves the password option usable", {
+  tag: ["@STORY-028", "@STORY-028.01"],
+}, async ({ page, seedTwin }) => {
+  await seedTwin({ workLogin: "linked" });
+  let returns = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/login/complete") returns += 1;
+  });
+  // The upstream stops before a callback. Only the deployed Samba test
+  // establishes whether Chromium can answer a real Negotiate challenge.
+  await page.route(`${provider}**`, route => route.fulfill({
+    status: 401, contentType: "text/plain", body: "Work sign-in is required",
+    headers: { "Cache-Control": "no-store" },
+  }));
+  await page.goto(`/login?entry=${entry}&return_to=%2Fstatus`);
+  await button(page, work).press("Enter");
+  await expect(page.getByText("Work sign-in is required")).toBeVisible();
+  expect(returns).toBe(0);
+  expect(await sessionCount(page)).toBe(0);
+  await page.goto("/login?return_to=%2Fstatus");
+  expect(await sessionCount(page)).toBe(0);
+  await submitPassword(page);
+  await expect(page).toHaveURL(/\/status$/);
+  await expect(page.getByText("Connecté en tant que Camille")).toBeVisible();
+  expect(await sessionCount(page)).toBe(1);
+});

@@ -9,8 +9,12 @@
   [synchronize a directory](functional/work-sign-in.md#synchronization-and-provider-limits)
   and [check a departure or return](functional/work-sign-in.md#check-a-departure-or-return).
 - **Members:** [Sign in or link an existing account](functional/work-sign-in.md)
-  and [change or reset an oodhive password](functional/identite.md#your-oodhive-password).
+  or [continue when your work session is unavailable](functional/work-sign-in.md#when-sign-in-stops).
+  [Personal password recovery](functional/identite.md#your-oodhive-password) is separate.
 - **Developers and operators:** [Configure service identities, OpenBao and key rotation](guides/enterprise-setup.md).
+  [Choose a sign-in path](guides/enterprise-setup.md#choose-a-sign-in-path),
+  [check the Samba AD profile](services/work-connect.md#diagnose-a-failed-samba-connection)
+  and [integrate protected messages and summaries](services/manifesto.md#private-project-materials).
   See the [contracts](contracts/README.md) and [tested scope](contracts/enterprise-delivery.md)
   for protocol details and provider limits.
 

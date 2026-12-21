@@ -28,8 +28,8 @@ and [protocol contract](../contracts/work-connect.md).
    access-log query strings or trace headers.
 4. OpenLDAP: use a verified `ldaps://` host, its PEM CA bundle, and the parent
    DN of `uid` entries. The user must be able to read their own `entryUUID`.
-   A changed login name must keep the same UUID. For Microsoft directories
-   use the [separate AD DS profile](#directory-profiles-and-recovery).
+   A changed login name must keep the same UUID. For Active Directory
+   use the [separate AD profile](#directory-credentials-and-troubleshooting).
 5. SAML: import signed metadata with the expected IdP entity ID and pinned
    metadata signer. Register the connection issuer as SP entity ID and its
    `/acs` as the POST endpoint. Accept SP-initiated Redirect requests and
@@ -76,8 +76,8 @@ local MFA and browser sessions. Hive and OpenFGA determine effective access.
 
 ## Directory profiles and recovery
 
-OpenLDAP was qualified through the public gateway. Microsoft AD DS is
-implemented but has **not** been qualified against a Microsoft environment.
+OpenLDAP and the [Samba AD profile](../adr/0424-samba-ad-qualification.md)
+use independent authorities. Microsoft interoperability remains unverified.
 Neither interactive profile imports groups or provisions accounts on login.
 For SAML use `protocol = "saml"` in IAM and `type = "saml"` in WorkConnect.
 The issuer shared by IAM and OAuthConnect is WorkConnect's exact issuer.
@@ -89,32 +89,32 @@ The native path requires no WorkConnect instance. Follow the
 [coordinated registration contract](../contracts/enterprise-delivery.md)
 on both paths. Restart both peers together when the registration changes.
 
-### Managed Windows sign-in
+### Managed browser sign-in
 
-The design delegates integrated sign-in to the organization's OIDC or SAML
-provider. On Windows 11 the first qualification target is a managed Microsoft
-Edge profile, an Entra joined or hybrid joined device with a valid primary
-refresh token, and a tenant-specific application registration. Use the
-tenant's approved conditional access and browser policies. The provider
-decides whether to reuse device sign-in or show interactive authentication.
-See [Microsoft's Edge profile requirements](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-security-identity#sso-with-primary-refresh-token-prt)
-and [OIDC subject stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability).
+The organization's provider decides whether to reuse an existing session
+or request interactive authentication. The reference profile uses a
+managed Chromium browser on Ubuntu, a Samba AD Kerberos ticket, an HTTPS
+provider with HTTP Negotiate, and a dedicated OIDC registration. Restrict
+[integrated authentication](https://www.chromium.org/developers/design-documents/http-authentication/)
+to the provider host. The service principal, its key, time synchronization,
+browser policy, domain authentication and stable mapping to an
+[OIDC subject](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability)
+belong to the organization. The test provider maps a single synthetic
+principal; an operator must maintain immutable identity across renames and
+account replacement for a real deployment.
 
-Keep the ordinary browser redirect. Do not send a Windows username, accept
-a proxy identity header, force silent authentication, or collect a work
-password at IAM. Enrollment, tenant administration and managed browser policy
-are deployment costs. If the provider cannot confirm identity, start another
-attempt using an available method. A new identity still requires explicit
+Keep the ordinary browser redirect. IAM and the gateway must never accept
+a device username, proxy identity header or Kerberos ticket as proof. IAM
+does not receive work passwords. If the provider cannot confirm identity,
+start another attempt using an available method. A new identity requires explicit
 signup or linking; IAM may require a local factor.
 
-Qualification requires the managed device and a separate interactive control.
+Qualification requires the managed browser and a separate interactive control.
 Record OS, browser and policy versions, the prompt outcome, first use, local
 factor and protected-resource decisions, without collecting tokens or device
-identifiers. The disposable Dex and SimpleSAMLphp peers exercise federation.
-They provide no Windows or Microsoft AD DS qualification. All Windows
-combinations remain unverified until a managed run is recorded.
-Use the [Microsoft qualification procedure](../guides/enterprise-setup.md#qualify-microsoft-profiles)
-to keep the device, sign-in and provisioning results separate.
+identifiers. The [qualification procedure](../guides/enterprise-setup.md#qualify-samba-ad-and-integrated-sign-in)
+separates directory authentication, federation and provisioning. Windows,
+managed Edge and Entra combinations remain unverified.
 
 ### Provisioning status
 
@@ -123,7 +123,8 @@ first: enrollment closes local connection changes. Configure the
 [private peers and source](../guides/enterprise-setup.md#connect-a-company-directory)
 before giving the administrator the profile and population UUIDs.
 
-- Use `directory_exports` for [sealed OpenLDAP snapshots](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile).
+- Use `directory_exports` for [sealed OpenLDAP snapshots](../contracts/controlled-directory-provisioning.md#sealed-openldap-export-profile)
+  or [Samba AD exports](../contracts/controlled-directory-provisioning.md#active-directory-qualification).
   A trusted producer supplies the immutable view and manifest. An incomplete
   read preserves the previous publication. A complete replacement to zero
   people requires explicit review.
@@ -140,7 +141,8 @@ before giving the administrator the profile and population UUIDs.
 ### Directory credentials and troubleshooting
 
 For AD DS use IAM `protocol = "ad"` and WorkConnect `type = "ad_ds"`.
-Follow the [reader configuration](../../services/WorkConnect/README.md#microsoft-ad-ds-not-qualified).
+Follow the [reader configuration](../../services/WorkConnect/README.md#active-directory-over-ldaps).
+Set `samba_domain` only for the pinned Samba controller behavior.
 Use verified LDAPS to one controller, a dedicated read-only account per
 connection and a narrowly scoped people subtree. A UPN or `sAMAccountName`
 must select exactly one enabled person. The GUID bind, authenticated SID
@@ -161,6 +163,36 @@ validity and the user's explicit link separately. If a candidate fails,
 keep the active version and review its exact callback, CA and directory
 scope. See [user and administrator steps](../functional/work-sign-in.md)
 and the [admission contract](../contracts/organization-connections.md).
+
+### Diagnose a failed Samba connection
+
+1. **Before a form opens:** verify the mounted reader password and active
+   configuration revision. After rotation, every serving instance must have
+   revalidated the same credential. Check the endpoint's certificate against
+   the configured CA and DNS name.
+2. **During directory authentication:** the people filter must return exactly
+   one eligible normal user. Both binds use `<GUID=…>`. For the Samba profile
+   the controller must echo the Who Am I OID, return the configured domain
+   and selected `sAMAccountName`, and expose its authenticated user's SID at
+   index zero of the RootDSE `tokenGroups` response. The reader repeats the
+   original search on that TLS connection. Check the controller version and
+   attribute visibility if the identities disagree. Never accept a matching
+   group SID or retry a different bind format.
+3. **During integrated sign-in:** check browser policy, the domain ticket,
+   the provider's HTTP service principal and its clock. For an MIT Kerberos
+   provider with a read-only root, give the service a private writable
+   [replay cache](https://web.mit.edu/kerberos/krb5-1.20/doc/basic/rcache_def.html).
+   A provider can receive Negotiate and still return 401 if that cache
+   cannot be written. Keep replay protection enabled. A provider challenge
+   without a confirmed identity must leave the browser signed out. A successful
+   provider return can still require an explicit account link or local MFA.
+4. **After sign-in:** use the directory writer's last complete revision and
+   the [current authorization decision](../functional/work-sign-in.md#check-a-departure-or-return).
+   The sign-in result alone says nothing about group membership.
+
+For a support report, retain the stage, UTC interval, versions, closed
+outcome and whether the identity checks agreed. Exclude usernames, SIDs,
+GUIDs, callback URLs, ticket caches, passwords and directory responses.
 
 ## Metrics
 

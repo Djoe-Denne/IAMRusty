@@ -4,6 +4,9 @@ title: >-
 category: concepts
 tags: [iam, architecture, security]
 sources:
+  - docs/adr/0424-samba-ad-qualification.md
+  - docs/services/work-connect.md
+  - services/WorkConnect/README.md
   - docs/functional/work-sign-in.md
   - docs/contracts/enterprise-delivery.md
   - docs/contracts/scim.md
@@ -18,13 +21,13 @@ sources:
   - docs/adr/0417-browser-only-platform-user-access.md
   - https://github.com/Djoe-Denne/IAMRusty/pull/132
 summary: >-
-  Separate work sign-in from directory enrollment, group rules and effective withdrawal. Check what happens when an employee leaves or returns.
+  Distinguish Samba AD and OpenLDAP sign-in from Kerberos SSO, account linking and sealed directory imports. Check when a group rule grants access or a departure blocks it.
 provenance:
   extracted: 1.0
   inferred: 0.0
   ambiguous: 0.0
 created: 2026-12-18
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # Enterprise sign-in, directory synchronization and access decisions
@@ -37,7 +40,7 @@ An LDAP bind proves control of a directory identity. An IAM link identifies the 
 
 - **Hive** checks the current administrator through uncached OpenFGA and a writer read for the exact `(issuer, subject)`. Local work connection changes require known local status. Managed directory administration uses a separate capability.
 - **IAM** owns the approved connection catalogue, revocable entry references, account links, local factors and sessions. An entry reveals only the eligible connection labels for its organization. It is not a membership credential. Only the original issue returns the entry secret; retries return a receipt. The reference ID is scoped to the issuing organization.
-- **WorkConnect** uses verified LDAPS and a stable OpenLDAP `entryUUID`, or validates a signed SAML response with a persistent NameID. **OAuthConnect** validates the exchange. Native enterprise OIDC uses OAuthConnect directly. Neither bridge assigns a role.
+- **WorkConnect** verifies directory identities over LDAPS or validates a signed SAML response with a persistent NameID. **OAuthConnect** validates the exchange. Native enterprise OIDC goes directly through OAuthConnect. IAM still owns linking, local factors and session admission.
 - **Hive and OpenFGA** decide what the authenticated principal can actually do. The deployed proof checked an allowed and a denied read using the **same** IAM session and fresh browser proofs.
 
 ## Four operations that must stay separate
@@ -51,14 +54,24 @@ An LDAP bind proves control of a directory identity. An IAM link identifies the 
 
 Each LDAP form has a separate cookie. Web Locks protect cold browser initialization, not the entire sign-in. The IAM writer arbitrates one Login generation across password, GitHub and enterprise attempts. The first valid completion wins; a late completion must leave the winning session usable. A retained cookie after logout is not itself proof of a live session.
 
-OpenLDAP uses `entryUUID`. The separate AD DS profile authenticates by GUID and requires the authenticated SID and repeated lookup to agree. Do not infer Microsoft compatibility from the [[projects/aiforall/references/session-workconnect-ldap-20261219|PR #142 OpenLDAP qualification]].
+OpenLDAP uses `entryUUID`. Active Directory uses `objectGUID` within the registered organization and issuer. Renaming or moving the same enabled object within the approved subtree preserves its link. Recreating the old login creates a different identity. Identical names in another directory require an independent link.
+
+## What identifies the signed-in person?
+
+**Direct Samba AD:** IAM declares `protocol = "ad"`; WorkConnect pins `type = "ad_ds"` and `samba_domain`. A dedicated reader looks up a single enabled person by short login or UPN. The user binds by GUID DN. On that same verified LDAPS connection, Samba echoes the Who Am I OID, domain and account. The first SID in the raw RootDSE session token must identify the selected person. A later group or historical SID is insufficient. The reader repeats the original lookup and compares GUID, SID and account.
+
+The ordering guarantee is specific to the [Samba profile](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/adr/0424-samba-ad-qualification.md). Omit `samba_domain` only for a controller using the separate braced GUID bind and SID-valued Who Am I with no response name. Neither profile switches to the other on failure.
+
+**Managed browser SSO:** an existing domain ticket lets the browser answer the provider's HTTP Negotiate challenge. The provider sends oodhive a normal OIDC response. A first-time user must still confirm signup or linking. If the provider cannot confirm the session, reopen oodhive and select an existing alternative method. Required local MFA and current permissions still apply.
+
+**A repeated 401 can be a provider storage problem.** When the provider receives Negotiate but rejects a valid ticket, verify that it can write its replay cache. On the isolated Ubuntu provider the root filesystem is read-only. `KRB5RCACHEDIR` selects the private memory volume. Keep replay protection enabled. See the [provider diagnostic guide](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/services/work-connect.md#diagnose-a-failed-samba-connection).
 
 ## Provisioning is a separate authority
 
 The [[projects/aiforall/references/session-workconnect-provisioning-20261219|PR #144 core]] and [[projects/aiforall/references/session-workconnect-provisioning-agent-contributions-20261219|its reviews]] preceded the deployed integration. The current opt-in workflow is **Annuaire et accès**:
 
 1. **Enroll:** IT supplies the approved source profile and population UUIDs. Starting enrollment closes local connection changes. On an uncertain result, resume the same operation. WorkConnect owns the published directory facts; IAM owns links and sessions.
-2. **Publish:** use **Synchroniser** for a sealed OpenLDAP export. An incomplete read preserves the prior publication and cursor. Replacing a populated directory with an empty one requires explicit review. For SCIM, a private provisioner sends conditional writes with an idempotency key and the current ETag for edits or deletes. Independent proof must correlate the assigned resource UUID with the verified identity.
+2. **Publish:** use **Synchroniser** for a sealed OpenLDAP or Samba AD export. A separate read-only account reads the approved scope. An independent producer seals the expected population. The AD projection includes direct and primary memberships and explicit inactivity. An incomplete read preserves the previous revision, grants and cursor. Replacing a populated directory with an empty one requires review. For SCIM, a private provisioner sends conditional writes with an idempotency key and the current ETag for edits or deletes. Independent evidence must correlate the assigned resource UUID with the verified identity.
 3. **Map:** preview and confirm one read or write grant for a group ID at organization or project scope. Only active, unblocked people with a live IAM association qualify. A missing membership or revoked rule removes its own contribution; overlapping rules and direct grants can still authorize access.
 4. **Check:** Hive and Manifesto evaluate current access before returning results, totals or continuation. Import alone cannot create a personal account, session or permission.
 
@@ -72,6 +85,6 @@ For a return, require a newer positive observation for the same person, a curren
 
 ## Authority and scope
 
-The [administrator guide](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/functional/work-sign-in.md) covers the screens. The [delivery record](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/contracts/enterprise-delivery.md) separates the later OpenLDAP, SAML, OIDC and SCIM campaigns from the earlier bridge pilot. Real Microsoft AD DS and managed Windows SSO remain unverified. Local factors and [[projects/iamrusty/concepts/password-verification-and-rotation|password recovery]] remain IAM decisions.
+The [administrator guide](https://github.com/Djoe-Denne/IAMRusty/blob/master/docs/functional/work-sign-in.md) covers the screens. The [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023 delivery record]] separates deployed evidence from the [[projects/aiforall/references/session-workconnect-ldap-20261219|earlier OpenLDAP qualification]]. Samba AD is the agreed AD target. Microsoft AD DS, Windows, Edge and Entra remain unverified. Local factors and [[projects/iamrusty/concepts/password-verification-and-rotation|password recovery]] remain IAM decisions.
 
 Related: [[projects/aiforall/aiforall|oodhive]] · [[projects/aiforall/references/session-oauthconnect-iam-20261108|Earlier OAuthConnect and IAM work]] · [[projects/aiforall/skills/testing-k6-fixture-first|How to qualify a real browser journey]].

@@ -1,6 +1,7 @@
-// Real Web, IAM, OAuthConnect, WorkConnect and Hive. The AD peer is scripted;
-// Dex uses a synthetic upstream account for the automatic OIDC return.
+// Real Samba AD and Kerberos-backed Dex. Only malformed evidence and an
+// interrupted page use scripted responses. All users belong to this run.
 import { browser } from 'k6/browser';
+import { confirmedBrowserLogout } from './browser-oauth.js';
 import { browserSession, identity, logoutConfirmed } from './browser-session.js';
 import { adPhase } from './directory-phase.js';
 import { access, grant } from './managed-directory.js';
@@ -56,6 +57,47 @@ async function configure(fixture, h, provider) {
     finally { await tab.close(); }
     expect('admin-end', (await bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout')).status === 204);
     return ref.value.entry;
+  });
+}
+
+async function domainReady(provider, h) {
+  // A fresh Linux profile can restart Chromium's network service after the
+  // first Negotiate challenge. Only the cookie-free readiness endpoint may
+  // wait for that transition. Never retry a sign-in or an OIDC callback.
+  const url = provider.issuer.replace(/\/dex$/, '/kerberos-ready');
+  const probe = () => inBrowser(async (page, context) => {
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 5000 });
+    const ready = await page.evaluate(() => document.body.textContent === 'ready');
+    return { status: response.status(), ready, clean: page.url() === url && (await context.cookies()).length === 0 };
+  });
+  const first = await probe();
+  const initialized = first.clean && (first.status === 401 || (first.status === 200 && first.ready));
+  let active = first;
+  for (const delay of [250, 500, 1000]) {
+    if (!initialized) break;
+    if (active.status === 401) await new Promise(resolve => setTimeout(resolve, delay));
+    active = await probe();
+    if (!active.clean || active.status !== 401) break;
+  }
+  h.observeDomain({ first: first.status, initial_clean: first.clean, status: active.status,
+    clean: active.clean, marker: active.ready });
+  h.expect('kerberos-domain-ready', initialized && active.clean && active.status === 200 && active.ready);
+}
+
+async function withoutTicket(fixture, h, entry, provider, factor) {
+  await inBrowser(async (page, context) => {
+    await page.goto(`${h.origin}/login?entry=${entry}`);
+    await h.press(page, provider.label);
+    const challenged = await h.until(page, path => location.origin + location.pathname === path
+      && document.body.textContent.includes('Work sign-in is required'), `${provider.issuer}/callback/kerberos`);
+    h.expect('kerberos-no-ticket', challenged && await h.signedOut(context));
+    h.expect('kerberos-fallback-local-factor', await h.passwordPage(page, true) && await h.signedOut(context));
+    await h.submitFactor(page, factor);
+    h.expect('kerberos-fallback-account', await h.ready(page, h.settings, 'main h1') && await h.account(page));
+    const denied = await h.bound(page, 'GET', `/hive/api/organizations/${fixture.organization}`, null);
+    h.expect('kerberos-fallback-no-grant', denied.status === 403 && !denied.value?.id);
+    const ended = await h.bound(page, 'POST', '/iam/api/browser/logout', {}, 'logout');
+    h.expect('kerberos-fallback-end', await confirmedBrowserLogout(page, context, h.origin, ended));
   });
 }
 
@@ -141,6 +183,7 @@ export async function adJourney(fixture, h) {
   const { account, associate, bound, expect, passwordPage } = h;
   const advance = phase => expect(`phase-${phase}`, adPhase(fixture, phase));
   const provider = { ...fixture.oidc, label: 'Vega OIDC', slug: 'vega', protocol: 'oidc', automatic: true };
+  await domainReady(provider, h);
   const entry = await configure(fixture, h, provider);
   await h.interruptedLogin(provider, entry, 'addressunreachable');
   await h.loginFederated(provider, entry);
@@ -155,14 +198,21 @@ export async function adJourney(fixture, h) {
   await rejected(fixture, h, entry, 'same-name-other-authority', 'alex', true);
   await rejected(fixture, h, entry, 'wrong-password', 'alex');
   await h.loginFederated(provider, entry, factor);
+  advance('unticketed');
+  await withoutTicket(fixture, h, entry, provider, factor);
   advance('renamed');
   await authenticate(fixture, h, entry, factor, 'sam@example.org', 'same-account-after-rename');
   for (const [phase, assertion] of [['disabled', 'disabled-denied'], ['mutable', 'mutable-name-denied'],
-    ['mismatch', 'sid-mismatch-denied'], ['rechecked', 'changed-guid-denied'], ['recreated', 'replacement-unlinked'],
+    ['mismatch', 'sid-mismatch-denied'], ['rechecked', 'changed-guid-denied'],
     ['moved', 'out-of-scope-denied'], ['outage', 'outage']]) {
     advance(phase);
-    await rejected(fixture, h, entry, assertion, 'sam', phase === 'recreated');
+    await rejected(fixture, h, entry, assertion, 'sam');
   }
   advance('restored');
-  await authenticate(fixture, h, entry, factor, 'sam', 'short-name-login', page => synchronize(fixture, h, page, advance));
+  await authenticate(fixture, h, entry, factor, 'sam', 'short-name-login', page => {
+    advance('sealed');
+    return synchronize(fixture, h, page, advance);
+  });
+  advance('recreated');
+  await rejected(fixture, h, entry, 'replacement-unlinked', 'sam', true);
 }

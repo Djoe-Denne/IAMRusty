@@ -209,8 +209,8 @@ token_file = "{MOUNT}/control-token"
             text += "[[directory_exports]]\n" + _source(self.bindings[-1])
             text += f"""active_directory = {json.dumps(is_ad)}
 endpoint = "{export['endpoint']}"
-suffix = "{SUFFIX}"
-reader_dn = "{READER}"
+suffix = "{export.get('suffix', SUFFIX)}"
+reader_dn = "{export.get('reader_dn', READER)}"
 password_file = "{MOUNT}/reader"
 ca_file = "{MOUNT}/ca.crt"
 manifest_file = "{MOUNT}/manifest.json"

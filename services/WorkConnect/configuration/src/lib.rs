@@ -203,6 +203,36 @@ pub struct Instance {
     pub provider: Provider,
 }
 
+/// The pinned `NetBIOS` domain of a Samba AD controller. Only the operator
+/// can select this profile, before any connection is opened.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct SambaDomain(String);
+
+impl TryFrom<String> for SambaDomain {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() > 15
+            || value.starts_with('-')
+            || value.ends_with('-')
+            || !value.bytes().any(|b| b.is_ascii_uppercase())
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("invalid Samba NetBIOS domain");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl AsRef<str> for SambaDomain {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A closed set of protocol-specific settings.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
@@ -229,6 +259,9 @@ pub enum Provider {
         search_account_guid: Uuid,
         /// Mounted search password, separate from the OIDC client credential.
         search_password_file: PathBuf,
+        /// Select Samba's GUID DN and authenticated session SID profile.
+        /// Omission requires a SID-valued Who Am I response.
+        samba_domain: Option<SambaDomain>,
     },
     /// SP-initiated browser SSO.
     Saml {
@@ -401,6 +434,38 @@ impl HasLoggingConfig for Config {
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn samba_requires_an_explicit_unambiguous_ad_domain() {
+        let ad = r#"type = "ad_ds"
+endpoint = "ldaps://dc.example.org"
+people_dn = "ou=people,dc=example,dc=org"
+ca_file = "trust.pem"
+search_account_guid = "10000000-0000-0000-0000-000000000001"
+search_password_file = "reader""#;
+        let parse = |value: &str| toml::from_str::<super::Provider>(value);
+        assert!(parse(ad).is_ok());
+        assert!(parse(&format!("{ad}\nsamba_domain = 'EXAMPLE-1'")).is_ok());
+        for invalid in [
+            "",
+            "lowercase",
+            "EXAMPLE.ORG",
+            " DOMAIN",
+            "NET\\USER",
+            "123",
+            "EXAMPLE-",
+            "-EXAMPLE",
+            "A234567890123456",
+            "EXÄMPLE",
+        ] {
+            assert!(parse(&format!("{ad}\nsamba_domain = '{invalid}'")).is_err());
+        }
+        let ldap = include_str!("../../config/example.toml").replace(
+            "type = \"ldap\"",
+            "type = \"ldap\"\nsamba_domain = 'EXAMPLE'",
+        );
+        assert!(toml::from_str::<Config>(&ldap).is_err());
+    }
 
     #[test]
     fn ad_ds_is_explicit_scoped_and_keeps_exact_iam_callbacks() {

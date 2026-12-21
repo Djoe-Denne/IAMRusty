@@ -338,6 +338,9 @@ class BridgeTests(unittest.TestCase):
                                         "ldap_ca": "second CA"}, "n" * 43)
         base = {"development.toml": "", "k6.toml": ""}
         seed = ad_lab.material()
+        seed.update(reader="00000000-0000-4000-8000-000000000003", person="00000000-0000-4000-8000-000000000004")
+        seed["http_key"] = b"private-test-http-credential"
+        campaign.state["samba_image"] = dict(tag="oodhive-k6-samba:" + campaign.state["run_id"], id="sha256:" + "1" * 64)
         peer = {"ldap_endpoint": f"ldaps://{NAME}-ad-contract.{NS}.svc.cluster.local:6360", "ldap_ca": "test CA"}
         with patch.object(ad_lab, "deploy_peer", return_value=peer):
             bridge.create_enterprise(campaign, primary, "00000000-0000-4000-8000-000000000001",
@@ -347,6 +350,7 @@ class BridgeTests(unittest.TestCase):
         provider = tomllib.loads(work["work-connect.toml"])["connections"][0]["provider"]
         self.assertEqual(provider["people_dn"], "ou=people,dc=example,dc=org")
         self.assertEqual(provider["type"], "ad_ds")
+        self.assertEqual(provider["samba_domain"], "EXAMPLE")
         self.assertEqual(provider["endpoint"], peer["ldap_endpoint"])
         self.assertTrue(work[Path(provider["search_password_file"]).name] == seed["reader_password"])
         iam = tomllib.loads(mounts[NAME + "-iam-config-orion"]["k6.toml"])
@@ -354,6 +358,30 @@ class BridgeTests(unittest.TestCase):
         dex = json.loads(mounts[NAME + "-dex"]["config.json"])
         self.assertTrue(dex["oauth2"]["skipApprovalScreen"])
         self.assertTrue(dex["oauth2"]["pkce"]["enforce"])
+        self.assertEqual(dex["web"], {"http": "127.0.0.1:18454"})
+        self.assertEqual([c["type"] for c in dex["connectors"]], ["authproxy"])
+        self.assertEqual(set(mounts[NAME + "-dex"]), {"config.json"})
+        negotiate = mounts[NAME + "-dex-kerberos"]
+        self.assertEqual(negotiate["http.keytab"], b"private-test-http-credential")
+        self.assertNotIn("http_key", seed)
+        self.assertIn("Require user alex@EXAMPLE.ORG", negotiate["httpd.conf"])
+        self.assertIn("GssapiAllowedMech krb5", negotiate["httpd.conf"])
+        for header in ("User", "User-Id", "User-Email", "User-Name", "Group"):
+            self.assertIn(f"RequestHeader unset X-Remote-{header} early", negotiate["httpd.conf"])
+        pod, = [call.args[0]["spec"]["template"]["spec"] for call in campaign.create.call_args_list
+                if call.args[0]["kind"] == "Deployment" and call.args[0]["metadata"]["name"] == NAME + "-dex"]
+        backend, front = pod["containers"]
+        self.assertTrue(front["securityContext"]["readOnlyRootFilesystem"])
+        env = {item["name"]: item.get("value") for item in front["env"]}
+        self.assertEqual(env.get("KRB5RCACHEDIR"), "/tmp")
+        self.assertNotIn("KRB5RCACHETYPE", env)
+        self.assertNotIn("KRB5RCACHENAME", env)
+        cache, = [item for item in front["volumeMounts"] if item["mountPath"] == env["KRB5RCACHEDIR"]]
+        self.assertFalse(cache.get("readOnly"))
+        volume, = [item for item in pod["volumes"] if item["name"] == cache["name"]]
+        self.assertEqual(volume["emptyDir"]["medium"], "Memory")
+        self.assertNotIn(cache["name"], {item["name"] for item in backend["volumeMounts"]})
+        self.assertNotIn("private-test-http-credential", str(campaign.state))
         for value in (seed["password"], seed["reader_password"], seed["export_password"]):
             self.assertFalse(value in str(iam) or value in str(dex))
 

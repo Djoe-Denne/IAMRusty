@@ -57,7 +57,7 @@ profile](scim.md) shares the publication writer. An explicit pull reads a
 sealed generation. A process admits two concurrent reads and paces starts
 per source; a database lease serializes the publication. Deployment-wide
 scheduling, egress restrictions, operator custody of the manifest, broker
-delivery, finalization cost and isolated Microsoft qualification still need
+delivery, finalization cost and Microsoft interoperability still need
 independent evidence.
 
 The browser sends a fresh bound request to Hive for each operation. GET
@@ -233,7 +233,7 @@ queued. These budgets do not describe TLS record buffering or process memory.
 Production activation additionally requires bounded concurrent admission and
 operator-approved endpoint and egress policy.
 
-## Microsoft AD DS qualification
+## Active Directory qualification
 
 The candidate profile reads an independently sealed naming context over
 verified LDAPS. It requires the same base marker and independent projection
@@ -247,9 +247,12 @@ against the group SID in the user's own SID domain. Missing primary groups,
 duplicate SIDs, hidden entries, unsupported references or incomplete ranges
 prevent publication. Direct member DNs must match the canonical names in the
 same sealed export. A USN, a paging cookie or AD-shaped test data
-does not substitute for this evidence. Microsoft AD DS qualification requires
-a real isolated Microsoft environment. Existing AD DS sign-in code is
-independent of this profile.
+does not substitute for this evidence. The owner selected Samba AD for
+qualification on 2026-12-21. The hosted operator seals a quiescent OU,
+checks its object revisions before replacement and after the second read,
+and examines the controller's audit for remote writes. Login and export
+use different read-only accounts. Only the operator can move, rename,
+disable or recreate the test user. Microsoft AD DS remains unverified.
 
 The [scripted LDAPS exporter](../../services/WorkConnect/infra/src/directory/openldap_export/ad/tests/ldaps.rs)
 checks each operation tag: one bind, then searches. The first generation

@@ -1,13 +1,50 @@
 ﻿{
     "version":  1,
     "stats":  {
-                  "total_sources_ingested":  1412,
-                  "total_pages":  363,
-                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-20 including organization project protection and IAM password rotation.",
-                  "last_commit_synced":  "9c25f5e6"
+                  "total_sources_ingested":  1423,
+                  "total_pages":  383,
+                  "total_pages_scope": "Tracked Markdown excluding dot/underscore files and directories; includes navigation, log and managed stories. Recounted on 2026-12-21 including STORY-023 delivery evidence.",
+                  "last_commit_synced":  "7fa2b2d1"
               },
     "projects":  {
                       "aiforall":  {
+                                      "scoped_ingest_20261221_enterprise_023": {
+                                          "at": "2026-12-21",
+                                          "source_commit": "7fa2b2d19692ce926e3a53062c8967c9b4c2e990",
+                                          "tested_merge": "9a8a267b32fc44e146f5616834b2a805ba14bce1",
+                                          "ci_run": "https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933",
+                                          "k6_run": "https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391",
+                                          "scope": "STORY-023: Samba AD and integrated browser sign-in, read-only directory generations, current access, organization encryption, private project processing and the six-shard test campaign. The commit identifies the code; document hashes identify the handbook revision.",
+                                          "documents": [
+                                              "docs/functional/work-sign-in.md",
+                                              "docs/functional/organisation.md",
+                                              "docs/functional/projet.md",
+                                              "docs/guides/enterprise-setup.md",
+                                              "docs/services/work-connect.md",
+                                              "docs/services/manifesto.md",
+                                              "docs/contracts/enterprise-delivery.md",
+                                              "docs/contracts/work-connect.md",
+                                              "docs/contracts/controlled-directory-provisioning.md",
+                                              "docs/contracts/private-project-materials.md",
+                                              "docs/adr/0424-samba-ad-qualification.md",
+                                              "ops/tests/k6/ci/README.md"
+                                          ],
+                                          "pages_created": [
+                                              "projects/aiforall/product-evidence/enterprise-access-and-protection.md"
+                                          ],
+                                          "pages_updated": [
+                                              "index.md",
+                                              "log.md",
+                                              "projects/index.md",
+                                              "projects/aiforall/aiforall.md",
+                                              "projects/aiforall/product-stories.md",
+                                              "projects/aiforall/concepts/index.md",
+                                              "projects/aiforall/concepts/enterprise-ldap-sign-in.md",
+                                              "projects/aiforall/concepts/organization-project-protection.md",
+                                              "projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md"
+                                          ],
+                                          "full_project_sync": false
+                                      },
                                       "scoped_ingest_20261220_enterprise_access_and_keys": {
                                           "at": "2026-12-20T15:58:00Z",
                                           "source_commit": "9c25f5e6b6b2bee093b23189b31d719077049309",
@@ -317,6 +354,7 @@
                                       "conversations_ingested":  131,
                                       "conversations_total":  649,
                                       "pages_in_vault":  [
+                                                             "projects/aiforall/product-evidence/enterprise-access-and-protection.md",
                                                              "projects/aiforall/concepts/organization-project-protection.md",
                                                              "projects/iamrusty/concepts/password-verification-and-rotation.md",
                                                              "projects/aiforall/references/session-workconnect-ldap-20261219.md",
@@ -381,6 +419,116 @@
                                   }
                  },
     "sources":  {
+                    "docs/functional/work-sign-in.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 10066,
+                        "modified_at": "2026-12-21T10:02:03.715Z",
+                        "content_hash": "sha256:af90a70c48ef0182d475be1ed043651161216d1a9c042f6c9d90fc55fc118165",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": [],
+                        "pages_updated": ["projects/aiforall/concepts/enterprise-ldap-sign-in.md"]
+                    },
+                    "docs/functional/organisation.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 8965,
+                        "modified_at": "2026-12-21T09:32:34.642Z",
+                        "content_hash": "sha256:5424db0afc91d75a0cefd23af08bd22a3f24e15088d1c57532efead34d8b1b3f",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": [],
+                        "pages_updated": ["projects/aiforall/concepts/organization-project-protection.md"]
+                    },
+                    "docs/functional/projet.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 6022,
+                        "modified_at": "2026-12-21T09:32:34.643Z",
+                        "content_hash": "sha256:019c61bf85f9f54e1bf7707fc22d95b4598453d48191b74afa3f156c59254a91",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": [],
+                        "pages_updated": ["projects/aiforall/concepts/organization-project-protection.md"]
+                    },
+                    "docs/guides/enterprise-setup.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 21893,
+                        "modified_at": "2026-12-21T09:32:34.644Z",
+                        "content_hash": "sha256:58798a9877261ca8af08ceec98561ccb49d46651038659415bdeed516f4b9ed0",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/concepts/enterprise-ldap-sign-in.md", "projects/aiforall/concepts/organization-project-protection.md"]
+                    },
+                    "docs/services/work-connect.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 15200,
+                        "modified_at": "2026-12-21T10:02:03.716Z",
+                        "content_hash": "sha256:b806535d4cf201acb3464bcdf4a12bb9cb650493e75f4efb20f6de068d86de54",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": [],
+                        "pages_updated": ["projects/aiforall/concepts/enterprise-ldap-sign-in.md"]
+                    },
+                    "docs/contracts/enterprise-delivery.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 19454,
+                        "modified_at": "2026-12-21T10:45:55.374Z",
+                        "content_hash": "sha256:e37772435c24e0ee0e399faf65f9f592277520d1e2702f094a5a6a6892c17ff3",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/product-stories.md", "projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md"]
+                    },
+                    "docs/contracts/work-connect.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 9428,
+                        "modified_at": "2026-12-21T10:02:03.716Z",
+                        "content_hash": "sha256:106defea7cc13c3b5f4ba2d31554619c704d56dd3154c4d5bff52fe003b6c1c2",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/concepts/enterprise-ldap-sign-in.md"]
+                    },
+                    "docs/contracts/controlled-directory-provisioning.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 20552,
+                        "modified_at": "2026-12-21T08:17:06.985Z",
+                        "content_hash": "sha256:0e1878aaf3e208cb4ab8eff3ebff3838e4081794af4b07773b7238ef73558990",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/concepts/enterprise-ldap-sign-in.md"]
+                    },
+                    "docs/contracts/private-project-materials.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 4124,
+                        "modified_at": "2026-12-21T07:16:58.129Z",
+                        "content_hash": "sha256:6d186570e05a1ffdf67e6087ea9f6b888c77236009cb2445325040ebb48235d8",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/concepts/organization-project-protection.md"]
+                    },
+                    "docs/adr/0424-samba-ad-qualification.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 3429,
+                        "modified_at": "2026-12-21T08:23:22.284Z",
+                        "content_hash": "sha256:b41e9faad40643973878da28f784041abcc8dfd86eef46c568ab4a41f86624ba",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/concepts/enterprise-ldap-sign-in.md"]
+                    },
+                    "ops/tests/k6/ci/README.md": {
+                        "ingested_at": "2026-12-21",
+                        "size_bytes": 46710,
+                        "modified_at": "2026-12-21T10:23:53.143Z",
+                        "content_hash": "sha256:d2349f8a8259bd64735ab1cea23e560db374c7c847fc613471170c4fa8438e48",
+                        "source_type": "document",
+                        "project": "aiforall",
+                        "pages_created": ["projects/aiforall/product-evidence/enterprise-access-and-protection.md"],
+                        "pages_updated": ["projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md"]
+                    },
                     "projects/aiforall/references/session-workconnect-provisioning-20261219.md": {
                         "ingested_at": "2026-12-19",
                         "source_type": "opencode-session-distillation",
@@ -6278,10 +6426,10 @@
                                                                                          ]
                                                                    },
                     "docs/services/manifesto.md":  {
-                                                       "ingested_at":  "2026-09-13T10:25:00Z",
-                                                       "size_bytes":  4061,
-                                                       "modified_at":  "2026-09-12T12:56:04.151Z",
-                                                       "content_hash":  "sha256:ffe07a561e982356764a63948437162f6dd953f38b8ea8de6554818e1d4302d8",
+                                                       "ingested_at":  "2026-12-21",
+                                                       "size_bytes":  5489,
+                                                       "modified_at":  "2026-12-21T09:32:34.644Z",
+                                                       "content_hash":  "sha256:f8d05f248e3d7496df1b70a567d88e155ff3b33b55e8cb69df98ed608309a222",
                                                        "source_type":  "document",
                                                        "project":  "manifesto",
                                                        "pages_created":  [
@@ -6289,7 +6437,8 @@
                                                                          ],
                                                        "pages_updated":  [
                                                                              "projects/manifesto/references/apparatus-implementation-plan.md",
-                                                                             "projects/manifesto/manifesto.md"
+                                                                             "projects/manifesto/manifesto.md",
+                                                                             "projects/aiforall/concepts/organization-project-protection.md"
                                                                          ]
                                                    },
                     ".cursor/agents/orchestrator.md":  {
@@ -27036,5 +27185,5 @@
                                                                                                                                                                         ]
                                                                                                                                                   }
                 },
-    "last_updated":  "2026-12-20"
+    "last_updated":  "2026-12-21"
 }

@@ -4,6 +4,8 @@ title: >-
 category: concepts
 tags: [testing, ci, k6, security, ops]
 sources:
+  - ops/tests/k6/ci/README.md
+  - docs/contracts/enterprise-delivery.md
   - docs/guides/ci-test-framework-and-artifacts.md
   - docs/guides/ci-cache-and-service-lanes.md
   - ops/ci/budget_check.py
@@ -18,18 +20,18 @@ sources:
   - .github/workflows/ci-coverage.yml
   - .github/workflows/k6-e2e.yml
 summary: >-
-  Why oodhive uses a custom receipt-driven CI/k6 test framework instead of actions/cache or nextest, and how 4 artifact families verify digests before unzip.
+  Trace five build inputs through six isolated k6 shards, independent cleanup and artifact checks. Pair deployed results with four Playwright shards and the exact PR revision.
 provenance:
   extracted: 0.90
   inferred: 0.10
   ambiguous: 0.00
 created: 2026-12-20T10:30:00Z
-updated: 2026-12-20T18:45:00Z
+updated: 2026-12-21
 ---
 
 # CI Test Orchestration Framework and Attested Artifact Custody
 
-oodhive orchestrates Rust coverage shards, selective pull-request scopes, Clippy base-branch regression checks, mechanical CI shard budget gates (`ops/ci/budget_check.py`), and hosted 5-shard Kind E2E campaigns through a custom Python framework (`ops/ci/` and `ops/tests/k6/ci/`) rather than standard `actions/cache` `target/` sharing or `cargo-nextest` process-per-test splitting.
+oodhive coordinates Rust coverage, selective pull-request builds, Clippy base comparisons and six hosted Kind shards through `ops/ci/` and `ops/tests/k6/ci/`. `ops/ci/budget_check.py` checks the assignment and limits before execution. The four Playwright shards independently exercise Web journeys against the contract Twin.
 
 ## Why Not Standard Actions Caches or `cargo-nextest`?
 
@@ -62,7 +64,7 @@ oodhive orchestrates Rust coverage shards, selective pull-request scopes, Clippy
 - **Producers**: `build-iam` (`iam`), `build-oauth` (`oauth`), `build-ext-authz` (`ext-authz`), `build-monolith` (`recovery`, bundling `oodhive-monolith`, `hive-service`, `telegraph-service`, `manifesto-service`, `work-connect-service`, `sentinel-sync`, and migrations), plus `web` (`aiforall-web` + `dist/` + `source-revision`). On selective PRs, `pr_scope.py` prunes the five redundant non-producer service builds while retaining these four producer builds.
 - **Retrieval & parallel packaging**: `artifacts.py` (`push`) or `pr_qualification.py acquire` (`/k6-e2e`, after live collaborator write-permission, bounded transient `mergeable: null` retry, and two-parent `verify-tree` checks) downloads all role zips in parallel (`ThreadPoolExecutor`), verifies API `sha256:` digests before extraction, and validates `aiforall.k6-binaries/v2` ELF headers (rejecting LLVM coverage instrumentation or forbidden `RUSTFLAGS`/`CARGO_PROFILE_*`). `package.py` unpacks all 4 role bundles in parallel (`os.link` with `shutil.copyfile` fallback), builds the four Docker images and runs `--network none` `ldd -v` ABI probes concurrently, supports same-VM `--local-daemon` packaging (skipping the ~1.8 GB `images.tar.gz` export/load while still verifying exact `image_id`s and OCI labels via `docker image inspect`), and proves probe teardown (`cleanup.py`) before `campaign.py` loads all four images in one `kind load docker-image` call.
 
-### 4. Five-Shard Kind E2E Evidence (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
+### 4. Six-shard Kind E2E evidence (`k6-e2e-shard-<shard>-<run_id>-<attempt>`)
 
 - **Disjoint catalogue partition (`campaign.py:SHARD_ASSIGNMENTS`)**:
   - `transport-oauth` (Chromium, no companions): `iam-health`, 3× `auth-envoy-san-*` (with TLS SAN restoration), `auth-oauth-browser`, and `work-connect-browser`.
@@ -70,11 +72,13 @@ oodhive orchestrates Rust coverage shards, selective pull-request scopes, Clippy
   - `browser-protection` (HTTP-only, no companions): `auth-browser-totp`, `auth-browser-password-binding`, and `auth-browser-recovery-cutoff` (seeds accounts via `seed_browser_accounts_fixture`).
   - `enterprise-custody` (HTTP-only, companions): `auth-browser-logout`, `auth-work-organizations`, and `auth-organization-custody`.
   - `enterprise-ldap` (Chromium, companions): `auth-work-ldap` alone, with private fixtures seeding accounts, organizations, peers, and verified `shared` Hive custody (`seed_shared_custody_fixture` + `verify-shared-custody.js`) so exact scenario request cardinality stays unchanged.
-- **Non-mutating shard merge (`reporting.py merge-shards`)**: Each Kind VM generates its own unpredictable 128-bit `run_id`, embedded inside `cases/<case>.json` and Chromium sandbox witnesses (`browser.json`). In `jobs.report`, `merge_shards` verifies that all five shards are present, attest identical `(harness_sha, target_sha, sdk_sha, packaging_sha, images, tools)`, passed `cleanup.json` (`owned_running == 0`), and delivered every catalogue case file. Rather than rewriting raw `run_id` fields, `merge_shards` copies raw case receipts untouched and records `case_run_ids: {case: shard_run_id}` in the unified `report.json` so `reporting.py project` validates each summary and Chromium witness against its originating shard's `run_id`.
+  - `enterprise-ad` (Chromium, companions): `auth-work-ad-contract` uses a non-root Samba AD domain, independent OpenLDAP directory and Kerberos-backed Dex. The parent correlates directory binds, HTTP ticket issuance, challenged callbacks, ticket withdrawal and sealed imports with writer outcomes.
+- **Shard merge (`reporting.py merge-shards`)**: Each VM issues its own `run_id`. Check all six receipts against the same source, SDK, packaging recipe and five artifact IDs and digests. Preserve each runner's image identities and the mapping from case to originating run. Each scenario must appear once with all named checks, exact request count and successful child cleanup. Require certificate restoration, six successful campaign cleanups, six packaging cleanups and a final live PR revision check.
 - **Mechanical CI budget gate (`ops/ci/budget_check.py`)**: Enforced in `.githooks/pre-commit`, `ci.yml` (`plan` `--rust-only` + `infra-static` full), and `k6-e2e.yml` so future PRs cannot silently exceed k6 shard/case ceilings (`550s` / `225` checks per shard, `540s` / `220` per case), Rust LPT shard budgets (`320` weight / `18` targets), or workflow performance invariants (`CARGO_BUILD_JOBS <= 8`, flat DAG, `--local-daemon`).
 
 ## Related Pages
 
+- [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023: deployed evidence and limits]]
 - [[projects/aiforall/references/ci-k6-5shards-and-budget-gate-20261220|k6 5-Shard Rebalance, Local-Daemon Packaging & Mechanical CI Budget Gate (PR #158)]]
 - [[projects/aiforall/references/ci-acceleration-p1-p6-20261220|CI Acceleration P1–P6 & Hosted Benchmark (PR #157)]]
 - [[projects/aiforall/concepts/e2e-allure-pages-reporting|E2E Ubuntu — Allure et Pages sans faux vert]]

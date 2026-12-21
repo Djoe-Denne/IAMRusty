@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 
 from binaries import ROOT, Refused, require, strict_json
 from runtime import NS
+import samba_lab
 from work_connect_bridge import DEX_HOST, DEX_ORIGIN, DEX_PORT, LDAP_ORIGIN, LDAP_ROLE, ROLE as PILOT_ROLE
 
 
@@ -123,7 +124,7 @@ def _labels(campaign, role):
     return {"aiforall.dev/k6-run": campaign.state["run_id"], "aiforall.dev/k6-role": role}
 
 
-def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, *, secret_env=()):
+def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, *, secret_env=(), negotiate=None):
     name = campaign.state["name"] + "-" + role
     labels = _labels(campaign, role)
     campaign.secret(name, files)
@@ -156,8 +157,7 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
                        for key in secret_env)
     capabilities = {"drop": ["ALL"]}
     if role == AD_PEER:
-        image = strict_json((ROOT / "ops/tests/k6/ci/fixtures.lock.json").read_bytes())["idp"]
-        require(re.fullmatch(r"python:3\.13-slim-bookworm@sha256:[0-9a-f]{64}", image), "E2E_AD_IMAGE")
+        image = samba_lab.image(campaign.state)
     else:
         image = IMAGES["openldap" if role in DIRECTORY_CLIENTS else role]
     container = {
@@ -170,16 +170,14 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
     }
     if role in DIRECTORY_CLIENTS:
         environment.append({"name": "K6_DIRECTORY_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}})
-    if role == AD_PEER:
-        container["command"] = ["python3", "-I", "-B", "/fixture/ad_peer.py"]
-    elif role in DIRECTORY_CLIENTS:
+    if role in DIRECTORY_CLIENTS and role != AD_PEER:
         # Keep osixia's entrypoint: startup copies the built-ins and overlays
         # into these UID-owned directories before bootstrap reads them.
         container["args"] = ["--pre-startup-cmd",
                              f"mkdir -p {env['OPENLDAP_MODULES_DIR']} {env['OPENLDAP_SCHEMAS_DIR']}"]
     elif role == "dex":
         container["command"] = ["/usr/local/bin/dex", "serve", "/etc/dex/config.json"]
-    else:
+    elif role != AD_PEER:
         # Modules are already installed. Skip the root-only staging script and
         # mount a private key directory traversable by the Apache worker UID.
         container["command"] = ["apache2-foreground"]
@@ -194,6 +192,11 @@ def _deploy(campaign, role, uid, port, files, mounts, writable, env, readiness, 
                             "seccompProfile": {"type": "RuntimeDefault"}},
         "containers": [container], "volumes": volumes,
     }
+    if role == AD_PEER:
+        samba_lab.configure_dc(pod)
+    if negotiate is not None:
+        require(role == "dex", "E2E_SAMBA_PROVIDER_ROLE")
+        samba_lab.add_negotiate(campaign, pod, name, negotiate)
     campaign.create({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name},
                      "spec": {"replicas": 1, "selector": {"matchLabels": labels},
                               "template": {"metadata": {"labels": labels}, "spec": pod}}})
@@ -490,8 +493,10 @@ def operator_phases(phases, apply, incomplete):
     require(completed == len(tickets), incomplete)
 
 
-def create_dex(campaign, client_secret, callbacks):
-    """A real OIDC server with a synthetic upstream identity, confined to this run."""
+def create_dex(campaign, client_secret, callbacks, *, ad_seed=None):
+    """Use a real OIDC provider with the selected, run-owned upstream."""
+    require((campaign.state.get("shard") == "enterprise-ad") == (ad_seed is not None),
+            "E2E_SAMBA_PROVIDER_SCOPE")
     crt, key = _leaf(campaign, "dex", "DNS:" + DEX_HOST)
     issuer = DEX_ORIGIN + "/dex"
     config = {
@@ -500,17 +505,21 @@ def create_dex(campaign, client_secret, callbacks):
         "frontend": {"dir": "/srv/dex/web"},
         "logger": {"level": "error"},
         "oauth2": {"grantTypes": ["authorization_code"], "responseTypes": ["code"],
-                   # The independently provisioned AD shard models an automatic
-                   # upstream return. Keep the LDAP shard's interactive control.
-                   "skipApprovalScreen": campaign.state.get("shard") == "enterprise-ad",
+                   "skipApprovalScreen": False,
                    "pkce": {"enforce": True, "codeChallengeMethodsSupported": ["S256"]}},
         "connectors": [{"type": "mockCallback", "id": "test", "name": "Test workforce"}],
         "staticClients": [{"id": "vega", "name": "Vega", "secret": client_secret, "redirectURIs": callbacks}],
     }
-    files = {"config.json": json.dumps(config), "tls.crt": crt, "tls.key": key}
+    negotiate = None
+    if ad_seed is None:
+        files = {"tls.crt": crt, "tls.key": key}
+    else:
+        negotiate = samba_lab.integrated_provider(config, ad_seed.pop("http_key"), ad_seed["person"], crt, key)
+        files = {}
+    files["config.json"] = json.dumps(config)
     _deploy(campaign, "dex", 1001, DEX_PORT, files, {key: "/etc/dex/" + key for key in files},
             ["/tmp"], {}, {"httpGet": {"scheme": "HTTPS", "port": DEX_PORT,
-                                      "path": "/dex/.well-known/openid-configuration"}})
+                                      "path": "/dex/.well-known/openid-configuration"}}, negotiate=negotiate)
     campaign.forward("dex", DEX_PORT, DEX_PORT)
     return issuer
 

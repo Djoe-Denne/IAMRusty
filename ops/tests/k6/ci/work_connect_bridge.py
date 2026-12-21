@@ -429,7 +429,7 @@ certificate_file = "{MOUNT}/metadata-signer.crt"
             files["reader-password"] = ad_seed["reader_password"]
             template = (Path(__file__).parent / "config/ad-provider.toml.in").read_text(encoding="utf-8")
             config += template.replace("__AD_ENDPOINT__", directories[slug]["ldap_endpoint"]).replace(
-                "__AD_READER__", str(uuid.UUID(ad_seed["reader"]))) + "\n"
+                "__AD_READER__", str(uuid.UUID(ad_seed["reader"]))) + '\nsamba_domain = "EXAMPLE"\n'
         else:
             files[slug + "-ca.pem"] = directories[slug]["ldap_ca"]
             config += f"""type = "ldap"
@@ -454,7 +454,7 @@ ca_file = "{MOUNT}/{slug}-ca.pem"
     campaign.rollout(name)
     campaign.forward(LDAP_ROLE, LDAP_PORT, PROXY_PORT)
     dex_secret = secrets.token_urlsafe(32)
-    issuer = create_dex(campaign, dex_secret, _callbacks("vega"))
+    issuer = create_dex(campaign, dex_secret, _callbacks("vega"), ad_seed=ad_seed)
     slots["vega"] = {"registration": str(uuid.uuid4()), "connection": str(uuid.uuid4()), "issuer": issuer}
     connectors["vega"] = secrets.token_hex(32)
     vendors["vega"] = _vendor("vega", issuer, dex_secret, connectors["vega"])

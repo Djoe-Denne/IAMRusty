@@ -552,9 +552,10 @@
       "phase": "Chromium",
       "lifecycle": "work-ad-contract",
       "timeout_seconds": 540,
-      "requests": 31,
+      "requests": 33,
       "checks": {
         "browser-version": "functional",
+        "kerberos-domain-ready": "functional",
         "admin-session": "functional",
         "ad-registered": "functional",
         "ad-candidate": "functional",
@@ -586,6 +587,12 @@
         "employee-end": "cleanup",
         "same-name-other-authority": "functional",
         "wrong-password": "functional",
+        "phase-unticketed": "functional",
+        "kerberos-no-ticket": "functional",
+        "kerberos-fallback-local-factor": "functional",
+        "kerberos-fallback-account": "functional",
+        "kerberos-fallback-no-grant": "functional",
+        "kerberos-fallback-end": "cleanup",
         "phase-renamed": "functional",
         "same-account-after-rename-local-factor": "functional",
         "same-account-after-rename": "functional",
@@ -598,8 +605,6 @@
         "sid-mismatch-denied": "functional",
         "phase-rechecked": "functional",
         "changed-guid-denied": "functional",
-        "phase-recreated": "functional",
-        "replacement-unlinked": "functional",
         "phase-moved": "functional",
         "out-of-scope-denied": "functional",
         "phase-outage": "functional",
@@ -607,6 +612,7 @@
         "phase-restored": "functional",
         "short-name-login-local-factor": "functional",
         "short-name-login": "functional",
+        "phase-sealed": "functional",
         "ad-independent-operator": "functional",
         "ad-enrollment": "functional",
         "ad-first-import": "functional",
@@ -621,7 +627,9 @@
         "ad-withdrawal-on-resume": "functional",
         "ad-other-organization": "functional",
         "ad-operator-end": "cleanup",
-        "short-name-login-end": "cleanup"
+        "short-name-login-end": "cleanup",
+        "phase-recreated": "functional",
+        "replacement-unlinked": "functional"
       }
     },
     {

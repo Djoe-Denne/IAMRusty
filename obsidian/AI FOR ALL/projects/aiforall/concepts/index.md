@@ -4,14 +4,15 @@ title: >-
 category: navigation
 tags: [index, concepts, platform]
 summary: >-
-  Platform concepts: company key custody, enterprise sign-in, managed directory grants, IAM password protection, runtime and testing.
+  Platform concepts: company key custody, protected messages, Samba AD and Kerberos sign-in, directory grants, password protection and six-shard k6 evidence.
 provenance:
   extracted: 0.95
   inferred: 0.05
   ambiguous: 0.00
 created: 2026-08-31T13:30:00Z
-updated: 2026-12-20
+updated: 2026-12-21
 sources:
+  - projects/aiforall/product-evidence/enterprise-access-and-protection.md
   - projects/aiforall/concepts/organization-project-protection.md
   - projects/iamrusty/concepts/password-verification-and-rotation.md
   - projects/aiforall/concepts/ci-test-framework-and-artifact-custody.md
@@ -25,9 +26,10 @@ sources:
 
 # oodhive Concepts
 
-- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody]] — Custom receipt-driven CI/k6 test framework, pre-unzip API `sha256:` artifact verification, weighted LPT sharding, attested `base.sha` Clippy reuse, non-mutating 5-shard `--local-daemon` Kind E2E aggregation, and mechanical CI budget gates.
-- [[projects/aiforall/concepts/organization-project-protection]] — Organization creation, KMS handoff, project publication, rotation and backup recovery.
-- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise sign-in and directory access]] — Account linking, LDAP imports, SCIM, group rules, effective withdrawal and recovery.
+- [[projects/aiforall/concepts/ci-test-framework-and-artifact-custody]] — Verified build artifacts, six isolated k6 shards, four Playwright shards and mechanical budgets.
+- [[projects/aiforall/concepts/organization-project-protection]] — KMS handoff, protected project publication, messages, local summaries, rotation and backups.
+- [[projects/aiforall/concepts/enterprise-ldap-sign-in|Enterprise sign-in and directory access]] — Samba AD, Kerberos SSO, OpenLDAP, SCIM, group rules, withdrawal and recovery.
+- [[projects/aiforall/product-evidence/enterprise-access-and-protection|STORY-023 evidence]] — How to interpret the deployed results and their limits.
 - [[projects/iamrusty/concepts/password-verification-and-rotation]] — Independent IAM authority and time-limited verifier upgrades.
 - [[projects/aiforall/concepts/k6-functional-linux]] — santé HTTPS, OAuth navigateur et SAN qualifiés sur slice native54a19ba ; Linux/CI différés.
 - [[projects/aiforall/concepts/qa-proportionate-proof]] — méthode de tests bornée au lot, coût des fixtures/outils challengé sans abaisser les garanties requises.

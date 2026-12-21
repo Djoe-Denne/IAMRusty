@@ -1,10 +1,10 @@
 ---
 id: STORY-025.01
 title: Integrate Active Directory and LDAP sign-in
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:51Z'
-updated_date: '2026-12-21T00:22:16Z'
+updated_date: '2026-12-21T10:45:21Z'
 labels:
   - enterprise
   - technical
@@ -14,6 +14,9 @@ documentation:
   - https://www.rfc-editor.org/info/rfc4511/
   - https://learn.microsoft.com/en-us/windows/win32/ad/naming-properties
   - docs/adr/0407-contrat-authn-federee-vendor-neutral.md
+  - >-
+    obsidian/AI FOR
+    ALL/projects/aiforall/product-evidence/enterprise-access-and-protection.md
 parent_task_id: STORY-025
 type: task
 ordinal: 59000
@@ -34,7 +37,7 @@ References: [LDAP](https://www.rfc-editor.org/info/rfc4511/) · [Active Director
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 E1 - Qualify one AD and one LDAP profile using isolated fixtures. Demonstrate stable directory-scoped identifiers across rename and distinguish identical names in two authorities.
+- [x] #1 E1 - Qualify one AD and one LDAP profile using isolated fixtures. Demonstrate stable directory-scoped identifiers across rename and distinguish identical names in two authorities.
 - [x] #2 E2 - Verify successful continuation and local factor checks, and confirm no session on refusal, disabled directory identity or provider unavailability.
 <!-- AC:END -->
 
@@ -54,4 +57,8 @@ PR #142, qualified application head 7dddde39: [hosted k6 50403352576](https://gi
 PR #162: Backend k6 E2E: required. E1–E2: Native ad_contract client checks pass with a temporary CA, both name forms, rename, disabled and out-of-scope identities, post-bind GUID change, SID mismatch, name-only refusal and reader rotation. The first hosted attempt stopped at bridge startup; the corrected template now requires the people OU. A real Microsoft DC is still required.
 
 PR #162, E1/E2. Backend k6 E2E: required. [Run 50698191666](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50698191666) passed auth-work-ad-contract (68/68) and auth-work-ldap (217/217) on merge 35611763. The isolated LDAPS peer exercised the real WorkConnect client, explicit linking, GUID continuity across rename, UPN and short login, a changed GUID on the second lookup, same-name isolation, disabled and replacement accounts, outage and local MFA. A mutable name or mismatched SID was refused. E1 remains unverified on an actual Microsoft controller. Follow the isolated qualification procedure in docs/guides/enterprise-setup.md.
+
+Owner decision 2026-12-21: the AD target for E1 is an isolated Samba AD domain. Keep an independent OpenLDAP control, verified LDAPS, a dedicated reader, GUID-bound sign-in, proof of the bound SID and a second scoped lookup. Microsoft-specific interoperability remains unverified. Backend k6 E2E: required for E1–E2.
+
+Backend k6 E2E: required and passed. [CI 50779329933](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50779329933) and [deployed k6 50780055391](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50780055391), attempt 1, verified PR #163 head 7fa2b2d1 on base 91d9397c as 9a8a267b. E1: Samba AD over verified LDAPS and a separate OpenLDAP authority passed. The same GUID survives an in-scope rename and move. A matching name in another authority and a recreated account require separate links. Native tests reject wrong Who Am I domain, account and OID. Microsoft interoperability remains unverified.
 <!-- SECTION:NOTES:END -->
