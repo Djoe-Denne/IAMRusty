@@ -4,14 +4,14 @@
 use super::{
     envelope::{Binding, Record},
     transit::{Metadata, Transit},
-    writer::{field, sql, storage},
+    writer::{field, sql, storage, CustodyTxn},
     Current, ProtectedStore,
 };
 use hive_domain::{
     port::custody::{Fault, Purpose, Scope},
     service::custody_policy::Work,
 };
-use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, QueryResult, Statement};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -47,6 +47,25 @@ fn manifest_digest(records: &[Record]) -> [u8; 32] {
         digest.update(Sha256::digest(&record.ciphertext));
     }
     digest.finalize().into()
+}
+
+// Check every row against the trusted scope before starting any provider
+// work, including when a shared key is authorized for several organizations.
+fn scoped_records(
+    tx: &CustodyTxn,
+    rows: &[QueryResult],
+    snapshot: Option<Uuid>,
+) -> Result<Vec<Record>, Fault> {
+    rows.iter()
+        .map(|row| {
+            if let Some(expected) = snapshot {
+                if field::<Uuid>(row, "snapshot_id")? != expected {
+                    return Err(Fault::Integrity);
+                }
+            }
+            Record::from_row(tx, row)
+        })
+        .collect()
 }
 
 async fn verify(records: &[Record], provider: &Transit, meta: &Metadata) -> Result<(), Fault> {
@@ -87,23 +106,29 @@ async fn replacements(
 impl ProtectedStore {
     async fn capture(
         &self,
-        org: Uuid,
+        state: &Current,
         snapshot: Uuid,
         key: &Binding,
         provider: &Transit,
         meta: &Metadata,
     ) -> Result<Change, Fault> {
-        let rows = self.db.query_all_raw(sql(
-            "SELECT * FROM hive_protected_records WHERE organization_id=$1 ORDER BY record_id LIMIT 65",
-            [org.into()],
-        )).await.map_err(storage)?;
+        let tx = state.scoped(&self.db).await?;
+        let org = tx.organization();
+        let rows = tx
+            .transaction()
+            .query_all_raw(sql(
+                "SELECT * FROM hive_protected_records
+                 WHERE organization_id=$1 ORDER BY record_id LIMIT 65",
+                [org.into()],
+            ))
+            .await
+            .map_err(storage)?;
         if !(1..=MAX_SNAPSHOT).contains(&rows.len()) {
             return Err(Fault::Limit);
         }
-        let records = rows
-            .into_iter()
-            .map(|row| Record::from_row(&row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let records = scoped_records(&tx, &rows, None)?;
+        tx.commit().await.map_err(storage)?;
+        drop(rows);
         verify(&records, provider, meta).await?;
         meta.require(key.version, true)?;
         let scope = Scope {
@@ -122,18 +147,19 @@ impl ProtectedStore {
 
     async fn restore(
         &self,
-        org: Uuid,
+        state: &Current,
         snapshot: Uuid,
         provider: &Transit,
         meta: &Metadata,
     ) -> Result<(), Fault> {
-        let rows = self
-            .db
+        let tx = state.scoped(&self.db).await?;
+        let rows = tx
+            .transaction()
             .query_all_raw(sql(
                 "SELECT r.*,s.record_count FROM hive_protected_copies r
              JOIN hive_protected_snapshots s USING(organization_id,snapshot_id)
              WHERE r.organization_id=$1 AND r.snapshot_id=$2 ORDER BY r.record_id LIMIT 66",
-                [org.into(), snapshot.into()],
+                [tx.organization().into(), snapshot.into()],
             ))
             .await
             .map_err(storage)?;
@@ -142,10 +168,9 @@ impl ProtectedStore {
         {
             return Err(Fault::Integrity);
         }
-        let mut records = rows
-            .into_iter()
-            .map(|row| Record::from_row(&row))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut records = scoped_records(&tx, &rows, Some(snapshot))?;
+        tx.commit().await.map_err(storage)?;
+        drop(rows);
         let position = records
             .iter()
             .position(|r| r.scope.purpose == Purpose::BackupManifest)
@@ -175,8 +200,9 @@ impl ProtectedStore {
         state: &Current,
         snapshot: Option<Uuid>,
     ) -> Result<Vec<Record>, Fault> {
-        let org = state.organization;
         let versions = state.key_policy().rotation_window()?;
+        let tx = state.scoped(&self.db).await?;
+        let org = tx.organization();
         let params = [
             org.into(),
             versions.start.into(),
@@ -184,8 +210,8 @@ impl ProtectedStore {
             i64::try_from(BATCH).map_err(storage)?.into(),
         ];
         let statement = if let Some(id) = snapshot {
-            let summary = self
-                .db
+            let summary = tx
+                .transaction()
                 .query_one_raw(sql(
                     "SELECT s.record_count, count(c.record_id) AS copies,
                         count(*) FILTER (WHERE c.purpose='backup_manifest' AND c.object_id=$2
@@ -214,13 +240,14 @@ impl ProtectedStore {
                    AND key_version >= $2 AND key_version < $3 ORDER BY key_version,record_id LIMIT $4",
                 params)
         };
-        self.db
+        let rows = tx
+            .transaction()
             .query_all_raw(statement)
             .await
-            .map_err(storage)?
-            .into_iter()
-            .map(|row| Record::from_row(&row))
-            .collect()
+            .map_err(storage)?;
+        let records = scoped_records(&tx, &rows, snapshot)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(records)
     }
 
     pub(super) async fn maintenance(
@@ -230,16 +257,15 @@ impl ProtectedStore {
         provider: &Transit,
         meta: &Metadata,
     ) -> Result<Change, Fault> {
-        let org = state.organization;
         let key = state.active()?;
         match work {
             Work::Rewrap { snapshot } => {
                 let records = self.rotation_batch(state, snapshot).await?;
                 replacements(&records, snapshot, provider, meta, key.version).await
             }
-            Work::Capture(snapshot) => self.capture(org, snapshot, key, provider, meta).await,
+            Work::Capture(snapshot) => self.capture(state, snapshot, key, provider, meta).await,
             Work::Check(snapshot) => {
-                self.restore(org, snapshot, provider, meta).await?;
+                self.restore(state, snapshot, provider, meta).await?;
                 Ok(Change::Check(snapshot))
             }
             _ => Err(Fault::Conflict),
@@ -248,12 +274,22 @@ impl ProtectedStore {
 }
 
 async fn capture(
-    tx: &DatabaseTransaction,
-    org: Uuid,
+    scope: &CustodyTxn,
     snapshot: Uuid,
     count: i64,
     manifest: Record,
 ) -> Result<(), Fault> {
+    let org = scope.organization();
+    manifest.require_identity(
+        Scope {
+            organization: org,
+            object: snapshot,
+            purpose: Purpose::BackupManifest,
+            revision: 0,
+        },
+        manifest.id,
+    )?;
+    let tx = scope.transaction();
     let saved = tx.execute_raw(sql(
         "INSERT INTO hive_protected_snapshots (organization_id,snapshot_id,record_count)
          SELECT $1,$2,$3 WHERE (SELECT count(*) FROM hive_protected_snapshots WHERE organization_id=$1)<32
@@ -282,22 +318,26 @@ async fn capture(
 }
 
 impl Change {
-    pub async fn commit(self, tx: &DatabaseTransaction, org: Uuid) -> Result<(), Fault> {
+    pub async fn commit(self, scope: &CustodyTxn, org: Uuid) -> Result<(), Fault> {
+        if scope.organization() != org {
+            return Err(Fault::Denied);
+        }
+        let tx = scope.transaction();
         match self {
             Self::None => (),
             Self::Capture {
                 snapshot,
                 count,
                 manifest,
-            } => capture(tx, org, snapshot, count, *manifest).await?,
-            Self::Check(snapshot) => mark(tx, org, snapshot, true).await?,
+            } => capture(scope, snapshot, count, *manifest).await?,
+            Self::Check(snapshot) => mark(scope, snapshot, true).await?,
             Self::Advance {
                 snapshot,
                 version,
                 replacements,
             } => {
                 if let Some(id) = snapshot.filter(|_| !replacements.is_empty()) {
-                    mark(tx, org, id, false).await?;
+                    mark(scope, id, false).await?;
                 }
                 for replacement in replacements {
                     let params = [
@@ -335,12 +375,9 @@ impl Change {
     }
 }
 
-async fn mark(
-    tx: &DatabaseTransaction,
-    org: Uuid,
-    snapshot: Uuid,
-    verified: bool,
-) -> Result<(), Fault> {
+async fn mark(scope: &CustodyTxn, snapshot: Uuid, verified: bool) -> Result<(), Fault> {
+    let org = scope.organization();
+    let tx = scope.transaction();
     let changed = tx.execute_raw(sql(
         "UPDATE hive_protected_snapshots SET verified_at=CASE WHEN $3 THEN clock_timestamp() ELSE NULL END
          WHERE organization_id=$1 AND snapshot_id=$2",

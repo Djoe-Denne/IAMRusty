@@ -15,6 +15,7 @@ hive-configuration = { path = "../configuration" }
 # Shared crates
 iam-events = { path = "../../../crates/iam-events" }
 readiness = { path = "../../../crates/readiness" }
+tenant-vault = { path = "../../../crates/tenant-vault" }
 rustycog = { package = "rustycog-framework", version = "0.1.1", features = ["full"] }
 
 # Async traits

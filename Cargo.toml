@@ -5,6 +5,7 @@ members = [
     "crates/browser-session-proof",
     "crates/password-kdf",
     "crates/transit-transport",
+    "crates/tenant-vault",
     "crates/platform-user-auth",
     "crates/iam-events",
     "crates/idp-connect-contract",

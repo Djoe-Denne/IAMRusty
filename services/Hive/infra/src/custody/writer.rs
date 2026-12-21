@@ -7,10 +7,12 @@ use hive_domain::port::{
 };
 use rustycog::permission::PrincipalRef;
 use sea_orm::{
-    ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, Statement, TransactionTrait,
-    TryGetable, Value,
+    ConnectionTrait, DatabaseConnection, DbBackend, QueryResult, Statement, TryGetable, Value,
 };
+use tenant_vault::{ScopedTenantTxn, TenantAuthority, VerifiedTenantCap};
 use uuid::Uuid;
+
+pub(super) type CustodyTxn = ScopedTenantTxn<Current>;
 
 pub(super) fn storage<T>(_: T) -> Fault {
     Fault::Storage
@@ -24,18 +26,74 @@ pub(super) fn field<T: TryGetable>(row: &QueryResult, column: &str) -> Result<T,
     row.try_get("", column).map_err(storage)
 }
 
+// Only the Hive organization catalogue is used for bootstrap. Its id is
+// checked against the service's claim before any protected table is touched.
+// This lookup grants neither a key nor a membership or recovery permission.
+struct RegisteredOrganization(QueryResult);
+
+impl TenantAuthority for RegisteredOrganization {
+    fn current_owner(&self) -> Option<Uuid> {
+        self.0.try_get("", "id").ok()
+    }
+}
+
+async fn registered(
+    db: &DatabaseConnection,
+    org: Uuid,
+) -> Result<ScopedTenantTxn<RegisteredOrganization>, Fault> {
+    if org.is_nil() {
+        return Err(Fault::Denied);
+    }
+    let row = db
+        .query_one_raw(sql(
+            "SELECT id FROM organizations WHERE id=$1",
+            [org.into()],
+        ))
+        .await
+        .map_err(storage)?
+        .ok_or(Fault::Denied)?;
+    VerifiedTenantCap::verify(&RegisteredOrganization(row), org)
+        .map_err(|_| Fault::Denied)?
+        .begin(db)
+        .await
+        .map_err(storage)
+}
+
+impl TenantAuthority for Current {
+    fn current_owner(&self) -> Option<Uuid> {
+        (self.generation > 0).then_some(self.organization)
+    }
+}
+
+pub(super) enum Admission<'a> {
+    Preflight(&'a DatabaseConnection),
+    Fenced(&'a CustodyTxn),
+}
+
+impl<'a> From<&'a DatabaseConnection> for Admission<'a> {
+    fn from(db: &'a DatabaseConnection) -> Self {
+        Self::Preflight(db)
+    }
+}
+
+impl<'a> From<&'a CustodyTxn> for Admission<'a> {
+    fn from(tx: &'a CustodyTxn) -> Self {
+        Self::Fenced(tx)
+    }
+}
+
 /// A pending project version already occupies a slot: its owner can commit
 /// before settlement reaches Hive. The authoritative check runs while holding
 /// the same organization lock as settlement and snapshot capture.
-pub(super) async fn admit_records(
-    db: &impl ConnectionTrait,
+pub(super) async fn admit_records<'a>(
+    source: impl Into<Admission<'a>>,
     organization: Uuid,
     additional: usize,
 ) -> Result<(), Fault> {
     let remaining = super::maintenance::MAX_SNAPSHOT
         .checked_sub(additional)
         .ok_or(Fault::Limit)?;
-    db.query_one_raw(sql(
+    let statement = sql(
         "SELECT 1 WHERE NOT EXISTS (
            SELECT 1 FROM (
              SELECT 1 FROM hive_protected_records WHERE organization_id=$1
@@ -47,37 +105,84 @@ pub(super) async fn admit_records(
             organization.into(),
             i64::try_from(remaining).map_err(storage)?.into(),
         ],
-    ))
-    .await
-    .map_err(storage)?
-    .ok_or(Fault::Limit)?;
+    );
+    let row = match source.into() {
+        Admission::Preflight(db) => {
+            let tx = registered(db, organization).await?;
+            let row = tx
+                .transaction()
+                .query_one_raw(statement)
+                .await
+                .map_err(storage)?;
+            tx.commit().await.map_err(storage)?;
+            row
+        }
+        Admission::Fenced(tx) => {
+            if tx.organization() != organization {
+                return Err(Fault::Denied);
+            }
+            tx.transaction()
+                .query_one_raw(statement)
+                .await
+                .map_err(storage)?
+        }
+    };
+    row.ok_or(Fault::Limit)?;
     Ok(())
 }
 
 impl Current {
-    pub fn from_row(org: Uuid, row: &QueryResult) -> Result<Self, Fault> {
-        let policy: Policy = serde_json::from_value(field(row, "policy")?).map_err(storage)?;
+    pub(super) async fn scoped(&self, db: &DatabaseConnection) -> Result<CustodyTxn, Fault> {
+        VerifiedTenantCap::verify(self, self.organization)
+            .map_err(|_| Fault::Integrity)?
+            .begin(db)
+            .await
+            .map_err(storage)
+    }
+
+    fn from_row(
+        scope: &ScopedTenantTxn<RegisteredOrganization>,
+        row: &QueryResult,
+    ) -> Result<Self, Fault> {
+        let mut policy: Policy = serde_json::from_value(field(row, "policy")?).map_err(storage)?;
         let choice: String = field(row, "choice")?;
-        if policy.mode.label() != choice
+        let organization: Uuid = field(row, "organization_id")?;
+        let generation: i64 = field(row, "generation")?;
+        if organization != scope.organization()
+            || generation <= 0
+            || policy.mode.label() != choice
             || policy.active.is_none() != (policy.phase == Phase::SetupRequired)
         {
             return Err(Fault::Integrity);
         }
+        if let Some(key) = &mut policy.active {
+            key.registered_owner = scope.organization();
+        }
         Ok(Self {
-            organization: org,
-            generation: field(row, "generation")?,
+            organization,
+            generation,
             policy,
         })
     }
 
     pub async fn persist(
         &self,
-        tx: &DatabaseTransaction,
+        scope: &CustodyTxn,
         actor: Option<&PrincipalRef>,
         operation: &str,
         outcome: &str,
         verified: bool,
     ) -> Result<(), Fault> {
+        if scope.organization() != self.organization
+            || self
+                .policy
+                .active
+                .as_ref()
+                .is_some_and(|key| key.registered_owner != self.organization)
+        {
+            return Err(Fault::Denied);
+        }
+        let tx = scope.transaction();
         let changed = tx
             .execute_raw(sql(
                 "UPDATE hive_custody SET generation=generation+1, policy=$3, last_outcome=$4,
@@ -119,33 +224,36 @@ impl Current {
 
 impl ProtectedStore {
     pub(super) async fn current(&self, org: Uuid) -> Result<Current, Fault> {
-        let row = self
-            .db
+        let tx = registered(&self.db, org).await?;
+        let row = tx
+            .transaction()
             .query_one_raw(sql(
-                "SELECT c.generation,c.policy,i.choice FROM hive_custody c
+                "SELECT c.organization_id,c.generation,c.policy,i.choice FROM hive_custody c
              JOIN hive_creation_intents i USING(organization_id) WHERE c.organization_id=$1",
                 [org.into()],
             ))
             .await
             .map_err(storage)?
             .ok_or(Fault::Denied)?;
-        Current::from_row(org, &row)
+        let state = Current::from_row(&tx, &row)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(state)
     }
 
     pub(super) async fn fence(
         &self,
         state: &Current,
         actor: Option<&PrincipalRef>,
-    ) -> Result<DatabaseTransaction, Fault> {
-        let tx = self.db.begin().await.map_err(storage)?;
+    ) -> Result<CustodyTxn, Fault> {
+        let scope = state.scoped(&self.db).await?;
+        let tx = scope.transaction();
         tx.execute_unprepared(
-            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-             SET LOCAL lock_timeout='2000ms'; SET LOCAL statement_timeout='3000ms'",
+            "SET LOCAL lock_timeout='2000ms'; SET LOCAL statement_timeout='3000ms'",
         )
         .await
         .map_err(storage)?;
         if let Some(principal) = actor {
-            lock_grant(&tx, state.organization, principal)
+            lock_grant(tx, scope.organization(), principal)
                 .await
                 .map_err(|error| match error {
                     EnrollmentError::Denied => Fault::Denied,
@@ -153,14 +261,21 @@ impl ProtectedStore {
                     EnrollmentError::Unavailable => Fault::Storage,
                 })?;
         }
-        tx.query_one_raw(sql(
-            "SELECT 1 FROM hive_custody WHERE organization_id=$1 AND generation=$2 FOR UPDATE",
-            [state.organization.into(), state.generation.into()],
-        ))
-        .await
-        .map_err(storage)?
-        .ok_or(Fault::Conflict)?;
-        Ok(tx)
+        let locked = tx
+            .query_one_raw(sql(
+                "SELECT organization_id,generation FROM hive_custody
+                 WHERE organization_id=$1 AND generation=$2 FOR UPDATE",
+                [scope.organization().into(), state.generation.into()],
+            ))
+            .await
+            .map_err(storage)?
+            .ok_or(Fault::Conflict)?;
+        if field::<Uuid>(&locked, "organization_id")? != scope.organization()
+            || field::<i64>(&locked, "generation")? != state.generation
+        {
+            return Err(Fault::Conflict);
+        }
+        Ok(scope)
     }
 
     pub(super) async fn publish_materials(
@@ -173,27 +288,39 @@ impl ProtectedStore {
         // generation, latest published parent and available snapshot capacity.
         let tx = self.fence(state, None).await?;
         admit_records(&tx, project.organization, records.len()).await?;
-        tx.query_one_raw(sql(
-            "SELECT 1 WHERE (SELECT max(revision) FROM hive_protected_records
-                WHERE organization_id=$1 AND object_id=$2 AND purpose='project')=$3",
-            [
-                project.organization.into(),
-                project.object.into(),
-                project.revision.into(),
-            ],
-        ))
-        .await
-        .map_err(storage)?
-        .ok_or(Fault::Conflict)?;
+        tx.transaction()
+            .query_one_raw(sql(
+                "SELECT 1 WHERE (SELECT max(revision) FROM hive_protected_records
+                    WHERE organization_id=$1 AND object_id=$2 AND purpose='project')=$3",
+                [
+                    project.organization.into(),
+                    project.object.into(),
+                    project.revision.into(),
+                ],
+            ))
+            .await
+            .map_err(storage)?
+            .ok_or(Fault::Conflict)?;
         for record in records {
+            if !record.scope.purpose.project_material() {
+                return Err(Fault::Denied);
+            }
+            record.require_identity(
+                Scope {
+                    purpose: record.scope.purpose,
+                    ..project
+                },
+                record.id,
+            )?;
             record.insert(&tx).await?;
         }
         tx.commit().await.map_err(storage)
     }
 
     pub(super) async fn find(&self, scope: Scope, id: Uuid) -> Result<Record, Fault> {
-        let row = self
-            .db
+        let tx = registered(&self.db, scope.organization).await?;
+        let row = tx
+            .transaction()
             .query_one_raw(sql(
                 "SELECT * FROM hive_protected_records WHERE organization_id=$1 AND record_id=$2
              AND object_id=$3 AND revision=$4 AND purpose=$5",
@@ -208,7 +335,10 @@ impl ProtectedStore {
             .await
             .map_err(storage)?
             .ok_or(Fault::Denied)?;
-        Record::from_row(&row)
+        let record = Record::from_row(&tx, &row)?;
+        record.require_identity(scope, id)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(record)
     }
 }
 
@@ -218,11 +348,28 @@ fn purpose(scope: Scope) -> Result<Value, Fault> {
 }
 
 impl Record {
-    pub fn from_row(row: &QueryResult) -> Result<Self, Fault> {
+    pub(super) fn require_identity(&self, scope: Scope, id: Uuid) -> Result<(), Fault> {
+        if self.registered_owner != scope.organization
+            || self.scope != scope
+            || self.id != id
+            || !scope.valid()
+            || id.is_nil()
+        {
+            return Err(Fault::Denied);
+        }
+        Ok(())
+    }
+
+    pub fn from_row<A>(tx: &ScopedTenantTxn<A>, row: &QueryResult) -> Result<Self, Fault> {
+        let organization: Uuid = field(row, "organization_id")?;
+        if organization != tx.organization() {
+            return Err(Fault::Denied);
+        }
         let name: String = field(row, "purpose")?;
         Ok(Self {
+            registered_owner: tx.organization(),
             scope: Scope {
-                organization: field(row, "organization_id")?,
+                organization,
                 object: field(row, "object_id")?,
                 purpose: serde_json::from_value(serde_json::Value::String(name))
                     .map_err(storage)?,
@@ -237,7 +384,12 @@ impl Record {
         })
     }
 
-    pub async fn insert(self, tx: &DatabaseTransaction) -> Result<(), Fault> {
+    pub async fn insert(self, tx: &CustodyTxn) -> Result<(), Fault> {
+        if self.registered_owner != tx.organization()
+            || self.scope.organization != tx.organization()
+        {
+            return Err(Fault::Denied);
+        }
         let statement = if self.scope.purpose == hive_domain::port::custody::Purpose::Project {
             "INSERT INTO hive_project_preparations
              (organization_id,record_id,object_id,purpose,revision,reference,key_version,wrapped,nonce,ciphertext)
@@ -247,23 +399,24 @@ impl Record {
              (organization_id,record_id,object_id,purpose,revision,reference,key_version,wrapped,nonce,ciphertext)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)"
         };
-        tx.execute_raw(sql(
-            statement,
-            [
-                self.scope.organization.into(),
-                self.id.into(),
-                self.scope.object.into(),
-                purpose(self.scope)?,
-                self.scope.revision.into(),
-                self.reference.into(),
-                self.version.into(),
-                self.wrapped.into(),
-                self.nonce.into(),
-                self.ciphertext.into(),
-            ],
-        ))
-        .await
-        .map_err(storage)?;
+        tx.transaction()
+            .execute_raw(sql(
+                statement,
+                [
+                    self.scope.organization.into(),
+                    self.id.into(),
+                    self.scope.object.into(),
+                    purpose(self.scope)?,
+                    self.scope.revision.into(),
+                    self.reference.into(),
+                    self.version.into(),
+                    self.wrapped.into(),
+                    self.nonce.into(),
+                    self.ciphertext.into(),
+                ],
+            ))
+            .await
+            .map_err(storage)?;
         Ok(())
     }
 }
