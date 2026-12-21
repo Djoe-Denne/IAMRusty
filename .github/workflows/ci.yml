@@ -269,6 +269,8 @@ jobs:
         run: npm --prefix web run lint
       - name: Type check
         run: npm --prefix web run typecheck
+      - name: Test release input and inventory checks
+        run: node --test web/tooling/release/inputs.test.mjs web/tooling/release/inventory.test.mjs
       - name: Build the release image
         run: docker build --tag aiforall-web:ci --file runtime/web/Dockerfile .
       - name: Install Chromium
@@ -295,6 +297,10 @@ jobs:
           docker compose -f ops/tests/web/compose.yaml cp web:/app/aiforall-web .tmp/k6-web/aiforall-web
           docker compose -f ops/tests/web/compose.yaml cp web:/app/dist/. .tmp/k6-web/dist/
           git rev-parse HEAD > .tmp/k6-web/source-revision
+      - name: Compare two clean offline builds with the smoke-tested Web assets
+        run: |
+          npm --prefix web --offline --ignore-scripts --silent run check:reproducible -- \
+            --compare-dist "$GITHUB_WORKSPACE/.tmp/k6-web/dist"
       - name: Collect smoke logs on failure
         if: failure()
         run: docker compose -f ops/tests/web/compose.yaml logs --no-color
