@@ -537,6 +537,9 @@ class LaunchTests(unittest.TestCase):
             logout = dict(case=case, run_id=RUN, status=503, phase="final", no_store=False)
             receipt = output / "private/summary.json.logout.json"
             receipt.write_text(json.dumps(logout), encoding="utf-8")
+            entry = dict(case=case, run_id=RUN, status=0, expected_url=False, navigation="timeout")
+            entry_path = output / "private/summary.json.entry.json"
+            entry_path.write_text(json.dumps(entry), encoding="utf-8")
             r = runtime(root)
             r.cli = Mock()
             r.state.update(tools={role: dict(path="/unexecuted/" + role, sha256="hash", version="pinned") for role in ("k6", "chromium")},
@@ -556,6 +559,12 @@ class LaunchTests(unittest.TestCase):
                              (99, "captured", partial))
             self.assertEqual(observed["logout_observation"],
                              {key: value for key, value in logout.items() if key not in ("case", "run_id")})
+            self.assertEqual(observed["entry_observation"],
+                             {"status": 0, "expected_url": False, "navigation": "timeout"})
+            for change in ({"run_id": "stale"}, {"status": 601}, {"expected_url": 1},
+                           {"navigation": "private text"}, {"url": "private text"}):
+                entry_path.write_text(json.dumps(entry | change), encoding="utf-8")
+                self.assertIsNone(campaign.read_entry_observation(entry_path, RUN, case))
             for invalid in ({**logout, "run_id": "stale"}, {**logout, "phase": "unknown"},
                             {**logout, "no_store": 1}, {**logout, "status": 42},
                             {**logout, "extra": "SENTINEL"}):

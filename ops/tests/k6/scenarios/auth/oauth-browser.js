@@ -11,6 +11,8 @@ const contract = scenarioContract('auth-oauth-browser');
 const origin = target.origin;
 const sessionName = '__Host-oodhive_session';
 const oauthName = '__Host-iam-oauth-browser';
+const entryGauges = observationGauges('oauth_entry', ['status', 'navigation', 'expected_url']);
+const entryOutcomes = ['response', 'timeout', 'certificate', 'connection', 'protocol', 'other'];
 const logoutGauges = observationGauges('oauth_test_logout', ['phase', 'status', 'no_store']);
 const logoutPhases = { origin: 1, final: 2 };
 const logoutPhaseNames = Object.fromEntries(
@@ -39,6 +41,16 @@ function cookieValid(cookie) {
     && cookie.httpOnly && cookie.secure && String(cookie.sameSite) === 'Lax' && Boolean(cookie.value);
 }
 
+// Never report the exception, URL, response body or browser headers.
+function navigationFailure(error) {
+  const message = String(error);
+  if (/timeout|timed out/i.test(message)) return 'timeout';
+  if (/ERR_CERT_|certificate/i.test(message)) return 'certificate';
+  if (/ERR_CONNECTION_|ERR_EMPTY_RESPONSE|connection (closed|reset|refused)/i.test(message)) return 'connection';
+  if (/ERR_(?:HTTP2|SSL)_PROTOCOL_ERROR/i.test(message)) return 'protocol';
+  return 'other';
+}
+
 export default async function () {
   contract.start();
   let context, page;
@@ -52,8 +64,16 @@ export default async function () {
       && browser.version() === __ENV.K6_EXPECTED_BROWSER_VERSION);
     page = await context.newPage();
     // Establish same-origin fetch context; no shell UI or application JS is used.
-    const entry = await page.goto(origin + '/login', { timeout: 15000 }).catch(() => null);
-    expect('login-entry-ready', entry?.status() === 200 && page.url() === origin + '/login');
+    let navigation = 'response';
+    const entry = await page.goto(origin + '/login', { timeout: 15000 }).catch((error) => {
+      navigation = navigationFailure(error);
+      return null;
+    });
+    const expectedUrl = page.url() === origin + '/login';
+    recordObservation(entryGauges, {
+      status: entry?.status() ?? 0, expected_url: expectedUrl, navigation: entryOutcomes.indexOf(navigation),
+    });
+    expect('login-entry-ready', entry?.status() === 200 && expectedUrl);
     const client = await browserOAuth(page, origin);
     const providers = [], callbacks = [], iamRequests = [], pending = [], nonces = [];
     let observationFailed = false;
@@ -179,6 +199,13 @@ export default async function () {
 
 export function handleSummary(data) {
   const summary = contract.summary(data);
+  const entry = observationSummary(data, entryGauges,
+    { navigation: value => entryOutcomes[value] }, ['expected_url']);
+  if (entry) {
+    summary[`${__ENV.K6_SUMMARY_PATH}.entry.json`] = JSON.stringify({
+      case: 'auth-oauth-browser', run_id: __ENV.K6_RUN_ID, ...entry,
+    });
+  }
   const logout = observationSummary(data, logoutGauges,
     { phase: (value) => logoutPhaseNames[value] }, ['no_store']);
   if (logout) {

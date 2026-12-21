@@ -63,6 +63,17 @@ class EnvoyIngressTests(unittest.TestCase):
 
 
 class SanResponseTests(unittest.TestCase):
+    def test_editor_observation_accepts_only_status_and_fixed_boolean_flags(self):
+        run = "a" * 32
+        case = c.evidence.CUSTODY_CASE
+        observation = dict(status=403, empty=True, no_store=True, tokenless=False, content_free=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "summary.json.editor.json"
+            for change in ({}, {"run_id": "stale"}, {"status": True}, {"empty": 1},
+                           {"tokenless": "false"}, {"body": "private"}, {"content_free": 1}):
+                path.write_text(json.dumps(dict(case=case, run_id=run) | observation | change))
+                self.assertEqual(c.read_editor_observation(path, run, case), None if change else observation)
+
     def test_only_run_bound_closed_response_data_is_retained(self):
         run = "a" * 32
         case = "auth-envoy-san-good"

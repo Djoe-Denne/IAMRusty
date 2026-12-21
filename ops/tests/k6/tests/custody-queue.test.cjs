@@ -29,8 +29,11 @@ test('an invalid custody receipt fails once and projects only its HTTP status', 
 });
 
 test('only the foreign project permission guard may return an empty 403', async () => {
+  const observations = [];
   const editor = vm.runInNewContext(`${editorSource}\neditor`, {
     projectRoot: '/manifesto/api/projects',
+    editorGauges: {},
+    recordObservation: (_, result) => observations.push({ ...result }),
     noStore: response => response.private,
     json: response => { try { return JSON.parse(response.body); } catch { return null; } },
     tokenless: response => response.body === '{"error":"denied"}',
@@ -44,6 +47,10 @@ test('only the foreign project permission guard may return an empty 403', async 
   for (const change of [{ status: 401 }, { private: false }, { body: 'invalid' }, { body: '{"token":"synthetic"}' }]) {
     await assert.rejects(check('foreign-editor-denied', { ...denied, ...change }));
   }
+  assert.equal(observations.length, 5);
+  assert.deepEqual(observations.at(-1), {
+    status: 403, empty: false, no_store: true, tokenless: false, content_free: true,
+  });
 });
 
 test('both platform modes require their own message, search and processing controls', async () => {

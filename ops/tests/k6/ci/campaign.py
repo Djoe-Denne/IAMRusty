@@ -257,6 +257,22 @@ def read_cutoff_observation(path, run_id, case):
     return value
 
 
+def read_entry_observation(path, run_id, case):
+    value = read_response_receipt(path, run_id, case, {"navigation", "expected_url"})
+    outcomes = ("response", "timeout", "certificate", "connection", "protocol", "other")
+    if value is None or value["navigation"] not in outcomes or type(value["expected_url"]) is not bool:
+        return None
+    return value
+
+
+def read_editor_observation(path, run_id, case):
+    flags = {"empty", "no_store", "tokenless", "content_free"}
+    value = read_response_receipt(path, run_id, case, flags)
+    if value is None or any(type(value[key]) is not bool for key in flags):
+        return None
+    return value
+
+
 def read_oauth_logout_observation(path, run_id, case):
     """Project only the last bounded OAuth logout status and cache directive."""
     fields = {"phase", "no_store"}
@@ -864,6 +880,10 @@ class Campaign:
                         output / "private/summary.json.custody.json", self.state["run_id"], case, set())
                     if invalid is not None:
                         process["custody_invalid_status"] = invalid["status"]
+                    editor = read_editor_observation(
+                        output / "private/summary.json.editor.json", self.state["run_id"], case)
+                    if editor is not None:
+                        process["editor_observation"] = editor
                 if case == evidence.AD_CASE and child.cleanup is True:
                     process["domain_readiness"] = read_domain_readiness(
                         output / "private/summary.json.domain.json", self.state["run_id"])
@@ -874,6 +894,10 @@ class Campaign:
                     if observed is not None:
                         process["san_response"] = observed
                 if case == "auth-oauth-browser" and child.cleanup is True:
+                    entry = read_entry_observation(
+                        output / "private/summary.json.entry.json", self.state["run_id"], case)
+                    if entry is not None:
+                        process["entry_observation"] = entry
                     observation = read_oauth_logout_observation(
                         output / "private/summary.json.logout.json", self.state["run_id"], case)
                     if observation is not None:
