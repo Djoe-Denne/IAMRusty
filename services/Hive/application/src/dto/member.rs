@@ -11,19 +11,25 @@ use crate::dto::{role::MemberRole, PaginationResponse};
 
 /// DTO for adding a member to an organization
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct AddMemberRequest {
     pub user_id: Uuid,
     /// Defaults only to the verified actor's exact authority.
     #[serde(default)]
+    #[validate(length(max = 256))]
     pub issuer: Option<String>,
+    #[validate(length(max = 64), nested)]
     pub roles: Vec<MemberRole>,
 }
 
 /// DTO for updating a member's role or status
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateMemberRolesRequest {
     #[serde(default)]
+    #[validate(length(max = 256))]
     pub issuer: Option<String>,
+    #[validate(length(max = 64), nested)]
     pub roles: Vec<MemberRole>,
 }
 

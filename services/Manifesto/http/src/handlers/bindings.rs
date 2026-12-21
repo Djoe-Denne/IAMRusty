@@ -18,6 +18,7 @@ use crate::error::{error_mapper, HttpError};
 
 /// Optional end-user id for membership intersection. Never taken from the JWT.
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BindingGrantSnapshotQuery {
     /// End-user principal to include in the snapshot. Omitted for background callers.
     pub principal: Option<Uuid>,

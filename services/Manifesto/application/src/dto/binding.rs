@@ -56,6 +56,7 @@ pub struct BindingGrantSnapshotResponse {
 
 /// Write or revoke a consented capability on a binding.
 #[derive(Debug, Clone, Serialize, Deserialize, Validate, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertBindingConsentRequest {
     /// Capability name (`project.read`, `storage.kv.read`, …).
     #[validate(length(min = 1, max = 100))]

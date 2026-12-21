@@ -10,7 +10,7 @@ use hive_application::{
     RotateOrganizationSignerCommand, TestOrganizationSignerCommand,
 };
 use rustycog::command::CommandContext;
-use rustycog::http::{AppState, AuthPrincipal};
+use rustycog::http::{AppState, AuthPrincipal, ValidatedJson};
 use rustycog::permission::ResourceId;
 
 use crate::error::HttpError;
@@ -45,7 +45,7 @@ pub async fn configure_organization_signer(
     State(state): State<AppState>,
     Path(organization_id): Path<ResourceId>,
     auth_user: AuthPrincipal,
-    Json(request): Json<ConfigureOrganizationSignerHttpRequest>,
+    ValidatedJson(request): ValidatedJson<ConfigureOrganizationSignerHttpRequest>,
 ) -> Result<Json<OrganizationSignerHttpResponse>, HttpError> {
     let command = ConfigureOrganizationSignerCommand::new(
         organization_id.id(),

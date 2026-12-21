@@ -10,11 +10,23 @@ use crate::dto::PaginationResponse;
 // =============================================================================
 
 /// DTO for starting a sync job
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartSyncJobRequest {
     pub external_link_id: Uuid,
     pub job_type: String, // "full_sync", "incremental_sync", "members_only"
     pub options: Option<serde_json::Value>,
+}
+
+impl Validate for StartSyncJobRequest {
+    fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        if self.job_type.chars().count() > 64 {
+            let mut errors = validator::ValidationErrors::new();
+            errors.add("job_type", validator::ValidationError::new("length"));
+            return Err(errors);
+        }
+        super::common::validate_options([("options", self.options.as_ref())])
+    }
 }
 
 // =============================================================================

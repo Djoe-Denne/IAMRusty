@@ -46,19 +46,22 @@ fn map_iam_signer_error(operation: &str, error: &DomainError) -> CommandError {
 
 /// HTTP/DTO request for configuring an org signer (no secrets in Hive events).
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigureOrganizationSignerHttpRequest {
-    #[validate(length(min = 1))]
+    #[validate(length(min = 1, max = 64))]
     pub provider_type: String,
-    #[validate(length(min = 1))]
+    #[validate(length(min = 1, max = 1024))]
     pub provider_key_ref: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_key_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[validate(length(max = 1024))]
     pub credential_ref: Option<String>,
-    #[validate(length(min = 1))]
+    #[validate(length(min = 1, max = 16384))]
     pub public_key: String,
     /// Ignored: Hive overwrites with `Organization.slug` from the database.
     #[serde(default)]
+    #[validate(length(max = 100))]
     pub org_slug: String,
 }
 

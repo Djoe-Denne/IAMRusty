@@ -92,6 +92,7 @@ SHARD_ASSIGNMENTS = {
         BROWSER_SIGNUP_CASE,
         evidence.LINK_EMAIL_CASE,
         *PROFILE_CASES,
+        "iam-request-shape",
     )),
     "browser-protection": frozenset((
         "auth-browser-totp",

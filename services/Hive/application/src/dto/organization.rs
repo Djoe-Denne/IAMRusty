@@ -29,28 +29,43 @@ pub struct CreateOrganizationRequest {
     #[validate(length(max = 1000, message = "Description cannot exceed 1000 characters"))]
     pub description: Option<String>,
 
-    #[validate(url(message = "Avatar URL must be a valid URL"))]
+    #[validate(length(max = 2048), url(message = "Avatar URL must be a valid URL"))]
     pub avatar_url: Option<String>,
 }
 
 /// DTO for updating an organization
-#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateOrganizationRequest {
-    #[validate(length(
-        min = 1,
-        max = 255,
-        message = "Name must be between 1 and 255 characters"
-    ))]
     pub name: Option<String>,
-
-    #[validate(length(max = 1000, message = "Description cannot exceed 1000 characters"))]
     pub description: Option<String>,
-
-    #[validate(url(message = "Avatar URL must be a valid URL"))]
     pub avatar_url: Option<String>,
-
     pub settings: Option<Value>,
+}
+
+impl Validate for UpdateOrganizationRequest {
+    fn validate(&self) -> Result<(), validator::ValidationErrors> {
+        #[derive(Validate)]
+        struct Metadata<'a> {
+            #[validate(length(
+                min = 1,
+                max = 255,
+                message = "Name must be between 1 and 255 characters"
+            ))]
+            name: Option<&'a str>,
+            #[validate(length(max = 1000, message = "Description cannot exceed 1000 characters"))]
+            description: Option<&'a str>,
+            #[validate(length(max = 2048), url(message = "Avatar URL must be a valid URL"))]
+            avatar_url: Option<&'a str>,
+        }
+        Metadata {
+            name: self.name.as_deref(),
+            description: self.description.as_deref(),
+            avatar_url: self.avatar_url.as_deref(),
+        }
+        .validate()?;
+        super::common::validate_options([("settings", self.settings.as_ref())])
+    }
 }
 
 /// DTO for organization response
@@ -82,8 +97,13 @@ pub struct OrganizationListResponse {
 
 /// DTO for organization search request
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct OrganizationSearchRequest {
-    #[validate(length(min = 1, message = "Search term cannot be empty"))]
+    #[validate(length(
+        min = 1,
+        max = 256,
+        message = "Search term must contain 1 to 256 characters"
+    ))]
     pub query: String,
 
     #[validate(range(min = 1, max = 100, message = "Page size must be between 1 and 100"))]
@@ -92,6 +112,7 @@ pub struct OrganizationSearchRequest {
     /// Organization listing and search use zero-based page numbers.
     pub page: Option<u32>,
 
+    #[validate(length(max = 256))]
     pub role_filter: Option<String>,
 }
 

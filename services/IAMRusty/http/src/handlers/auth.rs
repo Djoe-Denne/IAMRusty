@@ -26,7 +26,8 @@ use std::sync::Arc;
 use tracing::{debug, error};
 use validator::Validate;
 
-/// OAuth callback query parameters.
+/// The provider's authorization response may include unrecognized extension
+/// parameters (RFC 6749 §4.1.2). Only the declared fields reach the use case.
 #[derive(Deserialize, Validate)]
 pub struct OAuthCallbackQuery {
     #[validate(length(max = 1000, message = "Authorization code is too long"))]
@@ -46,6 +47,7 @@ impl std::fmt::Debug for OAuthCallbackQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderPath {
     pub provider_name: String,
 }
@@ -297,6 +299,7 @@ pub async fn oauth_signup_callback(
 }
 
 #[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct VerifyEmailQuery {
     #[validate(custom(
         function = "crate::validation::validate_email_format",
@@ -317,6 +320,7 @@ impl std::fmt::Debug for VerifyEmailQuery {
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ResendVerificationEmailRequest {
     #[validate(custom(
         function = "crate::validation::validate_email_format",
@@ -399,6 +403,7 @@ pub async fn jwks(State(state): State<AppState>) -> Result<Json<JwkSet>, AuthErr
 }
 
 #[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct CheckUsernameQuery {
     #[validate(length(
         min = 3,
@@ -546,6 +551,18 @@ pub async fn revoke_provider_token(
 #[cfg(test)]
 mod tests {
     use super::{InternalProviderTokenResponse, OAuthCallbackQuery};
+
+    #[test]
+    fn callback_ignores_response_extensions_and_rejects_repeated_state() {
+        let parse = |uri: &str| {
+            axum::extract::Query::<OAuthCallbackQuery>::try_from_uri(&uri.parse().unwrap())
+        };
+        let axum::extract::Query(query) =
+            parse("/callback?state=bound&code=ok&extension=x").unwrap();
+        assert_eq!(query.state.as_deref(), Some("bound"));
+        assert_eq!(query.code.as_deref(), Some("ok"));
+        assert!(parse("/callback?state=first&state=second&code=ok").is_err());
+    }
 
     #[test]
     fn debug_omits_external_provider_credentials() {

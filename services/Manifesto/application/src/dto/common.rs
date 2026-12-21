@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Pagination request parameters
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, validator::Validate)]
+#[serde(deny_unknown_fields)]
 pub struct PaginationRequest {
+    #[validate(length(max = 1024))]
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }

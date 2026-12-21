@@ -59,12 +59,17 @@ pub async fn private_project_content(
         .map_err(error_mapper)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, validator::Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectQueryParams {
+    #[validate(length(max = 32))]
     pub owner_type: Option<String>,
     pub owner_id: Option<Uuid>,
+    #[validate(length(max = 64))]
     pub status: Option<String>,
+    #[validate(length(max = 256))]
     pub search: Option<String>,
+    #[validate(length(max = 1024))]
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
@@ -229,6 +234,9 @@ pub async fn list_projects(
     auth_user: OptionalAuthPrincipal,
     Query(params): Query<ProjectQueryParams>,
 ) -> Result<Json<ProjectListResponse>, HttpError> {
+    validator::Validate::validate(&params).map_err(|_| HttpError::Validation {
+        message: "Invalid project query".into(),
+    })?;
     tracing::info!("Listing projects");
 
     let (user_id, context) = super::public_read_identity(&auth_user);

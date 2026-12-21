@@ -602,7 +602,9 @@ bridge test does not qualify the IAM enterprise sign-in journey.
   supplies the length. The published check contains no assertion contents.
 - `browser-account`: publishes the `auth-browser-signup-setup` case receipt,
   then runs `auth-provider-link-email`, `auth-profile-email-request`,
-  and `auth-profile-email-confirm`.
+  and `auth-profile-email-confirm`. Finally `iam-request-shape` checks
+  that an ordinary recovery request is acknowledged and that adding an
+  undeclared field is rejected without reflecting inputs.
 - `browser-protection`: `auth-browser-totp`, `auth-browser-password-binding`
   and `auth-browser-recovery-cutoff`. This shard owns the `password_binding` writer checks.
 - `enterprise-custody`: `auth-browser-logout`, `auth-work-organizations` and

@@ -15,6 +15,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemberPrincipalQuery {
     pub issuer: Option<String>,
 }
@@ -94,6 +95,7 @@ pub async fn list_members(
     actor: AuthPrincipal,
     Query(pagination): Query<PaginationRequest>,
 ) -> Result<Json<MemberListResponse>, HttpError> {
+    crate::validate_query_params(&pagination)?;
     let command = ListMembersCommand::new(
         organization_id.id(),
         pagination,

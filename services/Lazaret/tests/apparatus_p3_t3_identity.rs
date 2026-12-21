@@ -338,6 +338,52 @@ async fn t3_csr_isca_rejected() {
 }
 
 #[tokio::test]
+async fn t3_http_enroll_checks_byte_limits_before_snapshot_lookup() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct SnapshotCounter(AtomicUsize);
+
+    #[async_trait]
+    impl BindingGrantSnapshotPort for SnapshotCounter {
+        async fn fetch(
+            &self,
+            _project: Uuid,
+            _binding: Uuid,
+            _principal: Option<Uuid>,
+        ) -> Result<BindingGrantSnapshot, GrantFetchError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(GrantFetchError::Transport("fixture".to_owned()))
+        }
+    }
+
+    let snapshots = Arc::new(SnapshotCounter::default());
+    let identity = identity_service_from_snapshots(snapshots.clone());
+    let invoke = invoke_stub(identity.clone());
+    let server = axum_test::TestServer::new(create_router(app_state(), identity, invoke)).unwrap();
+    let mut body = serde_json::json!({
+        "csr_pem": "x".repeat(16_384), "release": "é".repeat(128),
+        "instance": Uuid::new_v4(), "binding": Uuid::new_v4(),
+        "generation": 1, "grant_revision": 1, "project_id": Uuid::new_v4()
+    });
+    let admitted = server.post("/enroll").json(&body).await;
+    assert_eq!(admitted.status_code(), StatusCode::BAD_GATEWAY);
+    assert_eq!(snapshots.0.load(Ordering::SeqCst), 1);
+    for field in ["csr_pem", "release"] {
+        let original = body[field].take();
+        body[field] = format!("{}x", original.as_str().unwrap()).into();
+        let rejected = server.post("/enroll").json(&body).await;
+        assert_eq!(rejected.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            rejected.json::<serde_json::Value>()["error"],
+            "invalid enroll body"
+        );
+        assert_eq!(snapshots.0.load(Ordering::SeqCst), 1);
+        body[field] = original;
+    }
+}
+
+#[tokio::test]
 #[serial_test::serial]
 async fn t3_http_enroll_consults_snapshot() {
     let project_id = Uuid::new_v4();

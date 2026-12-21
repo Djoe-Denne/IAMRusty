@@ -30,6 +30,17 @@ struct PostgresReplica {
 }
 
 impl PostgresReplica {
+    fn new(options: PgConnectOptions, configured_generation: Uuid) -> Self {
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(Duration::from_millis(150))
+            .connect_lazy_with(rustycog::db::runtime_postgres_options(options));
+        Self {
+            pool,
+            configured_generation,
+        }
+    }
+
     async fn ready_generation(&self) -> Option<Uuid> {
         sqlx::query_scalar(
             "SELECT generation FROM public.iam_session_liveness_ready WHERE configured_generation = $1",
@@ -164,15 +175,8 @@ impl ReplicaRuntime {
             .and_then(|value| Uuid::parse_str(&value).ok())
             .ok_or("missing or invalid replica generation")?;
         let checkpoint = CheckpointClient::from_env()?;
-        let pool = PgPoolOptions::new()
-            .max_connections(4)
-            .acquire_timeout(Duration::from_millis(150))
-            .connect_lazy_with(options);
         Ok(Some(Self {
-            replica: Arc::new(PostgresReplica {
-                pool,
-                configured_generation,
-            }),
+            replica: Arc::new(PostgresReplica::new(options, configured_generation)),
             checkpoint,
         }))
     }
@@ -297,7 +301,22 @@ fn tls_file(variable: &str) -> Result<Option<Vec<u8>>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::build_iam_https_client;
+    use super::{build_iam_https_client, PgSslMode, PostgresReplica, Uuid};
+
+    #[tokio::test]
+    async fn admission_replica_preserves_tls_and_bounds_postgres_work() {
+        let options = "postgres://localhost/fixture?sslmode=verify-full&application_name=admission"
+            .parse()
+            .unwrap();
+        let replica = PostgresReplica::new(options, Uuid::new_v4());
+        let startup = replica.pool.connect_options();
+        assert_eq!(startup.get_application_name(), Some("admission"));
+        assert!(matches!(startup.get_ssl_mode(), PgSslMode::VerifyFull));
+        assert!(startup
+            .get_options()
+            .unwrap_or_default()
+            .ends_with("-c statement_timeout=3s -c idle_in_transaction_session_timeout=5s"));
+    }
 
     #[test]
     fn reserved_fallback_rejects_an_empty_ca_bundle() {

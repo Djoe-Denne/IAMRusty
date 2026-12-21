@@ -68,6 +68,16 @@ mod provisioning_claims {
     async fn exercise(lab: &mut Lab) -> Result<()> {
         let writer = lab.writer().await?;
         let first = Store::connect(&writer).await?;
+        let runtime = first.readiness_connection();
+        let limits: (String, String) = sqlx::query_as(
+            "SELECT current_setting('statement_timeout'), current_setting('idle_in_transaction_session_timeout')",
+        )
+        .fetch_one(runtime.get_postgres_connection_pool())
+        .await?;
+        ensure!(
+            limits.0 == "3s" && limits.1 == "5s",
+            "unexpected runtime limits"
+        );
         let second = Store::connect(&writer).await?;
         let pool = PgPool::connect(&writer).await?;
         let subject = Uuid::new_v4();

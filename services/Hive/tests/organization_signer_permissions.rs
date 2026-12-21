@@ -70,23 +70,28 @@ async fn signer_writer_snapshot(
         [organization.into()])).await.unwrap().unwrap().try_get("", "state").unwrap()
 }
 
-#[tokio::test]
-#[serial]
-async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() {
-    use rustycog::{
-        config::{AuthConfig, JwtAuthConfig},
-        permission::{PrincipalPolicy, PrincipalRef},
-    };
-    let platform_issuer = common::PLATFORM_ISSUER;
-    let org1 = RecognizedAuthority::new("https://org1.example/iam", Uuid::new_v4());
-    let org2 = RecognizedAuthority::new("https://org2.example/iam", Uuid::new_v4());
+fn signer_configure_body(key_ref: &str, other_slug: &str) -> serde_json::Value {
+    serde_json::json!({
+        "provider_type": "pem_file",
+        "provider_key_ref": key_ref,
+        "provider_key_version": 7,
+        "public_key": rustycog::testing::http::jwt::test_rs256_public_pem(),
+        "org_slug": other_slug,
+    })
+}
+
+async fn setup_multi_authority_auth(
+    platform_issuer: &str,
+    authorities: &[&RecognizedAuthority; 2],
+    same_sub: Uuid,
+) -> (MockServerFixture, rustycog::config::AuthConfig, [String; 2]) {
+    use rustycog::config::{AuthConfig, JwtAuthConfig};
     let jwks = MockServerFixture::isolated().await;
     Mock::given(wiremock::matchers::method("GET"))
         .and(wiremock::matchers::path("/jwks"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"keys": [org1.jwk, org2.jwk]})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "keys": [authorities[0].jwk, authorities[1].jwk]
+        })))
         .mount(&jwks.server())
         .await;
     let auth = AuthConfig {
@@ -101,15 +106,7 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
         },
         ..Default::default()
     };
-    let same_sub = Uuid::new_v4();
-    let authorities = [&org1, &org2];
     let tokens = authorities.map(|authority| authority.token(same_sub));
-    let policy = PrincipalPolicy::new(platform_issuer, false).unwrap();
-    let subject_for = |issuer| {
-        Subject::from_principal(PrincipalRef::new(issuer, same_sub).unwrap(), &policy).unwrap()
-    };
-    let platform_subject = subject_for(platform_issuer);
-    let subjects = authorities.map(|authority| subject_for(authority.issuer.as_str()));
     // Recognition is positive and independent of permissions. A 401 must never
     // masquerade as a successful collision denial.
     let verifier = rustycog::http::UserIdExtractor::new(auth.clone()).unwrap();
@@ -121,6 +118,26 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
         assert_eq!(principal.sub, same_sub);
         assert_eq!(principal.iss, authority.issuer);
     }
+    (jwks, auth, tokens)
+}
+
+#[tokio::test]
+#[serial]
+async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() {
+    use rustycog::permission::{PrincipalPolicy, PrincipalRef};
+    let platform_issuer = common::PLATFORM_ISSUER;
+    let org1 = RecognizedAuthority::new("https://org1.example/iam", Uuid::new_v4());
+    let org2 = RecognizedAuthority::new("https://org2.example/iam", Uuid::new_v4());
+    let same_sub = Uuid::new_v4();
+    let authorities = [&org1, &org2];
+    let (_jwks, auth, tokens) =
+        setup_multi_authority_auth(platform_issuer, &authorities, same_sub).await;
+    let policy = PrincipalPolicy::new(platform_issuer, false).unwrap();
+    let subject_for = |issuer| {
+        Subject::from_principal(PrincipalRef::new(issuer, same_sub).unwrap(), &policy).unwrap()
+    };
+    let platform_subject = subject_for(platform_issuer);
+    let subjects = authorities.map(|authority| subject_for(authority.issuer.as_str()));
     let iam = IamSignerMockService::new().await;
     let (fixture, base, client, openfga, _) = Box::pin(
         common::setup_test_server_with_auth_and_iam(iam.config(), Some(auth)),
@@ -137,11 +154,7 @@ async fn recognized_same_sub_distinct_issuers_do_not_share_organization_admin() 
         let resource = ResourceRef::new("organization", organization.id);
         let endpoint = format!("{base}/api/organizations/{}/signer/configure", organization.id);
         let browser_endpoint = format!("{browser_base}/api/organizations/{}/signer/configure", organization.id);
-        let body = serde_json::json!({
-            "provider_type": "pem_file", "provider_key_ref": format!("{}/fixture.pem", organization.id),
-            "provider_key_version": 7, "public_key": rustycog::testing::http::jwt::test_rs256_public_pem(),
-            "organization_id": other.id, "org_slug": other.slug,
-        });
+        let body = signer_configure_body(&format!("{}/fixture.pem", organization.id), &other.slug);
         iam.configure(organization.id, Uuid::new_v4(), platform_issuer).await;
         openfga.allow(platform_subject, Permission::Admin, resource).await.unwrap();
         let positive = browser_client.post(&browser_endpoint).browser_as(same_sub).json(&body).send().await.unwrap();
@@ -269,6 +282,102 @@ async fn with_cleanup<T>(fixture: &HiveTestFixture, body: impl Future<Output = T
     }
 }
 
+async fn assert_configure_scope_boundaries(
+    client: &reqwest::Client,
+    openfga: &common::TestOpenFga,
+    iam: &IamSignerMockService,
+    base: &str,
+    ids: (Uuid, Uuid, Uuid),
+    body: &serde_json::Value,
+    expected_rpcs: usize,
+) {
+    let (owner, org_id, other_id) = ids;
+    let endpoint = format!("{base}/api/organizations/{org_id}/signer/configure");
+    let other_endpoint = format!("{base}/api/organizations/{other_id}/signer/configure");
+    openfga
+        .deny(
+            common::browser_subject(owner),
+            Permission::Admin,
+            ResourceRef::new("organization", other_id),
+        )
+        .await
+        .expect("other organization remains DENY");
+    assert_eq!(
+        client
+            .post(other_endpoint)
+            .browser_as(owner)
+            .json(body)
+            .send()
+            .await
+            .expect("cross-org authorization")
+            .status(),
+        403
+    );
+    assert_eq!(
+        iam.received_requests().await.len(),
+        expected_rpcs,
+        "Admin on A cannot configure B"
+    );
+    openfga
+        .deny(
+            common::browser_subject(owner),
+            Permission::Admin,
+            ResourceRef::new("organization", org_id),
+        )
+        .await
+        .expect("revoke exact grant");
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .browser_as(owner)
+            .json(body)
+            .send()
+            .await
+            .expect("revoked Admin denial")
+            .status(),
+        403
+    );
+    assert_eq!(
+        iam.received_requests().await.len(),
+        expected_rpcs,
+        "revocation must deny before RPC again"
+    );
+}
+
+async fn assert_outbound_signer_request(
+    iam: &IamSignerMockService,
+    org_id: Uuid,
+    org_slug: &str,
+    key_ref: &str,
+    expected_public_key: &serde_json::Value,
+    expected_count: usize,
+) {
+    let requests = iam.received_requests().await;
+    assert_eq!(requests.len(), expected_count);
+    let sent = requests.last().expect("positive outbound RPC");
+    assert_eq!(sent.method.as_str(), "POST");
+    assert_eq!(
+        sent.url.path(),
+        format!("/iam/internal/organizations/{org_id}/signer/configure")
+    );
+    let sent_body: serde_json::Value =
+        serde_json::from_slice(&sent.body).expect("typed outbound body");
+    assert_eq!(
+        sent_body["org_slug"], org_slug,
+        "database slug must replace caller-controlled other-organization slug"
+    );
+    assert_eq!(sent_body["provider_key_ref"], key_ref);
+    assert_eq!(
+        sent_body["provider_key_version"], 7,
+        "HTTP/command/outbound retain the explicit version"
+    );
+    assert_eq!(sent_body["public_key"], *expected_public_key);
+    assert!(
+        sent_body.get("organization_id").is_none(),
+        "target comes from the authorized path, never arbitrary JSON"
+    );
+}
+
 #[tokio::test]
 #[serial]
 async fn configure_requires_admin_on_the_exact_organization_before_any_iam_rpc() {
@@ -291,16 +400,10 @@ async fn configure_requires_admin_on_the_exact_organization_before_any_iam_rpc()
             auth.jwt.platform_issuer.as_deref(),
             Some(common::PLATFORM_ISSUER)
         );
-        assert!(
-            !auth.mesh.trusted_gateway_san.is_empty(),
-            "browser requests must cross the actual mTLS gateway boundary"
-        );
+        assert_ne!(auth.mesh.trusted_gateway_san, "");
         let endpoint = format!("{base}/api/organizations/{}/signer/configure", org.id);
         let key_ref = format!("{}/fixture.pem", org.id);
-        let body = serde_json::json!({"provider_type":"pem_file","provider_key_ref":key_ref,
-            "provider_key_version":7,
-            "public_key":rustycog::testing::http::jwt::test_rs256_public_pem(),
-            "org_slug":other.slug,"organization_id":other.id});
+        let body = signer_configure_body(&key_ref, &other.slug);
         openfga
             .deny(
                 common::browser_subject(owner),
@@ -317,16 +420,8 @@ async fn configure_requires_admin_on_the_exact_organization_before_any_iam_rpc()
             .send()
             .await
             .expect("real denied configure request");
-        assert_eq!(
-            denied.status(),
-            403,
-            "a genuine authenticated member without Admin must be denied"
-        );
-        assert_eq!(
-            iam.received_requests().await.len(),
-            baseline,
-            "Admin DENY must precede every outbound IAM call"
-        );
+        assert_eq!(denied.status(), 403);
+        assert_eq!(iam.received_requests().await.len(), baseline);
         let profile = Uuid::new_v4();
         let issuer = format!("https://issuer.example/organizations/{}", org.slug);
         iam.configure(org.id, profile, &issuer).await;
@@ -338,6 +433,17 @@ async fn configure_requires_admin_on_the_exact_organization_before_any_iam_rpc()
             )
             .await
             .expect("ALLOW exact Admin organization tuple");
+        let mut with_unknown = body.clone();
+        with_unknown["organization_id"] = serde_json::json!(other.id);
+        let rejected = client
+            .post(&endpoint)
+            .browser_as(owner)
+            .json(&with_unknown)
+            .send()
+            .await
+            .expect("unknown field request");
+        assert_eq!(rejected.status(), 422);
+        assert_eq!(iam.received_requests().await.len(), baseline);
         let allowed = client
             .post(&endpoint)
             .browser_as(owner)
@@ -349,79 +455,25 @@ async fn configure_requires_admin_on_the_exact_organization_before_any_iam_rpc()
         let allowed: serde_json::Value = allowed.json().await.expect("configure response");
         assert_eq!(allowed["signing_profile_id"], profile.to_string());
         assert_eq!(allowed["issuer"], issuer);
-        let requests = iam.received_requests().await;
-        assert_eq!(requests.len(), baseline + 1);
-        let sent = requests.last().expect("positive outbound RPC");
-        assert_eq!(sent.method.as_str(), "POST");
-        assert_eq!(
-            sent.url.path(),
-            format!("/iam/internal/organizations/{}/signer/configure", org.id)
-        );
-        let sent_body: serde_json::Value =
-            serde_json::from_slice(&sent.body).expect("typed outbound body");
-        assert_eq!(
-            sent_body["org_slug"], org.slug,
-            "database slug must replace caller-controlled other-organization slug"
-        );
-        assert_eq!(sent_body["provider_key_ref"], key_ref);
-        assert_eq!(
-            sent_body["provider_key_version"], 7,
-            "HTTP/command/outbound retain the explicit version"
-        );
-        assert_eq!(sent_body["public_key"], body["public_key"]);
-        assert!(
-            sent_body.get("organization_id").is_none(),
-            "target comes from the authorized path, never arbitrary JSON"
-        );
-        let other_endpoint = format!("{base}/api/organizations/{}/signer/configure", other.id);
-        openfga
-            .deny(
-                common::browser_subject(owner),
-                Permission::Admin,
-                ResourceRef::new("organization", other.id),
-            )
-            .await
-            .expect("other organization remains DENY");
-        assert_eq!(
-            client
-                .post(other_endpoint)
-                .browser_as(owner)
-                .json(&body)
-                .send()
-                .await
-                .expect("cross-org authorization")
-                .status(),
-            403
-        );
-        assert_eq!(
-            iam.received_requests().await.len(),
+        assert_outbound_signer_request(
+            &iam,
+            org.id,
+            &org.slug,
+            &key_ref,
+            &body["public_key"],
             baseline + 1,
-            "Admin on A cannot configure B"
-        );
-        openfga
-            .deny(
-                common::browser_subject(owner),
-                Permission::Admin,
-                ResourceRef::new("organization", org.id),
-            )
-            .await
-            .expect("revoke exact grant");
-        assert_eq!(
-            client
-                .post(&endpoint)
-                .browser_as(owner)
-                .json(&body)
-                .send()
-                .await
-                .expect("revoked Admin denial")
-                .status(),
-            403
-        );
-        assert_eq!(
-            iam.received_requests().await.len(),
+        )
+        .await;
+        assert_configure_scope_boundaries(
+            &client,
+            &openfga,
+            &iam,
+            &base,
+            (owner, org.id, other.id),
+            &body,
             baseline + 1,
-            "revocation must deny before RPC again"
-        );
+        )
+        .await;
     })
     .await;
 }

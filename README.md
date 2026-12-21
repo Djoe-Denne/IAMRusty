@@ -125,6 +125,8 @@ is for the automatic `master` campaign, separate from PR runs and code coverage.
 - [Handbook](docs/README.md) and [architecture decisions](docs/adr/README.md)
 - [Repository security](docs/guides/repository-security.md) and
   [development conventions](AGENTS.md)
+- [Request and database limits](docs/contracts/request-limits.md): how to
+  correct an oversized or unrecognized field and interpret a database timeout.
 - [Product story workflow](docs/guides/product-story-workflow.md): work through
   examples before inspecting implementation, then capture approved stories in
   Backlog.md. The same story files are readable through Obsidian and QMD.
