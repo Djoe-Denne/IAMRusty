@@ -132,3 +132,82 @@ fn short_delivery_window_cannot_outlive_the_link_or_restart_on_replay() {
         )
         .is_err());
 }
+
+#[test]
+fn opening_key_reads_valid_file_and_rejects_bad_paths_keys_and_bindings() {
+    let (sender, encoded) = test_pair();
+    let dir = std::env::temp_dir().join(format!("delivery-envelope-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let valid_path = dir.join("key.b64");
+    std::fs::write(&valid_path, format!("{encoded}\n")).unwrap();
+    let loaded = OpeningKey::read(&valid_path).unwrap();
+    assert_eq!(loaded.public_key().to_base64(), sender.to_base64());
+
+    let oversized_path = dir.join("oversized.b64");
+    std::fs::write(&oversized_path, "A".repeat(64)).unwrap();
+    assert!(OpeningKey::read(&oversized_path).is_err());
+    assert!(OpeningKey::read(&dir).is_err());
+    assert!(OpeningKey::read(&dir.join("missing.b64")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let all_zeros = URL_SAFE_NO_PAD.encode([0u8; 32]);
+    assert!(SealingKey::from_base64(&all_zeros).is_err());
+
+    let valid = binding();
+    for bad in [
+        Binding {
+            event_id: Uuid::nil(),
+            ..valid
+        },
+        Binding {
+            aggregate_id: Uuid::nil(),
+            ..valid
+        },
+        Binding {
+            invitation_id: None,
+            ..valid
+        },
+        Binding {
+            purpose: Purpose::PasswordReset,
+            invitation_id: Some(Uuid::new_v4()),
+            ..valid
+        },
+        Binding {
+            recipient: "invalid-address",
+            ..valid
+        },
+        Binding {
+            recipient: "bad space@example.test",
+            ..valid
+        },
+    ] {
+        assert!(sender.seal(&bad, CAPABILITY).is_err());
+    }
+}
+
+#[test]
+fn fixture_key_and_open_fixture_roundtrip_and_reject_invalid_payloads() {
+    let context = binding();
+    let envelope = fixture_key()
+        .public_key()
+        .seal(&context, CAPABILITY)
+        .unwrap();
+    let payload = serde_json::json!({
+        "data": {
+            "event_id": context.event_id,
+            "aggregate_id": context.aggregate_id,
+            "invitation_id": context.invitation_id,
+            "email": context.recipient,
+            "expires_at": context.expires_at,
+            "delivery": envelope,
+        }
+    });
+    assert_eq!(
+        open_fixture(&payload, Purpose::Invitation)
+            .unwrap()
+            .as_str(),
+        CAPABILITY
+    );
+    assert!(open_fixture(&payload, Purpose::PasswordReset).is_err());
+    assert!(open_fixture(&serde_json::json!({"data": {}}), Purpose::Invitation).is_err());
+}

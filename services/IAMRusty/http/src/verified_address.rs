@@ -205,4 +205,149 @@ mod tests {
             StatusCode::FORBIDDEN
         );
     }
+
+    struct FixedAuthority(Result<bool, AddressLookupUnavailable>);
+
+    #[async_trait::async_trait]
+    impl VerifiedAddressAuthority for FixedAuthority {
+        async fn owns(&self, _: &PrincipalRef, _: &str) -> Result<bool, AddressLookupUnavailable> {
+            self.0
+        }
+    }
+
+    fn peer_cert(sans: Vec<String>, lifetime_secs: u64) -> PeerClientCertificate {
+        let mut params = rcgen::CertificateParams::new(sans).unwrap();
+        let start = std::time::SystemTime::now() - Duration::from_secs(60);
+        params.not_before = start.into();
+        params.not_after = (start + Duration::from_secs(lifetime_secs)).into();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        PeerClientCertificate {
+            der: cert.der().to_vec(),
+        }
+    }
+
+    fn enabled_check(authority: Arc<dyn VerifiedAddressAuthority>) -> AddressCheck {
+        let mut config = AppConfig {
+            verified_address_hive_san: Some("hive-address".into()),
+            ..AppConfig::default()
+        };
+        config.server.tls_enabled = true;
+        config.server.tls_client_ca_path = "synthetic-ca".into();
+        config.auth.mesh.trusted_gateway_san = "envoy-mesh".into();
+        AddressCheck::new(&config, authority).unwrap()
+    }
+
+    fn signed_request(
+        uri: &str,
+        cert: PeerClientCertificate,
+        body: &serde_json::Value,
+    ) -> axum::http::Request<Body> {
+        let mut req = axum::http::Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(cert);
+        req
+    }
+
+    #[test]
+    fn matches_peer_validates_der_lifetime_and_san() {
+        assert!(!matches_peer(&vec![0u8; 16 * 1024 + 1], "hive-address"));
+        assert!(!matches_peer(b"not-a-certificate", "hive-address"));
+        assert!(!matches_peer(&peer_cert(vec![], 1800).der, "hive-address"));
+        assert!(!matches_peer(
+            &peer_cert(vec!["hive-address".into()], 7200).der,
+            "hive-address"
+        ));
+        assert!(!matches_peer(
+            &peer_cert(vec!["other-service".into()], 1800).der,
+            "hive-address"
+        ));
+        assert!(!matches_peer(
+            &peer_cert(vec!["hive-address".into(), "extra".into()], 1800).der,
+            "hive-address"
+        ));
+        let valid = peer_cert(vec!["hive-address".into()], 1800);
+        assert!(matches_peer(&valid.der, "hive-address"));
+        assert!(matches_peer(&valid.der, "HIVE-ADDRESS"));
+    }
+
+    #[tokio::test]
+    async fn check_endpoint_enforces_peer_cert_query_payload_and_authority() {
+        let cert = peer_cert(vec!["hive-address".into()], 1800);
+        let challenge = Uuid::new_v4();
+        let valid_body = serde_json::json!({
+            "challenge": challenge,
+            "issuer": "https://iam.example.test",
+            "subject": Uuid::new_v4(),
+            "address": "user@example.test",
+        });
+
+        for expected in [true, false] {
+            let check = enabled_check(Arc::new(FixedAuthority(Ok(expected))));
+            let response = check
+                .standalone_router()
+                .oneshot(signed_request(PATH, cert.clone(), &valid_body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-store"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(parsed["challenge"], challenge.to_string());
+            assert_eq!(parsed["verified"], expected);
+        }
+
+        let check = enabled_check(Arc::new(FixedAuthority(Err(AddressLookupUnavailable))));
+        let unavailable = check
+            .standalone_router()
+            .oneshot(signed_request(PATH, cert.clone(), &valid_body))
+            .await
+            .unwrap();
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let check = enabled_check(Arc::new(FixedAuthority(Ok(true))));
+        for (uri, body) in [
+            (format!("{PATH}?extra=1"), valid_body.clone()),
+            (
+                PATH.to_string(),
+                serde_json::json!({
+                    "challenge": Uuid::nil(),
+                    "issuer": "https://iam.example.test",
+                    "subject": Uuid::new_v4(),
+                    "address": "user@example.test",
+                }),
+            ),
+            (
+                PATH.to_string(),
+                serde_json::json!({
+                    "challenge": challenge,
+                    "issuer": "",
+                    "subject": Uuid::new_v4(),
+                    "address": "user@example.test",
+                }),
+            ),
+            (PATH.to_string(), serde_json::json!({"unexpected": true})),
+        ] {
+            let response = check
+                .standalone_router()
+                .oneshot(signed_request(&uri, cert.clone(), &body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        let mut spoofed = signed_request(PATH, cert, &valid_body);
+        spoofed
+            .headers_mut()
+            .insert("x-principal-sub", "spoofed".parse().unwrap());
+        let response = check.standalone_router().oneshot(spoofed).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
 }

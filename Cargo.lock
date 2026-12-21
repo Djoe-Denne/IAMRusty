@@ -4027,6 +4027,7 @@ dependencies = [
  "hive-domain",
  "iam-events",
  "lettre",
+ "rcgen",
  "readiness",
  "reqwest 0.12.28",
  "rustycog-framework",

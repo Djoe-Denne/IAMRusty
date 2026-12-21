@@ -147,4 +147,85 @@ mod tests {
         }
         assert!(decision(br#"{"verified":true}"#, challenge).is_err());
     }
+
+    #[test]
+    fn from_config_rejects_untrusted_origins_and_invalid_tls_material() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.pem");
+        let invalid = dir.path().join("invalid.pem");
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::write(&invalid, b"not-a-pem").unwrap();
+
+        for bad_origin in [
+            "http://iam.example.test",
+            "https://user@iam.example.test/",
+            "https://iam.example.test/extra",
+            "https://iam.example.test/?q=1",
+            "https://iam.example.test/#frag",
+            "https://iam.example.test\n",
+            "not-a-url",
+        ] {
+            let cfg = VerifiedAddressConfig {
+                origin: bad_origin.to_string(),
+                identity_file: invalid.to_string_lossy().into_owned(),
+                iam_ca_file: invalid.to_string_lossy().into_owned(),
+            };
+            assert!(HttpVerifiedAddress::from_config(&cfg).is_err());
+        }
+
+        let missing = dir.path().join("missing.pem");
+        for (id_path, ca_path) in [
+            (&missing, &invalid),
+            (&invalid, &missing),
+            (&invalid, &empty),
+            (&invalid, &invalid),
+        ] {
+            let cfg = VerifiedAddressConfig {
+                origin: "https://iam.example.test".to_string(),
+                identity_file: id_path.to_string_lossy().into_owned(),
+                iam_ca_file: ca_path.to_string_lossy().into_owned(),
+            };
+            assert!(HttpVerifiedAddress::from_config(&cfg).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn from_config_builds_mtls_client_and_owns_fails_closed_on_transport_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca_cert = rcgen::generate_simple_self_signed(vec!["iam.example.test".into()]).unwrap();
+        let client_cert = rcgen::generate_simple_self_signed(vec!["hive-address".into()]).unwrap();
+        let ca_path = dir.path().join("ca.pem");
+        let id_path = dir.path().join("identity.pem");
+        let bad_id_path = dir.path().join("bad-identity.pem");
+        std::fs::write(&ca_path, ca_cert.cert.pem()).unwrap();
+        std::fs::write(
+            &id_path,
+            format!(
+                "{}\n{}",
+                client_cert.cert.pem(),
+                client_cert.key_pair.serialize_pem()
+            ),
+        )
+        .unwrap();
+        std::fs::write(&bad_id_path, b"not-a-valid-identity").unwrap();
+
+        let bad_cfg = VerifiedAddressConfig {
+            origin: "https://127.0.0.1:443".to_string(),
+            identity_file: bad_id_path.to_string_lossy().into_owned(),
+            iam_ca_file: ca_path.to_string_lossy().into_owned(),
+        };
+        assert!(HttpVerifiedAddress::from_config(&bad_cfg).is_err());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let cfg = VerifiedAddressConfig {
+            origin: format!("https://127.0.0.1:{port}"),
+            identity_file: id_path.to_string_lossy().into_owned(),
+            iam_ca_file: ca_path.to_string_lossy().into_owned(),
+        };
+        let client = HttpVerifiedAddress::from_config(&cfg).unwrap();
+        let principal = PrincipalRef::new("https://iam.example.test", Uuid::new_v4()).unwrap();
+        assert!(client.owns(&principal, "user@example.test").await.is_err());
+    }
 }
