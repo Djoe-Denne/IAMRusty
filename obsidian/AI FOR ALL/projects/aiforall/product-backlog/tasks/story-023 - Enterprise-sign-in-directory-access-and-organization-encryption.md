@@ -4,7 +4,7 @@ title: Enterprise sign-in, directory access and organization encryption
 status: In Progress
 assignee: []
 created_date: '2026-12-12T15:59:17Z'
-updated_date: '2026-12-21T00:59:03Z'
+updated_date: '2026-12-21T06:28:28Z'
 labels:
   - enterprise
   - epic
@@ -86,4 +86,6 @@ The [updated custody campaign](https://github.com/Djoe-Denne/IAMRusty/actions/ru
 PR #162: Backend k6 E2E: required. One coordinated PR covers the five remaining business stories and four technical tasks. Initial CI 50680019364 failed the first Linux AD sign-in test. Hosted execution 50681436171 verified the five earlier shards (557 checks) and cleanup, but the new AD shard failed at startup. The profile now uses an explicit people OU and leaves socket closure to the client. A separate Microsoft domain controller and managed Windows device remain prerequisites for full acceptance.
 
 PR #162. Backend k6 E2E: required. [Run 50702147225](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50702147225) verified merge 3dfa82b5, head 03edda08, base 15b088b7, using the five successful producers from 50700271533 attempt 1. Six independent Kind shards passed 18 scenarios, 682 checks and 755 HTTP requests. All packaging and campaign cleanups, SAN restoration, report and final revision verification passed. AD-shaped LDAPS and automatic Dex controls confirmed three tested authorities, two explicit employee links, zero open sessions for both actors, two sealed publications and one withdrawal. Shared and dedicated processing remained available during enterprise refusal. The separate CI gate failed before Playwright shard 4 on a vendor package feed; the previous unchanged Web tree passed 122/122 across four shards. STORY-032.03 and STORY-035 are staged Done for merge. Eight of twelve business stories and fourteen of seventeen technical tasks are Done in this PR. Keep STORY-032 open pending review of the revised confirmation. STORY-025, 028 and 029 require the authorized Microsoft runs documented in docs/guides/enterprise-setup.md. The epic remains In Progress.
+
+2026-12-21: The owner approved all six revised organization confirmation views and requested that PR #162 remain open until Microsoft qualification. STORY-032 joins STORY-032.03 and STORY-035 as Done on merge. The PR now covers 9/12 business stories and 14/17 technical tasks. [CI 50706759747](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50706759747) and [k6 50708453388](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50708453388) passed on head 4c1b69bb, merge 794a9a87, including 122 Playwright journeys, 682 k6 checks and cleanup on all six shards. Remaining: STORY-025 / 025.01 and STORY-029 / 029.02 require an authorized isolated Microsoft domain controller. STORY-028 / 028.01 requires a managed Windows 11 device, Edge work profile, Entra tenant and interactive control. The synthetic protocol evidence remains separate. Resume in the same PR using docs/guides/enterprise-setup.md.
 <!-- SECTION:NOTES:END -->

@@ -216,6 +216,26 @@ sessions for both actors, a post-bind rename check and one interrupted
 export followed by an authoritative restart. The two Microsoft environments
 remain unverified.
 
+On 2026-12-21 the owner approved the revised organization creation
+confirmation for Carnet commun, Forge ouverte and Agora at 360 and 1280
+pixels. The six Chromium views used synthetic accounts and a simulated key
+provider. The confirmation explains that search and local summarization
+use the text of one authorized message.
+
+[CI 50706759747](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50706759747)
+and [k6 50708453388](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50708453388)
+passed on `794a9a87` (head `4c1b69bb`, base `15b088b7`). The four Playwright
+shards passed 122 distinct journeys. The six Kind shards passed 682 checks
+and 755 requests across 18 scenarios, including all 128 checks in the
+custody case. The five producer artifacts matched by ID and digest. SAN
+restoration, all twelve cleanup receipts and the final revision check passed.
+
+This closes the acceptance work for STORY-032, STORY-032.03 and STORY-035
+within the supported project scope. The owner requested that
+[PR #162](https://github.com/Djoe-Denne/IAMRusty/pull/162) remain open for
+the [Microsoft runs](../guides/enterprise-setup.md#qualify-microsoft-profiles)
+required by STORY-025, STORY-028 and STORY-029.
+
 ## Password verification and transport
 
 **022:** the [IAM password verifier](password-verifier.md) uses Argon2id

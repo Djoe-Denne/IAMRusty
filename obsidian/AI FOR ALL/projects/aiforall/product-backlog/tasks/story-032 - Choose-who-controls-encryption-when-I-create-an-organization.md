@@ -1,10 +1,10 @@
 ---
 id: STORY-032
 title: Choose who controls encryption when I create an organization
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-12T15:59:32Z'
-updated_date: '2026-12-21T00:58:26Z'
+updated_date: '2026-12-21T06:28:17Z'
 labels:
   - enterprise
   - business
@@ -53,4 +53,12 @@ Latest accepted [custody run](https://github.com/Djoe-Denne/IAMRusty/actions/run
 PR #162: Backend k6 E2E: required. E2/E4: The project content API and local processing now use the selected organization key. The creation confirmation explains the limits. Native project, storage and provider checks passed. A changed-screen review and deployed candidate evidence are still required.
 
 PR #162, E2/E4. Backend k6 E2E: required. [Run 50702147225](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50702147225) verified private project data and authorized local processing under shared, dedicated and enterprise modes. The operator refused the enterprise provider after job submission. Both platform organizations continued to work; the enterprise job resumed only after successful restoration. Storage, application snapshots and a separate isolated ciphertext restore passed. The Web confirmation clarifies that search and local summarization use one message. All six regenerated synthetic views passed design review. The revised creation screen still needs owner feedback or a waiver before finalizing this story.
+
+2026-12-21: The owner explicitly approved the revised organization creation confirmation in the six Chromium captures for Carnet commun, Forge ouverte and Agora at 360 and 1280 pixels. Accounts and provider responses were synthetic. This resolves the pending visual review. [CI 50706759747](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50706759747) passed all 122 Playwright journeys. [Hosted k6 50708453388](https://github.com/Djoe-Denne/IAMRusty/actions/runs/50708453388) passed 682 checks and 755 HTTP requests on merge 794a9a87, including 128 organization custody checks across the three modes and an isolated physical restore.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All four criteria are verified for the supported organization project, backup and local processing paths. Owner approval covers the revised confirmation. The status takes effect when PR #162 merges.
+<!-- SECTION:FINAL_SUMMARY:END -->
