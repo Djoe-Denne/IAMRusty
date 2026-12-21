@@ -1,4 +1,5 @@
 """Offline admission, restoration and cleanup boundaries of the hosted parent."""
+from contextlib import nullcontext
 import copy
 import json
 import re
@@ -502,7 +503,7 @@ class RestorationTests(unittest.TestCase):
             self.assertFalse((parent.root / "private").exists())
 
     def test_catalogue_dispatches_added_ordinary_case_in_order_without_new_branch(self):
-        runtime = Mock(directory=Path("unused"), state=dict(completed_cases=[], restoration="PASS"))
+        runtime = Mock(directory=Path("unused"), state=dict(run_id="a" * 32, completed_cases=[], restoration="PASS"))
         parent = c.Campaign(runtime)
         parent.admit_services = Mock()
         parent.publish = Mock()
@@ -515,7 +516,10 @@ class RestorationTests(unittest.TestCase):
                 self.assertEqual(kwargs, {"browser_account": {"email": case}})
                 transitions.append(case)
             elif case in c.PROFILE_CASES:
-                self.assertEqual(kwargs, {"browser_account": {"email": "owner-omitted"}})
+                expected = {"browser_account": {"email": "owner-omitted"}}
+                if case == c.PROFILE_CONFIRM_CASE:
+                    expected["delivery"] = {"run_id": "a" * 32, "token": "x" * 43}
+                self.assertEqual(kwargs, expected)
             else:
                 self.assertEqual(kwargs, {})
 
@@ -529,6 +533,11 @@ class RestorationTests(unittest.TestCase):
         parent.scenario = Mock(side_effect=scenario)
         parent.prepare_browser_accounts = Mock(side_effect=prepare_accounts)
         parent.verify_address_record = Mock()
+        parent.profile_owner = Mock(return_value=("subject", "target"))
+        parent.mailbox = Mock()
+        parent.mailbox.capture.return_value = nullcontext(Mock(return_value={"target": "x" * 43}))
+        parent.run_invitation_create = Mock(side_effect=lambda _: (order.append("auth-invitation-create"), {}))
+        parent.run_invitation_accept = Mock(side_effect=lambda *_: order.append("auth-invitation-accept"))
         def recovery(account):
             scenario(c.BROWSER_RECOVERY_CASE, browser_account=account)
             return c.evidence.BROWSER_RECOVERY_CORRELATION
@@ -645,11 +654,14 @@ class RestorationTests(unittest.TestCase):
             CREATE TABLE rustycog_outbox_events (aggregate_id, event_type, payload_json);
         """)
         target = f"{run}-link-omitted@example.invalid"
-        link = "https://127.0.0.1:18443/account/settings#" + "x" * 43
+        parent.scenario = Mock()
+        parent.mailbox = Mock()
+        receive = Mock(return_value={target: "x" * 43})
+        parent.mailbox.capture.return_value = nullcontext(receive)
         db.execute("INSERT INTO user_emails VALUES (1,?,?,0,0)", (account["id"], target))
         db.execute("INSERT INTO profile_email_verifications VALUES (1,?,?,NULL)", (account["id"], target))
         db.execute("INSERT INTO rustycog_outbox_events VALUES (?, 'profile_email_verification_requested', ?)",
-                   (account["id"], json.dumps({"email": target, "verification_url": link})))
+                   (account["id"], json.dumps({"email": target, "delivery": {"version": 1}})))
 
         def sql(query, database):
             self.assertEqual(database, parent.session_replica.writer)
@@ -658,7 +670,10 @@ class RestorationTests(unittest.TestCase):
 
         parent.sql = sql
         parent.verify_address_record(account, confirmed=False)
-        self.assertEqual(parent.profile_confirmation(account), {"run_id": run, "token": "x" * 43})
+        self.assertEqual(parent.request_profile_confirmation(account), {"run_id": run, "token": "x" * 43})
+        parent.scenario.assert_called_once_with(c.PROFILE_REQUEST_CASE, browser_account=account)
+        parent.mailbox.capture.assert_called_once_with("profile_email_verification_requested", [target])
+        receive.assert_called_once_with({target: account["id"]})
         with self.assertRaisesRegex(b.Refused, "SAVED_ROW"):
             parent.verify_address_record(account, confirmed=True)
         db.execute("UPDATE profile_email_verifications SET confirmed_at=1")
@@ -674,10 +689,8 @@ class RestorationTests(unittest.TestCase):
                     parent.verify_address_record(account, confirmed=True)
                 db.execute("ROLLBACK TO baseline")
         with self.assertRaisesRegex(b.Refused, "PROFILE_OWNER"):
-            parent.profile_confirmation({**account, "email": target})
-        db.execute("UPDATE rustycog_outbox_events SET payload_json=replace(payload_json, '18443', '18444')")
-        with self.assertRaisesRegex(b.Refused, "CONFIRMATION_MISSING"):
-            parent.profile_confirmation(account)
+            parent.request_profile_confirmation({**account, "email": target})
+        parent.mailbox.capture.assert_called_once()
 
     def test_link_database_projection_is_read_only_and_discriminating(self):
         # In-memory rows exercise the SELECT and its negative witnesses only.
@@ -960,7 +973,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(c.shard_needs_companions(catalog, "enterprise-ad"))
             self.assertTrue(c.shard_needs_browser(catalog, "enterprise-ad"))
             self.assertFalse(c.shard_needs_companions(catalog, "transport-oauth"))
-            self.assertFalse(c.shard_needs_companions(catalog, "browser-account"))
+            self.assertEqual(c.shard_needs_companions(catalog, "browser-account"),
+                             "auth-invitation-create" in owners["browser-account"])
             self.assertFalse(c.shard_needs_companions(catalog, "browser-protection"))
             self.assertTrue(c.shard_needs_companions(catalog, "enterprise-custody"))
             self.assertTrue(c.shard_needs_companions(catalog, "enterprise-ldap"))
