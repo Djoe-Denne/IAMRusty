@@ -104,7 +104,7 @@ impl PostgresEventLedger {
     /// Returns an error if the database connection fails or table DDL cannot
     /// be applied.
     pub async fn connect(database_url: &str) -> Result<Self> {
-        let db = Database::connect(database_url).await?;
+        let db = Database::connect(crate::runtime_database(database_url)).await?;
         let ledger = Self { db };
         ledger.ensure_table().await?;
         Ok(ledger)

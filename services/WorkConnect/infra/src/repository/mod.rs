@@ -28,10 +28,11 @@ impl Store {
     /// # Errors
     /// Refuses to serve without a usable writer and schema.
     pub async fn connect(url: &str) -> Result<Self, Failure> {
+        let options = url.parse().map_err(|_| Failure::Unavailable)?;
         let pool = PgPoolOptions::new()
             .max_connections(12)
             .acquire_timeout(Duration::from_secs(3))
-            .connect(url)
+            .connect_with(rustycog::db::runtime_postgres_options(options))
             .await
             .map_err(|_| Failure::Unavailable)?;
         sqlx::raw_sql(include_str!("schema.sql"))

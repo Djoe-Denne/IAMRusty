@@ -1,6 +1,8 @@
 mod common;
 #[path = "transaction_readiness_tests/publication.rs"]
 mod publication;
+#[path = "transaction_readiness_tests/runtime_limits.rs"]
+mod runtime_limits;
 
 use std::sync::{Arc, Mutex};
 

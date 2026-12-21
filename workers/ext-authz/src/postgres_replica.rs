@@ -167,7 +167,7 @@ impl ReplicaRuntime {
         let pool = PgPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(Duration::from_millis(150))
-            .connect_lazy_with(options);
+            .connect_lazy_with(rustycog::db::runtime_postgres_options(options));
         Ok(Some(Self {
             replica: Arc::new(PostgresReplica {
                 pool,

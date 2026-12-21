@@ -61,7 +61,7 @@ pub fn diff_tuples(desired: &[Tuple], existing: &[Tuple]) -> (Vec<Tuple>, Vec<Tu
 ///
 /// Returns if the database or `OpenFGA` write fails.
 pub async fn reconcile_manifesto(database_url: &str, fga: &OpenFgaWriteClient) -> Result<usize> {
-    let db = Database::connect(database_url)
+    let db = Database::connect(crate::runtime_database(database_url))
         .await
         .context("failed to connect to Manifesto database")?;
     let desired = load_desired_tuples(&db).await?;
