@@ -3,9 +3,10 @@ id: STORY-040.01
 title: >-
   Enforce Envoy L7 protocol guards, NAT-safe principal rate budgets, closed
   Serde DTOs, and SQL timeouts
-status: Accepted intent
+status: In Progress
 assignee: []
 created_date: '2026-12-20T19:45:08Z'
+updated_date: '2026-12-21T11:38:20Z'
 labels:
   - security
   - technical
@@ -13,6 +14,7 @@ dependencies: []
 documentation:
   - docs/adr/0511-production-fortress-defense-in-depth-hardening.md
   - docs/adr/0510-web-e2e-coverage-and-contract-proof.md
+  - docs/missions/20261221-story-037.md
 parent_task_id: STORY-040
 priority: high
 type: task
@@ -51,3 +53,9 @@ Harden the external L7 perimeter and application request parsers across all serv
 - [ ] #2 E2 - Distributed rate limiting throttles anonymous /auth/* floods by IP/subnet before Argon2id work while allowing concurrent authenticated principals behind a single shared NAT IP to operate unthrottled within their per-principal budgets.
 - [ ] #3 E3 - All public Rust HTTP request DTOs enforce #[serde(deny_unknown_fields)] and collection bounds (passing ADR 0510 contract proof), and runtime PostgreSQL pools enforce statement_timeout = 3s.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Delivery baseline 81bf63c06bd3080d4d377846c29ddc92984d216f. Backend k6 E2E: required (STORY-040 E1; STORY-040.01 E1–E3). Start with bounded public ingress before authentication, without changing route eligibility or upstream identity. Qualify through deployed Envoy, then verify distributed NAT fairness, DTO bounds and runtime database settings separately. All criteria remain open pending evidence.
+<!-- SECTION:NOTES:END -->

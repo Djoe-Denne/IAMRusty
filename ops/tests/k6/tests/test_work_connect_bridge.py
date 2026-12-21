@@ -182,6 +182,11 @@ class BridgeTests(unittest.TestCase):
             "trusted_ca": {"filename": "/run/pilot/ca.crt"},
             "match_typed_subject_alt_names": [{"san_type": "IP_ADDRESS", "matcher": {"exact": "127.0.0.1"}}]}})
         manager, = chain["filters"]
+        connection = manager["typed_config"]
+        self.assertEqual(connection["common_http_protocol_options"]["headers_with_underscores_action"],
+                         "REJECT_REQUEST")
+        self.assertEqual(connection["http_filters"][0]["name"], "envoy.filters.http.buffer")
+        self.assertEqual(connection["http_filters"][0]["typed_config"]["max_request_bytes"], 16384)
         host, = manager["typed_config"]["route_config"]["virtual_hosts"]
         self.assertEqual(host["domains"], ["127.0.0.1:18446"])
         forwarded, landings = set(), set()

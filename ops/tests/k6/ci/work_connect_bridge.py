@@ -189,11 +189,18 @@ def _envoy_config(port, *, enterprise=False):
     manager = {
         "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
         "stat_prefix": "work_pilot", "normalize_path": False, "merge_slashes": False,
+        "common_http_protocol_options": {"headers_with_underscores_action": "REJECT_REQUEST"},
+        "request_timeout": "15s", "stream_idle_timeout": "30s",
         "path_with_escaped_slashes_action": "REJECT_REQUEST",
         "route_config": {"name": "pilot", "virtual_hosts": [
             {"name": "bridge", "domains": [f"{host}:{port}"], "routes": public}]},
-        "http_filters": [{"name": "envoy.filters.http.router", "typed_config": {
-            "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}],
+        "http_filters": [
+            {"name": "envoy.filters.http.buffer", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
+                "max_request_bytes": 16384}},
+            {"name": "envoy.filters.http.router", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}},
+        ],
     }
     listener = {
         "name": "pilot", "address": address(PROXY_PORT), "filter_chains": [{

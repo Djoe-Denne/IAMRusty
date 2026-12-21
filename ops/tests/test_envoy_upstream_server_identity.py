@@ -77,14 +77,45 @@ class UpstreamServerIdentityTests(unittest.TestCase):
             with self.subTest(cluster=cluster):
                 self.assertEqual(issued[short], "DNS:" + KIND_NAMES[cluster])
 
-    def test_public_listeners_enforce_path_normalization_header_stripping_and_internal_404s(self):
-        configs = {
+    def public_configs(self):
+        return {
             "compose": yaml.safe_load((ROOT / "ops/deploy/mesh/envoy.yaml").read_text(encoding="utf-8")),
             "kind-mesh": self.envoy_config(
                 yaml.safe_load_all((ROOT / "ops/deploy/apps/overlays/kind-mesh/envoy-mesh.yaml").read_text(encoding="utf-8"))
             ),
             "k6-ci": yaml.safe_load((ROOT / "ops/tests/k6/ci/config/envoy.yaml").read_text(encoding="utf-8")),
         }
+
+    def test_public_hosts_and_request_limits_precede_all_authentication(self):
+        for label, config in self.public_configs().items():
+            listeners = config["static_resources"]["listeners"]
+            self.assertTrue(listeners)
+            for listener in listeners:
+                for chain in listener["filter_chains"]:
+                    with self.subTest(config=label, listener=listener["name"]):
+                        manager, = chain["filters"]
+                        hcm = manager["typed_config"]
+                        self.assertEqual(hcm.get("common_http_protocol_options", {}).get(
+                            "headers_with_underscores_action"), "REJECT_REQUEST")
+                        self.assertEqual(hcm["request_timeout"], "15s")
+                        self.assertEqual(hcm["stream_idle_timeout"], "30s")
+                        routes = hcm["route_config"]
+                        self.assertTrue(routes["ignore_port_in_host_matching"])
+                        host, = routes["virtual_hosts"]
+                        self.assertCountEqual(host["domains"], ["localhost", "127.0.0.1", "envoy-mesh"])
+                        filters = hcm["http_filters"]
+                        self.assertEqual(filters[0], {
+                            "name": "envoy.filters.http.buffer",
+                            "typed_config": {
+                                "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
+                                "max_request_bytes": 16 * 1024,
+                            },
+                        })
+                        for item in [host, *host["routes"]]:
+                            self.assertNotIn("envoy.filters.http.buffer", item.get("typed_per_filter_config", {}))
+
+    def test_public_listeners_enforce_path_normalization_header_stripping_and_internal_404s(self):
+        configs = self.public_configs()
         self.assertIn("admin", configs["compose"])
         self.assertIn("admin", configs["k6-ci"])
         required_stripped = {

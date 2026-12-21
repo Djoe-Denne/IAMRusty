@@ -23,6 +23,7 @@ FRONTMATTER_ID_RE = re.compile(r"^id:\s*(STORY-[0-9]+(?:\.[0-9]+)*)\s*$", re.MUL
 FRONTMATTER_TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 CASE_STORIES = {
     "iam-health": ("Platform & Transport", ("STORY-020",)),
+    "edge-request-limits": ("Platform & Transport", ("STORY-040", "STORY-040.01")),
     "auth-envoy-san-good": ("Platform & Transport", ("STORY-020",)),
     "auth-envoy-san-bad": ("Platform & Transport", ("STORY-020",)),
     "auth-envoy-san-restored": ("Platform & Transport", ("STORY-020",)),

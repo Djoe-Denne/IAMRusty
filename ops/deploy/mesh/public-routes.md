@@ -1,5 +1,27 @@
 # IAM public ingress contract
 
+## Request limits
+
+Use `localhost`, `127.0.0.1` or `envoy-mesh` in these local and disposable
+profiles. The forwarded port may vary. Other hosts have no virtual host
+and return 404. Use hyphens in header names: the HTTP/1 listener returns
+400 for a name containing an underscore. Requests have 15 seconds to arrive
+and a 30-second stream idle limit.
+
+The first HTTP filter buffers at most **16,384 bytes** of request body,
+including whitespace and UTF-8 encoding, before any Check call. This applies
+to every route, including public routes. A larger request returns 413.
+Reduce the body before retrying. An endpoint can impose a smaller limit.
+Adding a larger route requires a documented contract and a bounded
+`BufferPerRoute` with coverage in every relevant profile.
+
+References for the pinned Envoy 1.31.2:
+[HTTP connection manager](https://www.envoyproxy.io/docs/envoy/v1.31.2/api-v3/extensions/filters/network/http_connection_manager/v3/http_connection_manager.proto.html),
+[virtual host matching](https://www.envoyproxy.io/docs/envoy/v1.31.2/api-v3/config/route/v3/route.proto.html),
+[buffer limit](https://www.envoyproxy.io/docs/envoy/v1.31.2/api-v3/extensions/filters/http/buffer/v3/buffer.proto.html).
+
+## Route admission
+
 The [Compose routes](envoy.yaml) and [Kind routes](../apps/overlays/kind-mesh/envoy-mesh.yaml) explicitly match the methods and paths that do not use ordinary resource admission:
 
 - GET `/iam/.well-known/jwks.json`

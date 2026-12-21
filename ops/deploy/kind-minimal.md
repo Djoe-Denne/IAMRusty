@@ -21,6 +21,14 @@ déjà servir des conteneurs Linux : le lanceur ne le démarre/redémarre pas.
 Les builds Linux sont des images de livraison Kind, pas des tests de développement.
 Un seul lancement/build Cargo à la fois ; laisser les **24 jobs** du dépôt.
 
+For an enabled Envoy deployment, install the
+[Windows amd64 yq v4.55.1 binary](https://github.com/mikefarah/yq/releases/tag/v4.55.1)
+as `yq.exe` on PATH or set `AIFORALL_YQ` to its absolute path. The launcher
+checks the release SHA-256 before parsing. It uses yq only for local YAML
+decoding. It passes no private configuration to Helm. To check the parser
+against synthetic input without starting the lab, run
+`& ./ops/tests/test-kind-local-ingress.ps1` from the repository root.
+
 Tous les inputs privés restent **hors checkout/contexte Docker**, par exemple :
 
 ```text
@@ -93,9 +101,17 @@ de compte externe et ne qualifie ni OAuth ni l'autorisation organization-signer.
   `/app/certs/server.crt` et clé associée. Ne pas changer silencieusement de backend.
   Le Vault produit utilise HTTPS8443, la CA explicite et un token autorisé valide,
   jamais le root initial révoqué.
-- Envoy : fournir `envoy.yaml` complet, edge TLS avec `/app/certs/envoy-mesh.crt`
-  et `.key`, routes/issuers/callbacks correspondant à `https://127.0.0.1:18443`,
-  upstreams HTTPS/mTLS et chemin `/iam/health` accessible à la readiness.
+- Envoy: supply a complete `envoy.yaml` with `/app/certs/envoy-mesh.crt`
+  and `.key`, routes, issuers and callbacks for `https://127.0.0.1:18443`,
+  HTTPS/mTLS upstreams and `/iam/health` for readiness. Use the
+  [request limits](mesh/public-routes.md#request-limits) and the HTTP manager
+  settings in [the mesh configuration](mesh/envoy.yaml). Use one static
+  listener, chain, HTTP manager and virtual host. Include `127.0.0.1` and
+  `envoy-mesh` (readiness Host); `localhost` and
+  `envoy-mesh.aiforall-local-full.svc.cluster.local` are optional.
+  Leave the buffer enabled on all routes. The launcher rejects incompatible
+  inputs before a rebuild of an existing lab and rechecks the exact Secret
+  payload before applying it. It never rewrites existing private files.
 - ext-authz : fournir notamment `EXT_AUTHZ_AUDIENCE`, `EXT_AUTHZ_JWKS_URL` HTTPS,
   `EXT_AUTHZ_TLS_CERT=/app/certs/ext-authz.crt`, `EXT_AUTHZ_TLS_KEY` associé et
   `EXT_AUTHZ_TLS_CA=/app/certs/ca.crt`. Sa probe vérifie le handshake mTLS et la

@@ -75,6 +75,7 @@ SHARD_ASSIGNMENTS = {
         "auth-envoy-san-good",
         "auth-envoy-san-bad",
         "auth-envoy-san-restored",
+        "edge-request-limits",
         "auth-oauth-browser",
         evidence.WORK_CONNECT_CASE,
     )),

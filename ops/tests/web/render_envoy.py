@@ -28,7 +28,10 @@ def render():
     resources = source["static_resources"]
     chain, = resources["listeners"][0]["filter_chains"]
     manager, = chain["filters"]
-    routes = manager["typed_config"]["route_config"]["virtual_hosts"][0]["routes"]
+    ingress = manager["typed_config"]
+    host, = ingress["route_config"]["virtual_hosts"]
+    routes = host["routes"]
+    buffer, = [item for item in ingress["http_filters"] if item["name"] == "envoy.filters.http.buffer"]
     wanted = [
         route for route in routes
         if route.get("name") in {"web_static", "web_static_password_recovery", "web_static_project",
@@ -47,14 +50,17 @@ def render():
                 "typed_config": {
                     "@type": HCM,
                     "stat_prefix": "web_smoke",
-                    "route_config": {"name": "web_smoke", "virtual_hosts": [{
-                        "name": "web", "domains": ["*"],
+                    "common_http_protocol_options": ingress["common_http_protocol_options"],
+                    "stream_idle_timeout": ingress["stream_idle_timeout"],
+                    "request_timeout": ingress["request_timeout"],
+                    "route_config": {"name": "web_smoke", "ignore_port_in_host_matching": True, "virtual_hosts": [{
+                        "name": "web", "domains": host["domains"],
                         "routes": [
                             {key: value for key, value in route.items() if key != "typed_per_filter_config"}
                             for route in wanted
                         ],
                     }]},
-                    "http_filters": [{"name": "envoy.filters.http.router", "typed_config": {"@type": ROUTER}}],
+                    "http_filters": [buffer, {"name": "envoy.filters.http.router", "typed_config": {"@type": ROUTER}}],
                 },
             }]}],
         }],

@@ -38,6 +38,22 @@
       "checks": {"san-status": "functional", "san-no-redirect": "functional"}
     },
     {
+      "id": "edge-request-limits",
+      "script": "smoke/edge-request-limits.js",
+      "phase": "HTTP",
+      "lifecycle": "standard",
+      "timeout_seconds": 50,
+      "requests": 6,
+      "checks": {
+        "declared-host-and-header": "functional",
+        "unknown-host-rejected": "functional",
+        "underscore-header-rejected": "functional",
+        "body-at-limit-accepted": "functional",
+        "body-over-limit-rejected": "functional",
+        "protected-body-over-limit-rejected": "functional"
+      }
+    },
+    {
       "id": "auth-oauth-browser",
       "script": "auth/oauth-browser.js",
       "phase": "Chromium",

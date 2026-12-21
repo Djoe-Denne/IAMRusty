@@ -96,7 +96,11 @@ spec:
           ports: [{name: https, containerPort: {{ $app.port }}}]
           readinessProbe:
             {{- if eq $app.target "envoy" }}
-            httpGet: {scheme: HTTPS, path: {{ $app.ready }}, port: https}
+            httpGet:
+              scheme: HTTPS
+              path: {{ $app.ready }}
+              port: https
+              httpHeaders: [{name: Host, value: envoy-mesh}]
             {{- else }}
             exec:
               command:
