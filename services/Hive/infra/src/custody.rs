@@ -21,6 +21,8 @@ use rustycog::permission::PrincipalRef;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use std::{future::Future, sync::Arc, time::Duration};
+#[cfg(feature = "test-utils")]
+use tokio::sync::Notify;
 use transit::{Metadata, Registry, Transit};
 use uuid::Uuid;
 use writer::{admit_records, storage};
@@ -47,6 +49,8 @@ struct Current {
 pub struct ProtectedStore {
     db: Arc<DatabaseConnection>,
     registry: Registry,
+    #[cfg(feature = "test-utils")]
+    held_batch: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 /// Bound the entire provider sequence, including the last batch. Dropping
@@ -66,7 +70,18 @@ impl ProtectedStore {
         Ok(Self {
             db,
             registry: Registry::new(profiles)?,
+            #[cfg(feature = "test-utils")]
+            held_batch: None,
         })
+    }
+
+    /// Hold delivery of a complete provider result on this test instance.
+    /// Both signals are local to the fixture and carry no record data.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn hold_sealed_batch(mut self, ready: Arc<Notify>, release: Arc<Notify>) -> Self {
+        self.held_batch = Some((ready, release));
+        self
     }
 
     fn provider(&self, state: &Current, candidate: Option<Uuid>) -> Result<&Transit, Fault> {
@@ -183,6 +198,11 @@ impl ProtectedStore {
             }))
             .await?;
             records.extend(sealed);
+        }
+        #[cfg(feature = "test-utils")]
+        if let Some((ready, release)) = &self.held_batch {
+            ready.notify_one();
+            release.notified().await;
         }
         Ok(records)
     }

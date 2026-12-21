@@ -27,6 +27,65 @@ test('only the foreign project permission guard may return an empty 403', async 
   }
 });
 
+test('both platform modes require their own message, search and processing controls', async () => {
+  const checks = [];
+  const calls = [];
+  const context = {
+    title: 'private-sentinel', shared: 'platform', projectRoot: '/manifesto/api/projects',
+    fixture: { references: { shared: 'provider' } },
+    expect: (name, value) => { assert.ok(value, name); checks.push(name); },
+    advance: phase => { assert.equal(phase, 'shared-project'); calls.push(phase); },
+    json: response => response.body, tokenless: () => true, noStore: () => true,
+    uuid: value => !!value, crypto: { randomUUID: () => 'snapshot' },
+    async create(client, org, name) {
+      assert.equal(client, first);
+      calls.push('create');
+      return { status: 201, body: { id: 'shared', owner_id: org, name } };
+    },
+    admin(client, org) {
+      assert.equal(client, first);
+      assert.equal(org, 'platform');
+      return async (action, data) => {
+        calls.push(action || 'report');
+        if (!action) return { reference: 'provider', phase: 'ready', dependencies: [{ version: 1, live: 10, historical: 0 }] };
+        assert.equal(data.snapshot, 'snapshot');
+        return { last_outcome: 'passed', snapshots: [{ id: 'snapshot', records: 10, verified_at: 'now' }] };
+      };
+    },
+  };
+  function client(mode) {
+    let text;
+    let post;
+    return { async resource(method, url, data, name) {
+      assert.equal(method, 'POST');
+      assert.equal(url, `/manifesto/api/projects/${mode}/private-content`);
+      assert.ok(name.startsWith(`${mode}-`));
+      calls.push(`${mode}:${data.action}`);
+      let body = { result: 'saved', reference: { record: `${mode}:${data.action}`, revision: 0 } };
+      if (data.action === 'save_draft') text = data.text;
+      if (data.action === 'read_draft') body = { result: 'draft', text };
+      if (data.action === 'post_message') post = data;
+      if (data.action === 'read_message') body = { ...post, result: 'message' };
+      if (data.action === 'search') body = { result: 'search', matched: true };
+      if (data.action === 'read_summary') body = { result: 'summary', text: 'Blue flowers opened.' };
+      return { status: 200, body };
+    } };
+  }
+  const first = client('shared');
+  const run = vm.runInNewContext(`${editorSource}\n${source.slice(source.indexOf('function checked('),
+    source.indexOf('async function rotation('))}\nplatformControls`, context);
+  await run(first, client('dedicated'), 'dedicated');
+  const actions = ['save_draft', 'read_draft', 'post_message', 'read_message', 'search',
+    'prepare_summary', 'run_summary', 'read_summary'];
+  assert.deepEqual(calls, ['create', 'shared-project',
+    ...['shared', 'dedicated'].flatMap(mode => actions.map(action => `${mode}:${action}`)),
+    'report', 'backup', 'check_backup']);
+  const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, '../scenarios/catalog.json'), 'utf8'));
+  const entry = catalog.cases.find(item => item.id === 'auth-organization-custody');
+  assert.equal(new Set(checks).size, 19);
+  for (const name of checks) assert.equal(entry.checks[name], 'functional');
+});
+
 async function exercise(denial = {}, restoration = {}) {
   const events = [];
   const snapshot = 'control';

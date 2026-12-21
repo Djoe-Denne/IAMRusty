@@ -206,7 +206,7 @@ and three. It verifies the active writer version and both prior dependencies
 before retiring version one on this disposable key. The scenario requires
 version two's surviving record and backup copies to move to version three,
 preserves the permanent loss in the report, and refuses a complete restore.
-The case declares 108 checks and 206 HTTP requests. It exercises private
+The case declares 128 checks and 247 HTTP requests. It exercises private
 project messages, attachment chunks, drafts, term indexes, embeddings,
 deferred summary execution and authorized retrieval. The operator revokes
 provider access after the first summary and before the next job starts.
@@ -214,7 +214,10 @@ An initially unauthorized peer joins through the project membership API.
 After Sentinel Sync confirms the projection, that editor can read the message
 and attachment. The draft, deferred job and result remain exclusive to their
 author. The writer checks the eight purposes, record and key counts, and
-snapshot copies. Never publish project text or provider material.
+snapshot copies. During enterprise key refusal, repeat the editor operations
+under both platform modes, verify the shared snapshot and require the writer
+to attribute each set to its own current key and version. Never publish
+project text or provider material.
 
 For this shard, the RustyCog command registry emits informational events.
 The parent pins the Hive and Manifesto containers, requires a completion

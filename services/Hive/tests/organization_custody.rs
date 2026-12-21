@@ -169,7 +169,7 @@ impl TestScope {
         Ok(id)
     }
 
-    async fn check_publication(&self) {
+    async fn check_publication(&self, delayed: ProtectedStore) {
         let scope = project(self.org);
         let store = &self.store;
         let actor = &self.actor;
@@ -252,6 +252,53 @@ impl TestScope {
             matches!(store.recover(scope, winner).await, Ok(data) if data.as_slice() == PRIVATE)
         );
         self.atomic_materials(scope, winner).await;
+        self.delayed_append(scope, delayed).await;
+    }
+
+    async fn delayed_append(&self, parent: Scope, delayed: ProtectedStore) {
+        use tokio::{sync::Notify, time::Duration};
+
+        let parts = [Purpose::SearchIndex, Purpose::Embedding, Purpose::Message].map(|purpose| {
+            MaterialPart {
+                record: Uuid::new_v4(),
+                purpose,
+                payload: "private-application-sentinel".into(),
+            }
+        });
+        let ready = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let delayed = delayed.hold_sealed_batch(ready.clone(), release.clone());
+        // Wait for the real OpenBao round trips as well as the inner timeout.
+        // If the append bypasses that deadline, the outer deadline fails this test.
+        let outcome = tokio::time::timeout(Duration::from_secs(8), async {
+            let (result, ()) =
+                tokio::join!(delayed.append_materials(parent, &parts), ready.notified());
+            result
+        })
+        .await;
+        release.notify_one();
+        assert_eq!(outcome.unwrap(), Err(Fault::Unavailable));
+        let failed = self.run(Action::Report).await;
+        assert_eq!(failed.phase, Phase::Unavailable);
+        assert_eq!(failed.last_outcome, "provider_unavailable");
+        let restored = self
+            .apply(|generation| Action::Restore { generation })
+            .await;
+        assert_eq!(restored.phase, Phase::Ready);
+        assert_eq!(restored.dependencies[0].live, 4);
+        for item in &parts {
+            let scope = Scope {
+                purpose: item.purpose,
+                ..parent
+            };
+            assert!(matches!(
+                self.store.recover(scope, item.record).await,
+                Err(Fault::Denied)
+            ));
+        }
+        // Reusing the same record IDs also detects any late or partial commit.
+        self.store.append_materials(parent, &parts).await.unwrap();
+        assert_eq!(self.run(Action::Report).await.dependencies[0].live, 7);
     }
 
     async fn atomic_materials(&self, parent: Scope, occupied: Uuid) {
@@ -878,7 +925,8 @@ async fn scoped_creation_current_authority_rotation_and_restore() {
         }
         let test = TestScope { store, actor, org };
         TestScope { store: test.store.clone(), actor: test.actor.clone(), org: capacity }.reserve_snapshot_space().await;
-        TestScope { store: test.store.clone(), actor: test.actor.clone(), org: dedicated }.check_publication().await;
+        let delayed = ProtectedStore::new(db.clone(), &profiles).unwrap();
+        TestScope { store: test.store.clone(), actor: test.actor.clone(), org: dedicated }.check_publication(delayed).await;
         let records = test.populate().await;
         let (scope, id) = records[0];
         assert!(test

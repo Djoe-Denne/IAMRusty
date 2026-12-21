@@ -212,7 +212,7 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual((metric["status"], metric["passed"], metric["expected"]), ("passed", EXPECTED, EXPECTED))
 
     def test_custody_requires_the_enterprise_writers_even_when_all_named_checks_pass(self):
-        for defect in ("missing", "pending", "lost", "untyped"):
+        for defect in ("missing", "pending", "lost", "untyped", "one-platform-mode", "incomplete-shared-copy"):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 shard_public_fixtures(root / "shards")
@@ -224,6 +224,10 @@ class ReportingTests(unittest.TestCase):
                     value["custody"]["prepared"] = 1
                 elif defect == "lost":
                     value["custody"]["lost_records"] = 0
+                elif defect == "one-platform-mode":
+                    value["custody"]["platform_material_scopes"] = 1
+                elif defect == "incomplete-shared-copy":
+                    value["custody"]["shared_material_copies"] -= 1
                 else:
                     value["custody"]["unsettled"] = False
                 dump(path, "correlation.json", value)

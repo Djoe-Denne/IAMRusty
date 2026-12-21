@@ -215,12 +215,12 @@ class CustodyTests(unittest.TestCase):
         self.assertLess(cases.index("auth-work-organizations"), cases.index(evidence.CUSTODY_CASE))
         self.assertLess(cases.index(evidence.CUSTODY_CASE), cases.index(evidence.LDAP_CASE))
         entry = evidence.CATALOG[evidence.CUSTODY_CASE]
-        self.assertEqual(len(entry["checks"]), 108)
-        self.assertEqual(entry["requests"], (62 + 29 + 5) * 2 + len(lab.PHASES))
+        self.assertEqual(len(entry["checks"]), 128)
+        self.assertEqual(entry["requests"], (62 + 29 + 5 + 2 * 8 + 4) * 2 + len(lab.PHASES))
         self.assertEqual(lab.PHASES, ("project", "rotate", "pause-settlement", "resume-settlement",
                                       "refuse", "allow", "refuse-job", "allow-job",
                                       "dedicated-v2", "dedicated-v3", "dedicated-loss",
-                                      "editor-grant", "refuse-summary", "allow-summary"))
+                                      "editor-grant", "refuse-summary", "shared-project", "allow-summary"))
 
     def test_custody_traces_require_both_command_witnesses_and_never_report_raw_data(self):
         with self.assertRaisesRegex(Refused, "TRACE_SCOPE"):
@@ -240,7 +240,8 @@ class CustodyTests(unittest.TestCase):
         manifesto = b"One-shot command completed command_type=private_project_content"
         self.parent.r.k.side_effect = [hive, manifesto]
         self.assertEqual(lab._verify_traces(self.parent, pinned), 2)
-        for marker in (b"private-sentinel", b"Blue flowers", b"Birds left.", b"YWJjYWJj", b"vault:v2",
+        for marker in (b"private-sentinel", b"Blue flowers", b"Birds left.", b"YWJjYWJj", b"vault:v2", b"bao:v1",
+                       b"BLUE flowers", b"blue absent", b"flowers", b"birds", b"BLUE ABSENT",
                        b"test-access-authority", b"test-content-authority"):
             for events in ([hive + marker, manifesto], [hive, manifesto + marker]):
                 self.parent.r.k.side_effect = events
